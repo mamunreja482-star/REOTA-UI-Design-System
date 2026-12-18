@@ -27,7 +27,6 @@ import { ConfirmDialog } from '../../components/ConfirmDialog';
 import { StatusText } from '../../components/StatusText';
 import { formatDateTimeIST } from '../../services/formatters';
 import { getAuthToken, securityRequest } from '../../services/securityApi';
-import { GoogleAuthenticatorModal } from '../../components/GoogleAuthenticatorModal';
 import {
   extractFriendlyErrorMessage,
   purgeDemoDataFromClientFirestore,
@@ -58,95 +57,9 @@ export const SecuritySettingsPanel: React.FC<{
   onShowToast?: (type: 'success' | 'error' | 'info', title: string, description?: string) => void;
 }> = ({
   policy,
-  currentUserEmail = '',
   currentUserId = '',
   currentUserRole = 'ADMIN',
-  onShowToast,
 }) => {
-  const [isGAuthOpen, setIsGAuthOpen] = useState(false);
-  const [gAuthEnabled, setGAuthEnabled] = useState(false);
-  const [gAuthLoading, setGAuthLoading] = useState(true);
-  const [totpVerifyCode, setTotpVerifyCode] = useState('');
-  const [totpVerifying, setTotpVerifying] = useState(false);
-  const [totpCheckMessage, setTotpCheckMessage] = useState<{
-    type: 'success' | 'error';
-    text: string;
-  } | null>(null);
-
-  useEffect(() => {
-    let active = true;
-    setGAuthLoading(true);
-    securityRequest<{ totpEnabled: boolean }>('/api/auth/totp/status')
-      .then((res) => {
-        if (active) setGAuthEnabled(Boolean(res.data?.totpEnabled));
-      })
-      .catch(() => {
-        // Non-blocking if backend/status check unavailable
-      })
-      .finally(() => {
-        if (active) setGAuthLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [currentUserId]);
-
-  const handleVerifyTotpCode = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setTotpCheckMessage(null);
-    const clean = totpVerifyCode.trim();
-    if (!/^\d{6}$/.test(clean)) {
-      setTotpCheckMessage({
-        type: 'error',
-        text: 'Enter a valid 6-digit code from Google Authenticator.',
-      });
-      return;
-    }
-
-    setTotpVerifying(true);
-    try {
-      await securityRequest<{ verified: boolean }>('/api/auth/totp/verify-code', {
-        method: 'POST',
-        body: JSON.stringify({ code: clean }),
-      });
-      setTotpVerifyCode('');
-      setTotpCheckMessage({
-        type: 'success',
-        text: '6-digit Google Authenticator TOTP code verified for Master Dashboard access.',
-      });
-      onShowToast?.('success', 'TOTP Code Verified', 'Google Authenticator code is valid.');
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Invalid 6-digit Google Authenticator code.';
-      setTotpCheckMessage({ type: 'error', text: msg });
-      onShowToast?.('error', 'TOTP Verification Failed', msg);
-    } finally {
-      setTotpVerifying(false);
-    }
-  };
-
-  const handleDisableTotp = async () => {
-    try {
-      const payload =
-        /^\d{6}$/.test(totpVerifyCode.trim()) ? { totpCode: totpVerifyCode.trim() } : {};
-      await securityRequest<{ totpEnabled: boolean }>('/api/auth/totp/disable', {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      });
-      setGAuthEnabled(false);
-      setTotpVerifyCode('');
-      setTotpCheckMessage(null);
-      onShowToast?.('info', 'Google Authenticator Disabled', 'SMS OTP remains active as your default 2FA channel.');
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Request failed.';
-      setTotpCheckMessage({
-        type: 'error',
-        text: msg.toLowerCase().includes('re-authentication')
-          ? 'Enter your current 6-digit Google Authenticator code above first, then click Disable TOTP.'
-          : msg,
-      });
-      onShowToast?.('error', 'Unable to Disable TOTP', msg);
-    }
-  };
 
   return (
     <div className="space-y-6">
@@ -188,7 +101,7 @@ export const SecuritySettingsPanel: React.FC<{
         </dl>
       </div>
 
-      {/* Two-Factor Authentication Settings: SMS OTP + Google Authenticator (TOTP) */}
+      {/* Two-Factor Authentication Settings: Fast2SMS OTP (3-Layer Auth) */}
       <div className={cardCls}>
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-3">
           <div className="flex items-center gap-2.5">
@@ -197,127 +110,38 @@ export const SecuritySettingsPanel: React.FC<{
             </div>
             <div>
               <h3 className="text-sm font-semibold text-[#0B132B] dark:text-white">
-                Two-Factor Authentication (SMS &amp; Google Authenticator)
+                Two-Factor Authentication (Fast2SMS OTP)
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Active secure 2FA channels for {currentUserRole} ({currentUserId}): SMS OTP and Google Authenticator TOTP.
+                Active secure 2FA channel for {currentUserRole} ({currentUserId}): Fast2SMS 6-digit OTP (3-Layer Auth).
               </p>
             </div>
           </div>
-          <span
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium w-fit ${
-              gAuthEnabled
-                ? 'bg-green-100 dark:bg-green-950/60 text-green-700 dark:text-green-300'
-                : 'bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300'
-            }`}
-          >
-            <span className={`h-1.5 w-1.5 rounded-full ${gAuthEnabled ? 'bg-green-600' : 'bg-amber-500'}`} />
-            {gAuthLoading ? 'Checking...' : gAuthEnabled ? 'SMS + Google Auth Active' : 'SMS Active (TOTP Not Linked)'}
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium w-fit bg-green-100 dark:bg-green-950/60 text-green-700 dark:text-green-300">
+            <span className="h-1.5 w-1.5 rounded-full bg-green-600" />
+            SMS OTP Active
           </span>
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          {/* Option 1: SMS OTP Channel (Active Default) */}
-          <div className="p-4 bg-[#F4F6FA] dark:bg-[#070D1F] border border-slate-200 dark:border-slate-800 rounded-lg space-y-3">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <MessageSquareText className="h-4 w-4 text-[#0D2A6C] dark:text-blue-400" />
-                <span className="text-xs font-semibold text-[#0B132B] dark:text-white">
-                  SMS Verification Channel
-                </span>
-              </div>
-              <span className="text-[11px] font-mono font-semibold text-green-700 dark:text-green-400">
-                ACTIVE DEFAULT
+        <div className="p-4 bg-[#F4F6FA] dark:bg-[#070D1F] border border-slate-200 dark:border-slate-800 rounded-lg space-y-3">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <MessageSquareText className="h-4 w-4 text-[#0D2A6C] dark:text-blue-400" />
+              <span className="text-xs font-semibold text-[#0B132B] dark:text-white">
+                SMS Verification Channel (Fast2SMS)
               </span>
             </div>
-            <p className="text-xs text-slate-600 dark:text-slate-400">
-              Primary 6-digit OTP channel enforced on User ID sign-in after credential and CAPTCHA verification.
-            </p>
-            <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 pt-1">
-              Channel: SMS · 5-minute TTL · Account: {currentUserId}
-            </div>
+            <span className="text-[11px] font-mono font-semibold text-green-700 dark:text-green-400">
+              ACTIVE DEFAULT
+            </span>
           </div>
-
-          {/* Option 2: Dedicated Google Authenticator / TOTP Code Box */}
-          <div className="p-4 bg-[#F4F6FA] dark:bg-[#070D1F] border border-slate-200 dark:border-slate-800 rounded-lg space-y-3">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <KeyRound className="h-4 w-4 text-[#0D2A6C] dark:text-blue-400" />
-                <span className="text-xs font-semibold text-[#0B132B] dark:text-white">
-                  Google Authenticator / TOTP Code
-                </span>
-              </div>
-              <span className="text-[11px] font-mono font-semibold text-slate-700 dark:text-slate-300">
-                {gAuthEnabled ? 'LINKED' : 'NOT LINKED'}
-              </span>
-            </div>
-
-            {gAuthEnabled ? (
-              <form onSubmit={handleVerifyTotpCode} className="space-y-2.5">
-                <label htmlFor="settings-totp-code" className="block text-[11px] font-medium text-slate-700 dark:text-slate-300">
-                  Enter 6-Digit Google Authenticator Code (Test / Verify Admin Access)
-                </label>
-                <div className="flex items-center gap-2">
-                  <input
-                    id="settings-totp-code"
-                    type="text"
-                    maxLength={6}
-                    value={totpVerifyCode}
-                    onChange={(e) => setTotpVerifyCode(e.target.value.replace(/\D/g, ''))}
-                    placeholder="000000"
-                    className="flex-1 h-9 px-3 text-center text-sm tracking-[0.35em] font-mono bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-700 rounded-md focus:outline-none focus:border-[#0D2A6C]"
-                  />
-                  <Button type="submit" variant="primary" size="sm" loading={totpVerifying}>
-                    Verify Code
-                  </Button>
-                </div>
-                {totpCheckMessage && (
-                  <p
-                    className={`text-[11px] ${
-                      totpCheckMessage.type === 'success'
-                        ? 'text-green-700 dark:text-green-400'
-                        : 'text-[#E61C24] dark:text-red-400'
-                    }`}
-                  >
-                    {totpCheckMessage.text}
-                  </p>
-                )}
-              </form>
-            ) : (
-              <p className="text-xs text-slate-600 dark:text-slate-400">
-                Link Google Authenticator to enable 6-digit offline TOTP codes alongside SMS OTP during Step 3 login verification.
-              </p>
-            )}
-
-            <div className="flex flex-wrap items-center gap-2 pt-1">
-              <Button
-                type="button"
-                variant={gAuthEnabled ? 'secondary' : 'primary'}
-                size="sm"
-                onClick={() => setIsGAuthOpen(true)}
-              >
-                {gAuthEnabled ? 'Reconfigure TOTP Key' : 'Setup Google Authenticator'}
-              </Button>
-              {gAuthEnabled && (
-                <Button type="button" variant="outline" size="sm" onClick={handleDisableTotp}>
-                  Disable TOTP
-                </Button>
-              )}
-            </div>
+          <p className="text-xs text-slate-600 dark:text-slate-400">
+            Primary 6-digit OTP channel enforced on User ID sign-in and password reset after credential and CAPTCHA verification.
+          </p>
+          <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 pt-1">
+            Channel: Fast2SMS OTP · 5-minute TTL · Account: {currentUserId}
           </div>
         </div>
-
-        <GoogleAuthenticatorModal
-          isOpen={isGAuthOpen}
-          onClose={() => setIsGAuthOpen(false)}
-          userEmail={currentUserEmail}
-          userId={currentUserId}
-          onShowToast={onShowToast || (() => {})}
-          onSuccess={() => {
-            setGAuthEnabled(true);
-            setTotpCheckMessage(null);
-          }}
-        />
       </div>
     </div>
   );

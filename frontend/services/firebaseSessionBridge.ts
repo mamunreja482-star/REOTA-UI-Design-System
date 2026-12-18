@@ -54,7 +54,7 @@ export interface FirebaseUserTokenSource {
 }
 
 const DISABLED_BRIDGE_MESSAGE =
-  'Firebase session bridge has been permanently disabled (410 Gone). Authenticate through the mandatory 4-layer login flow (Password -> CAPTCHA -> SMS OTP -> Google Authenticator).';
+  'Firebase session bridge has been permanently disabled (410 Gone). Authenticate through the mandatory 3-layer login flow (Password -> CAPTCHA -> SMS OTP).';
 
 export async function exchangeFirebaseIdTokenForExpressSession(_options: {
   firebaseUser?: FirebaseUserTokenSource | User | null;

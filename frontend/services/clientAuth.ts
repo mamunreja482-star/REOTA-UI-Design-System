@@ -411,7 +411,7 @@ export async function verifyStep2ClientTotp(_params: {
   syncBackendSession?: unknown;
 }): Promise<VerifyStep2ClientTotpResult> {
   throw new ClientAuthError(
-    'Client-side TOTP verification is permanently disabled. Use /api/auth/verify-totp.',
+    'Client-side TOTP verification is permanently removed. Authenticate via Password, CAPTCHA, and Fast2SMS OTP.',
     'legacy_client_auth_disabled',
     410
   );

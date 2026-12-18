@@ -186,7 +186,7 @@ test('Phase 4: Permanent CSS Design Token Lock, dark-mode immunity, and responsi
   );
 });
 
-test('Phase 5 & 6: 4-Layer Server Authentication preserved, Auto-Updater guarded, and Lock Doc intact', () => {
+test('Phase 5 & 6: 3-Layer Server Authentication preserved, Auto-Updater guarded, and Lock Doc intact', () => {
   const loginTsx = fs.readFileSync(path.join(ROOT, 'frontend/pages/LoginPage.tsx'), 'utf8');
   const autoUpdaterTs = fs.readFileSync(path.join(ROOT, 'frontend/services/autoUpdater.ts'), 'utf8');
   const lockDoc = fs.readFileSync(path.join(ROOT, 'docs/LOGIN-DESIGN-LOCK.md'), 'utf8');
@@ -197,7 +197,6 @@ test('Phase 5 & 6: 4-Layer Server Authentication preserved, Auto-Updater guarded
     '/api/auth/verify-captcha',
     '/api/auth/resend-otp',
     '/api/auth/verify-sms-otp',
-    '/api/auth/verify-totp',
     '/api/auth/forgot-password',
     '/api/auth/reset-password',
   ]) {
@@ -205,6 +204,7 @@ test('Phase 5 & 6: 4-Layer Server Authentication preserved, Auto-Updater guarded
   }
 
   for (const forbidden of [
+    '/api/auth/verify-totp',
     '/api/auth/login-step1-send-otp',
     'sendStep1ClientOtp',
     'verifyUserCredentialsInFirestore',

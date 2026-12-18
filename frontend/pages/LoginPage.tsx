@@ -33,7 +33,6 @@ import {
   User,
   Vote,
 } from 'lucide-react';
-import QRCode from 'qrcode';
 import { BRAND } from '../assets/brand';
 import { BrandLogo } from '../components/BrandLogo';
 import { ToastMessage, UserProfile } from '../modules/types';
@@ -67,8 +66,6 @@ export interface LoginPageProps {
 
 type AuthStep =
   | 'LOGIN'
-  | 'TOTP'
-  | 'RECOVERY_CODES'
   | 'DEVICE_PENDING'
   | 'FORGOT_PASSWORD'
   | 'OOB_RESET';
@@ -89,13 +86,6 @@ interface PendingDeviceInfo {
   quotaExceeded?: boolean;
   approvedDeviceCount?: number;
   maxApprovedDevices?: number;
-}
-
-interface PendingLoginResult {
-  user: UserProfile;
-  permissions: Record<string, boolean>;
-  expiresAt?: string;
-  rememberMe: boolean;
 }
 
 const PORTAL_SERVICE_HIGHLIGHTS = [
@@ -120,17 +110,6 @@ function resolveCaptchaImageSrc(rawSvg: string): string {
   return `data:image/svg+xml;utf8,${encodeURIComponent(trimmed)}`;
 }
 
-function buildTotpOtpauthUri(
-  secret: string,
-  accountId: string,
-  issuer = 'MUN COMPUTER'
-): string {
-  const cleanSecret = secret.trim().replace(/\s+/g, '').toUpperCase();
-  const cleanAccount = accountId.trim() || 'User';
-  const cleanIssuer = issuer.trim() || 'MUN COMPUTER';
-  return `otpauth://totp/${encodeURIComponent(cleanIssuer)}:${encodeURIComponent(cleanAccount)}?secret=${encodeURIComponent(cleanSecret)}&issuer=${encodeURIComponent(cleanIssuer)}&algorithm=SHA1&digits=6&period=30`;
-}
-
 export const LoginPage: React.FC<LoginPageProps> = ({
   initialUserId = '',
   initialSuccessBanner = null,
@@ -148,11 +127,10 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   const [rememberMe, setRememberMe] = useState(false);
   const [selectedServiceNote, setSelectedServiceNote] = useState<string | null>(null);
 
-  // Server 4-layer challenge tracking (Layer 1 -> ch1., Layer 2 -> ch2., Layer 3 -> ch3.)
+  // Server 3-layer challenge tracking (Layer 1 -> ch1., Layer 2 -> ch2.)
   const [ch1ChallengeId, setCh1ChallengeId] = useState('');
   const [ch1CredSignature, setCh1CredSignature] = useState('');
   const [otpChallengeId, setOtpChallengeId] = useState('');
-  const [totpChallengeId, setTotpChallengeId] = useState('');
 
   // CAPTCHA (preloaded dynamically for Layer 2)
   const [captcha, setCaptcha] = useState<CaptchaChallengeData | null>(null);
@@ -168,29 +146,13 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   const userIdInputRef = useRef<HTMLInputElement | null>(null);
   const smsOtpInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Google Authenticator TOTP (Layer 4)
-  const [totpCode, setTotpCode] = useState('');
-  const [recoveryCodeInput, setRecoveryCodeInput] = useState('');
-  const [useRecoveryMode, setUseRecoveryMode] = useState(false);
-  const [totpSetup, setTotpSetup] = useState<{
-    otpauthUri?: string;
-    qrCodeDataUrl?: string;
-    manualSecret?: string;
-    accountLabel?: string;
-    issuer?: string;
-  } | null>(null);
-
-  const [generatedRecoveryCodes, setGeneratedRecoveryCodes] = useState<string[]>([]);
-  const [pendingLogin, setPendingLogin] = useState<PendingLoginResult | null>(null);
   const [pendingDevice, setPendingDevice] = useState<PendingDeviceInfo | null>(null);
 
-  // Forgot password (OTP + TOTP) state
+  // Forgot password (OTP) state
   const [forgotUserId, setForgotUserId] = useState(initialUserId);
   const [forgotChallengeId, setForgotChallengeId] = useState('');
   const [forgotMaskedMobile, setForgotMaskedMobile] = useState('');
-  const [forgotTotpRequired, setForgotTotpRequired] = useState(false);
   const [forgotOtp, setForgotOtp] = useState('');
-  const [forgotTotpCode, setForgotTotpCode] = useState('');
   const [forgotSandboxOtp, setForgotSandboxOtp] = useState<string | null>(null);
   const [newPassword, setNewPassword] = useState('');
   const [confirmNewPassword, setConfirmNewPassword] = useState('');
@@ -288,34 +250,6 @@ export const LoginPage: React.FC<LoginPageProps> = ({
       active = false;
     };
   }, [initialResetOobCode]);
-
-  useEffect(() => {
-    if (step !== 'TOTP' || !totpSetup || totpSetup.qrCodeDataUrl) return;
-    const issuer = totpSetup.issuer || 'MUN COMPUTER';
-    const accountId = totpSetup.accountLabel || userId.trim() || 'User';
-    const uri =
-      totpSetup.otpauthUri ||
-      (totpSetup.manualSecret
-        ? buildTotpOtpauthUri(totpSetup.manualSecret, accountId, issuer)
-        : '');
-    if (!uri) return;
-    let active = true;
-    void QRCode.toDataURL(uri, { width: 200, margin: 1 })
-      .then((dataUrl) => {
-        if (!active) return;
-        setTotpSetup((prev) =>
-          prev && !prev.qrCodeDataUrl
-            ? { ...prev, otpauthUri: prev.otpauthUri || uri, qrCodeDataUrl: dataUrl }
-            : prev
-        );
-      })
-      .catch(() => {
-        // Manual setup key remains available if canvas QR generation fails
-      });
-    return () => {
-      active = false;
-    };
-  }, [step, totpSetup, userId]);
 
   const handleIdentifierOrPasswordChange = (
     nextUserId: string,
@@ -463,7 +397,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
    * Main CTA ("Continue"):
    * - If SMS OTP has not been sent yet, runs Send OTP flow (Layers 1 + 2).
    * - Once SMS OTP challenge is issued, verifies Layer 3 (/api/auth/verify-sms-otp)
-   *   and transitions to Layer 4 Google Authenticator TOTP.
+   *   and completes login directly.
    */
   const handleMainLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -485,16 +419,8 @@ export const LoginPage: React.FC<LoginPageProps> = ({
     setSubmitting(true);
     try {
       const res = await securityRequest<{
-        challengeId: string;
-        nextStep: string;
-        requiresSetup?: boolean;
-        totpEnabled?: boolean;
-        totpVerified?: boolean;
-        otpauthUri?: string;
-        qrCodeDataUrl?: string;
-        manualSecret?: string;
-        accountLabel?: string;
-        issuer?: string;
+        challengeId?: string;
+        nextStep?: string;
         user?: UserProfile;
         permissions?: Record<string, boolean>;
         csrfToken?: string;
@@ -514,7 +440,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
       });
       setOtpChallengeId('');
 
-      if (res.data.user && res.data.nextStep !== 'TOTP') {
+      if (res.data.user) {
         if (res.data.csrfToken) setCsrfToken(res.data.csrfToken);
         if (res.data.accessToken) setAuthToken(res.data.accessToken);
         onShowToast?.('success', 'Signed In', `Welcome back, ${res.data.user.fullName}`);
@@ -525,141 +451,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
         return;
       }
 
-      setTotpChallengeId(res.data.challengeId);
-      if (res.data.requiresSetup && res.data.manualSecret) {
-        const accountLabel = res.data.accountLabel || userId.trim();
-        const issuer = res.data.issuer || 'MUN COMPUTER';
-        const otpauthUri =
-          res.data.otpauthUri ||
-          `otpauth://totp/${encodeURIComponent(issuer)}:${encodeURIComponent(accountLabel)}?secret=${encodeURIComponent(res.data.manualSecret)}&issuer=${encodeURIComponent(issuer)}`;
-        let qrCodeDataUrl = res.data.qrCodeDataUrl;
-        if (!qrCodeDataUrl) {
-          try {
-            qrCodeDataUrl = await QRCode.toDataURL(otpauthUri, { width: 200, margin: 1 });
-          } catch {
-            qrCodeDataUrl = undefined;
-          }
-        }
-        setTotpSetup({
-          otpauthUri,
-          qrCodeDataUrl,
-          manualSecret: res.data.manualSecret,
-          accountLabel,
-          issuer,
-        });
-      } else {
-        setTotpSetup(null);
-      }
-      setTotpCode('');
-      setRecoveryCodeInput('');
-      setUseRecoveryMode(false);
-      setSuccessMsg(null);
-      setStep('TOTP');
-    } catch (err) {
-      if (err instanceof SecurityApiError && (err.status === 401 || err.status === 403) && /Restart login/i.test(err.message)) {
-        setOtpChallengeId('');
-      }
-      setErrorMsg(
-        err instanceof SecurityApiError || err instanceof Error
-          ? err.message
-          : 'SMS OTP verification failed.'
-      );
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const handleTotpSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (submitting) return;
-    setErrorMsg(null);
-
-    const bodyPayload = useRecoveryMode
-      ? { challengeId: totpChallengeId, recoveryCode: recoveryCodeInput.trim() }
-      : { challengeId: totpChallengeId, code: totpCode.trim() };
-
-    if (useRecoveryMode && !recoveryCodeInput.trim()) {
-      setErrorMsg('Enter a valid single-use recovery code.');
-      return;
-    }
-    if (!useRecoveryMode && !/^\d{6}$/.test(totpCode.trim())) {
-      setErrorMsg('Enter a valid 6-digit Google Authenticator code.');
-      return;
-    }
-
-    setSubmitting(true);
-    try {
-      const res = await securityRequest<{
-        user: UserProfile;
-        permissions: Record<string, boolean>;
-        csrfToken?: string;
-        accessToken?: string;
-        recoveryCodes?: string[];
-        requiresSetup?: boolean;
-        manualSecret?: string;
-        otpauthUri?: string;
-        qrCodeDataUrl?: string;
-        issuer?: string;
-        accountLabel?: string;
-        session?: {
-          expiresAt?: string;
-          rememberMe?: boolean;
-        };
-      }>('/api/auth/verify-totp', {
-        method: 'POST',
-        timeoutMs: 15000,
-        body: JSON.stringify(bodyPayload),
-      });
-
-      if (res.data.requiresSetup && res.data.manualSecret) {
-        const accountLabel = res.data.accountLabel || userId.trim();
-        const issuer = res.data.issuer || 'MUN COMPUTER';
-        const otpauthUri =
-          res.data.otpauthUri ||
-          `otpauth://totp/${encodeURIComponent(issuer)}:${encodeURIComponent(accountLabel)}?secret=${encodeURIComponent(res.data.manualSecret)}&issuer=${encodeURIComponent(issuer)}`;
-        let qrCodeDataUrl = res.data.qrCodeDataUrl;
-        if (!qrCodeDataUrl) {
-          try {
-            qrCodeDataUrl = await QRCode.toDataURL(otpauthUri, { width: 200, margin: 1 });
-          } catch {
-            qrCodeDataUrl = undefined;
-          }
-        }
-        setTotpSetup({
-          otpauthUri,
-          qrCodeDataUrl,
-          manualSecret: res.data.manualSecret,
-          accountLabel,
-          issuer,
-        });
-        setTotpCode('');
-        setErrorMsg('Authenticator secret was re-initialized. Please scan the new QR code below.');
-        setSubmitting(false);
-        return;
-      }
-
-      if (res.data.csrfToken) setCsrfToken(res.data.csrfToken);
-      if (res.data.accessToken) setAuthToken(res.data.accessToken);
-
-      const loginPayload: PendingLoginResult = {
-        user: res.data.user,
-        permissions: res.data.permissions || {},
-        expiresAt: res.data.session?.expiresAt,
-        rememberMe: Boolean(res.data.session?.rememberMe ?? rememberMe),
-      };
-
-      if (Array.isArray(res.data.recoveryCodes) && res.data.recoveryCodes.length > 0) {
-        setGeneratedRecoveryCodes(res.data.recoveryCodes);
-        setPendingLogin(loginPayload);
-        setStep('RECOVERY_CODES');
-        return;
-      }
-
-      onShowToast?.('success', 'Signed In', `Welcome back, ${res.data.user.fullName}`);
-      onLoginSuccess(loginPayload.user, loginPayload.permissions, {
-        expiresAt: loginPayload.expiresAt,
-        rememberMe: loginPayload.rememberMe,
-      });
+      setErrorMsg('Authentication session was not returned. Please try again.');
     } catch (err) {
       if (err instanceof SecurityApiError) {
         const errData = err.data as {
@@ -671,6 +463,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
           device?: PendingDeviceInfo;
         } | undefined;
         if (errData?.code === 'DEVICE_APPROVAL_REQUIRED' && errData.device) {
+          setOtpChallengeId('');
           setPendingDevice({
             ...errData.device,
             quotaExceeded: errData.quotaExceeded,
@@ -680,10 +473,13 @@ export const LoginPage: React.FC<LoginPageProps> = ({
           setStep('DEVICE_PENDING');
           return;
         }
+        if ((err.status === 401 || err.status === 403) && /Restart login/i.test(err.message)) {
+          setOtpChallengeId('');
+        }
         setErrorMsg(err.message);
       } else {
         setErrorMsg(
-          err instanceof Error ? err.message : 'Authenticator verification failed.'
+          err instanceof Error ? err.message : 'SMS OTP verification failed.'
         );
       }
     } finally {
@@ -705,7 +501,6 @@ export const LoginPage: React.FC<LoginPageProps> = ({
       const res = await securityRequest<{
         challengeId: string;
         maskedMobile: string;
-        totpRequired?: boolean;
         sandboxOtpPreview?: string;
       }>('/api/auth/forgot-password', {
         method: 'POST',
@@ -713,7 +508,6 @@ export const LoginPage: React.FC<LoginPageProps> = ({
       });
       setForgotChallengeId(res.data.challengeId);
       setForgotMaskedMobile(res.data.maskedMobile || '');
-      setForgotTotpRequired(Boolean(res.data.totpRequired));
       setForgotSandboxOtp(res.data.sandboxOtpPreview || null);
       setSuccessMsg(res.message || 'Password reset OTP dispatched.');
     } catch (err) {
@@ -742,14 +536,12 @@ export const LoginPage: React.FC<LoginPageProps> = ({
         body: JSON.stringify({
           challengeId: forgotChallengeId,
           otp: forgotOtp.trim(),
-          totpCode: forgotTotpCode.trim() || undefined,
           newPassword,
           confirmPassword: confirmNewPassword,
         }),
       });
       setForgotChallengeId('');
       setForgotOtp('');
-      setForgotTotpCode('');
       setNewPassword('');
       setConfirmNewPassword('');
       setUserId(forgotUserId.trim());
@@ -799,24 +591,17 @@ export const LoginPage: React.FC<LoginPageProps> = ({
     setCh1ChallengeId('');
     setCh1CredSignature('');
     setOtpChallengeId('');
-    setTotpChallengeId('');
     setMaskedMobile('');
     setSmsOtp('');
     setSandboxOtpPreview(null);
     setResendCooldown(0);
-    setTotpCode('');
-    setRecoveryCodeInput('');
-    setUseRecoveryMode(false);
-    setTotpSetup(null);
-    setGeneratedRecoveryCodes([]);
-    setPendingLogin(null);
     setPendingDevice(null);
     setErrorMsg(null);
     if (clearSuccess) setSuccessMsg(null);
     void loadCaptcha(false);
   };
 
-  const hasActiveAuthChallenge = Boolean(ch1ChallengeId || otpChallengeId || totpChallengeId);
+  const hasActiveAuthChallenge = Boolean(ch1ChallengeId || otpChallengeId);
 
   return (
     <div
@@ -950,7 +735,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
               {/* Architectural Center Showcase & Digital India Strip */}
               <div className="mun-portal-showcase">
                 <div className="flex items-center gap-3 min-w-0">
-                  <div className="h-12 w-12 rounded-xl bg-white p-1.5 flex items-center justify-center shrink-0 shadow-sm">
+                  <div className="h-12 w-12 rounded-xl bg-white border border-slate-200 p-1.5 flex items-center justify-center shrink-0">
                     <img
                       src={BRAND.cscLogoPath}
                       alt="CSC Digital Seva"
@@ -1263,161 +1048,6 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                   </form>
                 )}
 
-                {step === 'TOTP' && (
-                  <form onSubmit={handleTotpSubmit} className="mun-login-form">
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-1.5 text-sm font-bold text-neutral-900">
-                        <ShieldCheck className="h-4 w-4 text-blue-700" />
-                        <span>Step 4: Google Authenticator (TOTP)</span>
-                      </div>
-                      <p className="text-xs text-neutral-600">
-                        {totpSetup
-                          ? 'Scan the QR code or enter the setup key in Google Authenticator, then enter the 6-digit code.'
-                          : 'Enter the 6-digit verification code from Google Authenticator.'}
-                      </p>
-                    </div>
-
-                    {totpSetup && !useRecoveryMode && (
-                      <div className="rounded-lg border border-blue-200 bg-blue-50/70 p-3.5 space-y-3 text-center">
-                        <div className="space-y-0.5">
-                          <div className="text-xs font-bold text-blue-900">
-                            First-Time Google Authenticator Registration
-                          </div>
-                          <div className="text-[11px] text-blue-800">
-                            Issuer: {totpSetup.issuer || 'MUN COMPUTER'}
-                            {totpSetup.accountLabel ? ` · Account: ${totpSetup.accountLabel}` : ''}
-                          </div>
-                        </div>
-                        {totpSetup.qrCodeDataUrl && (
-                          <img
-                            src={totpSetup.qrCodeDataUrl}
-                            alt="Google Authenticator Setup QR"
-                            className="mx-auto h-44 w-44 rounded-lg bg-white p-1.5 border border-blue-200 shadow-xs"
-                          />
-                        )}
-                        <ol className="text-left text-[11px] leading-relaxed text-neutral-700 bg-white border border-blue-100 rounded-md px-3 py-2 space-y-0.5 list-decimal list-inside">
-                          <li>Open Google Authenticator on your mobile phone.</li>
-                          <li>Tap the + button.</li>
-                          <li>Select Scan a QR code.</li>
-                          <li>Scan the QR code displayed on your computer.</li>
-                          <li>Enter the generated six-digit verification code below.</li>
-                          <li>Complete registration and verify TOTP.</li>
-                        </ol>
-                        {totpSetup.manualSecret && (
-                          <div className="space-y-1">
-                            <div className="text-[11px] font-medium text-neutral-700">
-                              Optional Manual Setup Key
-                            </div>
-                            <div className="select-all font-mono text-xs break-all bg-white border border-blue-200 rounded px-2 py-1.5 text-neutral-900">
-                              {totpSetup.manualSecret}
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    )}
-
-                    <div>
-                      {useRecoveryMode ? (
-                        <input
-                          type="text"
-                          value={recoveryCodeInput}
-                          onChange={(e) => setRecoveryCodeInput(e.target.value)}
-                          placeholder="XXXX-XXXX"
-                          autoFocus
-                          required
-                          className="mun-login-input mun-login-input-mono text-center uppercase"
-                        />
-                      ) : (
-                        <input
-                          type="text"
-                          inputMode="numeric"
-                          maxLength={6}
-                          value={totpCode}
-                          onChange={(e) => setTotpCode(e.target.value)}
-                          placeholder="000000"
-                          autoFocus
-                          required
-                          className="mun-login-input mun-login-input-mono text-center tracking-[0.35em]"
-                        />
-                      )}
-                    </div>
-
-                    <button
-                      type="submit"
-                      disabled={submitting}
-                      className="mun-login-submit-btn"
-                    >
-                      {submitting && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
-                      <span>{submitting ? 'Signing In...' : 'Complete Sign-In & Open ERP'}</span>
-                    </button>
-
-                    <div className="mun-login-meta-row">
-                      <button
-                        type="button"
-                        onClick={() => resetToLogin(true)}
-                        className="mun-login-link-btn"
-                      >
-                        Start Over
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setErrorMsg(null);
-                          setUseRecoveryMode((prev) => !prev);
-                        }}
-                        className="mun-login-link-btn"
-                      >
-                        {useRecoveryMode
-                          ? 'Use 6-digit authenticator code'
-                          : 'Use a single-use recovery code'}
-                      </button>
-                    </div>
-                  </form>
-                )}
-
-                {step === 'RECOVERY_CODES' && pendingLogin && (
-                  <div className="mun-login-form">
-                    <div className="space-y-1">
-                      <h2 className="text-sm font-bold text-neutral-950 flex items-center gap-1.5">
-                        <KeyRound className="h-4 w-4" />
-                        <span>Save Your Single-Use Recovery Codes</span>
-                      </h2>
-                      <p className="text-xs text-neutral-600">
-                        Store these 8 backup codes securely. Each code works once if you lose access to Google Authenticator.
-                      </p>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2">
-                      {generatedRecoveryCodes.map((rc) => (
-                        <div
-                          key={rc}
-                          className="select-all font-mono text-xs text-center py-1.5 px-2 rounded border border-blue-200 bg-blue-50 text-neutral-900"
-                        >
-                          {rc}
-                        </div>
-                      ))}
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onShowToast?.(
-                          'success',
-                          'Signed In',
-                          `Welcome back, ${pendingLogin.user.fullName}`
-                        );
-                        onLoginSuccess(pendingLogin.user, pendingLogin.permissions, {
-                          expiresAt: pendingLogin.expiresAt,
-                          rememberMe: pendingLogin.rememberMe,
-                        });
-                      }}
-                      className="mun-login-submit-btn"
-                    >
-                      Continue to Dashboard
-                    </button>
-                  </div>
-                )}
-
                 {step === 'DEVICE_PENDING' && pendingDevice && (
                   <div className="mun-login-form text-center">
                     <div className="mx-auto h-10 w-10 rounded-full bg-amber-100 text-amber-700 flex items-center justify-center">
@@ -1453,7 +1083,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                         Reset Account Password
                       </h2>
                       <p className="text-xs text-neutral-600">
-                        Verify your registered mobile OTP{forgotTotpRequired ? ' and Google Authenticator code' : ''} to set a new password.
+                        Verify your registered mobile OTP to set a new password.
                       </p>
                     </div>
 
@@ -1502,16 +1132,6 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                           required
                           className="mun-login-input mun-login-input-mono"
                         />
-                        {forgotTotpRequired && (
-                          <input
-                            type="text"
-                            value={forgotTotpCode}
-                            onChange={(e) => setForgotTotpCode(e.target.value)}
-                            placeholder="Google Authenticator 6-digit or recovery code"
-                            required
-                            className="mun-login-input mun-login-input-mono"
-                          />
-                        )}
                         <div className="mun-login-input-wrap">
                           <input
                             type={showNewPassword ? 'text' : 'password'}
@@ -1623,11 +1243,11 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                   </div>
                   <div className="mun-login-trust-item">
                     <Lock className="h-3.5 w-3.5 text-[#dc2626] shrink-0" />
-                    <span>MFA / TOTP</span>
+                    <span>SMS OTP</span>
                   </div>
                   <div className="mun-login-trust-item">
                     <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
-                    <span>4-Layer Auth</span>
+                    <span>3-Layer Auth</span>
                   </div>
                 </div>
               </section>
@@ -1782,7 +1402,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                   <ul className="space-y-1.5 text-xs text-slate-700">
                     <li className="flex items-center gap-2">
                       <span className="h-1.5 w-1.5 rounded-full bg-[#dc2626] shrink-0" />
-                      <span>4-Layer Staff Auth Active (Password, CAPTCHA, OTP, TOTP)</span>
+                      <span>3-Layer Staff Auth Active (Password, CAPTCHA, SMS OTP)</span>
                     </li>
                     <li className="flex items-center gap-2">
                       <span className="h-1.5 w-1.5 rounded-full bg-[#0a3276] shrink-0" />

@@ -730,7 +730,12 @@ test('Master Audit D [MockFirestore][Integration]: Cross-instance cap1., ch1., c
     });
     assert.equal(ch2ReplayOnA.status, 403);
 
-    // Sync active session + verify enrolled TOTP step replay protection across instances (Instance B -> Instance A)
+    // Permanently removed TOTP endpoints must fail closed with 410 Gone across independent instances (Instance B & Instance A)
+    const authedHeaders = {
+      'Content-Type': 'application/json',
+      'User-Agent': 'AuditCrossInstanceUA',
+      Authorization: `Bearer ${step3Json.data.accessToken}`,
+    };
     const totpObj = new OTPAuth.TOTP({
       issuer: 'MUN COMPUTER',
       label: adminA.email || adminA.userId,
@@ -740,33 +745,19 @@ test('Master Audit D [MockFirestore][Integration]: Cross-instance cap1., ch1., c
       secret: totpSecret,
     });
     const confirmCode = totpObj.generate({ timestamp: Math.floor(Date.now() / 30_000) * 30_000 });
-    const authedHeaders = {
-      'Content-Type': 'application/json',
-      'User-Agent': 'AuditCrossInstanceUA',
-      Authorization: `Bearer ${step3Json.data.accessToken}`,
-    };
     const verifyTotpOnB = await fetch(`${urlB}/api/auth/totp/verify-code`, {
       method: 'POST',
       headers: authedHeaders,
       body: JSON.stringify({ code: confirmCode }),
     });
-    assert.equal(verifyTotpOnB.status, 200);
+    assert.equal(verifyTotpOnB.status, 410);
 
-    const adminSynced = instB.securityStore.findUserByUserId('MC2627110001')!;
-    adminA.totpSecretEncrypted = adminSynced.totpSecretEncrypted;
-    adminA.totpEnabled = adminSynced.totpEnabled;
-    adminA.recoveryCodeHashes = adminSynced.recoveryCodeHashes;
-    adminA.lastTotpStepUsed = adminSynced.lastTotpStepUsed;
-    for (const [tok, sess] of instB.securityStore.sessions.entries()) {
-      instA.securityStore.sessions.set(tok, structuredClone(sess));
-    }
-
-    const replayTotpOnA = await fetch(`${urlA}/api/auth/totp/verify-code`, {
+    const verifyTotpStepOnA = await fetch(`${urlA}/api/auth/verify-totp`, {
       method: 'POST',
       headers: authedHeaders,
-      body: JSON.stringify({ code: confirmCode }),
+      body: JSON.stringify({ challengeId: 'ch3.removed', code: confirmCode }),
     });
-    assert.equal(replayTotpOnA.status, 401);
+    assert.equal(verifyTotpStepOnA.status, 410);
 
     // 3. Cross-instance fp1. password reset resend + completion replay blocking
     const mgrA = instA.securityStore.findUserByUserId('MC2627110002')!;

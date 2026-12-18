@@ -326,10 +326,7 @@ export const CustomerVerificationPage: React.FC<CustomerVerificationPageProps> =
     <div className="min-h-screen bg-slate-50 dark:bg-[#070D1F] flex flex-col">
       {/* Official Dark-Navy Top Bar */}
       <header
-        className="w-full px-4 sm:px-6 py-3.5 text-white border-b-2 border-cyan-400"
-        style={{
-          background: 'linear-gradient(100deg, #031542 0%, #072973 52%, #0c3b9e 100%)',
-        }}
+        className="w-full px-4 sm:px-6 py-3.5 text-white bg-[#07225e] border-b border-slate-300"
       >
         <div className="max-w-3xl mx-auto flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">

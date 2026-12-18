@@ -1082,7 +1082,7 @@ test('18 (Fixes 3-5). Sensitive OTP dispatch, change-password, reset-authenticat
     });
     assert.equal(unverifiedPwdOver.allowed, false);
 
-    // Fix 5a (auth check before admin reset revokes staff session): reset-authenticator preserves non-admin 403
+    // Fix 5a (removed reset-authenticator returns 410 before hitting isolated 429 bucket):
     const staffResetAttempt = await reqJson(
       baseUrl,
       'POST',
@@ -1090,7 +1090,7 @@ test('18 (Fixes 3-5). Sensitive OTP dispatch, change-password, reset-authenticat
       {},
       authHeaders(staffLogin.cookies)
     );
-    assert.equal(staffResetAttempt.status, 403);
+    assert.equal(staffResetAttempt.status, 410);
 
     // Fix 5b: sessions/:id/revoke preserves ownership 403 and has an independent scope from reset-authenticator
     const staffRevokeAdminSess = await reqJson(
@@ -1122,7 +1122,7 @@ test('18 (Fixes 3-5). Sensitive OTP dispatch, change-password, reset-authenticat
     );
     assert.equal(revokeBlocked.status, 429);
 
-    // Finish Fix 5a: Admin resets staff authenticator (slots 2/3 & 3/3) then slot 4 returns 429
+    // Finish Fix 5a: Admin calls permanently removed reset-authenticator (slots 2/3 & 3/3 return 410) then slot 4 returns 429
     for (let i = 0; i < 2; i += 1) {
       const adminResetOk = await reqJson(
         baseUrl,
@@ -1131,7 +1131,7 @@ test('18 (Fixes 3-5). Sensitive OTP dispatch, change-password, reset-authenticat
         {},
         authHeaders(adminLogin.cookies)
       );
-      assert.equal(adminResetOk.status, 200);
+      assert.equal(adminResetOk.status, 410);
     }
 
     const adminResetBlocked = await reqJson(

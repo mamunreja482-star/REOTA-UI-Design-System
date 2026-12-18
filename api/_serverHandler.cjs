@@ -115,7 +115,7 @@ var require_main = __commonJS({
     var fs9 = require("fs");
     var path9 = require("path");
     var os2 = require("os");
-    var crypto21 = require("crypto");
+    var crypto20 = require("crypto");
     var packageJson = require_package();
     var version = packageJson.version;
     var TIPS = [
@@ -369,7 +369,7 @@ var require_main = __commonJS({
       const authTag = ciphertext.subarray(-16);
       ciphertext = ciphertext.subarray(12, -16);
       try {
-        const aesgcm = crypto21.createDecipheriv("aes-256-gcm", key, nonce);
+        const aesgcm = crypto20.createDecipheriv("aes-256-gcm", key, nonce);
         aesgcm.setAuthTag(authTag);
         return `${aesgcm.update(ciphertext)}${aesgcm.final()}`;
       } catch (error) {
@@ -1494,12 +1494,12 @@ var require_debug = __commonJS({
     function createDebug(namespace) {
       function debug() {
         if (!debug.enabled) return;
-        var self2 = debug;
+        var self = debug;
         var curr = +/* @__PURE__ */ new Date();
         var ms = curr - (prevTime || curr);
-        self2.diff = ms;
-        self2.prev = prevTime;
-        self2.curr = curr;
+        self.diff = ms;
+        self.prev = prevTime;
+        self.curr = curr;
         prevTime = curr;
         var args = new Array(arguments.length);
         for (var i = 0; i < args.length; i++) {
@@ -1516,15 +1516,15 @@ var require_debug = __commonJS({
           var formatter = exports2.formatters[format];
           if ("function" === typeof formatter) {
             var val = args[index];
-            match = formatter.call(self2, val);
+            match = formatter.call(self, val);
             args.splice(index, 1);
             index--;
           }
           return match;
         });
-        exports2.formatArgs.call(self2, args);
+        exports2.formatArgs.call(self, args);
         var logFn = debug.log || exports2.log || console.log.bind(console);
-        logFn.apply(self2, args);
+        logFn.apply(self, args);
       }
       debug.namespace = namespace;
       debug.enabled = exports2.enabled(namespace);
@@ -18741,12 +18741,12 @@ var require_debug2 = __commonJS({
     function createDebug(namespace) {
       function debug() {
         if (!debug.enabled) return;
-        var self2 = debug;
+        var self = debug;
         var curr = +/* @__PURE__ */ new Date();
         var ms = curr - (prevTime || curr);
-        self2.diff = ms;
-        self2.prev = prevTime;
-        self2.curr = curr;
+        self.diff = ms;
+        self.prev = prevTime;
+        self.curr = curr;
         prevTime = curr;
         var args = new Array(arguments.length);
         for (var i = 0; i < args.length; i++) {
@@ -18763,15 +18763,15 @@ var require_debug2 = __commonJS({
           var formatter = exports2.formatters[format];
           if ("function" === typeof formatter) {
             var val = args[index];
-            match = formatter.call(self2, val);
+            match = formatter.call(self, val);
             args.splice(index, 1);
             index--;
           }
           return match;
         });
-        exports2.formatArgs.call(self2, args);
+        exports2.formatArgs.call(self, args);
         var logFn = debug.log || exports2.log || console.log.bind(console);
-        logFn.apply(self2, args);
+        logFn.apply(self, args);
       }
       debug.namespace = namespace;
       debug.enabled = exports2.enabled(namespace);
@@ -19461,12 +19461,12 @@ var require_debug3 = __commonJS({
     function createDebug(namespace) {
       function debug() {
         if (!debug.enabled) return;
-        var self2 = debug;
+        var self = debug;
         var curr = +/* @__PURE__ */ new Date();
         var ms = curr - (prevTime || curr);
-        self2.diff = ms;
-        self2.prev = prevTime;
-        self2.curr = curr;
+        self.diff = ms;
+        self.prev = prevTime;
+        self.curr = curr;
         prevTime = curr;
         var args = new Array(arguments.length);
         for (var i = 0; i < args.length; i++) {
@@ -19483,15 +19483,15 @@ var require_debug3 = __commonJS({
           var formatter = exports2.formatters[format];
           if ("function" === typeof formatter) {
             var val = args[index];
-            match = formatter.call(self2, val);
+            match = formatter.call(self, val);
             args.splice(index, 1);
             index--;
           }
           return match;
         });
-        exports2.formatArgs.call(self2, args);
+        exports2.formatArgs.call(self, args);
         var logFn = debug.log || exports2.log || console.log.bind(console);
-        logFn.apply(self2, args);
+        logFn.apply(self, args);
       }
       debug.namespace = namespace;
       debug.enabled = exports2.enabled(namespace);
@@ -20224,7 +20224,7 @@ var require_router = __commonJS({
       return this;
     };
     proto.handle = function handle(req, res, out) {
-      var self2 = this;
+      var self = this;
       debug("dispatching %s %s", req.method, req.url);
       var idx = 0;
       var protohost = getProtohost(req.url) || "";
@@ -20233,7 +20233,7 @@ var require_router = __commonJS({
       var sync = 0;
       var paramcalled = {};
       var options = [];
-      var stack = self2.stack;
+      var stack = self.stack;
       var parentParams = req.params;
       var parentUrl = req.baseUrl || "";
       var done = restore(out, req, "baseUrl", "next", "params");
@@ -20308,9 +20308,9 @@ var require_router = __commonJS({
         if (route) {
           req.route = route;
         }
-        req.params = self2.mergeParams ? mergeParams(layer.params, parentParams) : layer.params;
+        req.params = self.mergeParams ? mergeParams(layer.params, parentParams) : layer.params;
         var layerPath = layer.path;
-        self2.process_params(layer, paramcalled, req, res, function(err2) {
+        self.process_params(layer, paramcalled, req, res, function(err2) {
           if (err2) {
             next(layerError || err2);
           } else if (route) {
@@ -21027,12 +21027,12 @@ var require_debug4 = __commonJS({
     function createDebug(namespace) {
       function debug() {
         if (!debug.enabled) return;
-        var self2 = debug;
+        var self = debug;
         var curr = +/* @__PURE__ */ new Date();
         var ms = curr - (prevTime || curr);
-        self2.diff = ms;
-        self2.prev = prevTime;
-        self2.curr = curr;
+        self.diff = ms;
+        self.prev = prevTime;
+        self.curr = curr;
         prevTime = curr;
         var args = new Array(arguments.length);
         for (var i = 0; i < args.length; i++) {
@@ -21049,15 +21049,15 @@ var require_debug4 = __commonJS({
           var formatter = exports2.formatters[format];
           if ("function" === typeof formatter) {
             var val = args[index];
-            match = formatter.call(self2, val);
+            match = formatter.call(self, val);
             args.splice(index, 1);
             index--;
           }
           return match;
         });
-        exports2.formatArgs.call(self2, args);
+        exports2.formatArgs.call(self, args);
         var logFn = debug.log || exports2.log || console.log.bind(console);
-        logFn.apply(self2, args);
+        logFn.apply(self, args);
       }
       debug.namespace = namespace;
       debug.enabled = exports2.enabled(namespace);
@@ -21330,14 +21330,14 @@ var require_etag = __commonJS({
   "node_modules/etag/index.js"(exports2, module2) {
     "use strict";
     module2.exports = etag;
-    var crypto21 = require("crypto");
+    var crypto20 = require("crypto");
     var Stats = require("fs").Stats;
     var toString = Object.prototype.toString;
     function entitytag(entity) {
       if (entity.length === 0) {
         return '"0-2jmj7l5rSw0yVb/vlWAYkK/YBwk"';
       }
-      var hash2 = crypto21.createHash("sha1").update(entity, "utf8").digest("base64").substring(0, 27);
+      var hash2 = crypto20.createHash("sha1").update(entity, "utf8").digest("base64").substring(0, 27);
       var len = typeof entity === "string" ? Buffer.byteLength(entity, "utf8") : entity.length;
       return '"' + len.toString(16) + "-" + hash2 + '"';
     }
@@ -22041,52 +22041,52 @@ var require_send = __commonJS({
     };
     SendStream.prototype.sendFile = function sendFile(path10) {
       var i = 0;
-      var self2 = this;
+      var self = this;
       debug('stat "%s"', path10);
       fs9.stat(path10, function onstat(err, stat) {
         if (err && err.code === "ENOENT" && !extname(path10) && path10[path10.length - 1] !== sep) {
           return next(err);
         }
-        if (err) return self2.onStatError(err);
-        if (stat.isDirectory()) return self2.redirect(path10);
-        self2.emit("file", path10, stat);
-        self2.send(path10, stat);
+        if (err) return self.onStatError(err);
+        if (stat.isDirectory()) return self.redirect(path10);
+        self.emit("file", path10, stat);
+        self.send(path10, stat);
       });
       function next(err) {
-        if (self2._extensions.length <= i) {
-          return err ? self2.onStatError(err) : self2.error(404);
+        if (self._extensions.length <= i) {
+          return err ? self.onStatError(err) : self.error(404);
         }
-        var p = path10 + "." + self2._extensions[i++];
+        var p = path10 + "." + self._extensions[i++];
         debug('stat "%s"', p);
         fs9.stat(p, function(err2, stat) {
           if (err2) return next(err2);
           if (stat.isDirectory()) return next();
-          self2.emit("file", p, stat);
-          self2.send(p, stat);
+          self.emit("file", p, stat);
+          self.send(p, stat);
         });
       }
     };
     SendStream.prototype.sendIndex = function sendIndex(path10) {
       var i = -1;
-      var self2 = this;
+      var self = this;
       function next(err) {
-        if (++i >= self2._index.length) {
-          if (err) return self2.onStatError(err);
-          return self2.error(404);
+        if (++i >= self._index.length) {
+          if (err) return self.onStatError(err);
+          return self.error(404);
         }
-        var p = join(path10, self2._index[i]);
+        var p = join(path10, self._index[i]);
         debug('stat "%s"', p);
         fs9.stat(p, function(err2, stat) {
           if (err2) return next(err2);
           if (stat.isDirectory()) return next();
-          self2.emit("file", p, stat);
-          self2.send(p, stat);
+          self.emit("file", p, stat);
+          self.send(p, stat);
         });
       }
       next();
     };
     SendStream.prototype.stream = function stream(path10, options) {
-      var self2 = this;
+      var self = this;
       var res = this.res;
       var stream2 = fs9.createReadStream(path10, options);
       this.emit("stream", stream2);
@@ -22097,10 +22097,10 @@ var require_send = __commonJS({
       onFinished(res, cleanup);
       stream2.on("error", function onerror(err) {
         cleanup();
-        self2.onStatError(err);
+        self.onStatError(err);
       });
       stream2.on("end", function onend() {
-        self2.emit("end");
+        self.emit("end");
       });
     };
     SendStream.prototype.type = function type(path10) {
@@ -24255,11 +24255,11 @@ var require_request = __commonJS({
 // node_modules/cookie-signature/index.js
 var require_cookie_signature = __commonJS({
   "node_modules/cookie-signature/index.js"(exports2) {
-    var crypto21 = require("crypto");
+    var crypto20 = require("crypto");
     exports2.sign = function(val, secret) {
       if ("string" !== typeof val) throw new TypeError("Cookie value must be provided as a string.");
       if (null == secret) throw new TypeError("Secret key must be provided.");
-      return val + "." + crypto21.createHmac("sha256", secret).update(val).digest("base64").replace(/\=+$/, "");
+      return val + "." + crypto20.createHmac("sha256", secret).update(val).digest("base64").replace(/\=+$/, "");
     };
     exports2.unsign = function(val, secret) {
       if ("string" !== typeof val) throw new TypeError("Signed cookie string must be provided.");
@@ -24268,7 +24268,7 @@ var require_cookie_signature = __commonJS({
       return sha1(mac) == sha1(val) ? str : false;
     };
     function sha1(str) {
-      return crypto21.createHash("sha1").update(str).digest("hex");
+      return crypto20.createHash("sha1").update(str).digest("hex");
     }
   }
 });
@@ -24955,15 +24955,15 @@ var require_response = __commonJS({
       var done = callback;
       var opts = options || {};
       var req = this.req;
-      var self2 = this;
+      var self = this;
       if (typeof options === "function") {
         done = options;
         opts = {};
       }
-      opts._locals = self2.locals;
+      opts._locals = self.locals;
       done = done || function(err, str) {
         if (err) return req.next(err);
-        self2.send(str);
+        self.send(str);
       };
       app.render(view, opts, done);
     };
@@ -31590,7 +31590,7 @@ var require_sync_inflate = __commonJS({
       if (typeof asyncCb === "function") {
         return zlib.Inflate._processChunk.call(this, chunk, flushFlag, asyncCb);
       }
-      let self2 = this;
+      let self = this;
       let availInBefore = chunk && chunk.length;
       let availOutBefore = this._chunkSize - this._offset;
       let leftToInflate = this._maxLength;
@@ -31602,14 +31602,14 @@ var require_sync_inflate = __commonJS({
         error = err;
       });
       function handleChunk(availInAfter, availOutAfter) {
-        if (self2._hadError) {
+        if (self._hadError) {
           return;
         }
         let have = availOutBefore - availOutAfter;
         assert2(have >= 0, "have should not go down");
         if (have > 0) {
-          let out = self2._buffer.slice(self2._offset, self2._offset + have);
-          self2._offset += have;
+          let out = self._buffer.slice(self._offset, self._offset + have);
+          self._offset += have;
           if (out.length > leftToInflate) {
             out = out.slice(0, leftToInflate);
           }
@@ -31620,10 +31620,10 @@ var require_sync_inflate = __commonJS({
             return false;
           }
         }
-        if (availOutAfter === 0 || self2._offset >= self2._chunkSize) {
-          availOutBefore = self2._chunkSize;
-          self2._offset = 0;
-          self2._buffer = Buffer.allocUnsafe(self2._chunkSize);
+        if (availOutAfter === 0 || self._offset >= self._chunkSize) {
+          availOutBefore = self._chunkSize;
+          self._offset = 0;
+          self._buffer = Buffer.allocUnsafe(self._chunkSize);
         }
         if (availOutAfter === 0) {
           inOff += availInBefore - availInAfter;
@@ -32481,7 +32481,7 @@ var require_canvas = __commonJS({
 var require_browser5 = __commonJS({
   "node_modules/qrcode/lib/browser.js"(exports2) {
     var canPromise = require_can_promise();
-    var QRCode3 = require_qrcode();
+    var QRCode2 = require_qrcode();
     var CanvasRenderer = require_canvas();
     var SvgRenderer = require_svg_tag();
     function renderCanvas(renderFunc, canvas, text, opts, cb) {
@@ -32524,7 +32524,7 @@ var require_browser5 = __commonJS({
         }
         return new Promise(function(resolve, reject) {
           try {
-            const data = QRCode3.create(text, opts);
+            const data = QRCode2.create(text, opts);
             resolve(renderFunc(data, canvas, opts));
           } catch (e) {
             reject(e);
@@ -32532,13 +32532,13 @@ var require_browser5 = __commonJS({
         });
       }
       try {
-        const data = QRCode3.create(text, opts);
+        const data = QRCode2.create(text, opts);
         cb(null, renderFunc(data, canvas, opts));
       } catch (e) {
         cb(e);
       }
     }
-    exports2.create = QRCode3.create;
+    exports2.create = QRCode2.create;
     exports2.toCanvas = renderCanvas.bind(null, CanvasRenderer.render);
     exports2.toDataURL = renderCanvas.bind(null, CanvasRenderer.renderToDataURL);
     exports2.toString = renderCanvas.bind(null, function(data, _, opts) {
@@ -32551,7 +32551,7 @@ var require_browser5 = __commonJS({
 var require_server = __commonJS({
   "node_modules/qrcode/lib/server.js"(exports2) {
     var canPromise = require_can_promise();
-    var QRCode3 = require_qrcode();
+    var QRCode2 = require_qrcode();
     var PngRenderer = require_png2();
     var Utf8Renderer = require_utf8();
     var TerminalRenderer = require_terminal2();
@@ -32608,7 +32608,7 @@ var require_server = __commonJS({
       if (!params.cb) {
         return new Promise(function(resolve, reject) {
           try {
-            const data = QRCode3.create(text, params.opts);
+            const data = QRCode2.create(text, params.opts);
             return renderFunc(data, params.opts, function(err, data2) {
               return err ? reject(err) : resolve(data2);
             });
@@ -32618,13 +32618,13 @@ var require_server = __commonJS({
         });
       }
       try {
-        const data = QRCode3.create(text, params.opts);
+        const data = QRCode2.create(text, params.opts);
         return renderFunc(data, params.opts, params.cb);
       } catch (e) {
         params.cb(e);
       }
     }
-    exports2.create = QRCode3.create;
+    exports2.create = QRCode2.create;
     exports2.toCanvas = require_browser5().toCanvas;
     exports2.toString = function toString(text, opts, cb) {
       const params = checkParams(text, opts, cb);
@@ -34654,56 +34654,6 @@ function getCandidateDataAesKeys() {
   }
   return dedupeBuffers(keys);
 }
-function deriveLegacyTotpAesKey(secret) {
-  return import_node_crypto2.default.createHash("sha256").update(secret + ":totp-secret-aes-256").digest();
-}
-function getTotpAesKey() {
-  const raw = (process.env.TOTP_ENCRYPTION_KEY || "").trim();
-  if (raw.length > 0) {
-    return keyFromRawMaterial(raw);
-  }
-  return deriveLegacyTotpAesKey(getServerSecret());
-}
-function getCandidateTotpAesKeys() {
-  const keys = [];
-  try {
-    keys.push(getTotpAesKey());
-  } catch {
-  }
-  for (const prev of parseSecretList(process.env.TOTP_ENCRYPTION_KEY_PREVIOUS)) {
-    keys.push(keyFromRawMaterial(prev));
-  }
-  const jwtSec = (process.env.JWT_SECRET || "").trim();
-  if (jwtSec) {
-    keys.push(deriveLegacyTotpAesKey(jwtSec));
-  }
-  for (const prevJwt of parseSecretList(process.env.JWT_SECRET_PREVIOUS)) {
-    keys.push(deriveLegacyTotpAesKey(prevJwt));
-  }
-  try {
-    keys.push(deriveLegacyTotpAesKey(getServerSecret()));
-  } catch {
-  }
-  for (const prevSess of getPreviousServerSecrets()) {
-    keys.push(deriveLegacyTotpAesKey(prevSess));
-  }
-  keys.push(deriveLegacyTotpAesKey("mun-computer-erp-permanent-totp-fallback-master-key-2026"));
-  keys.push(import_node_crypto2.default.createHash("sha256").update("mun-computer-permanent-fallback-aes-key").digest());
-  return dedupeBuffers(keys);
-}
-function getPrimaryRecoveryHmacSecret() {
-  const dedicated = (process.env.RECOVERY_CODE_HMAC_KEY || "").trim();
-  return dedicated || getServerSecret();
-}
-function getCandidateRecoveryHmacSecrets() {
-  const rawList = [
-    getPrimaryRecoveryHmacSecret(),
-    ...parseSecretList(process.env.RECOVERY_CODE_HMAC_KEY_PREVIOUS),
-    getServerSecret(),
-    ...getPreviousServerSecrets()
-  ];
-  return Array.from(new Set(rawList.filter(Boolean)));
-}
 function decryptAesGcmWithCandidates(ivHex, tagHex, dataHex, candidates) {
   if (!/^[0-9a-fA-F]{24}$/.test(ivHex)) {
     throw new Error("Malformed encrypted payload IV length");
@@ -34774,75 +34724,6 @@ function decryptSensitiveField(payload) {
   }
   const [ivHex, tagHex, dataHex] = parts;
   return decryptAesGcmWithCandidates(ivHex, tagHex, dataHex, getCandidateDataAesKeys());
-}
-function encryptTotpSecret(base32Secret) {
-  const iv = import_node_crypto2.default.randomBytes(12);
-  const cipher = import_node_crypto2.default.createCipheriv("aes-256-gcm", getTotpAesKey(), iv);
-  const encrypted = Buffer.concat([cipher.update(base32Secret, "utf8"), cipher.final()]);
-  const tag2 = cipher.getAuthTag();
-  return `v2:${iv.toString("hex")}:${tag2.toString("hex")}:${encrypted.toString("hex")}`;
-}
-function decryptTotpSecret(payload, _userId) {
-  if (!payload || typeof payload !== "string") {
-    throw new Error("Empty TOTP payload");
-  }
-  if (!payload.startsWith("v2:")) {
-    const parts2 = payload.split(":");
-    if (parts2.length !== 3 || !parts2[0] || !parts2[1] || !parts2[2]) {
-      throw new Error("Malformed encrypted payload");
-    }
-    const [ivHex2, tagHex2, dataHex2] = parts2;
-    const candidates2 = dedupeBuffers([
-      ...getCandidateDataAesKeys(),
-      ...getCandidateTotpAesKeys()
-    ]);
-    return decryptAesGcmWithCandidates(ivHex2, tagHex2, dataHex2, candidates2);
-  }
-  const parts = payload.split(":");
-  if (parts.length !== 4 || !parts[1] || !parts[2] || !parts[3]) {
-    throw new Error("Malformed encrypted TOTP payload");
-  }
-  const [, ivHex, tagHex, dataHex] = parts;
-  const candidates = dedupeBuffers([
-    ...getCandidateTotpAesKeys(),
-    ...getCandidateDataAesKeys()
-  ]);
-  return decryptAesGcmWithCandidates(ivHex, tagHex, dataHex, candidates);
-}
-function generateRecoveryCodes(count = 8) {
-  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-  const codes = [];
-  for (let i = 0; i < count; i += 1) {
-    let raw = "";
-    for (let j = 0; j < 8; j += 1) {
-      raw += alphabet[import_node_crypto2.default.randomInt(0, alphabet.length)];
-    }
-    codes.push(`${raw.slice(0, 4)}-${raw.slice(4)}`);
-  }
-  return codes;
-}
-function hmacRecoveryWithSecret(normalizedCode, secret) {
-  return import_node_crypto2.default.createHmac("sha256", secret).update(`recovery:${normalizedCode}`).digest("hex");
-}
-function hashRecoveryCode(code) {
-  const normalized = code.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
-  return hmacRecoveryWithSecret(normalized, getPrimaryRecoveryHmacSecret());
-}
-function findMatchingRecoveryCodeIndex(code, storedHashes) {
-  const normalized = code.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
-  if (!normalized || !storedHashes.length) return -1;
-  const candidateHashes = getCandidateRecoveryHmacSecrets().map(
-    (sec) => hmacRecoveryWithSecret(normalized, sec)
-  );
-  for (let i = 0; i < storedHashes.length; i += 1) {
-    const stored = storedHashes[i];
-    for (const candidate of candidateHashes) {
-      if (verifyTimingSafeHex(candidate, stored)) {
-        return i;
-      }
-    }
-  }
-  return -1;
 }
 function maskAadhaar(last4) {
   if (!last4) return "Not Provided";
@@ -45943,648 +45824,6 @@ function validateStrongPassword(password) {
 // server/authRoutes.ts
 var import_node_crypto8 = __toESM(require("node:crypto"), 1);
 
-// node_modules/otpauth/dist/otpauth.node.mjs
-var crypto6 = __toESM(require("node:crypto"), 1);
-var uintDecode = (num) => {
-  const buf = new ArrayBuffer(8);
-  const arr = new Uint8Array(buf);
-  let acc = num;
-  for (let i = 7; i >= 0; i--) {
-    if (acc === 0) break;
-    arr[i] = acc & 255;
-    acc -= arr[i];
-    acc /= 256;
-  }
-  return arr;
-};
-var globalScope = (() => {
-  if (typeof globalThis === "object") return globalThis;
-  else {
-    Object.defineProperty(Object.prototype, "__GLOBALTHIS__", {
-      get() {
-        return this;
-      },
-      configurable: true
-    });
-    try {
-      if (typeof __GLOBALTHIS__ !== "undefined") return __GLOBALTHIS__;
-    } finally {
-      delete Object.prototype.__GLOBALTHIS__;
-    }
-  }
-  if (typeof self !== "undefined") return self;
-  else if (typeof window !== "undefined") return window;
-  else if (typeof global !== "undefined") return global;
-  return void 0;
-})();
-var canonicalizeAlgorithm = (algorithm) => {
-  switch (true) {
-    case /^(?:SHA-?1|SSL3-SHA1)$/i.test(algorithm):
-      return "SHA1";
-    case /^SHA(?:2?-)?224$/i.test(algorithm):
-      return "SHA224";
-    case /^SHA(?:2?-)?256$/i.test(algorithm):
-      return "SHA256";
-    case /^SHA(?:2?-)?384$/i.test(algorithm):
-      return "SHA384";
-    case /^SHA(?:2?-)?512$/i.test(algorithm):
-      return "SHA512";
-    case /^SHA3-224$/i.test(algorithm):
-      return "SHA3-224";
-    case /^SHA3-256$/i.test(algorithm):
-      return "SHA3-256";
-    case /^SHA3-384$/i.test(algorithm):
-      return "SHA3-384";
-    case /^SHA3-512$/i.test(algorithm):
-      return "SHA3-512";
-    default:
-      throw new TypeError(`Unknown hash algorithm: ${algorithm}`);
-  }
-};
-var hmacDigest = (algorithm, key, message2) => {
-  if (crypto6?.createHmac) {
-    const hmac2 = crypto6.createHmac(algorithm, globalScope.Buffer.from(key));
-    hmac2.update(globalScope.Buffer.from(message2));
-    return hmac2.digest();
-  } else {
-    throw new Error("Missing HMAC function");
-  }
-};
-var ALPHABET$1 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
-var base32Decode = (str) => {
-  str = str.replace(/ /g, "").toUpperCase();
-  let end = str.length;
-  while (str[end - 1] === "=") --end;
-  if (end < str.length) str = str.substring(0, end);
-  const buf = new ArrayBuffer(str.length * 5 / 8 | 0);
-  const arr = new Uint8Array(buf);
-  let bits = 0;
-  let value = 0;
-  let index = 0;
-  for (let i = 0; i < str.length; i++) {
-    const idx = ALPHABET$1.indexOf(str[i]);
-    if (idx === -1) throw new TypeError(`Invalid character found: ${str[i]}`);
-    value = value << 5 | idx;
-    bits += 5;
-    if (bits >= 8) {
-      bits -= 8;
-      arr[index++] = value >>> bits;
-    }
-  }
-  return arr;
-};
-var base32Encode = (arr) => {
-  let bits = 0;
-  let value = 0;
-  let str = "";
-  for (let i = 0; i < arr.length; i++) {
-    value = value << 8 | arr[i];
-    bits += 8;
-    while (bits >= 5) {
-      str += ALPHABET$1[value >>> bits - 5 & 31];
-      bits -= 5;
-    }
-  }
-  if (bits > 0) {
-    str += ALPHABET$1[value << 5 - bits & 31];
-  }
-  return str;
-};
-var ALPHABET = "0123456789ABCDEF";
-var hexDecode = (str) => {
-  str = str.replace(/ /g, "").toUpperCase();
-  const buf = new ArrayBuffer(str.length / 2);
-  const arr = new Uint8Array(buf);
-  for (let i = 0; i < str.length; i += 2) {
-    const hi = ALPHABET.indexOf(str[i]);
-    const lo = ALPHABET.indexOf(str[i + 1]);
-    if (hi === -1 || lo === -1) throw new TypeError(`Invalid character found: ${str.substring(i, i + 2)}`);
-    arr[i / 2] = hi << 4 | lo;
-  }
-  return arr;
-};
-var hexEncode = (arr) => {
-  let str = "";
-  for (let i = 0; i < arr.length; i++) {
-    const hex = arr[i].toString(16);
-    if (hex.length === 1) str += "0";
-    str += hex;
-  }
-  return str.toUpperCase();
-};
-var latin1Decode = (str) => {
-  const buf = new ArrayBuffer(str.length);
-  const arr = new Uint8Array(buf);
-  for (let i = 0; i < str.length; i++) {
-    arr[i] = str.charCodeAt(i) & 255;
-  }
-  return arr;
-};
-var latin1Encode = (arr) => {
-  let str = "";
-  for (let i = 0; i < arr.length; i++) {
-    str += String.fromCharCode(arr[i]);
-  }
-  return str;
-};
-var ENCODER = globalScope.TextEncoder ? new globalScope.TextEncoder() : null;
-var DECODER = globalScope.TextDecoder ? new globalScope.TextDecoder() : null;
-var utf8Decode = (str) => {
-  if (!ENCODER) {
-    throw new Error("Encoding API not available");
-  }
-  return ENCODER.encode(str);
-};
-var utf8Encode = (arr) => {
-  if (!DECODER) {
-    throw new Error("Encoding API not available");
-  }
-  return DECODER.decode(arr);
-};
-var randomBytes3 = (size) => {
-  if (crypto6?.randomBytes) {
-    return crypto6.randomBytes(size);
-  } else if (globalScope.crypto?.getRandomValues) {
-    return globalScope.crypto.getRandomValues(new Uint8Array(size));
-  } else {
-    throw new Error("Cryptography API not available");
-  }
-};
-var Secret = class _Secret {
-  /**
-  * Converts a Latin-1 string to a Secret object.
-  * @param {string} str Latin-1 string.
-  * @returns {Secret} Secret object.
-  */
-  static fromLatin1(str) {
-    return new _Secret({
-      buffer: latin1Decode(str).buffer
-    });
-  }
-  /**
-  * Converts an UTF-8 string to a Secret object.
-  * @param {string} str UTF-8 string.
-  * @returns {Secret} Secret object.
-  */
-  static fromUTF8(str) {
-    return new _Secret({
-      buffer: utf8Decode(str).buffer
-    });
-  }
-  /**
-  * Converts a base32 string to a Secret object.
-  * @param {string} str Base32 string.
-  * @returns {Secret} Secret object.
-  */
-  static fromBase32(str) {
-    return new _Secret({
-      buffer: base32Decode(str).buffer
-    });
-  }
-  /**
-  * Converts a hexadecimal string to a Secret object.
-  * @param {string} str Hexadecimal string.
-  * @returns {Secret} Secret object.
-  */
-  static fromHex(str) {
-    return new _Secret({
-      buffer: hexDecode(str).buffer
-    });
-  }
-  /**
-  * Secret key buffer.
-  * @deprecated For backward compatibility, the "bytes" property should be used instead.
-  * @type {ArrayBufferLike}
-  */
-  get buffer() {
-    return this.bytes.buffer;
-  }
-  /**
-  * Latin-1 string representation of secret key.
-  * @type {string}
-  */
-  get latin1() {
-    Object.defineProperty(this, "latin1", {
-      enumerable: true,
-      writable: false,
-      configurable: false,
-      value: latin1Encode(this.bytes)
-    });
-    return this.latin1;
-  }
-  /**
-  * UTF-8 string representation of secret key.
-  * @type {string}
-  */
-  get utf8() {
-    Object.defineProperty(this, "utf8", {
-      enumerable: true,
-      writable: false,
-      configurable: false,
-      value: utf8Encode(this.bytes)
-    });
-    return this.utf8;
-  }
-  /**
-  * Base32 string representation of secret key.
-  * @type {string}
-  */
-  get base32() {
-    Object.defineProperty(this, "base32", {
-      enumerable: true,
-      writable: false,
-      configurable: false,
-      value: base32Encode(this.bytes)
-    });
-    return this.base32;
-  }
-  /**
-  * Hexadecimal string representation of secret key.
-  * @type {string}
-  */
-  get hex() {
-    Object.defineProperty(this, "hex", {
-      enumerable: true,
-      writable: false,
-      configurable: false,
-      value: hexEncode(this.bytes)
-    });
-    return this.hex;
-  }
-  /**
-  * Creates a secret key object.
-  * @param {Object} [config] Configuration options.
-  * @param {ArrayBufferLike} [config.buffer] Secret key buffer.
-  * @param {number} [config.size=20] Number of random bytes to generate, ignored if 'buffer' is provided.
-  */
-  constructor({ buffer, size = 20 } = {}) {
-    this.bytes = typeof buffer === "undefined" ? randomBytes3(size) : new Uint8Array(buffer);
-    Object.defineProperty(this, "bytes", {
-      enumerable: true,
-      writable: false,
-      configurable: false,
-      value: this.bytes
-    });
-  }
-};
-var timingSafeEqual3 = (a, b) => {
-  if (crypto6?.timingSafeEqual) {
-    return crypto6.timingSafeEqual(globalScope.Buffer.from(a), globalScope.Buffer.from(b));
-  } else {
-    if (a.length !== b.length) {
-      throw new TypeError("Input strings must have the same length");
-    }
-    let i = -1;
-    let out = 0;
-    while (++i < a.length) {
-      out |= a.charCodeAt(i) ^ b.charCodeAt(i);
-    }
-    return out === 0;
-  }
-};
-var HOTP = class _HOTP {
-  /**
-  * Default configuration.
-  * @type {{
-  *   issuer: string,
-  *   label: string,
-  *   issuerInLabel: boolean,
-  *   algorithm: string,
-  *   digits: number,
-  *   counter: number
-  *   window: number
-  * }}
-  */
-  static get defaults() {
-    return {
-      issuer: "",
-      label: "OTPAuth",
-      issuerInLabel: true,
-      algorithm: "SHA1",
-      digits: 6,
-      counter: 0,
-      window: 1
-    };
-  }
-  /**
-  * Generates an HOTP token.
-  * @param {Object} config Configuration options.
-  * @param {Secret|string} config.secret Secret key.
-  * @param {string} [config.algorithm='SHA1'] HMAC hashing algorithm.
-  * @param {number} [config.digits=6] Token length.
-  * @param {number} [config.counter=0] Counter value.
-  * @param {(algorithm: string, key: Uint8Array, message: Uint8Array) => Uint8Array} [config.hmac] Custom HMAC function.
-  * @returns {string} Token.
-  */
-  static generate({ secret, algorithm = _HOTP.defaults.algorithm, digits = _HOTP.defaults.digits, counter = _HOTP.defaults.counter, hmac: hmac2 = hmacDigest }) {
-    const key = typeof secret === "string" ? Secret.fromBase32(secret) : secret;
-    const message2 = uintDecode(counter);
-    const digest2 = hmac2(algorithm, key.bytes, message2);
-    if (!digest2?.byteLength || digest2.byteLength < 19) {
-      throw new TypeError("Return value must be at least 19 bytes");
-    }
-    const offset = digest2[digest2.byteLength - 1] & 15;
-    const otp = ((digest2[offset] & 127) << 24 | (digest2[offset + 1] & 255) << 16 | (digest2[offset + 2] & 255) << 8 | digest2[offset + 3] & 255) % 10 ** digits;
-    return otp.toString().padStart(digits, "0");
-  }
-  /**
-  * Generates an HOTP token.
-  * @param {Object} [config] Configuration options.
-  * @param {number} [config.counter=this.counter++] Counter value.
-  * @returns {string} Token.
-  */
-  generate({ counter = this.counter++ } = {}) {
-    return _HOTP.generate({
-      secret: this.secret,
-      algorithm: this.algorithm,
-      digits: this.digits,
-      counter,
-      hmac: this.hmac
-    });
-  }
-  /**
-  * Validates an HOTP token.
-  * @param {Object} config Configuration options.
-  * @param {string} config.token Token value.
-  * @param {Secret|string} config.secret Secret key.
-  * @param {string} [config.algorithm='SHA1'] HMAC hashing algorithm.
-  * @param {number} [config.digits=6] Token length.
-  * @param {number} [config.counter=0] Counter value.
-  * @param {number} [config.window=1] Window of counter values to test.
-  * @param {number|null} [config.afterCounter] Reject tokens with a counter less than or equal to this value.
-  * @param {(algorithm: string, key: Uint8Array, message: Uint8Array) => Uint8Array} [config.hmac] Custom HMAC function.
-  * @returns {number|null} Token delta or null if it is not found in the search window, in which case it should be considered invalid.
-  */
-  static validate({ token, secret, algorithm, digits = _HOTP.defaults.digits, counter = _HOTP.defaults.counter, window: window2 = _HOTP.defaults.window, afterCounter, hmac: hmac2 = hmacDigest }) {
-    if (typeof token !== "string" || token.length !== digits || !/^\d+$/.test(token)) return null;
-    let delta = null;
-    const check2 = (i) => {
-      if (!(i > (afterCounter ?? -Infinity))) return;
-      const generatedToken = _HOTP.generate({
-        secret,
-        algorithm,
-        digits,
-        counter: i,
-        hmac: hmac2
-      });
-      if (timingSafeEqual3(token, generatedToken)) {
-        delta = i - counter;
-      }
-    };
-    check2(counter);
-    for (let i = 1; i <= window2 && delta === null; ++i) {
-      check2(counter - i);
-      if (delta !== null) break;
-      check2(counter + i);
-      if (delta !== null) break;
-    }
-    return delta;
-  }
-  /**
-  * Validates an HOTP token.
-  * @param {Object} config Configuration options.
-  * @param {string} config.token Token value.
-  * @param {number} [config.counter=this.counter] Counter value.
-  * @param {number} [config.window=1] Window of counter values to test.
-  * @param {number|null} [config.afterCounter] Reject tokens with a counter less than or equal to this value.
-  * @returns {number|null} Token delta or null if it is not found in the search window, in which case it should be considered invalid.
-  */
-  validate({ token, counter = this.counter, window: window2, afterCounter }) {
-    return _HOTP.validate({
-      token,
-      secret: this.secret,
-      algorithm: this.algorithm,
-      digits: this.digits,
-      counter,
-      window: window2,
-      afterCounter,
-      hmac: this.hmac
-    });
-  }
-  /**
-  * Returns a Google Authenticator key URI.
-  * @returns {string} URI.
-  */
-  toString() {
-    const e = encodeURIComponent;
-    return `otpauth://hotp/${this.issuer.length > 0 ? this.issuerInLabel ? `${e(this.issuer)}:${e(this.label)}?issuer=${e(this.issuer)}&` : `${e(this.label)}?issuer=${e(this.issuer)}&` : `${e(this.label)}?`}secret=${e(this.secret.base32)}&algorithm=${e(this.algorithm)}&digits=${e(this.digits)}&counter=${e(this.counter)}`;
-  }
-  /**
-  * Creates an HOTP object.
-  * @param {Object} [config] Configuration options.
-  * @param {string} [config.issuer=''] Account provider.
-  * @param {string} [config.label='OTPAuth'] Account label.
-  * @param {boolean} [config.issuerInLabel=true] Include issuer prefix in label.
-  * @param {Secret|string} [config.secret=Secret] Secret key.
-  * @param {string} [config.algorithm='SHA1'] HMAC hashing algorithm.
-  * @param {number} [config.digits=6] Token length.
-  * @param {number} [config.counter=0] Initial counter value.
-  * @param {(algorithm: string, key: Uint8Array, message: Uint8Array) => Uint8Array} [config.hmac] Custom HMAC function.
-  */
-  constructor({ issuer = _HOTP.defaults.issuer, label = _HOTP.defaults.label, issuerInLabel = _HOTP.defaults.issuerInLabel, secret = new Secret(), algorithm = _HOTP.defaults.algorithm, digits = _HOTP.defaults.digits, counter = _HOTP.defaults.counter, hmac: hmac2 } = {}) {
-    this.issuer = issuer;
-    this.label = label;
-    this.issuerInLabel = issuerInLabel;
-    this.secret = typeof secret === "string" ? Secret.fromBase32(secret) : secret;
-    this.algorithm = hmac2 ? algorithm : canonicalizeAlgorithm(algorithm);
-    this.digits = digits;
-    this.counter = counter;
-    this.hmac = hmac2;
-  }
-};
-var TOTP = class _TOTP {
-  /**
-  * Default configuration.
-  * @type {{
-  *   issuer: string,
-  *   label: string,
-  *   issuerInLabel: boolean,
-  *   algorithm: string,
-  *   digits: number,
-  *   period: number
-  *   window: number
-  * }}
-  */
-  static get defaults() {
-    return {
-      issuer: "",
-      label: "OTPAuth",
-      issuerInLabel: true,
-      algorithm: "SHA1",
-      digits: 6,
-      period: 30,
-      window: 1
-    };
-  }
-  /**
-  * Calculates the counter. i.e. the number of periods since timestamp 0.
-  * @param {Object} [config] Configuration options.
-  * @param {number} [config.period=30] Token time-step duration.
-  * @param {number} [config.timestamp=Date.now] Timestamp value in milliseconds.
-  * @returns {number} Counter.
-  */
-  static counter({ period = _TOTP.defaults.period, timestamp = Date.now() } = {}) {
-    return Math.floor(timestamp / 1e3 / period);
-  }
-  /**
-  * Calculates the counter. i.e. the number of periods since timestamp 0.
-  * @param {Object} [config] Configuration options.
-  * @param {number} [config.timestamp=Date.now] Timestamp value in milliseconds.
-  * @returns {number} Counter.
-  */
-  counter({ timestamp = Date.now() } = {}) {
-    return _TOTP.counter({
-      period: this.period,
-      timestamp
-    });
-  }
-  /**
-  * Calculates the remaining time in milliseconds until the next token is generated.
-  * @param {Object} [config] Configuration options.
-  * @param {number} [config.period=30] Token time-step duration.
-  * @param {number} [config.timestamp=Date.now] Timestamp value in milliseconds.
-  * @returns {number} counter.
-  */
-  static remaining({ period = _TOTP.defaults.period, timestamp = Date.now() } = {}) {
-    return period * 1e3 - timestamp % (period * 1e3);
-  }
-  /**
-  * Calculates the remaining time in milliseconds until the next token is generated.
-  * @param {Object} [config] Configuration options.
-  * @param {number} [config.timestamp=Date.now] Timestamp value in milliseconds.
-  * @returns {number} counter.
-  */
-  remaining({ timestamp = Date.now() } = {}) {
-    return _TOTP.remaining({
-      period: this.period,
-      timestamp
-    });
-  }
-  /**
-  * Generates a TOTP token.
-  * @param {Object} config Configuration options.
-  * @param {Secret|string} config.secret Secret key.
-  * @param {string} [config.algorithm='SHA1'] HMAC hashing algorithm.
-  * @param {number} [config.digits=6] Token length.
-  * @param {number} [config.period=30] Token time-step duration.
-  * @param {number} [config.timestamp=Date.now] Timestamp value in milliseconds.
-  * @param {(algorithm: string, key: Uint8Array, message: Uint8Array) => Uint8Array} [config.hmac] Custom HMAC function.
-  * @returns {string} Token.
-  */
-  static generate({ secret, algorithm, digits, period = _TOTP.defaults.period, timestamp = Date.now(), hmac: hmac2 }) {
-    return HOTP.generate({
-      secret,
-      algorithm,
-      digits,
-      counter: _TOTP.counter({
-        period,
-        timestamp
-      }),
-      hmac: hmac2
-    });
-  }
-  /**
-  * Generates a TOTP token.
-  * @param {Object} [config] Configuration options.
-  * @param {number} [config.timestamp=Date.now] Timestamp value in milliseconds.
-  * @returns {string} Token.
-  */
-  generate({ timestamp = Date.now() } = {}) {
-    return _TOTP.generate({
-      secret: this.secret,
-      algorithm: this.algorithm,
-      digits: this.digits,
-      period: this.period,
-      timestamp,
-      hmac: this.hmac
-    });
-  }
-  /**
-  * Validates a TOTP token.
-  * @param {Object} config Configuration options.
-  * @param {string} config.token Token value.
-  * @param {Secret|string} config.secret Secret key.
-  * @param {string} [config.algorithm='SHA1'] HMAC hashing algorithm.
-  * @param {number} [config.digits=6] Token length.
-  * @param {number} [config.period=30] Token time-step duration.
-  * @param {number} [config.timestamp=Date.now] Timestamp value in milliseconds.
-  * @param {number} [config.window=1] Window of counter values to test.
-  * @param {number|null} [config.afterCounter] Reject tokens with a counter less than or equal to this value.
-  * @param {(algorithm: string, key: Uint8Array, message: Uint8Array) => Uint8Array} [config.hmac] Custom HMAC function.
-  * @returns {number|null} Token delta or null if it is not found in the search window, in which case it should be considered invalid.
-  */
-  static validate({ token, secret, algorithm, digits, period = _TOTP.defaults.period, timestamp = Date.now(), window: window2, afterCounter, hmac: hmac2 }) {
-    return HOTP.validate({
-      token,
-      secret,
-      algorithm,
-      digits,
-      counter: _TOTP.counter({
-        period,
-        timestamp
-      }),
-      window: window2,
-      afterCounter,
-      hmac: hmac2
-    });
-  }
-  /**
-  * Validates a TOTP token.
-  * @param {Object} config Configuration options.
-  * @param {string} config.token Token value.
-  * @param {number} [config.timestamp=Date.now] Timestamp value in milliseconds.
-  * @param {number} [config.window=1] Window of counter values to test.
-  * @param {number|null} [config.afterCounter] Reject tokens with a counter less than or equal to this value.
-  * @returns {number|null} Token delta or null if it is not found in the search window, in which case it should be considered invalid.
-  */
-  validate({ token, timestamp, window: window2, afterCounter }) {
-    return _TOTP.validate({
-      token,
-      secret: this.secret,
-      algorithm: this.algorithm,
-      digits: this.digits,
-      period: this.period,
-      timestamp,
-      window: window2,
-      afterCounter,
-      hmac: this.hmac
-    });
-  }
-  /**
-  * Returns a Google Authenticator key URI.
-  * @returns {string} URI.
-  */
-  toString() {
-    const e = encodeURIComponent;
-    return `otpauth://totp/${this.issuer.length > 0 ? this.issuerInLabel ? `${e(this.issuer)}:${e(this.label)}?issuer=${e(this.issuer)}&` : `${e(this.label)}?issuer=${e(this.issuer)}&` : `${e(this.label)}?`}secret=${e(this.secret.base32)}&algorithm=${e(this.algorithm)}&digits=${e(this.digits)}&period=${e(this.period)}`;
-  }
-  /**
-  * Creates a TOTP object.
-  * @param {Object} [config] Configuration options.
-  * @param {string} [config.issuer=''] Account provider.
-  * @param {string} [config.label='OTPAuth'] Account label.
-  * @param {boolean} [config.issuerInLabel=true] Include issuer prefix in label.
-  * @param {Secret|string} [config.secret=Secret] Secret key.
-  * @param {string} [config.algorithm='SHA1'] HMAC hashing algorithm.
-  * @param {number} [config.digits=6] Token length.
-  * @param {number} [config.period=30] Token time-step duration.
-  * @param {(algorithm: string, key: Uint8Array, message: Uint8Array) => Uint8Array} [config.hmac] Custom HMAC function.
-  */
-  constructor({ issuer = _TOTP.defaults.issuer, label = _TOTP.defaults.label, issuerInLabel = _TOTP.defaults.issuerInLabel, secret = new Secret(), algorithm = _TOTP.defaults.algorithm, digits = _TOTP.defaults.digits, period = _TOTP.defaults.period, hmac: hmac2 } = {}) {
-    this.issuer = issuer;
-    this.label = label;
-    this.issuerInLabel = issuerInLabel;
-    this.secret = typeof secret === "string" ? Secret.fromBase32(secret) : secret;
-    this.algorithm = hmac2 ? algorithm : canonicalizeAlgorithm(algorithm);
-    this.digits = digits;
-    this.period = period;
-    this.hmac = hmac2;
-  }
-};
-
-// server/authRoutes.ts
-var import_qrcode = __toESM(require_lib3(), 1);
-
 // server/captchaService.ts
 var CAPTCHA_TTL_MS = 10 * 6e4;
 var CAPTCHA_SITEVERIFY_TIMEOUT_MS = 4500;
@@ -54434,16 +53673,6 @@ function resolveBoundDeviceMetadata(userAgent, clientDeviceLabel, signedCookieTo
 // server/authRoutes.ts
 var CHALLENGE_TTL_MS = 15 * 6e4;
 var DUMMY_BCRYPT_HASH = hashPassword("MunDummyTimingGuard#2026!");
-function createTotpInstance(user, base32Secret) {
-  return new TOTP({
-    issuer: "MUN COMPUTER",
-    label: user.email || user.userId,
-    algorithm: "SHA1",
-    digits: 6,
-    period: 30,
-    secret: Secret.fromBase32(base32Secret)
-  });
-}
 function maskMobileNumber(mobile) {
   const clean = typeof mobile === "string" ? mobile.trim() : "";
   if (!clean) return "Not configured";
@@ -54670,6 +53899,7 @@ function registerAuthRoutes(deps) {
       authPersistenceRequired: isAuthoritativeFirestoreRequired(),
       authPersistenceAvailable: isAuthoritativeAuthPersistenceAvailable(),
       firebaseAuthRemoved: true,
+      totpRemoved: true,
       step1RouteRemoved: true,
       captchaProvider: captcha.provider,
       captchaSiteKey: captcha.siteKey,
@@ -55536,112 +54766,6 @@ function registerAuthRoutes(deps) {
       }
       const prevUserSnap = structuredClone(user);
       const ch2UsedHash = sha256(`ch2-used:${challenge.id}`);
-      const prevHadCh2Used = store.revokedTokenHashes.has(ch2UsedHash);
-      const requiresMandatoryTotp = false;
-      if (requiresMandatoryTotp) {
-        challenge.otpVerifiedAt = Date.now();
-        challenge.otpHash = void 0;
-        challenge.stage = "TOTP";
-        store.revokedTokenHashes.add(ch2UsedHash);
-        store.authChallenges.delete(challenge.id);
-        if (otpLog) {
-          otpLog.outcome = "VERIFIED";
-          otpLog.verifiedAt = (/* @__PURE__ */ new Date()).toISOString();
-        }
-        const requiresSetup = !user.totpEnabled;
-        let otpauthUri;
-        let qrCodeDataUrl;
-        let manualSecret;
-        let userSecretProvisioned = false;
-        if (requiresSetup) {
-          let base32Secret = "";
-          if (user.totpSecretEncrypted && !user.totpEnabled) {
-            try {
-              base32Secret = decryptTotpSecret(user.totpSecretEncrypted, user.userId);
-            } catch (decErr) {
-              console.warn(
-                `[Auth Step 3 TOTP Decrypt Warning] user=${user.userId}:`,
-                redactSensitiveErrorText(decErr)
-              );
-              base32Secret = "";
-            }
-          }
-          if (!base32Secret) {
-            base32Secret = new Secret({ size: 20 }).base32;
-            user.totpSecretEncrypted = encryptTotpSecret(base32Secret);
-            user.totpEnabled = false;
-            userSecretProvisioned = true;
-          }
-          const totp = createTotpInstance(user, base32Secret);
-          otpauthUri = totp.toString();
-          try {
-            qrCodeDataUrl = await import_qrcode.default.toDataURL(otpauthUri, { width: 200, margin: 1 });
-          } catch (qrErr) {
-            console.warn("[Auth Step 3 QR Generation Warning]", qrErr);
-            qrCodeDataUrl = void 0;
-          }
-          manualSecret = base32Secret;
-        }
-        const ch3Id = sealChallengeToken("ch3", {
-          r: generateToken(6),
-          u: challenge.userId,
-          rm: challenge.rememberMe,
-          ua: challenge.userAgentHash,
-          c: challenge.createdAt,
-          e: challenge.expiresAt,
-          s: "TOTP",
-          cv: challenge.captchaVerifiedAt || challenge.otpVerifiedAt,
-          ov: challenge.otpVerifiedAt,
-          ...requiresSetup && user.totpSecretEncrypted ? { ts: user.totpSecretEncrypted } : {}
-        });
-        const totpChallenge = { ...challenge, id: ch3Id };
-        store.authChallenges.set(ch3Id, totpChallenge);
-        try {
-          await assertRequiredAdminFirestoreWrite(`verify-sms-otp ${ch3Id}`, async () => {
-            await consumeAuthChallengeInFirebase(prevChallengeSnap.id);
-            await Promise.all([
-              syncAuthChallengeToFirebase(totpChallenge),
-              userSecretProvisioned ? syncUserRecordToFirebase(user) : Promise.resolve()
-            ]);
-          });
-        } catch (err) {
-          store.authChallenges.delete(ch3Id);
-          store.authChallenges.set(prevChallengeSnap.id, prevChallengeSnap);
-          if (!prevHadCh2Used) store.revokedTokenHashes.delete(ch2UsedHash);
-          Object.assign(user, prevUserSnap);
-          const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
-          return apiError2(
-            res,
-            err instanceof Error ? err.message : "Unable to persist OTP verification state to Cloud Firestore.",
-            status
-          );
-        }
-        if (userSecretProvisioned) {
-          persistSecurityState?.();
-        }
-        store.addSecurityLog({
-          actorUserId: user.userId,
-          eventType: "OTP_VERIFIED",
-          result: "SUCCESS",
-          ipAddress: getClientIp2(req),
-          deviceInfo: getDeviceInfo2(req),
-          summary: "Step 3 Fast2SMS OTP verified; advancing to Step 4 Google Authenticator."
-        });
-        return apiSuccess2(
-          res,
-          {
-            challengeId: ch3Id,
-            nextStep: "TOTP",
-            requiresSetup,
-            totpEnabled: Boolean(user.totpEnabled),
-            totpVerified: Boolean(user.totpEnabled),
-            accountLabel: user.email || user.userId,
-            issuer: "MUN COMPUTER",
-            ...requiresSetup ? { otpauthUri, qrCodeDataUrl, manualSecret } : {}
-          },
-          requiresSetup ? "Step 3 verified. Enroll Google Authenticator and enter the 6-digit code to finish sign-in." : "Step 3 verified. Enter your 6-digit Google Authenticator code (or recovery code) to sign in."
-        );
-      }
       challenge.otpVerifiedAt = Date.now();
       challenge.otpHash = void 0;
       challenge.stage = "SMS_OTP";
@@ -55892,455 +55016,12 @@ function registerAuthRoutes(deps) {
       );
     }
   });
-  app.post("/api/auth/verify-totp", rateLimit("auth_totp_verify"), async (req, res) => {
-    try {
-      const { challengeId, code, recoveryCode } = req.body ?? {};
-      const challenge = await loadValidChallenge(challengeId, "TOTP", req, res);
-      if (!challenge) return;
-      if (!challenge.captchaVerifiedAt || !challenge.otpVerifiedAt) {
-        return apiError2(res, "Mandatory Step 2/Step 3 verification missing.", 403);
-      }
-      const user = await refreshUserRecordFromFirebase(store, challenge.userId) || store.findUserByUserId(challenge.userId);
-      if (!user || user.status !== "ACTIVE") {
-        return apiError2(res, "User account is unavailable.", 403);
-      }
-      if (challenge.totpAttempts >= challenge.totpMaxAttempts) {
-        return apiError2(
-          res,
-          "Maximum authenticator verification attempts exceeded. Restart sign-in.",
-          429
-        );
-      }
-      const cleanCode = String(code || "").trim();
-      const cleanRecovery = String(recoveryCode || "").trim();
-      if (!cleanCode && !cleanRecovery) {
-        return apiError2(res, "Enter a 6-digit Google Authenticator code or recovery code.", 422);
-      }
-      const prevChallengeSnap = structuredClone(challenge);
-      const prevUserSnap = structuredClone(user);
-      challenge.totpAttempts += 1;
-      let verifiedByRecovery = false;
-      let newlyGeneratedRecoveryCodes;
-      if (cleanRecovery) {
-        if (!user.totpEnabled || !user.recoveryCodeHashes?.length) {
-          challenge.totpAttempts = prevChallengeSnap.totpAttempts;
-          return apiError2(res, "Recovery codes are not available for this account.", 400);
-        }
-        const matchIdx = findMatchingRecoveryCodeIndex(cleanRecovery, user.recoveryCodeHashes);
-        if (matchIdx === -1) {
-          try {
-            await assertRequiredAdminFirestoreWrite(
-              `auth_challenges/${challenge.id}`,
-              () => syncAuthChallengeToFirebase(challenge)
-            );
-          } catch (err) {
-            Object.assign(challenge, prevChallengeSnap);
-            const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
-            return apiError2(
-              res,
-              err instanceof Error ? err.message : "Unable to persist TOTP attempt state to Cloud Firestore.",
-              status
-            );
-          }
-          store.addSecurityLog({
-            actorUserId: user.userId,
-            eventType: "TOTP_FAILED",
-            result: "FAILURE",
-            ipAddress: getClientIp2(req),
-            deviceInfo: getDeviceInfo2(req),
-            summary: `Invalid TOTP recovery code (${challenge.totpAttempts}/${challenge.totpMaxAttempts}).`
-          });
-          return apiError2(
-            res,
-            `Invalid recovery code. ${Math.max(0, challenge.totpMaxAttempts - challenge.totpAttempts)} attempt(s) remaining.`,
-            401
-          );
-        }
-        user.recoveryCodeHashes.splice(matchIdx, 1);
-        verifiedByRecovery = true;
-      } else {
-        if (!/^\d{6}$/.test(cleanCode)) {
-          challenge.totpAttempts = prevChallengeSnap.totpAttempts;
-          return apiError2(res, "Enter a valid 6-digit Google Authenticator code.", 422);
-        }
-        if (!user.totpSecretEncrypted && !user.totpEnabled && typeof challengeId === "string" && challengeId.startsWith("ch3.")) {
-          try {
-            const rawEnc = Buffer.from(challengeId.slice(4), "base64url").toString("utf8");
-            const parsedCh3 = JSON.parse(decryptSensitiveField(rawEnc));
-            if (parsedCh3.ts) {
-              user.totpSecretEncrypted = parsedCh3.ts;
-            }
-          } catch {
-          }
-        }
-        if (!user.totpSecretEncrypted) {
-          challenge.totpAttempts = prevChallengeSnap.totpAttempts;
-          return apiError2(res, "Authenticator secret not provisioned for this challenge.", 400);
-        }
-        let base32Secret = "";
-        try {
-          base32Secret = decryptTotpSecret(user.totpSecretEncrypted, user.userId);
-        } catch (decErr) {
-          const encCfg = validateEncryptionConfiguration();
-          console.error(
-            `[Auth Step 4 TOTP Decrypt Error Self-Heal] user=${user.userId} keySource=${encCfg.activeTotpKeySource}:`,
-            redactSensitiveErrorText(decErr)
-          );
-          const newSecret = new Secret({ size: 20 });
-          base32Secret = newSecret.base32;
-          user.totpSecretEncrypted = encryptTotpSecret(base32Secret);
-          user.totpEnabled = false;
-          user.recoveryCodeHashes = [];
-          try {
-            await assertRequiredAdminFirestoreWrite(
-              `auth_users/${user.userId} totp-heal`,
-              () => syncUserRecordToFirebase(user)
-            );
-          } catch {
-          }
-          persistSecurityState?.();
-          const totp2 = createTotpInstance(user, base32Secret);
-          const otpauthUri = totp2.toString();
-          const qrCodeDataUrl = await import_qrcode.default.toDataURL(otpauthUri, { width: 220, margin: 1 });
-          return apiSuccess2(res, {
-            requiresSetup: true,
-            otpauthUri,
-            qrCodeDataUrl,
-            manualSecret: base32Secret,
-            issuer: "MUN COMPUTER",
-            accountLabel: user.email || user.userId,
-            message: "Authenticator secret was re-initialized due to key rotation. Please scan the new QR code."
-          });
-        }
-        const totp = createTotpInstance(user, base32Secret);
-        const delta = totp.validate({ token: cleanCode, window: 1 });
-        if (delta === null) {
-          try {
-            await assertRequiredAdminFirestoreWrite(
-              `auth_challenges/${challenge.id}`,
-              () => syncAuthChallengeToFirebase(challenge)
-            );
-          } catch (err) {
-            Object.assign(challenge, prevChallengeSnap);
-            const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
-            return apiError2(
-              res,
-              err instanceof Error ? err.message : "Unable to persist TOTP attempt state to Cloud Firestore.",
-              status
-            );
-          }
-          store.addSecurityLog({
-            actorUserId: user.userId,
-            eventType: "TOTP_FAILED",
-            result: "FAILURE",
-            ipAddress: getClientIp2(req),
-            deviceInfo: getDeviceInfo2(req),
-            summary: `Step 4 Google Authenticator code failed (${challenge.totpAttempts}/${challenge.totpMaxAttempts}).`
-          });
-          return apiError2(
-            res,
-            `Invalid 6-digit Google Authenticator code. ${Math.max(0, challenge.totpMaxAttempts - challenge.totpAttempts)} attempt(s) remaining.`,
-            401
-          );
-        }
-        const currentStep = Math.floor(Date.now() / 3e4) + delta;
-        if (user.totpEnabled && typeof user.lastTotpStepUsed === "number" && currentStep <= user.lastTotpStepUsed) {
-          challenge.totpAttempts = prevChallengeSnap.totpAttempts;
-          return apiError2(
-            res,
-            "This Google Authenticator code has already been used. Wait for the next 30-second code.",
-            401
-          );
-        }
-        user.lastTotpStepUsed = currentStep;
-        if (!user.totpEnabled) {
-          user.totpEnabled = true;
-          user.totpEnrolledAt = (/* @__PURE__ */ new Date()).toISOString();
-          const plainRecoveryCodes = generateRecoveryCodes(8);
-          user.recoveryCodeHashes = plainRecoveryCodes.map((rc) => hashRecoveryCode(rc));
-          newlyGeneratedRecoveryCodes = plainRecoveryCodes;
-        }
-      }
-      const reqCookies = parseCookies(req.headers.cookie);
-      const rawDeviceCookie = reqCookies[DEVICE_BINDING_COOKIE];
-      const devMeta = resolveBoundDeviceMetadata(
-        req.headers["user-agent"],
-        req.headers["x-device-name"],
-        rawDeviceCookie
-      );
-      const prevDevicesSnap = Array.from(phase08Store.registeredDevices.entries()).map(
-        ([k, d]) => [k, structuredClone(d)]
-      );
-      const prevAuditAlertsSnap = phase08Store.snapshotAuditAndAlerts();
-      const prevSecurityLogsSnap = structuredClone(store.securityLogs);
-      const clientIpForDevice = getClientIp2(req);
-      const deviceInfoForLog = getDeviceInfo2(req);
-      const regOutcome = await withOperationLock("phase08_global_device_quota", async () => {
-        const txOutcome = await runGlobalDeviceQuotaTransaction({
-          label: `verify-totp device quota (${devMeta.deviceId})`,
-          registeredDevicesMap: phase08Store.registeredDevices,
-          mutate: () => {
-            phase08Store.restoreAuditAndAlerts(prevAuditAlertsSnap);
-            store.securityLogs.splice(
-              0,
-              store.securityLogs.length,
-              ...structuredClone(prevSecurityLogsSnap)
-            );
-            const result = phase08Store.registerOrTouchDevice({
-              userId: user.userId,
-              userRole: user.role,
-              deviceId: devMeta.deviceId,
-              deviceName: devMeta.deviceName,
-              browserInfo: devMeta.browserInfo,
-              osInfo: devMeta.osInfo,
-              ipAddress: clientIpForDevice,
-              trustIfFirst: true
-            });
-            const blockedRevoked = result.device.verificationStatus === "REVOKED" || result.device.verificationStatus === "SUSPICIOUS";
-            if (blockedRevoked) {
-              return { result, shouldPersist: false };
-            }
-            return {
-              result,
-              shouldPersist: true,
-              securityLogs: []
-            };
-          }
-        });
-        const bundle = app.locals.storeBundle;
-        if (!txOutcome.usedFirestoreTx && bundle && isFirebaseAdminActive() && txOutcome.result.device.verificationStatus !== "REVOKED" && txOutcome.result.device.verificationStatus !== "SUSPICIOUS") {
-          await assertRequiredAdminFirestoreWrite(
-            `verify-totp device quota (${txOutcome.result.device.deviceId})`,
-            () => commitDomainToFirestore("phase08", bundle)
-          );
-        }
-        return txOutcome.result;
-      }).catch((err) => {
-        phase08Store.registeredDevices.clear();
-        prevDevicesSnap.forEach(([k, d]) => phase08Store.registeredDevices.set(k, structuredClone(d)));
-        phase08Store.restoreAuditAndAlerts(prevAuditAlertsSnap);
-        store.securityLogs.splice(
-          0,
-          store.securityLogs.length,
-          ...structuredClone(prevSecurityLogsSnap)
-        );
-        Object.assign(user, prevUserSnap);
-        Object.assign(challenge, prevChallengeSnap);
-        const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
-        apiError2(
-          res,
-          err instanceof Error ? err.message : "Unable to persist device registration state to Cloud Firestore.",
-          status
-        );
-        return null;
-      });
-      if (!regOutcome) return;
-      const { device, isNewDevice } = regOutcome;
-      if (device.verificationStatus === "REVOKED" || device.verificationStatus === "SUSPICIOUS") {
-        phase08Store.registeredDevices.clear();
-        prevDevicesSnap.forEach(([k, d]) => phase08Store.registeredDevices.set(k, structuredClone(d)));
-        phase08Store.restoreAuditAndAlerts(prevAuditAlertsSnap);
-        store.securityLogs.splice(
-          0,
-          store.securityLogs.length,
-          ...structuredClone(prevSecurityLogsSnap)
-        );
-        Object.assign(user, prevUserSnap);
-        Object.assign(challenge, prevChallengeSnap);
-        return apiError2(
-          res,
-          `Device ${device.deviceId} is marked ${device.verificationStatus}. Contact Master Admin to restore device access.`,
-          403
-        );
-      }
-      const prevSessionsSnap = new Map(
-        Array.from(store.sessions.entries()).map(([k, s2]) => [k, structuredClone(s2)])
-      );
-      const ch3UsedHash = sha256(`ch3-used:${challenge.id}`);
-      const prevHadCh3Used = store.revokedTokenHashes.has(ch3UsedHash);
-      const prevCooldown = store.otpStep1Cooldowns.get(user.userId);
-      const evictedSessions = [];
-      const activeUserSessions = Array.from(store.sessions.values()).filter((s2) => s2.userId === user.userId && s2.status === "ACTIVE" && s2.expiresAt > Date.now()).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-      while (activeUserSessions.length >= phase08Store.settings.maxConcurrentSessions) {
-        const oldest = activeUserSessions.shift();
-        if (oldest) {
-          oldest.status = "REVOKED";
-          evictedSessions.push(oldest);
-        }
-      }
-      const sessionId = generateToken(12);
-      const csrfToken = generateToken(24);
-      const ttl = challenge.rememberMe ? Math.min(store.rememberMeTtlMs, MAX_REMEMBER_ME_MS) : store.sessionTtlMs;
-      const nowMs = Date.now();
-      const nowIso = new Date(nowMs).toISOString();
-      const expiresAt = nowMs + ttl;
-      const reauthenticatedUntil = nowMs + 10 * 6e4;
-      const rawToken = sealChallengeToken("sess1", {
-        r: generateToken(6),
-        sid: sessionId,
-        u: user.userId,
-        role: user.role,
-        rm: Boolean(challenge.rememberMe),
-        di: device.deviceId,
-        ca: nowIso,
-        ea: expiresAt,
-        mea: expiresAt,
-        ra: reauthenticatedUntil,
-        mcp: Boolean(user.mustChangePassword || user.passwordMigrationRequired),
-        pca: user.passwordChangedAt
-      }).replace(/^ch3\.|^ch2\.|^ch1\./, "sess1.");
-      const session = {
-        id: sessionId,
-        tokenHash: sha256(rawToken),
-        userId: user.userId,
-        role: user.role,
-        ipAddress: getClientIp2(req),
-        deviceInfo: getDeviceInfo2(req),
-        deviceId: device.deviceId,
-        lastActiveAt: nowIso,
-        rememberMe: Boolean(challenge.rememberMe),
-        maxAllowedExpiresAt: expiresAt,
-        reauthenticatedUntil,
-        status: "ACTIVE",
-        createdAt: nowIso,
-        expiresAt
-      };
-      store.sessions.set(session.tokenHash, session);
-      store.revokedTokenHashes.add(ch3UsedHash);
-      store.otpStep1Cooldowns.delete(user.userId);
-      store.authChallenges.delete(challenge.id);
-      try {
-        await assertRequiredAdminFirestoreWrite(`verify-totp session ${session.id}`, async () => {
-          await consumeAuthChallengeInFirebase(prevChallengeSnap.id);
-          await Promise.all([
-            syncUserRecordToFirebase(user),
-            syncSessionRecordToFirebase(session),
-            ...evictedSessions.map((s2) => syncSessionRecordToFirebase(s2))
-          ]);
-        });
-        recordDirectWriteInActiveContext("auth_users", user.userId);
-        recordDirectWriteInActiveContext("auth_sessions", session.tokenHash);
-        for (const s2 of evictedSessions) {
-          if (s2.tokenHash) recordDirectWriteInActiveContext("auth_sessions", s2.tokenHash);
-        }
-      } catch (err) {
-        Object.assign(user, prevUserSnap);
-        store.sessions.clear();
-        prevSessionsSnap.forEach((s2, k) => store.sessions.set(k, s2));
-        if (!prevHadCh3Used) store.revokedTokenHashes.delete(ch3UsedHash);
-        if (prevCooldown !== void 0) store.otpStep1Cooldowns.set(user.userId, prevCooldown);
-        store.authChallenges.set(prevChallengeSnap.id, prevChallengeSnap);
-        const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
-        return apiError2(
-          res,
-          err instanceof Error ? err.message : "Unable to persist authenticated session to Cloud Firestore.",
-          status
-        );
-      }
-      if (verifiedByRecovery) {
-        store.addSecurityLog({
-          actorUserId: user.userId,
-          eventType: "RECOVERY_USED",
-          result: "SUCCESS",
-          ipAddress: getClientIp2(req),
-          deviceInfo: getDeviceInfo2(req),
-          summary: `Single-use recovery code verified during login (${user.recoveryCodeHashes?.length ?? 0} remaining).`
-        });
-      } else {
-        if (newlyGeneratedRecoveryCodes) {
-          store.addSecurityLog({
-            actorUserId: user.userId,
-            eventType: "TOTP_ENROLLED",
-            result: "SUCCESS",
-            ipAddress: getClientIp2(req),
-            deviceInfo: getDeviceInfo2(req),
-            summary: `Google Authenticator enrolled and 8 hashed recovery codes issued for ${user.userId}.`
-          });
-        }
-        store.addSecurityLog({
-          actorUserId: user.userId,
-          eventType: "TOTP_VERIFIED",
-          result: "SUCCESS",
-          ipAddress: getClientIp2(req),
-          deviceInfo: getDeviceInfo2(req),
-          summary: `Step 4 Google Authenticator verified for ${user.userId}.`
-        });
-      }
-      persistSecurityState?.();
-      setSessionCookies(res, rawToken, csrfToken, ttl);
-      appendDeviceBindingCookie(req, res, device.deviceId);
-      store.addSecurityLog({
-        actorUserId: user.userId,
-        eventType: "LOGIN_SUCCESS",
-        result: "SUCCESS",
-        ipAddress: session.ipAddress,
-        deviceInfo: session.deviceInfo,
-        summary: `4-Layer authenticated ${user.role} session started (${session.id}, ${verifiedByRecovery ? "Recovery Code" : "TOTP"}) on ${device.deviceId}.`
-      });
-      store.addSecurityLog({
-        actorUserId: user.userId,
-        eventType: "SESSION_CREATED",
-        result: "SUCCESS",
-        ipAddress: session.ipAddress,
-        deviceInfo: session.deviceInfo,
-        summary: `HTTP-only session ${session.id} created (Remember Me: ${session.rememberMe ? "Yes" : "No"}).`
-      });
-      phase08Store.recordBeforeAfterAudit({
-        userId: user.userId,
-        userRole: user.role,
-        actionType: "LOGIN_4LAYER_SESSION_STARTED",
-        module: "authentication",
-        recordId: session.id,
-        beforeValues: null,
-        afterValues: {
-          sessionId: session.id,
-          deviceId: device.deviceId,
-          deviceStatus: device.verificationStatus,
-          authLayers: ["CREDENTIALS", "CAPTCHA", "FAST2SMS_OTP", verifiedByRecovery ? "RECOVERY_CODE" : "GOOGLE_TOTP"],
-          rememberMe: session.rememberMe
-        },
-        ipAddress: session.ipAddress,
-        deviceInfo: session.deviceInfo,
-        actionResult: "SUCCESS"
-      });
-      return apiSuccess2(
-        res,
-        {
-          user: store.sanitizePublicUser(user, true),
-          permissions: store.getEffectivePermissions(user),
-          csrfToken,
-          accessToken: rawToken,
-          passwordExpired: phase08Store.isPasswordExpired(user),
-          ...newlyGeneratedRecoveryCodes ? { recoveryCodes: newlyGeneratedRecoveryCodes } : {},
-          device: {
-            deviceId: device.deviceId,
-            deviceName: device.deviceName,
-            browserInfo: device.browserInfo,
-            osInfo: device.osInfo,
-            verificationStatus: device.verificationStatus,
-            isNewDevice
-          },
-          session: {
-            id: session.id,
-            createdAt: session.createdAt,
-            expiresAt: new Date(session.expiresAt).toISOString(),
-            maxAllowedExpiresAt: new Date(session.maxAllowedExpiresAt).toISOString(),
-            rememberMe: session.rememberMe,
-            rememberMeMaxMinutes: 240,
-            reauthenticated: true
-          }
-        },
-        "All 4 security layers verified. Session active."
-      );
-    } catch (err) {
-      respondWithAuthServerError(
-        req,
-        res,
-        "Auth Step 4 Error",
-        "Server error during authenticator verification. Please retry",
-        err
-      );
-    }
+  app.post("/api/auth/verify-totp", rateLimit("auth_totp_verify"), (_req, res) => {
+    return apiError2(
+      res,
+      "Google Authenticator (TOTP) verification has been permanently removed. Sign in using 3-layer authentication (Password -> CAPTCHA -> Fast2SMS OTP).",
+      410
+    );
   });
   app.post("/api/auth/verify-otp", rateLimit("auth_otp_verify"), async (req, res) => {
     const { challengeId, otp } = req.body ?? {};
@@ -56683,7 +55364,7 @@ function registerAuthRoutes(deps) {
           challengeId,
           userId: user.userId,
           maskedMobile: maskMobileNumber(cleanMobile),
-          totpRequired: Boolean(user.totpEnabled && user.totpSecretEncrypted),
+          totpRequired: false,
           expiresInSeconds: Math.floor(store.otpTtlMs / 1e3),
           providerConfigured: smsRes.providerConfigured,
           ...smsRes.sandboxMode && isSandboxOtpAllowed() ? { sandboxOtpPreview: smsRes.sandboxOtpPreview } : {}
@@ -56703,7 +55384,7 @@ function registerAuthRoutes(deps) {
   app.post("/api/auth/reset-password", rateLimit("auth_password_reset"), async (req, res) => {
     try {
       store.pruneExpiredSecurityState();
-      const { challengeId, otp, totpCode, newPassword, confirmPassword } = req.body ?? {};
+      const { challengeId, otp, newPassword, confirmPassword } = req.body ?? {};
       const cleanOtp = typeof otp === "string" ? otp.trim() : "";
       const cleanNewPassword = typeof newPassword === "string" ? newPassword.trim() : "";
       const cleanConfirmPassword = typeof confirmPassword === "string" ? confirmPassword.trim() : "";
@@ -56812,67 +55493,6 @@ function registerAuthRoutes(deps) {
           403
         );
       }
-      let pendingRecoveryMatchIdx = -1;
-      let pendingTotpStep;
-      const cleanTotpOrRecovery = typeof totpCode === "string" ? totpCode.trim() : "";
-      if (user.totpEnabled && user.totpSecretEncrypted) {
-        if (!cleanTotpOrRecovery) {
-          return apiError2(
-            res,
-            "Enter your 6-digit Google Authenticator code or unused recovery code.",
-            422,
-            { totpCode: ["Google Authenticator code or recovery code is required."] }
-          );
-        }
-        let secret = "";
-        try {
-          secret = decryptTotpSecret(user.totpSecretEncrypted, user.userId);
-        } catch {
-          secret = "";
-        }
-        const totp = secret ? createTotpInstance(user, secret) : null;
-        const totpDelta = totp && /^\d{6}$/.test(cleanTotpOrRecovery) ? totp.validate({ token: cleanTotpOrRecovery, window: 1 }) : null;
-        const totpValid = totpDelta !== null;
-        let recoveryValid = false;
-        if (!totpValid && Array.isArray(user.recoveryCodeHashes) && user.recoveryCodeHashes.length > 0) {
-          const matchIdx = findMatchingRecoveryCodeIndex(
-            cleanTotpOrRecovery,
-            user.recoveryCodeHashes
-          );
-          if (matchIdx >= 0) {
-            recoveryValid = true;
-            pendingRecoveryMatchIdx = matchIdx;
-          }
-        }
-        if (!totpValid && !recoveryValid) {
-          try {
-            await assertRequiredAdminFirestoreWrite(
-              `otp_challenges/${challenge.id}`,
-              () => syncOtpChallengeToFirebase(challenge)
-            );
-          } catch (err) {
-            Object.assign(challenge, prevChallengeForAttempt);
-            const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
-            return apiError2(
-              res,
-              err instanceof Error ? err.message : "Unable to persist OTP attempt state to Cloud Firestore.",
-              status
-            );
-          }
-          return apiError2(res, "Invalid 6-digit Google Authenticator or recovery code.", 401);
-        }
-        if (totpValid && totpDelta !== null) {
-          const currentStep = Math.floor(Date.now() / 3e4) + totpDelta;
-          if (typeof user.lastTotpStepUsed === "number" && currentStep <= user.lastTotpStepUsed) {
-            return apiError2(
-              res,
-              "This Google Authenticator code has already been used. Wait for the next 30-second code.",
-              401
-            );
-          }
-          pendingTotpStep = currentStep;
-        }
-      }
       if (isPredictableDefaultPasswordFormat(cleanNewPassword, user.userId, user.mobile)) {
         return apiError2(
           res,
@@ -56904,12 +55524,6 @@ function registerAuthRoutes(deps) {
       }
       const prevUserSnap = structuredClone(user);
       const prevChallengeSnap = structuredClone(challenge);
-      if (pendingRecoveryMatchIdx >= 0 && Array.isArray(user.recoveryCodeHashes)) {
-        user.recoveryCodeHashes.splice(pendingRecoveryMatchIdx, 1);
-      }
-      if (pendingTotpStep !== void 0) {
-        user.lastTotpStepUsed = pendingTotpStep;
-      }
       const prevRevoked = new Set(store.revokedTokenHashes);
       const prevSessionsSnap = new Map(
         Array.from(store.sessions.entries()).map(([k, s2]) => [k, structuredClone(s2)])
@@ -57024,423 +55638,36 @@ function registerAuthRoutes(deps) {
   app.post("/api/auth/sync-firebase-password-reset", rateLimit("auth_password_reset"), (_req, res) => {
     return apiError2(
       res,
-      "Firebase email password reset sync is disabled. Use OTP + Authenticator password reset (/api/auth/forgot-password & /api/auth/reset-password).",
+      "Firebase email password reset sync is disabled. Use OTP password reset (/api/auth/forgot-password & /api/auth/reset-password).",
       410
     );
   });
   app.get("/api/auth/totp/status", requireAuth, (req, res) => {
     const actor = req.authUser;
     return apiSuccess2(res, {
-      totpEnabled: Boolean(actor.totpEnabled),
-      totpEnrolledAt: actor.totpEnrolledAt ?? null,
-      recoveryCodesRemaining: actor.recoveryCodeHashes?.length ?? 0,
+      totpEnabled: false,
+      totpRemoved: true,
+      totpEnrolledAt: null,
+      recoveryCodesRemaining: 0,
       userId: actor.userId
     });
   });
-  const verifyTotpManagementStepUp = async (req, res, actorInput) => {
-    const actor = await refreshUserRecordFromFirebase(store, actorInput.userId) || actorInput;
-    const currentPassword = typeof req.body?.currentPassword === "string" ? req.body.currentPassword.trim() : "";
-    const totpCode = typeof req.body?.totpCode === "string" ? req.body.totpCode.trim() : "";
-    const sess = req.authSession;
-    const recentReauth = Boolean(sess?.reauthenticatedUntil && sess.reauthenticatedUntil > Date.now());
-    if (currentPassword) {
-      if (!verifyPassword(currentPassword, actor.passwordHash)) {
-        apiError2(res, "Current password is incorrect.", 401);
-        return null;
-      }
-      return actor;
-    }
-    if (totpCode && actor.totpEnabled && actor.totpSecretEncrypted) {
-      try {
-        const existingSecret = decryptTotpSecret(actor.totpSecretEncrypted, actor.userId);
-        const delta = createTotpInstance(actor, existingSecret).validate({
-          token: totpCode,
-          window: 1
-        });
-        if (delta === null) {
-          apiError2(res, "Invalid 6-digit Google Authenticator code.", 401);
-          return null;
-        }
-        return actor;
-      } catch {
-        apiError2(res, "Unable to verify Google Authenticator code.", 401);
-        return null;
-      }
-    }
-    if (recentReauth) {
-      return actor;
-    }
-    apiError2(
-      res,
-      "Recent password or authenticator re-authentication is required before modifying Google Authenticator.",
-      403
-    );
-    return null;
-  };
-  app.post("/api/auth/totp/setup", rateLimit("auth_sensitive"), requireAuth, async (req, res) => {
-    try {
-      const actor = await verifyTotpManagementStepUp(req, res, req.authUser);
-      if (!actor) return;
-      const newSecret = new Secret({ size: 20 });
-      const base32Secret = newSecret.base32;
-      const prevActorSnap = structuredClone(actor);
-      actor.pendingTotpSecretEncrypted = encryptTotpSecret(base32Secret);
-      actor.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
-      try {
-        await assertRequiredAdminFirestoreWrite(
-          `auth_users/${actor.userId} totp-setup`,
-          () => syncUserRecordToFirebase(actor)
-        );
-      } catch (err) {
-        Object.assign(actor, prevActorSnap);
-        const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
-        return apiError2(
-          res,
-          err instanceof Error ? err.message : "Unable to persist authenticator setup to Cloud Firestore.",
-          status
-        );
-      }
-      persistSecurityState?.();
-      const totp = createTotpInstance(actor, base32Secret);
-      const otpauthUri = totp.toString();
-      const qrCodeDataUrl = await import_qrcode.default.toDataURL(otpauthUri, { width: 220, margin: 1 });
-      return apiSuccess2(res, {
-        otpauthUri,
-        qrCodeDataUrl,
-        manualSecret: base32Secret,
-        issuer: "MUN COMPUTER",
-        accountLabel: actor.email || actor.userId
-      });
-    } catch (err) {
-      console.error("[Auth TOTP Setup Error]", redactSensitiveErrorText(err));
-      if (!res.headersSent) {
-        return apiError2(res, "Internal server error while generating authenticator setup.", 500);
-      }
-    }
-  });
-  const handleConfirmTotpSetup = async (req, res) => {
-    const actor = await refreshUserRecordFromFirebase(store, req.authUser.userId) || req.authUser;
-    const { secret, code } = req.body ?? {};
-    const cleanCode = String(code || "").trim();
-    if (!/^\d{6}$/.test(cleanCode)) {
-      return apiError2(res, "Valid 6-digit Google Authenticator code is required.", 422);
-    }
-    const pendingEnc = actor.pendingTotpSecretEncrypted || (!actor.totpEnabled ? actor.totpSecretEncrypted : "");
-    if (!pendingEnc) {
-      return apiError2(res, "No pending TOTP setup key found. Request /api/auth/totp/setup first.", 400);
-    }
-    let authoritativeSecret = "";
-    try {
-      authoritativeSecret = decryptTotpSecret(pendingEnc, actor.userId);
-    } catch {
-      authoritativeSecret = "";
-    }
-    if (!authoritativeSecret) {
-      return apiError2(res, "No pending TOTP setup key found. Request /api/auth/totp/setup first.", 400);
-    }
-    const suppliedSecret = typeof secret === "string" ? secret.trim().toUpperCase().replace(/\s+/g, "") : "";
-    if (suppliedSecret && suppliedSecret !== authoritativeSecret) {
-      return apiError2(
-        res,
-        "Forbidden: TOTP secret mismatch. Use the server-issued setup key.",
-        403
-      );
-    }
-    const prevActorSnap = structuredClone(actor);
-    try {
-      const totp = createTotpInstance(actor, authoritativeSecret);
-      const delta = totp.validate({ token: cleanCode, window: 1 });
-      if (delta === null) {
-        return apiError2(res, "Invalid 6-digit Google Authenticator verification code.", 422);
-      }
-      const recoveryCodes = generateRecoveryCodes(8);
-      actor.totpSecretEncrypted = encryptTotpSecret(authoritativeSecret);
-      actor.pendingTotpSecretEncrypted = void 0;
-      actor.totpEnabled = true;
-      actor.totpEnrolledAt = (/* @__PURE__ */ new Date()).toISOString();
-      actor.lastTotpStepUsed = Math.floor(Date.now() / 3e4) + delta;
-      actor.recoveryCodeHashes = recoveryCodes.map((rc) => hashRecoveryCode(rc));
-      actor.updatedAt = actor.totpEnrolledAt;
-      try {
-        await assertRequiredAdminFirestoreWrite(
-          `auth_users/${actor.userId} totp-confirm`,
-          () => syncUserRecordToFirebase(actor, { allowTotpReset: true })
-        );
-      } catch (err) {
-        Object.assign(actor, prevActorSnap);
-        const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
-        return apiError2(
-          res,
-          err instanceof Error ? err.message : "Unable to persist authenticator confirmation to Cloud Firestore.",
-          status
-        );
-      }
-      persistSecurityState?.();
-      store.addSecurityLog({
-        actorUserId: actor.userId,
-        eventType: "TOTP_ENROLLED",
-        result: "SUCCESS",
-        ipAddress: getClientIp2(req),
-        deviceInfo: getDeviceInfo2(req),
-        summary: `Google Authenticator enrolled and recovery codes generated for ${actor.userId}.`
-      });
-      return apiSuccess2(
-        res,
-        {
-          totpEnabled: true,
-          recoveryCodes,
-          recoveryCodesRemaining: recoveryCodes.length
-        },
-        "Google Authenticator enabled. Save your 8 single-use recovery codes securely."
-      );
-    } catch {
-      return apiError2(res, "Invalid Base32 TOTP secret.", 422);
-    }
-  };
-  app.post("/api/auth/totp/confirm-setup", rateLimit("auth_totp_verify"), requireAuth, handleConfirmTotpSetup);
-  app.post("/api/auth/totp/enable", rateLimit("auth_totp_verify"), requireAuth, handleConfirmTotpSetup);
-  app.post("/api/auth/totp/verify-code", rateLimit("auth_totp_verify"), requireAuth, async (req, res) => {
-    const actor = req.authUser;
-    const { code } = req.body ?? {};
-    const cleanCode = String(code || "").trim();
-    if (!/^\d{6}$/.test(cleanCode)) {
-      return apiError2(res, "Enter a valid 6-digit Google Authenticator code.", 422);
-    }
-    if (!actor.totpEnabled || !actor.totpSecretEncrypted) {
-      return apiError2(res, "Google Authenticator is not yet linked to this account.", 400);
-    }
-    const prevActorSnap = structuredClone(actor);
-    try {
-      const base32Secret = decryptTotpSecret(actor.totpSecretEncrypted, actor.userId);
-      const totp = createTotpInstance(actor, base32Secret);
-      const delta = totp.validate({ token: cleanCode, window: 1 });
-      if (delta === null) {
-        return apiError2(res, "Invalid 6-digit Google Authenticator code.", 401);
-      }
-      const currentStep = Math.floor(Date.now() / 3e4) + delta;
-      if (typeof actor.lastTotpStepUsed === "number" && currentStep <= actor.lastTotpStepUsed) {
-        return apiError2(
-          res,
-          "This Google Authenticator code has already been used. Wait for the next 30-second code.",
-          401
-        );
-      }
-      actor.lastTotpStepUsed = currentStep;
-      actor.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
-      try {
-        await assertRequiredAdminFirestoreWrite(
-          `auth_users/${actor.userId} totp-verify`,
-          () => syncUserRecordToFirebase(actor)
-        );
-      } catch (err) {
-        Object.assign(actor, prevActorSnap);
-        const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
-        return apiError2(
-          res,
-          err instanceof Error ? err.message : "Unable to persist authenticator step to Cloud Firestore.",
-          status
-        );
-      }
-      persistSecurityState?.();
-      return apiSuccess2(res, { verified: true }, "Google Authenticator code verified.");
-    } catch {
-      return apiError2(res, "Unable to verify Google Authenticator code.", 500);
-    }
-  });
-  app.post("/api/auth/totp/disable", rateLimit("auth_sensitive"), requireAuth, async (req, res) => {
-    const actorInput = req.authUser;
-    if (!store.isMasterAdminUser(actorInput)) {
-      return apiError2(
-        res,
-        "Google Authenticator is mandatory for operational accounts. Contact Master Admin for emergency authenticator reset.",
-        403
-      );
-    }
-    const actor = await verifyTotpManagementStepUp(req, res, actorInput);
-    if (!actor) return;
-    const prevActorSnap = structuredClone(actor);
-    actor.totpSecretEncrypted = void 0;
-    actor.pendingTotpSecretEncrypted = void 0;
-    actor.totpEnabled = false;
-    actor.totpEnrolledAt = void 0;
-    actor.lastTotpStepUsed = void 0;
-    actor.recoveryCodeHashes = void 0;
-    actor.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
-    try {
-      await assertRequiredAdminFirestoreWrite(
-        `auth_users/${actor.userId} totp-disable`,
-        () => syncUserRecordToFirebase(actor, { allowTotpReset: true })
-      );
-    } catch (err) {
-      Object.assign(actor, prevActorSnap);
-      const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
-      return apiError2(
-        res,
-        err instanceof Error ? err.message : "Unable to persist authenticator reset to Cloud Firestore.",
-        status
-      );
-    }
-    persistSecurityState?.();
-    store.addSecurityLog({
-      actorUserId: actor.userId,
-      eventType: "AUTHENTICATOR_RESET",
-      result: "SUCCESS",
-      ipAddress: getClientIp2(req),
-      deviceInfo: getDeviceInfo2(req),
-      summary: `Google Authenticator reset/disabled by Admin ${actor.userId}.`
-    });
-    return apiSuccess2(res, { totpEnabled: false }, "Google Authenticator reset.");
-  });
-  app.post("/api/auth/recovery-codes/regenerate", rateLimit("auth_sensitive"), requireAuth, async (req, res) => {
-    const actor = req.authUser;
-    if (!actor.totpEnabled || !actor.totpSecretEncrypted) {
-      return apiError2(res, "Enroll Google Authenticator before generating recovery codes.", 400);
-    }
-    const cleanTotp = typeof req.body?.totpCode === "string" ? req.body.totpCode.trim() : "";
-    if (!cleanTotp) {
-      return apiError2(
-        res,
-        "Enter your current 6-digit Google Authenticator code to regenerate recovery codes.",
-        422,
-        { totpCode: ["Current 6-digit Google Authenticator code is required."] }
-      );
-    }
-    const secret = decryptTotpSecret(actor.totpSecretEncrypted, actor.userId);
-    const totp = createTotpInstance(actor, secret);
-    const totpDelta = /^\d{6}$/.test(cleanTotp) ? totp.validate({ token: cleanTotp, window: 1 }) : null;
-    if (totpDelta === null) {
-      return apiError2(res, "Invalid 6-digit Google Authenticator code.", 401);
-    }
-    const currentStep = Math.floor(Date.now() / 3e4) + totpDelta;
-    if (typeof actor.lastTotpStepUsed === "number" && currentStep <= actor.lastTotpStepUsed) {
-      return apiError2(
-        res,
-        "This Google Authenticator code has already been used. Wait for the next 30-second code.",
-        401
-      );
-    }
-    const prevActorSnap = structuredClone(actor);
-    const recoveryCodes = generateRecoveryCodes(8);
-    actor.lastTotpStepUsed = currentStep;
-    actor.recoveryCodeHashes = recoveryCodes.map((rc) => hashRecoveryCode(rc));
-    actor.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
-    try {
-      await assertRequiredAdminFirestoreWrite(
-        `auth_users/${actor.userId} recovery-regenerate`,
-        () => syncUserRecordToFirebase(actor)
-      );
-    } catch (err) {
-      Object.assign(actor, prevActorSnap);
-      const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
-      return apiError2(
-        res,
-        err instanceof Error ? err.message : "Unable to persist recovery codes to Cloud Firestore.",
-        status
-      );
-    }
-    persistSecurityState?.();
-    store.addSecurityLog({
-      actorUserId: actor.userId,
-      eventType: "TOTP_ENROLLED",
-      result: "SUCCESS",
-      ipAddress: getClientIp2(req),
-      deviceInfo: getDeviceInfo2(req),
-      summary: `Regenerated 8 single-use TOTP recovery codes for ${actor.userId}.`
-    });
-    return apiSuccess2(
-      res,
-      {
-        recoveryCodes,
-        recoveryCodesRemaining: recoveryCodes.length
-      },
-      "New recovery codes generated. Prior codes have been invalidated."
-    );
-  });
+  const handleTotpRemoved = (_req, res) => apiError2(
+    res,
+    "Google Authenticator (TOTP) has been permanently removed from Node.js authentication.",
+    410
+  );
+  app.post("/api/auth/totp/setup", rateLimit("auth_sensitive"), requireAuth, handleTotpRemoved);
+  app.post("/api/auth/totp/confirm-setup", rateLimit("auth_totp_verify"), requireAuth, handleTotpRemoved);
+  app.post("/api/auth/totp/enable", rateLimit("auth_totp_verify"), requireAuth, handleTotpRemoved);
+  app.post("/api/auth/totp/verify-code", rateLimit("auth_totp_verify"), requireAuth, handleTotpRemoved);
+  app.post("/api/auth/totp/disable", rateLimit("auth_sensitive"), requireAuth, handleTotpRemoved);
+  app.post("/api/auth/recovery-codes/regenerate", rateLimit("auth_sensitive"), requireAuth, handleTotpRemoved);
   app.post(
     "/api/auth/admin/reset-authenticator/:userId",
     rateLimit("auth_admin_mutation"),
     requireAuth,
-    async (req, res) => {
-      const actor = req.authUser;
-      if (!store.isMasterAdminUser(actor) && !store.hasPermission(actor, "users", "MANAGE")) {
-        return apiError2(res, "Forbidden: Missing users.MANAGE permission to reset another user authenticator.", 403);
-      }
-      let target;
-      try {
-        target = await refreshUserRecordFromFirebase(store, req.params.userId) || store.findUserByUserId(req.params.userId);
-      } catch (err) {
-        const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
-        return apiError2(
-          res,
-          err instanceof Error ? err.message : "Unable to load latest user record from Cloud Firestore.",
-          status
-        );
-      }
-      if (!target) {
-        return apiError2(res, "Target user not found.", 404);
-      }
-      if ((target.role === "ADMIN" || store.isMasterAdminUser(target)) && !store.isMasterAdminUser(actor)) {
-        return apiError2(res, "Only Master Admin can reset an Admin authenticator.", 403);
-      }
-      const prevTargetSnap = structuredClone(target);
-      const prevRevoked = new Set(store.revokedTokenHashes);
-      const prevSessionsSnap = new Map(
-        Array.from(store.sessions.entries()).map(([k, s2]) => [k, structuredClone(s2)])
-      );
-      target.totpSecretEncrypted = void 0;
-      target.totpEnabled = false;
-      target.totpEnrolledAt = void 0;
-      target.lastTotpStepUsed = void 0;
-      target.recoveryCodeHashes = void 0;
-      target.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
-      let revokedCount = 0;
-      const sessionsToSync = [];
-      for (const [tokenHashKey, s2] of store.sessions.entries()) {
-        if (s2.userId === target.userId && s2.status === "ACTIVE") {
-          s2.status = "REVOKED";
-          store.revokedTokenHashes.add(tokenHashKey);
-          if (s2.tokenHash) store.revokedTokenHashes.add(s2.tokenHash);
-          revokedCount += 1;
-          sessionsToSync.push(s2);
-        }
-      }
-      try {
-        await assertRequiredAdminFirestoreWrite(
-          `admin/reset-authenticator ${target.userId}`,
-          () => Promise.all([
-            syncUserRecordToFirebase(target, { allowTotpReset: true }),
-            ...sessionsToSync.map((s2) => syncSessionRecordToFirebase(s2))
-          ])
-        );
-      } catch (err) {
-        Object.assign(target, prevTargetSnap);
-        store.revokedTokenHashes.clear();
-        prevRevoked.forEach((h) => store.revokedTokenHashes.add(h));
-        store.sessions.clear();
-        prevSessionsSnap.forEach((s2, k) => store.sessions.set(k, s2));
-        const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
-        return apiError2(
-          res,
-          err instanceof Error ? err.message : "Unable to persist authenticator reset to Cloud Firestore.",
-          status
-        );
-      }
-      persistSecurityState?.();
-      store.addSecurityLog({
-        actorUserId: actor.userId,
-        targetUserId: target.userId,
-        eventType: "AUTHENTICATOR_RESET",
-        result: "SUCCESS",
-        ipAddress: getClientIp2(req),
-        deviceInfo: getDeviceInfo2(req),
-        summary: `Admin ${actor.userId} emergency-reset Google Authenticator for ${target.userId} (revoked ${revokedCount} active session(s)). User will re-enroll at next Step 4 login.`
-      });
-      return apiSuccess2(
-        res,
-        { reset: true, userId: target.userId, sessionsRevoked: revokedCount },
-        `Authenticator reset for ${target.userId}. They will be prompted to scan a new QR code on next sign-in.`
-      );
-    }
+    handleTotpRemoved
   );
   app.post("/api/auth/reauthenticate", rateLimit("auth_sensitive"), requireAuth, async (req, res) => {
     try {
@@ -57918,7 +56145,7 @@ function registerAuthRoutes(deps) {
   app.post("/api/auth/firebase-session", rateLimit("auth_firebase_session"), (_req, res) => {
     return apiError2(
       res,
-      "Firebase email/password session bridge is disabled. Use sequential 4-layer authentication (/api/auth/login-credentials -> /verify-captcha -> /verify-sms-otp -> /verify-totp).",
+      "Firebase email/password session bridge is disabled. Use sequential 3-layer authentication (/api/auth/login-credentials -> /verify-captcha -> /verify-sms-otp).",
       410
     );
   });
@@ -78530,7 +76757,7 @@ function registerRewardsRoutes(app, securityStore, p3, erp, requireAuth, onPersi
 
 // server/appointmentRoutes.ts
 var import_node_crypto14 = __toESM(require("node:crypto"), 1);
-var import_qrcode2 = __toESM(require_lib3(), 1);
+var import_qrcode = __toESM(require_lib3(), 1);
 
 // server/reports/pdfExportService.ts
 var import_node_fs3 = __toESM(require("node:fs"), 1);
@@ -85227,7 +83454,7 @@ function getNextAvailableDates(erp, startDate, now = /* @__PURE__ */ new Date(),
 async function generateAppointmentSlipPdfBuffer(record, p3) {
   const { default: PDFDocument2 } = await import("pdfkit");
   const slip = buildConfirmationSlip(record, p3);
-  const qrBuffer = await import_qrcode2.default.toBuffer(slip.qrPayload, {
+  const qrBuffer = await import_qrcode.default.toBuffer(slip.qrPayload, {
     width: 140,
     margin: 1,
     errorCorrectionLevel: "M"
@@ -115984,7 +114211,4 @@ serve-static/index.js:
    * Copyright(c) 2014-2016 Douglas Christopher Wilson
    * MIT Licensed
    *)
-
-otpauth/dist/otpauth.node.mjs:
-  (*! otpauth 9.6.0 | (c) Héctor Molinero Fernández | MIT | https://github.com/hectorm/otpauth *)
 */

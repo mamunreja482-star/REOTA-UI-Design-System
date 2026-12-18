@@ -1569,50 +1569,54 @@ test('SL-26 (HTTP End-to-End): Master Admin /devices/:id/recover + slot replacem
     );
     assert.equal(h.phase08Store.verifyAuditChainIntegrity().valid, true);
 
-    // TOTP recoveryCode HTTP flow: enroll via /totp/setup + /totp/confirm-setup, consume single-use code on /reset-password, block replay!
+    // Permanently removed TOTP routes must fail closed with 410 Gone while preserving legacy user TOTP fields intact
     const setupTotpRes = await reqApi(h.baseUrl, 'POST', '/api/auth/totp/setup', {}, adminLogin.cookies);
-    assert.equal(setupTotpRes.status, 200, JSON.stringify(setupTotpRes.body));
-    const enrolledTotp = new OTPAuth.TOTP({
-      issuer: 'MUN COMPUTER',
-      label: TEST_ADMIN_ID,
-      algorithm: 'SHA1',
-      digits: 6,
-      period: 30,
-      secret: OTPAuth.Secret.fromBase32(String(setupTotpRes.body.data.manualSecret)),
-    });
+    assert.equal(setupTotpRes.status, 410, JSON.stringify(setupTotpRes.body));
     const confirmTotpRes = await reqApi(
       h.baseUrl,
       'POST',
       '/api/auth/totp/confirm-setup',
-      { code: enrolledTotp.generate() },
+      { code: '123456' },
       adminLogin.cookies
     );
-    assert.equal(confirmTotpRes.status, 200, JSON.stringify(confirmTotpRes.body));
-    const recoveryCodesIssued: string[] = confirmTotpRes.body.data.recoveryCodes || [];
-    assert.ok(recoveryCodesIssued.length > 0, 'TOTP enrollment must issue recovery codes');
-    const oneRecoveryCode = recoveryCodesIssued[0];
+    assert.equal(confirmTotpRes.status, 410, JSON.stringify(confirmTotpRes.body));
 
-    const attemptRecoveryReset = async (recCode: string, nextPwd: string) => {
-      const fp = await reqApi(h.baseUrl, 'POST', '/api/auth/forgot-password', { userId: TEST_ADMIN_ID });
-      assert.equal(fp.status, 200);
-      const otp = fp.body.data.sandboxOtpPreview || '123456';
-      const trackedFp = h.store.otpChallenges.get(fp.body.data.challengeId);
-      if (trackedFp && !fp.body.data.sandboxOtpPreview) {
-        trackedFp.otpHash = hmacOtp(otp, fp.body.data.challengeId);
-      }
-      return reqApi(h.baseUrl, 'POST', '/api/auth/reset-password', {
-        challengeId: fp.body.data.challengeId,
-        otp,
-        totpCode: recCode,
-        newPassword: nextPwd,
-        confirmPassword: nextPwd,
-      });
-    };
+    const trackedAdmin = h.store.findUserByUserId(TEST_ADMIN_ID)!;
+    const preservedSecret = trackedAdmin.totpSecretEncrypted || 'v2:preserved-secret-test';
+    trackedAdmin.totpEnabled = true;
+    trackedAdmin.totpSecretEncrypted = preservedSecret;
+    const sharedAuthDoc = sharedFs.__collections.get('auth_users')?.get(TEST_ADMIN_ID);
+    if (sharedAuthDoc) {
+      sharedAuthDoc.totpEnabled = true;
+      sharedAuthDoc.totpSecretEncrypted = preservedSecret;
+    }
 
-    const firstRecUse = await attemptRecoveryReset(oneRecoveryCode, 'RecAdmin#2026Step1!');
-    assert.equal(firstRecUse.status, 200, JSON.stringify(firstRecUse.body));
-    const replayRecUse = await attemptRecoveryReset(oneRecoveryCode, 'RecAdmin#2026Step2!');
-    assert.equal(replayRecUse.status, 401, 'Replayed recoveryCode MUST fail with 401');
+    const fp = await reqApi(h.baseUrl, 'POST', '/api/auth/forgot-password', { userId: TEST_ADMIN_ID });
+    assert.equal(fp.status, 200);
+    assert.equal(fp.body.data.totpRequired, false);
+    const otp = fp.body.data.sandboxOtpPreview || '123456';
+    const trackedFp = h.store.otpChallenges.get(fp.body.data.challengeId);
+    if (trackedFp && !fp.body.data.sandboxOtpPreview) {
+      trackedFp.otpHash = hmacOtp(otp, fp.body.data.challengeId);
+    }
+
+    const firstReset = await reqApi(h.baseUrl, 'POST', '/api/auth/reset-password', {
+      challengeId: fp.body.data.challengeId,
+      otp,
+      newPassword: 'RecAdmin#2026Step1!',
+      confirmPassword: 'RecAdmin#2026Step1!',
+    });
+    assert.equal(firstReset.status, 200, JSON.stringify(firstReset.body));
+    assert.equal(trackedAdmin.totpEnabled, true);
+    assert.equal(trackedAdmin.totpSecretEncrypted, preservedSecret);
+
+    const replayReset = await reqApi(h.baseUrl, 'POST', '/api/auth/reset-password', {
+      challengeId: fp.body.data.challengeId,
+      otp,
+      newPassword: 'RecAdmin#2026Step2!',
+      confirmPassword: 'RecAdmin#2026Step2!',
+    });
+    assert.equal(replayReset.status, 400, 'Replayed reset challenge MUST fail with 400');
   } finally {
     setFirestoreTestAdapter(null);
     await h.close();

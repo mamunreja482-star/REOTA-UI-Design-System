@@ -1046,8 +1046,8 @@ test('DA-P1-5 [MockFirestore][Integration]: Cross-instance OTP token replay bloc
     });
     assert.equal(replayOtpA.status, 400);
 
-    // 4. POST /api/auth/reset-password syncs incremented attempts on wrong TOTP code across instances
-    const resetId = 'OTP-RESET-TOTP-004';
+    // 4. POST /api/auth/reset-password syncs incremented attempts on wrong OTP code across instances
+    const resetId = 'OTP-RESET-OTP-004';
     const resetChallenge: OtpChallenge = {
       id: resetId,
       userId: 'MC2627110001',
@@ -1065,31 +1065,28 @@ test('DA-P1-5 [MockFirestore][Integration]: Cross-instance OTP token replay bloc
     instB.securityStore.otpChallenges.set(resetId, structuredClone(resetChallenge));
     await syncOtpChallengeToFirebase(resetChallenge);
 
-    const wrongTotpA = await reqApi(urlA, 'POST', '/api/auth/reset-password', {
+    const wrongOtpA = await reqApi(urlA, 'POST', '/api/auth/reset-password', {
       challengeId: resetId,
-      otp: '135791',
-      totpCode: '000000',
+      otp: '000000',
       newPassword: 'NewStrongPass#98765',
       confirmPassword: 'NewStrongPass#98765',
     });
-    assert.equal(wrongTotpA.status, 401);
+    assert.equal(wrongOtpA.status, 401);
     const inspectedAfter1 = await inspectOtpChallengeInFirebase(resetId);
     assert.equal(inspectedAfter1.challenge?.attempts, 1);
 
-    const wrongTotpB = await reqApi(urlB, 'POST', '/api/auth/reset-password', {
+    const wrongOtpB = await reqApi(urlB, 'POST', '/api/auth/reset-password', {
       challengeId: resetId,
-      otp: '135791',
-      totpCode: '111111',
+      otp: '111111',
       newPassword: 'NewStrongPass#98765',
       confirmPassword: 'NewStrongPass#98765',
     });
-    assert.equal(wrongTotpB.status, 401);
+    assert.equal(wrongOtpB.status, 401);
 
     // Third attempt across instance A hits maxAttempts (429) because attempts synced across instances
     const lockedA = await reqApi(urlA, 'POST', '/api/auth/reset-password', {
       challengeId: resetId,
-      otp: '135791',
-      totpCode: '222222',
+      otp: '222222',
       newPassword: 'NewStrongPass#98765',
       confirmPassword: 'NewStrongPass#98765',
     });
