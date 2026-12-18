@@ -1,0 +1,432 @@
+/* ============================================================================
+ * MUN COMPUTER ERP — REOTA FLAT & CLEAN WHITE WORKSPACE LAYER
+ * Scope: Post-login ERP workspace, navigation shell, cards, tables, modals.
+ * Strictly excludes:
+ *   - .mun-login-shell (Locked 4-layer Login Page design)
+ *   - .mun-brightness-overlay (Screen brightness filter overlay)
+ *   - .mun-cr80-card-sheet & @media print (A4 / CR80 print fidelity)
+ * ============================================================================ */
+
+:root {
+  --mun-bg: #fafafa;
+  --mun-surface: #ffffff;
+  --mun-border: #e5e7eb;
+  --mun-ink: #0f172a;
+  --mun-muted: #64748b;
+  --mun-navy: #0f172a;
+  --mun-blue: #2563eb;
+  --mun-red: #dc2626;
+}
+
+.dark {
+  --mun-bg: #09090b;
+  --mun-surface: #111827;
+  --mun-border: #1f2937;
+  --mun-ink: #f8fafc;
+  --mun-muted: #94a3b8;
+}
+
+@layer utilities {
+  /* Remove all drop shadows across the ERP workspace (excluding locked login & CR80 print) */
+  :is(
+      [class*="shadow-"],
+      [class*="shadow"]
+    ):not(.mun-login-shell):not(.mun-login-shell *):not(.mun-cr80-card-sheet):not(.mun-cr80-card-sheet *) {
+    box-shadow: none !important;
+  }
+
+  /* Remove hover/active 3D lift & scale effects without breaking centered translate-y-1/2 icons */
+  :is(
+      [class*="hover:-translate-y"],
+      [class*="hover:translate-y"],
+      [class*="hover:scale-"],
+      [class*="active:translate-y"],
+      [class*="active:scale-"]
+    ):not(.mun-login-shell):not(.mun-login-shell *):hover,
+  :is(
+      [class*="hover:-translate-y"],
+      [class*="hover:translate-y"],
+      [class*="hover:scale-"],
+      [class*="active:translate-y"],
+      [class*="active:scale-"]
+    ):not(.mun-login-shell):not(.mun-login-shell *):active {
+    transform: none !important;
+  }
+
+  /* Remove background gradients in ERP workspace (excluding locked login & CR80 print) */
+  [class*="bg-gradient-to-"]:not(.mun-login-shell):not(.mun-login-shell *):not(.mun-cr80-card-sheet):not(.mun-cr80-card-sheet *) {
+    background-image: none !important;
+  }
+}
+
+/* ============================================================================
+ * Light Mode: Reota Crisp White, Flat & Thin-Border Shell
+ * ============================================================================ */
+
+/* Workspace Canvas */
+html:not(.dark) body:not(:has(.mun-login-shell)) {
+  background-color: #fafafa;
+  color: #0f172a;
+}
+
+html:not(.dark) #root > div.min-h-screen.flex {
+  background-color: #fafafa !important;
+  color: #0f172a !important;
+}
+
+/* Sidebar (Desktop + Mobile Drawer) */
+html:not(.dark) aside > div,
+html:not(.dark) div[role="dialog"][aria-label="Mobile Navigation"] > div.relative > div {
+  background-color: #ffffff !important;
+  background-image: none !important;
+  color: #0f172a !important;
+  border-right: 1px solid #e5e7eb !important;
+}
+
+/* Sidebar Brand Header & Quiet Footer */
+html:not(.dark) aside > div > div:first-child,
+html:not(.dark) div[role="dialog"][aria-label="Mobile Navigation"] > div.relative > div > div:first-child {
+  background-color: #ffffff !important;
+  border-bottom: 1px solid #e5e7eb !important;
+}
+
+html:not(.dark) aside > div > div:last-child,
+html:not(.dark) div[role="dialog"][aria-label="Mobile Navigation"] > div.relative > div > div:last-child {
+  background-color: #fafafa !important;
+  border-top: 1px solid #e5e7eb !important;
+  color: #64748b !important;
+}
+
+html:not(.dark) aside > div > div:first-child .text-white,
+html:not(.dark) aside > div > div:last-child .text-white,
+html:not(.dark) div[role="dialog"][aria-label="Mobile Navigation"] .text-white {
+  color: #0f172a !important;
+}
+
+html:not(.dark) aside > div [class*="text-blue-"],
+html:not(.dark) div[role="dialog"][aria-label="Mobile Navigation"] [class*="text-blue-"] {
+  color: #64748b !important;
+}
+
+html:not(.dark) aside button[aria-label="Close navigation menu"],
+html:not(.dark) div[role="dialog"][aria-label="Mobile Navigation"] button[aria-label="Close navigation menu"] {
+  color: #475569 !important;
+}
+
+html:not(.dark) aside button[aria-label="Close navigation menu"]:hover,
+html:not(.dark) div[role="dialog"][aria-label="Mobile Navigation"] button[aria-label="Close navigation menu"]:hover {
+  background-color: #f1f5f9 !important;
+  color: #0f172a !important;
+}
+
+/* Sidebar Group Headers */
+html:not(.dark) nav[aria-label="Primary Sidebar"] button[aria-expanded] {
+  background-color: transparent !important;
+  color: #64748b !important;
+  border-radius: 6px;
+}
+
+html:not(.dark) nav[aria-label="Primary Sidebar"] button[aria-expanded]:hover {
+  background-color: #f8fafc !important;
+  color: #0f172a !important;
+}
+
+/* Sidebar Nav Links */
+html:not(.dark) nav[aria-label="Primary Sidebar"] ul button:not([aria-current="page"]) {
+  color: #334155 !important;
+  border: 1px solid transparent;
+}
+
+html:not(.dark) nav[aria-label="Primary Sidebar"] ul button:not([aria-current="page"]):hover {
+  background-color: #f8fafc !important;
+  color: #0f172a !important;
+}
+
+html:not(.dark) nav[aria-label="Primary Sidebar"] ul button:not([aria-current="page"]) svg {
+  color: #64748b !important;
+}
+
+/* Active Sidebar Nav Item */
+html:not(.dark) nav[aria-label="Primary Sidebar"] ul button[aria-current="page"] {
+  background-color: #f1f5f9 !important;
+  background-image: none !important;
+  color: #0f172a !important;
+  font-weight: 600;
+  border: 1px solid #e2e8f0 !important;
+}
+
+html:not(.dark) nav[aria-label="Primary Sidebar"] ul button[aria-current="page"] svg {
+  color: #0f172a !important;
+}
+
+/* Top Navbar */
+html:not(.dark) header.sticky.top-0 {
+  background-color: #ffffff !important;
+  background-image: none !important;
+  color: #0f172a !important;
+  border-bottom: 1px solid #e5e7eb !important;
+}
+
+html:not(.dark) header.sticky.top-0 h1,
+html:not(.dark) header.sticky.top-0 button[aria-label="Open navigation menu"] {
+  color: #0f172a !important;
+}
+
+html:not(.dark) header.sticky.top-0 [class*="text-blue-"],
+html:not(.dark) header.sticky.top-0 [class*="text-slate-"] {
+  color: #64748b !important;
+}
+
+html:not(.dark) header.sticky.top-0 button[aria-label="Open navigation menu"],
+html:not(.dark) header.sticky.top-0 button[aria-label="Notifications"],
+html:not(.dark) header.sticky.top-0 button[aria-label*="Switch to"],
+html:not(.dark) header.sticky.top-0 button[aria-label="User account menu"],
+html:not(.dark) header.sticky.top-0 div[aria-label="Language switcher"] {
+  background-color: #ffffff !important;
+  border: 1px solid #e5e7eb !important;
+  color: #0f172a !important;
+}
+
+html:not(.dark) header.sticky.top-0 button[aria-label="Open navigation menu"]:hover,
+html:not(.dark) header.sticky.top-0 button[aria-label="Notifications"]:hover,
+html:not(.dark) header.sticky.top-0 button[aria-label*="Switch to"]:hover,
+html:not(.dark) header.sticky.top-0 button[aria-label="User account menu"]:hover {
+  background-color: #f8fafc !important;
+  border-color: #cbd5e1 !important;
+}
+
+html:not(.dark) header.sticky.top-0 button[aria-label="User account menu"] .text-white {
+  color: #0f172a !important;
+}
+
+html:not(.dark) header.sticky.top-0 button[aria-label="User account menu"] > span:first-child {
+  background-color: #f1f5f9 !important;
+  color: #0f172a !important;
+  border: 1px solid #e2e8f0 !important;
+}
+
+/* Top Navbar Global Search */
+html:not(.dark) header.sticky.top-0 input[type="search"] {
+  background-color: #fafafa !important;
+  border: 1px solid #e5e7eb !important;
+  color: #0f172a !important;
+}
+
+html:not(.dark) header.sticky.top-0 input[type="search"]::placeholder {
+  color: #94a3b8 !important;
+}
+
+html:not(.dark) header.sticky.top-0 input[type="search"]:focus {
+  background-color: #ffffff !important;
+  border-color: #94a3b8 !important;
+}
+
+html:not(.dark) header.sticky.top-0 kbd {
+  background-color: #ffffff !important;
+  border: 1px solid #e5e7eb !important;
+  color: #64748b !important;
+}
+
+/* Top Navbar Language Switcher Buttons */
+html:not(.dark) header.sticky.top-0 div[aria-label="Language switcher"] button {
+  color: #475569 !important;
+  background-color: transparent !important;
+}
+
+html:not(.dark) header.sticky.top-0 div[aria-label="Language switcher"] button:hover {
+  background-color: #f8fafc !important;
+  color: #0f172a !important;
+}
+
+html:not(.dark) header.sticky.top-0 div[aria-label="Language switcher"] button[class*="bg-white"] {
+  background-color: #0f172a !important;
+  color: #ffffff !important;
+}
+
+/* Top Navbar Cloud Sync Status Pill */
+html:not(.dark) header.sticky.top-0 button[title*="Cloud"] {
+  background-color: #f8fafc !important;
+  border: 1px solid #e5e7eb !important;
+  color: #0f172a !important;
+}
+
+html:not(.dark) header.sticky.top-0 button[title*="Connected" i],
+html:not(.dark) header.sticky.top-0 button[title*="Cloud Auth Active" i] {
+  background-color: #f0fdf4 !important;
+  border-color: #bbf7d0 !important;
+  color: #15803d !important;
+}
+
+html:not(.dark) header.sticky.top-0 button[title*="Synchronizing" i] {
+  background-color: #eff6ff !important;
+  border-color: #bfdbfe !important;
+  color: #1d4ed8 !important;
+}
+
+/* Top Navbar Quick Add Button (flat crimson) */
+html:not(.dark) header.sticky.top-0 button[class*="from-[#EF233C]"] {
+  background-color: #dc2626 !important;
+  background-image: none !important;
+  border-color: #dc2626 !important;
+  color: #ffffff !important;
+}
+
+/* Dashboard Footer */
+html:not(.dark) #root > div.min-h-screen.flex footer.no-print {
+  background-color: #ffffff !important;
+  background-image: none !important;
+  border-top: 1px solid #e5e7eb !important;
+  color: #64748b !important;
+}
+
+html:not(.dark) #root > div.min-h-screen.flex footer.no-print strong {
+  color: #0f172a !important;
+}
+
+html:not(.dark) #root > div.min-h-screen.flex footer.no-print a {
+  color: #2563eb !important;
+}
+
+/* ============================================================================
+ * Dashboard Greeting Banner & Flat KPI Tiles (Light Mode)
+ * ============================================================================ */
+
+html:not(.dark) main section[class*="from-[#061A52]"] {
+  background-color: #ffffff !important;
+  background-image: none !important;
+  border: 1px solid #e5e7eb !important;
+  color: #0f172a !important;
+}
+
+html:not(.dark) main section[class*="from-[#061A52]"] h2 {
+  color: #0f172a !important;
+}
+
+html:not(.dark) main section[class*="from-[#061A52]"] p {
+  color: #64748b !important;
+}
+
+html:not(.dark) main section[class*="from-[#061A52]"] > div:first-child > div:first-child {
+  background-color: #f8fafc !important;
+  background-image: none !important;
+  border: 1px solid #e5e7eb !important;
+  color: #0f172a !important;
+}
+
+html:not(.dark) main section[class*="from-[#061A52]"] > div:first-child > div:first-child svg {
+  color: #0f172a !important;
+}
+
+html:not(.dark) main section[class*="from-[#061A52]"] button:not([class*="from-[#EF233C]"]) {
+  background-color: #fafafa !important;
+  border: 1px solid #e5e7eb !important;
+  color: #0f172a !important;
+}
+
+html:not(.dark) main section[class*="from-[#061A52]"] button:not([class*="from-[#EF233C]"]):hover {
+  background-color: #f1f5f9 !important;
+}
+
+html:not(.dark) main section[class*="from-[#061A52]"] button:not([class*="from-[#EF233C]"]) svg {
+  color: #475569 !important;
+}
+
+html:not(.dark) main section[class*="from-[#061A52]"] button[class*="from-[#EF233C]"] {
+  background-color: #0f172a !important;
+  background-image: none !important;
+  border: 1px solid #0f172a !important;
+  color: #ffffff !important;
+}
+
+/* Flat Reota KPI & Feature Icon Tiles (replace heavy gradients with crisp tinted/outlined boxes) */
+html:not(.dark) main [class*="bg-gradient-to-br"][class*="from-[#1D63ED]"],
+html:not(.dark) main [class*="bg-gradient-to-br"][class*="from-[#2563EB]"] {
+  background-color: #eff6ff !important;
+  border: 1px solid #dbeafe !important;
+  color: #1d4ed8 !important;
+}
+
+html:not(.dark) main [class*="bg-gradient-to-br"][class*="from-[#16A34A]"],
+html:not(.dark) main [class*="bg-gradient-to-br"][class*="from-[#10B981]"] {
+  background-color: #f0fdf4 !important;
+  border: 1px solid #dcfce7 !important;
+  color: #15803d !important;
+}
+
+html:not(.dark) main [class*="bg-gradient-to-br"][class*="from-[#F59E0B]"] {
+  background-color: #fffbeb !important;
+  border: 1px solid #fef3c7 !important;
+  color: #b45309 !important;
+}
+
+html:not(.dark) main [class*="bg-gradient-to-br"][class*="from-[#7C3AED]"] {
+  background-color: #f5f3ff !important;
+  border: 1px solid #ede9fe !important;
+  color: #6d28d9 !important;
+}
+
+html:not(.dark) main [class*="bg-gradient-to-br"][class*="from-[#F02E3D]"],
+html:not(.dark) main [class*="bg-gradient-to-br"][class*="from-[#EF233C]"] {
+  background-color: #fef2f2 !important;
+  border: 1px solid #fee2e2 !important;
+  color: #dc2626 !important;
+}
+
+/* General Thin Border & Flat Surface Crispness (excluding login & CR80 print) */
+html:not(.dark) main :is(section, .rounded-xl, .rounded-lg)[class*="border-slate-200"] {
+  border-color: #e5e7eb !important;
+}
+
+/* Dark Mode Flat Consistency (no gradients, no shadows, thin crisp borders) */
+html.dark aside > div,
+html.dark div[role="dialog"][aria-label="Mobile Navigation"] > div.relative > div,
+html.dark header.sticky.top-0,
+html.dark #root > div.min-h-screen.flex footer.no-print,
+html.dark main section[class*="from-[#061A52]"] {
+  background-image: none !important;
+  background-color: #111827 !important;
+  border-color: #1f2937 !important;
+}
+
+html.dark nav[aria-label="Primary Sidebar"] ul button[aria-current="page"] {
+  background-image: none !important;
+  background-color: #1e293b !important;
+  border: 1px solid #334155 !important;
+  color: #f8fafc !important;
+}
+
+html.dark header.sticky.top-0 button[class*="from-[#EF233C]"],
+html.dark main section[class*="from-[#061A52]"] button[class*="from-[#EF233C]"] {
+  background-image: none !important;
+  background-color: #dc2626 !important;
+  border-color: #dc2626 !important;
+  color: #ffffff !important;
+}
+
+html.dark main [class*="bg-gradient-to-br"][class*="from-[#1D63ED]"],
+html.dark main [class*="bg-gradient-to-br"][class*="from-[#2563EB]"] {
+  background-color: #1e3a8a !important;
+  color: #dbeafe !important;
+}
+
+html.dark main [class*="bg-gradient-to-br"][class*="from-[#16A34A]"],
+html.dark main [class*="bg-gradient-to-br"][class*="from-[#10B981]"] {
+  background-color: #14532d !important;
+  color: #dcfce7 !important;
+}
+
+html.dark main [class*="bg-gradient-to-br"][class*="from-[#F59E0B]"] {
+  background-color: #78350f !important;
+  color: #fef3c7 !important;
+}
+
+html.dark main [class*="bg-gradient-to-br"][class*="from-[#7C3AED]"] {
+  background-color: #4c1d95 !important;
+  color: #ede9fe !important;
+}
+
+html.dark main [class*="bg-gradient-to-br"][class*="from-[#F02E3D]"],
+html.dark main [class*="bg-gradient-to-br"][class*="from-[#EF233C]"] {
+  background-color: #7f1d1d !important;
+  color: #fee2e2 !important;
+}
