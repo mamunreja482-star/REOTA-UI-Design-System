@@ -1,13 +1,13 @@
 import {
   attemptServerSessionRefresh,
-  getAuthToken,
-  getCsrfToken,
   securityRequest,
   setAuthToken,
   setCsrfToken,
   wasLastRefreshFailureTransient,
   wasLastRefreshFromCache,
 } from './securityApi';
+import { resolveApiUrl } from './authTokenStorage';
+import { buildApiHeaders, extractApiErrorDetails } from './httpHeaders';
 
 export type QaEnvironmentKey = 'DEVELOPMENT' | 'TESTING' | 'STAGING' | 'PRODUCTION';
 export type QaCaseStatus = 'PENDING' | 'PASSED' | 'FAILED' | 'BLOCKED';
@@ -347,20 +347,18 @@ async function downloadQaBinary(
   language: 'en' | 'bn',
   fallbackFilename: string
 ): Promise<string> {
-  const sendOnce = () => {
-    const csrf = getCsrfToken();
-    const authToken = getAuthToken();
-    return fetch(url, {
+  const sendOnce = () =>
+    fetch(resolveApiUrl(url), {
       method: 'POST',
       credentials: 'include',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
-        ...(csrf ? { 'X-CSRF-Token': csrf } : {}),
-      },
+      headers: buildApiHeaders({
+        contentType: 'application/json',
+        accept: '*/*',
+        includeAuth: true,
+        includeCsrf: true,
+      }),
       body: JSON.stringify({ language }),
     });
-  };
 
   let res = await sendOnce();
   if (res.status === 401) {
@@ -377,21 +375,23 @@ async function downloadQaBinary(
   }
 
   if (!res.ok) {
-    let msg = `Download failed (${res.status})`;
-    try {
-      const json = await res.json();
-      if (json?.message) msg = json.message;
-    } catch {
-      // ignore non-json
-    }
+    const json = await res.json().catch(() => null);
+    const details = extractApiErrorDetails(
+      res.status,
+      json,
+      `Download failed (${res.status})`
+    );
     if (res.status === 401 && !wasLastRefreshFailureTransient()) {
       setAuthToken(null);
       setCsrfToken(null);
       if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('mun:auth-expired', { detail: msg }));
+        window.dispatchEvent(new CustomEvent('mun:auth-expired', { detail: details.message }));
       }
     }
-    throw new Error(msg);
+    const err = new Error(details.message) as Error & { code?: string; status?: number };
+    err.code = details.code;
+    err.status = details.status;
+    throw err;
   }
 
   const blob = await res.blob();

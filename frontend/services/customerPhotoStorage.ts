@@ -1,4 +1,5 @@
-import { getAuthToken, getCsrfToken, resolveApiUrl } from './authTokenStorage';
+import { resolveApiUrl } from './authTokenStorage';
+import { buildApiHeaders, extractApiErrorDetails } from './httpHeaders';
 import {
   compressCustomerPhoto,
   validateCustomerPhotoFile,
@@ -110,14 +111,11 @@ export async function uploadCustomerPhotoToStorage(params: {
   }
 
   params.onProgress?.(55);
-  const token = getAuthToken();
-  const csrf = getCsrfToken();
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    Accept: 'application/json',
-  };
-  if (token) headers.Authorization = `Bearer ${token}`;
-  if (csrf) headers['X-CSRF-Token'] = csrf;
+  const headers = buildApiHeaders({
+    contentType: 'application/json',
+    includeAuth: true,
+    includeCsrf: true,
+  });
 
   let res: Response;
   try {
@@ -154,20 +152,22 @@ export async function uploadCustomerPhotoToStorage(params: {
   } | null;
 
   if (!res.ok || !body?.success || !body.data?.storagePath || !body.data?.downloadUrl) {
-    const errCode =
-      String(body?.data?.code || '').trim() ||
-      (res.status === 401
-        ? 'UNAUTHENTICATED'
-        : res.status === 403
-        ? 'FORBIDDEN'
-        : res.status === 503
-        ? 'STORAGE_UNAVAILABLE'
-        : 'UPLOAD_FAILED');
-    throw new CustomerPhotoUploadError(
-      body?.message || `Photograph upload failed with HTTP ${res.status}.`,
-      res.status || 500,
-      errCode
+    const details = extractApiErrorDetails(
+      res.status,
+      body,
+      `Photograph upload failed with HTTP ${res.status}.`
     );
+    const errCode =
+      details.code && !details.code.startsWith('HTTP_')
+        ? details.code
+        : res.status === 401
+          ? 'UNAUTHENTICATED'
+          : res.status === 403
+            ? 'FORBIDDEN'
+            : res.status === 503
+              ? 'STORAGE_UNAVAILABLE'
+              : 'UPLOAD_FAILED';
+    throw new CustomerPhotoUploadError(details.message, res.status || 500, errCode);
   }
 
   params.onProgress?.(100);
@@ -184,13 +184,11 @@ export async function deleteCustomerPhotoFromStorage(photoStoragePath?: string |
   if (!cleanPath || cleanPath.startsWith('local_fallback/')) return;
   if (!isSafeStorageRelativePath(cleanPath, new Set(['customers']))) return;
 
-  const token = getAuthToken();
-  const csrf = getCsrfToken();
-  const headers: Record<string, string> = {
-    Accept: 'application/json',
-  };
-  if (token) headers.Authorization = `Bearer ${token}`;
-  if (csrf) headers['X-CSRF-Token'] = csrf;
+  const headers = buildApiHeaders({
+    contentType: null,
+    includeAuth: true,
+    includeCsrf: true,
+  });
 
   try {
     await fetch(

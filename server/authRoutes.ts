@@ -2869,7 +2869,8 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
       if (source === 'cookie') {
         const originErr = validateMutationOrigin?.(req);
         if (originErr) {
-          return apiError(res, originErr, 403);
+          const code = /malformed/i.test(originErr) ? 'ORIGIN_MALFORMED' : 'ORIGIN_NOT_ALLOWED';
+          return apiError(res, originErr, 403, { code: [code] });
         }
         const csrfCookie = cookies['mun_csrf'];
         const csrfHeader = typeof req.headers['x-csrf-token'] === 'string' ? req.headers['x-csrf-token'] : '';
@@ -2880,7 +2881,9 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
           csrfCookieBuf.length === csrfHeaderBuf.length &&
           crypto.timingSafeEqual(csrfCookieBuf, csrfHeaderBuf);
         if (!csrfValid) {
-          return apiError(res, 'Invalid or missing CSRF token for session refresh.', 403);
+          return apiError(res, 'Invalid or missing CSRF token for session refresh.', 403, {
+            code: ['CSRF_TOKEN_INVALID'],
+          });
         }
       }
 

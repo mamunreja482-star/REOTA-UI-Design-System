@@ -49,6 +49,10 @@ import {
   isPredictableDefaultPasswordFormat,
   validateStrongPassword,
 } from '../shared/passwordPolicy.js';
+import {
+  buildCorsHeaders,
+  evaluateOriginAllowed,
+} from '../shared/originPolicy.js';
 import { registerAuthRoutes } from './authRoutes.js';
 import {
   isFast2SmsConfigured,
@@ -614,6 +618,66 @@ export function createApp(
       return next();
     }
     return jsonBodyParser(req, res, next);
+  });
+
+  // Centralized CORS & Origin Policy for /api and /api/* (including OPTIONS preflight)
+  app.use((req, res, next) => {
+    const isApiRoute = req.path === '/api' || req.path.startsWith('/api/');
+    if (!isApiRoute) return next();
+
+    res.vary('Origin');
+    const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+    const hostHeader = typeof req.headers.host === 'string' ? req.headers.host : undefined;
+    const originCheck = evaluateOriginAllowed({ origin: originHeader, host: hostHeader });
+    const methodUpper = (req.method || 'GET').toUpperCase();
+
+    if (methodUpper === 'OPTIONS') {
+      if (!originCheck.allowed) {
+        return apiError(
+          res,
+          originCheck.reason || 'Cross-origin preflight blocked by Origin policy.',
+          403,
+          { code: [originCheck.code || 'ORIGIN_NOT_ALLOWED'] }
+        );
+      }
+      const preflightHeaders = buildCorsHeaders({
+        allowed: true,
+        normalizedOrigin: originCheck.normalizedOrigin,
+        isPreflight: true,
+      });
+      for (const [k, v] of Object.entries(preflightHeaders)) {
+        if (k.toLowerCase() === 'vary') res.vary('Origin');
+        else res.setHeader(k, v);
+      }
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      return res.status(204).end();
+    }
+
+    if (originCheck.allowed && originCheck.normalizedOrigin) {
+      const corsHeaders = buildCorsHeaders({
+        allowed: true,
+        normalizedOrigin: originCheck.normalizedOrigin,
+        isPreflight: false,
+      });
+      for (const [k, v] of Object.entries(corsHeaders)) {
+        if (k.toLowerCase() === 'vary') res.vary('Origin');
+        else res.setHeader(k, v);
+      }
+    } else if (
+      !originCheck.allowed &&
+      ['POST', 'PUT', 'PATCH', 'DELETE'].includes(methodUpper)
+    ) {
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+      return apiError(
+        res,
+        originCheck.reason || 'Cross-origin state mutation blocked by Origin policy.',
+        403,
+        { code: [originCheck.code || 'ORIGIN_NOT_ALLOWED'] }
+      );
+    }
+
+    return next();
   });
 
   // Baseline Security Headers against XSS, MIME sniffing, Clickjacking
@@ -1792,39 +1856,15 @@ export function createApp(
   };
 
   // Shared Origin validation for cookie-authenticated state-changing requests
+  const evaluateMutationOrigin = (req: Request) =>
+    evaluateOriginAllowed({
+      origin: typeof req.headers.origin === 'string' ? req.headers.origin : undefined,
+      host: typeof req.headers.host === 'string' ? req.headers.host : undefined,
+    });
+
   const validateMutationOrigin = (req: Request): string | null => {
-    const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
-    if (!originHeader) return null;
-    const expectedHosts = new Set<string>();
-    const reqHost = typeof req.headers.host === 'string' ? req.headers.host.trim().toLowerCase() : '';
-    if (reqHost) expectedHosts.add(reqHost);
-    const extraOrigins = (process.env.ALLOWED_ORIGINS || '')
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
-    for (const rawUrl of [
-      process.env.FRONTEND_URL,
-      process.env.STAGING_URL,
-      process.env.VERCEL_URL,
-      ...extraOrigins,
-    ]) {
-      if (!rawUrl) continue;
-      try {
-        const parsed = new URL(rawUrl.includes('://') ? rawUrl : `https://${rawUrl}`);
-        expectedHosts.add(parsed.host.toLowerCase());
-      } catch {
-        // ignore invalid env URL
-      }
-    }
-    try {
-      const originHost = new URL(originHeader).host.toLowerCase();
-      if (expectedHosts.size > 0 && !expectedHosts.has(originHost)) {
-        return 'Cross-origin state mutation blocked by Origin policy.';
-      }
-    } catch {
-      return 'Malformed Origin header.';
-    }
-    return null;
+    const check = evaluateMutationOrigin(req);
+    return check.allowed ? null : check.reason || 'Cross-origin state mutation blocked by Origin policy.';
   };
 
   // Authentication & Session Expiration Middleware
@@ -1974,9 +2014,14 @@ export function createApp(
       source === 'cookie' &&
       ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method.toUpperCase())
     ) {
-      const originErr = validateMutationOrigin(req);
-      if (originErr) {
-        return apiError(res, originErr, 403);
+      const originCheck = evaluateMutationOrigin(req);
+      if (!originCheck.allowed) {
+        return apiError(
+          res,
+          originCheck.reason || 'Cross-origin state mutation blocked by Origin policy.',
+          403,
+          { code: [originCheck.code || 'ORIGIN_NOT_ALLOWED'] }
+        );
       }
       const csrfCookie = cookies[CSRF_COOKIE];
       const csrfHeader = typeof req.headers['x-csrf-token'] === 'string' ? req.headers['x-csrf-token'] : '';
@@ -1987,7 +2032,9 @@ export function createApp(
         csrfBufA.length === csrfBufB.length &&
         crypto.timingSafeEqual(csrfBufA, csrfBufB);
       if (!csrfValid) {
-        return apiError(res, 'Invalid or missing CSRF token.', 403);
+        return apiError(res, 'Invalid or missing CSRF token.', 403, {
+          code: ['CSRF_TOKEN_INVALID'],
+        });
       }
     }
 

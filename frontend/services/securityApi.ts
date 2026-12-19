@@ -621,17 +621,30 @@ export async function securityRequest<T>(
         typeof (payload.data as { code?: unknown }).code === 'string'
           ? String((payload.data as { code?: string }).code).trim()
           : '';
+      const topLevelCode =
+        typeof (payload as unknown as { code?: unknown })?.code === 'string'
+          ? String((payload as unknown as { code?: string }).code).trim()
+          : '';
       const errCode = nestedErrObj?.code
         ? String(nestedErrObj.code)
-        : dataErrCode
-          ? dataErrCode
-          : `HTTP_${response.status}`;
+        : topLevelCode
+          ? topLevelCode
+          : dataErrCode
+            ? dataErrCode
+            : `HTTP_${response.status}`;
       const rawErrMessage =
         payload.message || nestedErrObj?.message || `Request failed (HTTP ${response.status})`;
-      const errMessage =
+      const baseErrMessage =
         response.status >= 500 && /^a server error has occurred$/i.test(rawErrMessage.trim())
           ? `Server runtime returned HTTP ${response.status} (${errCode}) on ${endpoint}. Please retry or check server logs.`
           : rawErrMessage;
+      const errMessage =
+        (errCode === 'ORIGIN_NOT_ALLOWED' ||
+          errCode === 'ORIGIN_MALFORMED' ||
+          errCode === 'CSRF_TOKEN_INVALID') &&
+        !baseErrMessage.includes(errCode)
+          ? `[${errCode}] ${baseErrMessage}`
+          : baseErrMessage;
       const vercelId = response.headers.get('x-vercel-id') || undefined;
       const runtimeBootId = response.headers.get('x-runtime-boot-id') || undefined;
 

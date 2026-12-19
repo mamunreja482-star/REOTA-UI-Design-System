@@ -1,13 +1,13 @@
 import {
   attemptServerSessionRefresh,
-  getAuthToken,
-  getCsrfToken,
   securityRequest,
   setAuthToken,
   setCsrfToken,
   wasLastRefreshFailureTransient,
   wasLastRefreshFromCache,
 } from './securityApi';
+import { resolveApiUrl } from './authTokenStorage';
+import { buildApiHeaders, extractApiErrorDetails } from './httpHeaders';
 
 export type ReportCategoryKey =
   | 'CUSTOMER'
@@ -322,20 +322,18 @@ async function fetchBinaryDownload(
   body: unknown | undefined,
   fallbackFilename: string
 ): Promise<{ archiveCode: string | null; blob: Blob; filename: string }> {
-  const sendOnce = () => {
-    const csrf = getCsrfToken();
-    const authToken = getAuthToken();
-    return fetch(url, {
+  const sendOnce = () =>
+    fetch(resolveApiUrl(url), {
       method,
       credentials: 'include',
-      headers: {
-        ...(method === 'POST' ? { 'Content-Type': 'application/json' } : {}),
-        ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
-        ...(csrf && method !== 'GET' ? { 'X-CSRF-Token': csrf } : {}),
-      },
+      headers: buildApiHeaders({
+        contentType: method === 'POST' ? 'application/json' : null,
+        accept: '*/*',
+        includeAuth: true,
+        includeCsrf: method !== 'GET',
+      }),
       ...(method === 'POST' ? { body: JSON.stringify(body ?? {}) } : {}),
     });
-  };
 
   let res = await sendOnce();
   if (res.status === 401) {
@@ -352,21 +350,23 @@ async function fetchBinaryDownload(
   }
 
   if (!res.ok) {
-    let msg = `Download failed (${res.status})`;
-    try {
-      const json = await res.json();
-      if (json?.message) msg = json.message;
-    } catch {
-      // ignore non-json
-    }
+    const json = await res.json().catch(() => null);
+    const details = extractApiErrorDetails(
+      res.status,
+      json,
+      `Download failed (${res.status})`
+    );
     if (res.status === 401 && !wasLastRefreshFailureTransient()) {
       setAuthToken(null);
       setCsrfToken(null);
       if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('mun:auth-expired', { detail: msg }));
+        window.dispatchEvent(new CustomEvent('mun:auth-expired', { detail: details.message }));
       }
     }
-    throw new Error(msg);
+    const err = new Error(details.message) as Error & { code?: string; status?: number };
+    err.code = details.code;
+    err.status = details.status;
+    throw err;
   }
 
   const blob = await res.blob();

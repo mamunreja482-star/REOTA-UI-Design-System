@@ -10,6 +10,7 @@ import {
 } from './rateLimiter.js';
 import { preloadFirebaseAdminModules } from './firebaseAdminDb.js';
 import { SecurityStore } from './securityStore.js';
+import { isTrustedOriginUrl } from '../shared/originPolicy.js';
 
 declare global {
   var __munStore: SecurityStore | undefined;
@@ -68,13 +69,9 @@ export function normalizeVercelApiUrl(req: IncomingMessage): void {
       readSingleSafePathHeader(req.headers['x-rewrite-url']);
     if (fwdHeader && !fwdHeader.startsWith('/api/index')) {
       try {
-        const fwdParsed = new URL(fwdHeader, 'https://app.muncomputer.org');
-        const isTrustedOrigin =
-          fwdParsed.origin === 'https://app.muncomputer.org' ||
-          (fwdParsed.protocol === 'https:' && fwdParsed.hostname.endsWith('.vercel.app')) ||
-          fwdParsed.hostname === '127.0.0.1' ||
-          fwdParsed.hostname === 'localhost';
+        const isTrustedOrigin = isTrustedOriginUrl(fwdHeader, 'https://app.muncomputer.org');
         if (isTrustedOrigin) {
+          const fwdParsed = new URL(fwdHeader, 'https://app.muncomputer.org');
           resolvedPath = fwdParsed.pathname;
           fwdParsed.searchParams.forEach((v, k) => {
             if (k !== '__path' && !parsedUrl.searchParams.has(k)) {

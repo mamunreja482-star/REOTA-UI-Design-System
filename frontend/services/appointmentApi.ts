@@ -12,7 +12,8 @@ import type {
   AppointmentServiceItemStatus,
 } from '../../shared/appointmentHelpers';
 import { apiRequest } from './apiClient';
-import { getAuthToken } from './securityApi';
+import { resolveApiUrl } from './authTokenStorage';
+import { buildApiHeaders, extractApiErrorDetails } from './httpHeaders';
 
 export type { AppointmentServiceItem, AppointmentServiceItemStatus };
 
@@ -266,22 +267,32 @@ export interface AppointmentReportsResponse {
 }
 
 async function parsePublicJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
+  const res = await fetch(resolveApiUrl(url), {
     cache: 'no-store',
+    credentials: 'include',
     ...init,
-    headers: {
-      'Content-Type': 'application/json',
-      ...(init?.headers || {}),
-    },
+    headers: buildApiHeaders({
+      contentType: 'application/json',
+      includeAuth: false,
+      includeCsrf: false,
+      extra: init?.headers,
+    }),
   });
   const json = await res.json().catch(() => ({}));
   if (!res.ok || json?.success === false) {
-    const err = new Error(json?.message || `Request failed (${res.status})`) as Error & {
+    const details = extractApiErrorDetails(
+      res.status,
+      json,
+      `Request failed (${res.status})`
+    );
+    const err = new Error(details.message) as Error & {
       status?: number;
+      code?: string;
       data?: unknown;
     };
-    err.status = res.status;
-    err.data = json?.data;
+    err.status = details.status;
+    err.code = details.code;
+    err.data = details.data;
     throw err;
   }
   return json.data as T;
@@ -401,11 +412,30 @@ export const appointmentApi = {
     if (params.mobile) q.set('mobile', params.mobile);
     if (params.trackingToken) q.set('trackingToken', params.trackingToken);
     const res = await fetch(
-      `/api/public/appointments/${encodeURIComponent(params.appointmentId)}/slip.pdf?${q.toString()}`
+      resolveApiUrl(
+        `/api/public/appointments/${encodeURIComponent(params.appointmentId)}/slip.pdf?${q.toString()}`
+      ),
+      {
+        credentials: 'include',
+        headers: buildApiHeaders({
+          contentType: null,
+          accept: 'application/pdf, application/json',
+          includeAuth: false,
+          includeCsrf: false,
+        }),
+      }
     );
     if (!res.ok) {
       const json = await res.json().catch(() => ({}));
-      throw new Error(json?.message || 'Unable to download PDF slip.');
+      const details = extractApiErrorDetails(
+        res.status,
+        json,
+        'Unable to download PDF slip.'
+      );
+      const err = new Error(details.message) as Error & { status?: number; code?: string };
+      err.status = details.status;
+      err.code = details.code;
+      throw err;
     }
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);
@@ -743,17 +773,29 @@ export const appointmentApi = {
   },
 
   downloadAdminSlipPdf: async (appointmentId: string) => {
-    const token = getAuthToken();
     const res = await fetch(
-      `/api/appointments/${encodeURIComponent(appointmentId)}/slip.pdf`,
+      resolveApiUrl(`/api/appointments/${encodeURIComponent(appointmentId)}/slip.pdf`),
       {
         credentials: 'include',
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        headers: buildApiHeaders({
+          contentType: null,
+          accept: 'application/pdf, application/json',
+          includeAuth: true,
+          includeCsrf: false,
+        }),
       }
     );
     if (!res.ok) {
       const json = await res.json().catch(() => ({}));
-      throw new Error(json?.message || 'Unable to download confirmation slip PDF.');
+      const details = extractApiErrorDetails(
+        res.status,
+        json,
+        'Unable to download confirmation slip PDF.'
+      );
+      const err = new Error(details.message) as Error & { status?: number; code?: string };
+      err.status = details.status;
+      err.code = details.code;
+      throw err;
     }
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);
@@ -767,17 +809,29 @@ export const appointmentApi = {
   },
 
   downloadMySlipPdf: async (appointmentId: string) => {
-    const token = getAuthToken();
     const res = await fetch(
-      `/api/appointments/my/${encodeURIComponent(appointmentId)}/slip.pdf`,
+      resolveApiUrl(`/api/appointments/my/${encodeURIComponent(appointmentId)}/slip.pdf`),
       {
         credentials: 'include',
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        headers: buildApiHeaders({
+          contentType: null,
+          accept: 'application/pdf, application/json',
+          includeAuth: true,
+          includeCsrf: false,
+        }),
       }
     );
     if (!res.ok) {
       const json = await res.json().catch(() => ({}));
-      throw new Error(json?.message || 'Unable to download confirmation slip PDF.');
+      const details = extractApiErrorDetails(
+        res.status,
+        json,
+        'Unable to download confirmation slip PDF.'
+      );
+      const err = new Error(details.message) as Error & { status?: number; code?: string };
+      err.status = details.status;
+      err.code = details.code;
+      throw err;
     }
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);

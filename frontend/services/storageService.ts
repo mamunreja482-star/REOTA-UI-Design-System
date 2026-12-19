@@ -1,4 +1,5 @@
-import { getAuthToken, getCsrfToken, resolveApiUrl } from './authTokenStorage';
+import { resolveApiUrl } from './authTokenStorage';
+import { buildApiHeaders, extractApiErrorDetails } from './httpHeaders';
 import { assertAllowedStorageFolder } from './firestoreAccess';
 import {
   buildPrivateStorageFileUrl,
@@ -108,14 +109,11 @@ export async function uploadAttachmentToFirebaseStorage(params: {
     .join('/');
   assertAllowedStorageFolder(safeFolder || 'documents');
 
-  const token = getAuthToken();
-  const csrf = getCsrfToken();
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    Accept: 'application/json',
-  };
-  if (token) headers.Authorization = `Bearer ${token}`;
-  if (csrf) headers['X-CSRF-Token'] = csrf;
+  const headers = buildApiHeaders({
+    contentType: 'application/json',
+    includeAuth: true,
+    includeCsrf: true,
+  });
 
   const res = await fetch(resolveApiUrl('/api/erp/storage/upload'), {
     method: 'POST',
@@ -146,7 +144,15 @@ export async function uploadAttachmentToFirebaseStorage(params: {
     throw createStorageNotEnabledError('upload');
   }
   if (!res.ok || !body?.success || !body.data?.storagePath || !body.data?.downloadUrl) {
-    throw new Error(body?.message || `Storage upload failed with HTTP ${res.status}.`);
+    const details = extractApiErrorDetails(
+      res.status,
+      body,
+      `Storage upload failed with HTTP ${res.status}.`
+    );
+    const err = new Error(details.message) as Error & { code?: string; status?: number };
+    err.code = details.code;
+    err.status = details.status;
+    throw err;
   }
 
   return {
@@ -207,9 +213,11 @@ export async function downloadCloudAttachment(params: {
     throw createStorageNotEnabledError('download');
   }
 
-  const token = getAuthToken();
-  const headers: Record<string, string> = {};
-  if (token) headers.Authorization = `Bearer ${token}`;
+  const headers = buildApiHeaders({
+    contentType: null,
+    includeAuth: true,
+    includeCsrf: false,
+  });
 
   const res = await fetch(resolveApiUrl(targetUrl), {
     method: 'GET',
@@ -223,8 +231,16 @@ export async function downloadCloudAttachment(params: {
     }
   }
   if (!res.ok) {
-    const body = (await res.json().catch(() => null)) as { message?: string } | null;
-    throw new Error(body?.message || `Download failed with HTTP ${res.status}.`);
+    const body = (await res.json().catch(() => null)) as unknown;
+    const details = extractApiErrorDetails(
+      res.status,
+      body,
+      `Download failed with HTTP ${res.status}.`
+    );
+    const err = new Error(details.message) as Error & { code?: string; status?: number };
+    err.code = details.code;
+    err.status = details.status;
+    throw err;
   }
 
   if (typeof window !== 'undefined' && typeof document !== 'undefined') {
