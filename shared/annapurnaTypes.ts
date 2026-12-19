@@ -512,6 +512,9 @@ export interface AnnapurnaCaseRecord {
   followUpSlot?: 'Morning' | 'Afternoon' | 'Evening' | null;
   followUpSlotId?: string | null;
   followUpSlotLabel?: string | null;
+  followUpSlotTimeRange?: string | null;
+  followUpSlotOverrideUsed?: boolean;
+  followUpSlotOverrideReason?: string | null;
   followUpAppointmentId?: string | null;
   followUpSlotStatus?: AnnapurnaFollowUpSlotStatus | null;
   followUpOriginalComputedDate?: string | null;

@@ -6,6 +6,7 @@ import {
   ClipboardCheck,
   Clock,
   FilePlus2,
+  Lock,
   Mail,
   Plus,
   RefreshCw,
@@ -13,8 +14,10 @@ import {
   Send,
   Settings,
   ShieldCheck,
+  Sparkles,
   Trash2,
   UserCheck,
+  X,
 } from 'lucide-react';
 import {
   AnnapurnaCaseAuditEntry,
@@ -92,6 +95,25 @@ function isAnnapurnaSlotSelectable(
     return false;
   }
   return true;
+}
+
+type AnnapurnaSlotSession = 'Morning' | 'Afternoon' | 'Evening';
+
+function getSlotSessionFromStartTime(slotStartTime?: string | null): AnnapurnaSlotSession {
+  const hour = Number(String(slotStartTime || '').split(':')[0]);
+  if (Number.isFinite(hour)) {
+    if (hour < 12) return 'Morning';
+    if (hour >= 17) return 'Evening';
+  }
+  return 'Afternoon';
+}
+
+function isAnnapurnaSlotFullState(slot: AnnapurnaDaySlotInfo | undefined): boolean {
+  if (!slot) return false;
+  if (slot.status === 'CLOSED' || slot.status === 'PAST') return false;
+  const capacity = Math.max(1, Number(slot.capacity ?? slot.maxCustomersPerSlot ?? 1) || 1);
+  const booked = Math.max(0, Number(slot.bookedCount ?? 0) || 0);
+  return slot.status === 'BOOKED' || Boolean(slot.isFull) || booked >= capacity;
 }
 
 function formatTime12hIST(iso?: string | null): string {
@@ -197,6 +219,13 @@ export const AnnapurnaYojanaPage: React.FC<AnnapurnaYojanaPageProps> = ({
   const [followUpSlotSyncedAt, setFollowUpSlotSyncedAt] = useState<string | null>(null);
   const [followUpSlotAutoSyncNotice, setFollowUpSlotAutoSyncNotice] = useState<string | null>(null);
   const [followUpSlotManualAlert, setFollowUpSlotManualAlert] = useState<string | null>(null);
+  const [slotSessionFilter, setSlotSessionFilter] = useState<'ALL' | AnnapurnaSlotSession>('ALL');
+  const [slotCapacityOverride, setSlotCapacityOverride] = useState(false);
+  const [slotCapacityOverrideReason, setSlotCapacityOverrideReason] = useState('');
+  const [addingStatusOpen, setAddingStatusOpen] = useState(false);
+  const [newCustomStatusLabel, setNewCustomStatusLabel] = useState('');
+  const [savingCustomStatus, setSavingCustomStatus] = useState(false);
+  const [customStatusError, setCustomStatusError] = useState<string | null>(null);
   const [advanceBookingReason, setAdvanceBookingReason] = useState('');
   const [remarks, setRemarks] = useState('');
   const [smsConsentGranted, setSmsConsentGranted] = useState(false);
@@ -449,6 +478,12 @@ export const AnnapurnaYojanaPage: React.FC<AnnapurnaYojanaPageProps> = ({
     setFollowUpSlotSyncedAt(null);
     setFollowUpSlotAutoSyncNotice(null);
     setFollowUpSlotManualAlert(null);
+    setSlotSessionFilter('ALL');
+    setSlotCapacityOverride(false);
+    setSlotCapacityOverrideReason('');
+    setAddingStatusOpen(false);
+    setNewCustomStatusLabel('');
+    setCustomStatusError(null);
     setAdvanceBookingReason('');
     setRemarks('');
     setSmsConsentGranted(false);
@@ -751,6 +786,10 @@ export const AnnapurnaYojanaPage: React.FC<AnnapurnaYojanaPageProps> = ({
   const followUpSlotsReqIdRef = React.useRef(0);
   const followUpSlotSelectionRef = React.useRef(followUpSlotSelection);
   followUpSlotSelectionRef.current = followUpSlotSelection;
+  const slotCapacityOverrideRef = React.useRef(slotCapacityOverride);
+  slotCapacityOverrideRef.current = slotCapacityOverride;
+  const isAdminRef = React.useRef(isAdmin);
+  isAdminRef.current = isAdmin;
   const prevFollowUpSlotSnapshotRef = React.useRef<{
     date: string;
     resolvedAutoStartTime: string;
@@ -814,7 +853,15 @@ export const AnnapurnaYojanaPage: React.FC<AnnapurnaYojanaPageProps> = ({
             const matchedManual = (nextData.slots || []).find(
               (s) => s.slotStartTime === currentSel
             );
-            const stillAvailable = isAnnapurnaSlotSelectable(matchedManual, nextData);
+            const adminKeepingFullOverride =
+              isAdminRef.current &&
+              slotCapacityOverrideRef.current &&
+              prevSnap.date === nextData.date &&
+              !nextData.isClosed &&
+              nextData.isWorkingDay &&
+              !nextData.isPastDate &&
+              isAnnapurnaSlotFullState(matchedManual);
+            const stillAvailable = isAnnapurnaSlotSelectable(matchedManual, nextData) || adminKeepingFullOverride;
             if (stillAvailable && matchedManual) {
               const matchedCapacity = matchedManual.capacity ?? matchedManual.maxCustomersPerSlot;
               const changedDetails =
@@ -857,7 +904,14 @@ export const AnnapurnaYojanaPage: React.FC<AnnapurnaYojanaPageProps> = ({
             const matchedManual = (nextData.slots || []).find(
               (s) => s.slotStartTime === currentSel
             );
-            if (!isAnnapurnaSlotSelectable(matchedManual, nextData)) {
+            const adminKeepingFullOverride =
+              isAdminRef.current &&
+              slotCapacityOverrideRef.current &&
+              !nextData.isClosed &&
+              nextData.isWorkingDay &&
+              !nextData.isPastDate &&
+              isAnnapurnaSlotFullState(matchedManual);
+            if (!isAnnapurnaSlotSelectable(matchedManual, nextData) && !adminKeepingFullOverride) {
               setFollowUpSlotSelection('__AUTO__');
             }
           } else if (currentSel === '') {
@@ -1102,10 +1156,62 @@ export const AnnapurnaYojanaPage: React.FC<AnnapurnaYojanaPageProps> = ({
     setFollowUpSlotSyncedAt(null);
     setFollowUpSlotAutoSyncNotice(null);
     setFollowUpSlotManualAlert(null);
+    setSlotSessionFilter('ALL');
+    setSlotCapacityOverride(false);
+    setSlotCapacityOverrideReason('');
     setAdvanceBookingReason('');
     setLoadingFollowUpPreview(false);
     setLoadingFollowUpSlots(false);
   }, []);
+
+  useEffect(() => {
+    setSlotCapacityOverride(false);
+    setSlotCapacityOverrideReason('');
+  }, [nextFollowUpDate]);
+
+  const handleSaveCustomStatus = useCallback(async () => {
+    const trimmed = newCustomStatusLabel.trim().replace(/\s+/g, ' ');
+    if (!trimmed) {
+      setCustomStatusError('Enter an application status label.');
+      return;
+    }
+    if (trimmed.length < 2 || trimmed.length > 60) {
+      setCustomStatusError('Status label must be between 2 and 60 characters.');
+      return;
+    }
+    const existingDup = settings.statuses.find(
+      (s) => String(s.label || '').trim().toLowerCase() === trimmed.toLowerCase()
+    );
+    if (existingDup) {
+      setCustomStatusError(`"${existingDup.label}" already exists.`);
+      return;
+    }
+    setCustomStatusError(null);
+    setSavingCustomStatus(true);
+    try {
+      const res = await annapurnaApi.addStatus(trimmed);
+      const nextStatuses = res.data?.statuses || [];
+      const createdLabel = res.data?.status?.label || trimmed;
+      if (nextStatuses.length > 0) {
+        setSettings((prev) => ({
+          ...prev,
+          statuses: nextStatuses,
+        }));
+      }
+      setInitialStatus(createdLabel);
+      setNewCustomStatusLabel('');
+      setAddingStatusOpen(false);
+      onShowToastRef.current(
+        'success',
+        'Application Status Added',
+        `"${createdLabel}" is saved and selected for this case.`
+      );
+    } catch (err) {
+      setCustomStatusError(extractFriendlyErrorMessage(err) || 'Failed to add application status.');
+    } finally {
+      setSavingCustomStatus(false);
+    }
+  }, [newCustomStatusLabel, settings.statuses]);
 
   useEffect(() => {
     if (!autoOpenCreate || loading) return;
@@ -1240,6 +1346,28 @@ export const AnnapurnaYojanaPage: React.FC<AnnapurnaYojanaPageProps> = ({
       return;
     }
 
+    const selectedManualSlotObj =
+      followUpSlotSelection && followUpSlotSelection !== '__AUTO__'
+        ? (followUpSlotsData?.slots || []).find((s) => s.slotStartTime === followUpSlotSelection)
+        : undefined;
+    const isAdminOverridingFullSlot = Boolean(
+      isAdmin &&
+        slotCapacityOverride &&
+        selectedManualSlotObj &&
+        isAnnapurnaSlotFullState(selectedManualSlotObj) &&
+        !followUpSlotsData?.isClosed &&
+        followUpSlotsData?.isWorkingDay &&
+        !followUpSlotsData?.isPastDate
+    );
+    if (isAdminOverridingFullSlot && slotCapacityOverrideReason.trim().length < 3) {
+      onShowToast(
+        'error',
+        'Override Reason Required',
+        'Enter an override reason (minimum 3 characters) to book a full (1/1) slot as Admin.'
+      );
+      return;
+    }
+
     const latestPortalRow =
       [...cleanedPortalRefs].reverse().find((r) => Boolean(r.refNo)) || undefined;
     const effectiveWhatsapp = (whatsappSameAsMobile ? mobile : whatsapp).replace(/\D/g, '').slice(-10);
@@ -1287,6 +1415,12 @@ export const AnnapurnaYojanaPage: React.FC<AnnapurnaYojanaPageProps> = ({
                 ? {
                     followUpSlotStartTime: followUpSlotSelection,
                     followUpSlotId: `${nextFollowUpDate}_${followUpSlotSelection}`,
+                    ...(isAdminOverridingFullSlot
+                      ? {
+                          slotCapacityOverride: true,
+                          slotCapacityOverrideReason: slotCapacityOverrideReason.trim(),
+                        }
+                      : {}),
                   }
                 : {}),
               slotAutoSyncedAt: followUpSlotSyncedAt || new Date().toISOString(),
@@ -2660,8 +2794,22 @@ export const AnnapurnaYojanaPage: React.FC<AnnapurnaYojanaPageProps> = ({
             </div>
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
               <div>
-                <label className="block font-medium mb-1">19. Initial Application Status *</label>
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                  <label className="block font-medium">19. Initial Application Status *</label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAddingStatusOpen((prev) => !prev);
+                      setCustomStatusError(null);
+                    }}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-[#0D2A6C] dark:text-blue-300 hover:underline cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" />
+                    Add Application Status
+                  </button>
+                </div>
                 <select
+                  aria-label="19. Initial Application Status"
                   value={initialStatus}
                   onChange={(e) => setInitialStatus(e.target.value)}
                   className="w-full h-9 px-2.5 bg-white dark:bg-[#0B132B]/90 border border-slate-200 dark:border-neutral-700 rounded-md"
@@ -2672,6 +2820,64 @@ export const AnnapurnaYojanaPage: React.FC<AnnapurnaYojanaPageProps> = ({
                     </option>
                   ))}
                 </select>
+                {addingStatusOpen && (
+                  <div className="mt-1.5 p-2 rounded-md bg-white dark:bg-[#0B132B]/90 border border-[#0D2A6C]/30 dark:border-blue-800 space-y-1.5">
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        aria-label="New application status name"
+                        value={newCustomStatusLabel}
+                        maxLength={60}
+                        autoFocus
+                        disabled={savingCustomStatus}
+                        onChange={(e) => {
+                          setNewCustomStatusLabel(e.target.value);
+                          if (customStatusError) setCustomStatusError(null);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            void handleSaveCustomStatus();
+                          } else if (e.key === 'Escape') {
+                            e.preventDefault();
+                            setAddingStatusOpen(false);
+                            setNewCustomStatusLabel('');
+                            setCustomStatusError(null);
+                          }
+                        }}
+                        placeholder="e.g., Field Enquiry Completed"
+                        className="flex-1 min-w-0 h-8 px-2.5 text-xs bg-[#F4F6FA] dark:bg-[#070D1F] border border-slate-200 dark:border-neutral-700 rounded"
+                      />
+                      <button
+                        type="button"
+                        disabled={savingCustomStatus}
+                        onClick={() => void handleSaveCustomStatus()}
+                        className="h-8 px-2.5 rounded bg-[#0D2A6C] hover:bg-[#091f52] disabled:opacity-60 text-white text-[11px] font-medium cursor-pointer shrink-0"
+                      >
+                        {savingCustomStatus ? 'Saving...' : 'Save'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={savingCustomStatus}
+                        onClick={() => {
+                          setAddingStatusOpen(false);
+                          setNewCustomStatusLabel('');
+                          setCustomStatusError(null);
+                        }}
+                        className="h-8 px-2 rounded border border-slate-300 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-[11px] font-medium cursor-pointer shrink-0"
+                        aria-label="Cancel adding application status"
+                      >
+                        <X className="w-3.5 h-3.5 inline sm:hidden" />
+                        <span className="hidden sm:inline">Cancel</span>
+                      </button>
+                    </div>
+                    {customStatusError && (
+                      <p className="text-[11px] text-[#E61C24] dark:text-red-400 font-medium" role="alert">
+                        {customStatusError}
+                      </p>
+                    )}
+                  </div>
+                )}
                 {(() => {
                   const st = initialStatus.toLowerCase();
                   let suggestion = 'Record portal reference details and confirm the applicant follow-up date.';
@@ -2706,7 +2912,11 @@ export const AnnapurnaYojanaPage: React.FC<AnnapurnaYojanaPageProps> = ({
                         <button
                           key={slotOption}
                           type="button"
-                          onClick={() => setFollowUpSlot(active ? '' : slotOption)}
+                          onClick={() => {
+                            const nextVal = active ? '' : slotOption;
+                            setFollowUpSlot(nextVal);
+                            setSlotSessionFilter(nextVal || 'ALL');
+                          }}
                           className={`h-8 px-2 rounded border text-[11px] font-medium cursor-pointer transition-colors ${
                             active
                               ? 'bg-[#0D2A6C] text-white border-[#0D2A6C]'
@@ -2829,9 +3039,7 @@ export const AnnapurnaYojanaPage: React.FC<AnnapurnaYojanaPageProps> = ({
                     </div>
 
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <label htmlFor="annapurna-followup-slot-select" className="block font-medium">
-                        Follow-up Slot Booking
-                      </label>
+                      <span className="block font-medium">Follow-up Slot Booking</span>
                       <div className="flex items-center gap-2 text-[10px] font-mono text-neutral-500">
                         {loadingFollowUpSlots && (
                           <span className="text-[#0D2A6C] dark:text-blue-300">Loading slots...</span>
@@ -2842,28 +3050,33 @@ export const AnnapurnaYojanaPage: React.FC<AnnapurnaYojanaPageProps> = ({
                       </div>
                     </div>
 
-                    <select
-                      id="annapurna-followup-slot-select"
-                      aria-label="Follow-up Slot Booking"
-                      value={followUpSlotSelection}
-                      disabled={loadingFollowUpSlots && !followUpSlotsData}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setFollowUpSlotSelection(val);
-                        setFollowUpSlotManualAlert(null);
-                        setFollowUpSlotAutoSyncNotice(null);
-                        const chosenSlot = (followUpSlotsData?.slots || []).find(
-                          (s) => s.slotStartTime === val
-                        );
-                        if (chosenSlot?.slotStartTime) {
-                          const hour = Number(chosenSlot.slotStartTime.split(':')[0]);
-                          if (Number.isFinite(hour)) {
-                            setFollowUpSlot(hour < 12 ? 'Morning' : hour >= 17 ? 'Evening' : 'Afternoon');
-                          }
-                        }
-                        const firstAvail = (followUpSlotsData?.slots || []).find(
-                          (s) => isAnnapurnaSlotSelectable(s, followUpSlotsData)
-                        );
+                    {(() => {
+                      const allSlots = followUpSlotsData?.slots || [];
+                      const availList = allSlots.filter((s) =>
+                        isAnnapurnaSlotSelectable(s, followUpSlotsData)
+                      );
+                      const firstAvail = availList[0] || null;
+                      const fullSlotsCount = allSlots.filter((s) => isAnnapurnaSlotFullState(s)).length;
+                      const dayClosedOrPast = Boolean(
+                        followUpSlotsData?.isClosed ||
+                          (followUpSlotsData && !followUpSlotsData.isWorkingDay) ||
+                          followUpSlotsData?.isPastDate
+                      );
+                      const sessionBuckets: Record<AnnapurnaSlotSession, AnnapurnaDaySlotInfo[]> = {
+                        Morning: [],
+                        Afternoon: [],
+                        Evening: [],
+                      };
+                      for (const sl of allSlots) {
+                        sessionBuckets[getSlotSessionFromStartTime(sl.slotStartTime)].push(sl);
+                      }
+                      const visibleSlots =
+                        slotSessionFilter === 'ALL' ? allSlots : sessionBuckets[slotSessionFilter];
+                      const activeSelectedSlot =
+                        followUpSlotSelection === '__AUTO__'
+                          ? firstAvail
+                          : allSlots.find((s) => s.slotStartTime === followUpSlotSelection) || null;
+                      const updateSlotSnapshot = (chosenSlot?: AnnapurnaDaySlotInfo | null) => {
                         prevFollowUpSlotSnapshotRef.current = {
                           date: followUpSlotsData?.date || nextFollowUpDate,
                           resolvedAutoStartTime: firstAvail?.slotStartTime || '',
@@ -2873,113 +3086,281 @@ export const AnnapurnaYojanaPage: React.FC<AnnapurnaYojanaPageProps> = ({
                           manualLabel: chosenSlot?.label || '',
                           manualMaxCap: chosenSlot?.capacity ?? chosenSlot?.maxCustomersPerSlot ?? 0,
                         };
-                      }}
-                      className="w-full h-9 px-2.5 bg-white dark:bg-[#070D1F] border border-slate-200 dark:border-neutral-700 rounded-md"
-                    >
-                      <option value="__AUTO__">Auto-Assign Next Available Slot</option>
-                      {followUpSlotSelection === '' && (
-                        <option value="" disabled>
-                          -- Select an available slot --
-                        </option>
-                      )}
-                      {(followUpSlotsData?.slots || []).map((slot) => {
-                        const slotCapacity = Math.max(
-                          1,
-                          Number(slot.capacity ?? slot.maxCustomersPerSlot ?? 1) || 1
-                        );
-                        const slotSelectable = isAnnapurnaSlotSelectable(slot, followUpSlotsData);
-                        const suffix = !slotSelectable
-                          ? slot.status === 'CLOSED'
-                            ? ' — Closed'
-                            : slot.status === 'PAST'
-                              ? ' — Past'
-                              : ' — Full / Booked'
-                          : '';
-                        return (
-                          <option
-                            key={slot.slotStartTime}
-                            value={slot.slotStartTime}
-                            disabled={!slotSelectable}
-                          >
-                            {slot.label} ({slot.bookedCount}/{slotCapacity}){suffix}
-                          </option>
-                        );
-                      })}
-                    </select>
+                      };
+                      const handlePickSlotBox = (slot: AnnapurnaDaySlotInfo) => {
+                        setFollowUpSlotSelection(slot.slotStartTime);
+                        setFollowUpSlotManualAlert(null);
+                        setFollowUpSlotAutoSyncNotice(null);
+                        setFollowUpSlot(getSlotSessionFromStartTime(slot.slotStartTime));
+                        updateSlotSnapshot(slot);
+                      };
 
-                    {(() => {
-                      const availList = (followUpSlotsData?.slots || []).filter((s) =>
-                        isAnnapurnaSlotSelectable(s, followUpSlotsData)
-                      );
-                      const firstAvail = availList[0] || null;
                       return (
-                        <div className="space-y-1.5 text-[11px]">
-                          {followUpSlotsData?.isBeyondAdvanceWindow &&
-                            !followUpSlotsData.canOverrideAdvanceBooking && (
-                              <div className="p-2 rounded bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300">
-                                Slots beyond {followUpSlotsData.advanceBookingDays ?? 14} days need advance booking permission. Case will be saved as Pending Slot Allocation.
-                              </div>
+                        <div className="space-y-2.5">
+                          {/* Auto-Assign Next Available Slot button */}
+                          <button
+                            type="button"
+                            disabled={loadingFollowUpSlots && !followUpSlotsData}
+                            onClick={() => {
+                              setFollowUpSlotSelection('__AUTO__');
+                              setFollowUpSlotManualAlert(null);
+                              setFollowUpSlotAutoSyncNotice(
+                                firstAvail ? `Auto-assign selected (${firstAvail.label})` : null
+                              );
+                              if (firstAvail) {
+                                setFollowUpSlot(getSlotSessionFromStartTime(firstAvail.slotStartTime));
+                              }
+                              updateSlotSnapshot(null);
+                            }}
+                            className={`w-full flex flex-wrap items-center justify-between gap-2 px-2.5 py-2 rounded-md border text-left text-[11px] font-medium cursor-pointer transition-colors ${
+                              followUpSlotSelection === '__AUTO__'
+                                ? 'bg-[#0D2A6C] text-white border-[#0D2A6C]'
+                                : 'bg-[#F4F6FA] dark:bg-[#070D1F] text-[#0B132B] dark:text-slate-100 border-slate-200 dark:border-neutral-700 hover:border-[#0D2A6C]'
+                            }`}
+                          >
+                            <span className="inline-flex items-center gap-1.5">
+                              <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                              Auto-Assign Next Available Slot
+                            </span>
+                            {firstAvail && (
+                              <span className="font-mono text-[10px] opacity-90">
+                                {firstAvail.label} ({firstAvail.bookedCount}/{Math.max(1, Number(firstAvail.capacity ?? firstAvail.maxCustomersPerSlot ?? 1) || 1)})
+                              </span>
                             )}
+                          </button>
 
-                          {followUpSlotsData?.isBeyondAdvanceWindow &&
-                            followUpSlotsData.canOverrideAdvanceBooking &&
-                            firstAvail && (
-                              <div className="space-y-1 pt-0.5">
-                                <label
-                                  htmlFor="annapurna-advance-booking-reason"
-                                  className="block font-medium text-neutral-700 dark:text-neutral-300"
-                                >
-                                  Advance Booking Reason * (beyond {followUpSlotsData.advanceBookingDays ?? 14}d limit)
-                                </label>
+                          {/* Session filter tabs */}
+                          {allSlots.length > 0 && (
+                            <div
+                              className="grid grid-cols-4 gap-1"
+                              role="tablist"
+                              aria-label="Filter follow-up slots by time of day"
+                            >
+                              {(['ALL', 'Morning', 'Afternoon', 'Evening'] as const).map((sess) => {
+                                const bucket = sess === 'ALL' ? allSlots : sessionBuckets[sess];
+                                const openCnt = bucket.filter((s) =>
+                                  isAnnapurnaSlotSelectable(s, followUpSlotsData)
+                                ).length;
+                                const isActive = slotSessionFilter === sess;
+                                const label = sess === 'ALL' ? 'All' : sess;
+                                return (
+                                  <button
+                                    key={sess}
+                                    type="button"
+                                    role="tab"
+                                    aria-selected={isActive}
+                                    onClick={() => {
+                                      setSlotSessionFilter(sess);
+                                      if (sess !== 'ALL') {
+                                        setFollowUpSlot(sess);
+                                      }
+                                    }}
+                                    className={`h-7 px-1.5 rounded border text-[10px] font-medium cursor-pointer transition-colors truncate ${
+                                      isActive
+                                        ? 'bg-[#0D2A6C]/10 dark:bg-blue-900/40 text-[#0D2A6C] dark:text-blue-200 border-[#0D2A6C]'
+                                        : 'bg-white dark:bg-[#070D1F] text-neutral-600 dark:text-neutral-300 border-slate-200 dark:border-slate-700 hover:border-slate-400'
+                                    }`}
+                                  >
+                                    {label} ({openCnt}/{bucket.length})
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+
+                          {/* Admin full-slot override toggle */}
+                          {isAdmin && fullSlotsCount > 0 && !dayClosedOrPast && (
+                            <div className="p-2 rounded bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 space-y-1.5 text-[11px]">
+                              <label className="inline-flex items-center gap-2 font-medium text-amber-900 dark:text-amber-200 cursor-pointer">
                                 <input
-                                  id="annapurna-advance-booking-reason"
-                                  value={advanceBookingReason}
-                                  onChange={(e) => setAdvanceBookingReason(e.target.value)}
-                                  placeholder="Explain why advance slot booking beyond limit is required..."
-                                  className="w-full h-8 px-2.5 bg-white dark:bg-[#070D1F] border border-slate-200 dark:border-neutral-700 rounded"
-                                />
-                              </div>
-                            )}
-
-                          {followUpSlotsData && !loadingFollowUpSlots && !firstAvail && !(followUpSlotsData.isBeyondAdvanceWindow && !followUpSlotsData.canOverrideAdvanceBooking) && (
-                            <div className="p-2 rounded bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200">
-                              No slot available for {formatDateIST(nextFollowUpDate)}. The case can still be saved with Follow-up Date as Pending Slot Allocation.
-                            </div>
-                          )}
-
-                          {followUpSlotSelection === '__AUTO__' && firstAvail && (
-                            <div className="text-emerald-800 dark:text-emerald-300">
-                              Next available slot: <span className="font-mono font-semibold">{firstAvail.label}</span> ({firstAvail.bookedCount}/{firstAvail.maxCustomersPerSlot})
-                            </div>
-                          )}
-
-                          {followUpSlotAutoSyncNotice && (
-                            <div className="p-2 rounded bg-[#0D2A6C]/5 dark:bg-blue-950/30 border border-[#0D2A6C]/25 dark:border-[#0D2A6C] text-[#0D2A6C] dark:text-blue-200">
-                              {followUpSlotAutoSyncNotice}
-                            </div>
-                          )}
-
-                          {followUpSlotManualAlert && (
-                            <div className="p-2 rounded bg-[#E61C24]/5 dark:bg-red-950/30 border border-[#E61C24]/25 dark:border-red-800 text-red-900 dark:text-red-200 flex flex-wrap items-center justify-between gap-2">
-                              <span>{followUpSlotManualAlert}</span>
-                              {firstAvail && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setFollowUpSlotSelection('__AUTO__');
-                                    setFollowUpSlotManualAlert(null);
-                                    setFollowUpSlotSyncedAt(new Date().toISOString());
-                                    setFollowUpSlotAutoSyncNotice(
-                                      `Switched to Auto-Assign (${firstAvail.label})`
-                                    );
+                                  type="checkbox"
+                                  checked={slotCapacityOverride}
+                                  onChange={(e) => {
+                                    const checked = e.target.checked;
+                                    setSlotCapacityOverride(checked);
+                                    if (!checked) {
+                                      setSlotCapacityOverrideReason('');
+                                      const cur = allSlots.find((s) => s.slotStartTime === followUpSlotSelection);
+                                      if (cur && isAnnapurnaSlotFullState(cur)) {
+                                        setFollowUpSlotSelection('__AUTO__');
+                                      }
+                                    }
                                   }}
-                                  className="px-2 py-1 rounded bg-red-700 hover:bg-red-800 text-white font-medium text-[10px] cursor-pointer shrink-0"
-                                >
-                                  Use next available slot
-                                </button>
+                                />
+                                Admin Override: allow selecting full (1/1) slot
+                              </label>
+                              {slotCapacityOverride && (
+                                <input
+                                  type="text"
+                                  value={slotCapacityOverrideReason}
+                                  onChange={(e) => setSlotCapacityOverrideReason(e.target.value)}
+                                  placeholder="Required override reason (min 3 chars)"
+                                  aria-label="Admin full-slot override reason"
+                                  className="w-full h-8 px-2.5 bg-white dark:bg-[#070D1F] border border-amber-300 dark:border-amber-700 rounded text-[11px]"
+                                />
                               )}
                             </div>
                           )}
+
+                          {/* Visual slot box grid */}
+                          {visibleSlots.length > 0 ? (
+                            <div
+                              id="annapurna-followup-slot-grid"
+                              role="group"
+                              aria-label="Follow-up Slot Booking"
+                              className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 max-h-56 overflow-y-auto pr-0.5"
+                            >
+                              {visibleSlots.map((slot) => {
+                                const slotCapacity = Math.max(
+                                  1,
+                                  Number(slot.capacity ?? slot.maxCustomersPerSlot ?? 1) || 1
+                                );
+                                const booked = Math.max(0, Number(slot.bookedCount ?? 0) || 0);
+                                const isAvailable = isAnnapurnaSlotSelectable(slot, followUpSlotsData);
+                                const isFull = isAnnapurnaSlotFullState(slot);
+                                const canAdminOverrideSlot =
+                                  isAdmin && slotCapacityOverride && isFull && !dayClosedOrPast;
+                                const canPick = isAvailable || canAdminOverrideSlot;
+                                const isSelected = followUpSlotSelection === slot.slotStartTime;
+                                const capLabel = isAvailable
+                                  ? `${booked}/${slotCapacity} available`
+                                  : slot.status === 'CLOSED'
+                                    ? 'Closed'
+                                    : slot.status === 'PAST'
+                                      ? 'Past'
+                                      : `${booked}/${slotCapacity} full`;
+
+                                return (
+                                  <button
+                                    key={slot.slotStartTime}
+                                    type="button"
+                                    disabled={!canPick}
+                                    aria-pressed={isSelected}
+                                    onClick={() => handlePickSlotBox(slot)}
+                                    className={`p-2 rounded-md border text-left transition-colors ${
+                                      isSelected
+                                        ? 'bg-[#0D2A6C] text-white border-[#0D2A6C] ring-1 ring-[#0D2A6C]/30 cursor-pointer'
+                                        : isAvailable
+                                          ? 'bg-white dark:bg-[#070D1F] border-slate-200 dark:border-slate-700 hover:border-[#0D2A6C] hover:bg-[#0D2A6C]/5 cursor-pointer'
+                                          : canAdminOverrideSlot
+                                            ? 'bg-amber-50 dark:bg-amber-950/30 border-amber-400 dark:border-amber-700 text-amber-900 dark:text-amber-200 hover:bg-amber-100 cursor-pointer'
+                                            : 'bg-slate-100 dark:bg-[#0B132B] border-slate-200 dark:border-slate-800 text-slate-400 cursor-not-allowed opacity-80'
+                                    }`}
+                                  >
+                                    <div className="flex items-center justify-between gap-1">
+                                      <span className="font-mono font-semibold text-[10px] leading-tight">
+                                        {slot.label}
+                                      </span>
+                                      {!isAvailable && (
+                                        <Lock className="w-3 h-3 shrink-0 opacity-75" aria-hidden="true" />
+                                      )}
+                                    </div>
+                                    <div
+                                      className={`mt-1 text-[10px] font-mono ${
+                                        isSelected
+                                          ? 'text-blue-100'
+                                          : isAvailable
+                                            ? 'text-emerald-700 dark:text-emerald-400'
+                                            : canAdminOverrideSlot
+                                              ? 'text-amber-800 dark:text-amber-300'
+                                              : 'text-slate-400'
+                                      }`}
+                                    >
+                                      {capLabel}
+                                    </div>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          ) : (
+                            followUpSlotsData && !loadingFollowUpSlots && (
+                              <div className="p-2 rounded bg-[#F4F6FA] dark:bg-[#070D1F] border border-slate-200 dark:border-slate-800 text-[11px] text-neutral-500">
+                                {slotSessionFilter === 'ALL'
+                                  ? 'No slots generated for this date.'
+                                  : `No ${slotSessionFilter.toLowerCase()} slots on ${formatDateIST(nextFollowUpDate)}.`}
+                              </div>
+                            )
+                          )}
+
+                          {/* Selected slot synced summary */}
+                          {activeSelectedSlot && (
+                            <div className="px-2 py-1.5 rounded bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-900 text-[11px] text-emerald-900 dark:text-emerald-200 flex flex-wrap items-center justify-between gap-1.5">
+                              <span>
+                                {followUpSlotSelection === '__AUTO__' ? 'Auto-assigned' : 'Selected'}:{' '}
+                                <span className="font-mono font-semibold">{formatDateIST(nextFollowUpDate)}</span>
+                                {' · '}
+                                <span className="font-mono font-semibold">{activeSelectedSlot.label}</span>
+                              </span>
+                              <span className="font-mono text-[10px]">
+                                {getSlotSessionFromStartTime(activeSelectedSlot.slotStartTime)} ·{' '}
+                                {activeSelectedSlot.bookedCount}/{Math.max(1, Number(activeSelectedSlot.capacity ?? activeSelectedSlot.maxCustomersPerSlot ?? 1) || 1)}
+                                {isAnnapurnaSlotFullState(activeSelectedSlot) ? ' (Override)' : ''}
+                              </span>
+                            </div>
+                          )}
+
+                          <div className="space-y-1.5 text-[11px]">
+                            {followUpSlotsData?.isBeyondAdvanceWindow &&
+                              !followUpSlotsData.canOverrideAdvanceBooking && (
+                                <div className="p-2 rounded bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300">
+                                  Slots beyond {followUpSlotsData.advanceBookingDays ?? 14} days need advance booking permission. Case will be saved as Pending Slot Allocation.
+                                </div>
+                              )}
+
+                            {followUpSlotsData?.isBeyondAdvanceWindow &&
+                              followUpSlotsData.canOverrideAdvanceBooking &&
+                              firstAvail && (
+                                <div className="space-y-1 pt-0.5">
+                                  <label
+                                    htmlFor="annapurna-advance-booking-reason"
+                                    className="block font-medium text-neutral-700 dark:text-neutral-300"
+                                  >
+                                    Advance Booking Reason * (beyond {followUpSlotsData.advanceBookingDays ?? 14}d limit)
+                                  </label>
+                                  <input
+                                    id="annapurna-advance-booking-reason"
+                                    value={advanceBookingReason}
+                                    onChange={(e) => setAdvanceBookingReason(e.target.value)}
+                                    placeholder="Explain why advance slot booking beyond limit is required..."
+                                    className="w-full h-8 px-2.5 bg-white dark:bg-[#070D1F] border border-slate-200 dark:border-neutral-700 rounded"
+                                  />
+                                </div>
+                              )}
+
+                            {followUpSlotsData && !loadingFollowUpSlots && !firstAvail && !(followUpSlotsData.isBeyondAdvanceWindow && !followUpSlotsData.canOverrideAdvanceBooking) && (
+                              <div className="p-2 rounded bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200">
+                                No slot available for {formatDateIST(nextFollowUpDate)}. The case can still be saved with Follow-up Date as Pending Slot Allocation.
+                              </div>
+                            )}
+
+                            {followUpSlotAutoSyncNotice && (
+                              <div className="p-2 rounded bg-[#0D2A6C]/5 dark:bg-blue-950/30 border border-[#0D2A6C]/25 dark:border-[#0D2A6C] text-[#0D2A6C] dark:text-blue-200">
+                                {followUpSlotAutoSyncNotice}
+                              </div>
+                            )}
+
+                            {followUpSlotManualAlert && (
+                              <div className="p-2 rounded bg-[#E61C24]/5 dark:bg-red-950/30 border border-[#E61C24]/25 dark:border-red-800 text-red-900 dark:text-red-200 flex flex-wrap items-center justify-between gap-2">
+                                <span>{followUpSlotManualAlert}</span>
+                                {firstAvail && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setFollowUpSlotSelection('__AUTO__');
+                                      setFollowUpSlotManualAlert(null);
+                                      setFollowUpSlotSyncedAt(new Date().toISOString());
+                                      setFollowUpSlotAutoSyncNotice(
+                                        `Switched to Auto-Assign (${firstAvail.label})`
+                                      );
+                                    }}
+                                    className="px-2 py-1 rounded bg-red-700 hover:bg-red-800 text-white font-medium text-[10px] cursor-pointer shrink-0"
+                                  >
+                                    Use next available slot
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                          </div>
                         </div>
                       );
                     })()}

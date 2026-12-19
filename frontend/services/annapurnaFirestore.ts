@@ -608,6 +608,15 @@ export const annapurnaApi = {
       body: JSON.stringify({ statuses }),
     }),
 
+  addStatus: (label: string) =>
+    securityRequest<{ status: AnnapurnaStatusConfig; statuses: AnnapurnaStatusConfig[] }>(
+      '/api/annapurna/settings/statuses',
+      {
+        method: 'POST',
+        body: JSON.stringify({ label }),
+      }
+    ),
+
   updatePermissions: (permissionMatrix: Partial<AnnapurnaPermissionMatrix>) =>
     securityRequest<AnnapurnaPermissionMatrix>('/api/annapurna/settings/permissions', {
       method: 'PATCH',

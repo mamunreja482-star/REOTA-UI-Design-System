@@ -107149,6 +107149,9 @@ function registerAnnapurnaRoutes(app, securityStore, annapurnaStore, requireAuth
         "INVALID_SLOT"
       );
     }
+    const isSlotFullState = matchedSlot.status === "BOOKED" || matchedSlot.bookedCount >= Math.max(1, Number(matchedSlot.maxCustomersPerSlot || 1));
+    const isAdminFullOverrideAllowed = Boolean(params.allowFullSlotOverride) && actor.role === "ADMIN" && isSlotFullState && matchedSlot.status !== "CLOSED" && matchedSlot.status !== "PAST";
+    const cleanSlotOverrideReason = sanitizeText(String(params.slotCapacityOverrideReason || "")).trim().slice(0, 300);
     if (slotsInfo.remainingCapacity <= 0) {
       throw new FirestorePersistenceError(
         `Daily capacity (${slotsInfo.dailyCapacity}/${slotsInfo.dailyCapacity}) reached for ${appointmentDate}.`,
@@ -107157,11 +107160,20 @@ function registerAnnapurnaRoutes(app, securityStore, annapurnaStore, requireAuth
       );
     }
     if (matchedSlot.status !== "AVAILABLE") {
-      throw new FirestorePersistenceError(
-        `Slot ${matchedSlot.label} is not available (${matchedSlot.status}).`,
-        409,
-        "SLOT_UNAVAILABLE"
-      );
+      if (!isAdminFullOverrideAllowed) {
+        throw new FirestorePersistenceError(
+          `Slot ${matchedSlot.label} is not available (${matchedSlot.status}).`,
+          409,
+          "SLOT_UNAVAILABLE"
+        );
+      }
+      if (cleanSlotOverrideReason.length < 3) {
+        throw new FirestorePersistenceError(
+          "An override reason (at least 3 characters) is required when Admin overrides a full (1/1) slot.",
+          422,
+          "SLOT_CAPACITY_OVERRIDE_REASON_REQUIRED"
+        );
+      }
     }
     const duplicateBooking = erpStore.appointments.find(
       (a) => a.appointmentDate === appointmentDate && a.mobile === mobile10 && a.referenceNumber === params.caseId && a.status !== "Cancelled" && a.status !== "Rescheduled" && a.status !== "Completed"
@@ -107200,6 +107212,17 @@ function registerAnnapurnaRoutes(app, securityStore, annapurnaStore, requireAuth
         newValue: `${appointmentDate} ${matchedSlot.label} IST (>${slotsInfo.advanceBookingDays}d limit)`,
         reason: cleanAdvReason,
         notes: `ADVANCE_BOOKING_OVERRIDE actor=${actor.userId} role=${actor.role} caseId=${params.caseId} customerId=${params.customerId || ""} date=${appointmentDate} slot=${matchedSlot.slotStartTime} (${matchedSlot.label}) window=${slotsInfo.advanceBookingDays}d reason=${cleanAdvReason}`
+      });
+    }
+    if (isAdminFullOverrideAllowed && cleanSlotOverrideReason) {
+      auditHistory.push({
+        at: nowIso,
+        actorUserId: actor.userId,
+        actorRole: actor.role,
+        action: "CAPACITY_OVERRIDE",
+        newValue: `${appointmentDate} ${matchedSlot.label} IST (${matchedSlot.bookedCount + 1}/${Math.max(1, Number(matchedSlot.maxCustomersPerSlot || 1))})`,
+        reason: cleanSlotOverrideReason,
+        notes: `SLOT_CAPACITY_OVERRIDE actor=${actor.userId} role=${actor.role} caseId=${params.caseId} date=${appointmentDate} slot=${matchedSlot.slotStartTime} (${matchedSlot.label}) reason=${cleanSlotOverrideReason}`
       });
     }
     const apptRecord = {
@@ -107260,8 +107283,13 @@ function registerAnnapurnaRoutes(app, securityStore, annapurnaStore, requireAuth
     if (!targetCase.linkedAppointmentIds.includes(apptRecord.appointmentId)) {
       targetCase.linkedAppointmentIds.push(apptRecord.appointmentId);
     }
+    const slotHour = Number(String(matchedSlot.slotStartTime || "").split(":")[0]);
+    if (!targetCase.followUpSlot && Number.isFinite(slotHour)) {
+      targetCase.followUpSlot = slotHour < 12 ? "Morning" : slotHour >= 17 ? "Evening" : "Afternoon";
+    }
     targetCase.followUpSlotId = buildFollowUpSlotKey(appointmentDate, matchedSlot.slotStartTime);
     targetCase.followUpSlotLabel = matchedSlot.label;
+    targetCase.followUpSlotTimeRange = matchedSlot.label;
     targetCase.followUpAppointmentId = apptRecord.appointmentId;
     targetCase.followUpSlotStatus = "CONFIRMED";
     targetCase.scheduledDate = appointmentDate;
@@ -107271,6 +107299,10 @@ function registerAnnapurnaRoutes(app, securityStore, annapurnaStore, requireAuth
     if (params.isBeyondAdvanceWindow && params.advanceBookingReason) {
       targetCase.advanceBookingOverrideUsed = true;
       targetCase.advanceBookingReason = params.advanceBookingReason;
+    }
+    if (params.slotCapacityOverrideUsed && params.slotCapacityOverrideReason) {
+      targetCase.followUpSlotOverrideUsed = true;
+      targetCase.followUpSlotOverrideReason = params.slotCapacityOverrideReason;
     }
     targetCase.updatedAt = nowIso;
     const apptAudit = annapurnaStore.appendAuditLog({
@@ -107309,6 +107341,31 @@ function registerAnnapurnaRoutes(app, securityStore, annapurnaStore, requireAuth
       advAudit.slot = slotDesc;
       advAudit.window = windowDays;
       targetCase.auditTrail.push(advAudit);
+    }
+    if (params.slotCapacityOverrideUsed && params.slotCapacityOverrideReason) {
+      const slotDesc = `${matchedSlot.slotStartTime} (${matchedSlot.label})`;
+      const capAudit = annapurnaStore.appendAuditLog({
+        timestamp: nowIso,
+        actorUserId: actor.userId,
+        actorRole: actor.role,
+        action: "SLOT_CAPACITY_OVERRIDE",
+        caseId: targetCase.caseId,
+        reason: params.slotCapacityOverrideReason,
+        afterValues: {
+          actor: actor.userId,
+          role: actor.role,
+          caseId: targetCase.caseId,
+          date: appointmentDate,
+          slot: slotDesc,
+          previousBookedCount: matchedSlot.bookedCount,
+          maxCustomersPerSlot: matchedSlot.maxCustomersPerSlot,
+          reason: params.slotCapacityOverrideReason
+        },
+        note: `SLOT_CAPACITY_OVERRIDE actor=${actor.userId} role=${actor.role} caseId=${targetCase.caseId} date=${appointmentDate} slot=${slotDesc} reason=${params.slotCapacityOverrideReason}`
+      });
+      capAudit.date = appointmentDate;
+      capAudit.slot = slotDesc;
+      targetCase.auditTrail.push(capAudit);
     }
     if (params.followUpId) {
       const fup = annapurnaStore.followUps.find((f) => f.followUpId === String(params.followUpId));
@@ -107833,6 +107890,8 @@ function registerAnnapurnaRoutes(app, securityStore, annapurnaStore, requireAuth
     const rawFollowUpSlotName = sanitizeText(String(body.followUpSlot || "")).trim();
     const normalizedFollowUpSlot = rawFollowUpSlotName === "Morning" || rawFollowUpSlotName === "Afternoon" || rawFollowUpSlotName === "Evening" ? rawFollowUpSlotName : /^morning$/i.test(rawFollowUpSlotName) ? "Morning" : /^afternoon$/i.test(rawFollowUpSlotName) ? "Afternoon" : /^evening$/i.test(rawFollowUpSlotName) ? "Evening" : rawFollowUpSlotStart ? Number(rawFollowUpSlotStart.split(":")[0]) < 12 ? "Morning" : Number(rawFollowUpSlotStart.split(":")[0]) >= 17 ? "Evening" : "Afternoon" : null;
     const advanceBookingReasonInput = sanitizeText(String(body.advanceBookingReason || "")).trim().slice(0, 300);
+    const slotCapacityOverrideRequested = Boolean(body.slotCapacityOverride);
+    const slotCapacityOverrideReasonInput = sanitizeText(String(body.slotCapacityOverrideReason || "")).trim().slice(0, 300);
     const slotAutoSyncedAtInput = typeof body.slotAutoSyncedAt === "string" && !Number.isNaN(Date.parse(body.slotAutoSyncedAt)) ? new Date(body.slotAutoSyncedAt).toISOString() : null;
     const requestedStatusRaw = String(
       body.status || (isCaseManagementMode ? "New Application" : "Submitted")
@@ -108194,6 +108253,7 @@ function registerAnnapurnaRoutes(app, securityStore, annapurnaStore, requireAuth
                 ignoreAdvanceWindow: canOverrideAdvance
               });
               let chosenSlot = null;
+              let adminFullSlotOverrideActive = false;
               let pendingSlotReason = null;
               if (requestedSlotMode === "MANUAL") {
                 if (!canBookAppt) {
@@ -108229,13 +108289,50 @@ function registerAnnapurnaRoutes(app, securityStore, annapurnaStore, requireAuth
                 const manualMatched = slotsInfo.slots.find(
                   (s2) => s2.slotStartTime === rawFollowUpSlotStart
                 );
-                if (slotsInfo.isClosed || !slotsInfo.isWorkingDay || slotsInfo.isPastDate || slotsInfo.remainingCapacity <= 0 || !manualMatched || manualMatched.status !== "AVAILABLE") {
+                const manualSlotIsFull = Boolean(
+                  manualMatched && (manualMatched.status === "BOOKED" || manualMatched.bookedCount >= Math.max(1, Number(manualMatched.maxCustomersPerSlot || 1))) && manualMatched.status !== "CLOSED" && manualMatched.status !== "PAST"
+                );
+                if (slotsInfo.isClosed || !slotsInfo.isWorkingDay || slotsInfo.isPastDate || slotsInfo.remainingCapacity <= 0 || !manualMatched || manualMatched.status === "CLOSED" || manualMatched.status === "PAST") {
                   throw {
                     httpStatus: 409,
                     code: "SLOT_UNAVAILABLE",
                     message: manualMatched ? `Selected slot ${manualMatched.label} on ${formatIsoDateDdMmYyyy(effectiveDate)} is no longer available (${manualMatched.status}).` : `Selected slot is no longer available on ${formatIsoDateDdMmYyyy(effectiveDate)}.`,
                     extra: { slotsData: { ...slotsInfo, canOverrideAdvanceBooking: canOverrideAdvance } }
                   };
+                }
+                if (manualMatched.status !== "AVAILABLE") {
+                  if (!slotCapacityOverrideRequested) {
+                    throw {
+                      httpStatus: 409,
+                      code: "SLOT_UNAVAILABLE",
+                      message: `Selected slot ${manualMatched.label} on ${formatIsoDateDdMmYyyy(effectiveDate)} is no longer available (${manualMatched.status}).`,
+                      extra: { slotsData: { ...slotsInfo, canOverrideAdvanceBooking: canOverrideAdvance } }
+                    };
+                  }
+                  if (!manualSlotIsFull) {
+                    throw {
+                      httpStatus: 409,
+                      code: "SLOT_UNAVAILABLE",
+                      message: `Selected slot ${manualMatched.label} on ${formatIsoDateDdMmYyyy(effectiveDate)} cannot be overridden (${manualMatched.status}).`,
+                      extra: { slotsData: { ...slotsInfo, canOverrideAdvanceBooking: canOverrideAdvance } }
+                    };
+                  }
+                  if (actor.role !== "ADMIN") {
+                    throw {
+                      httpStatus: 403,
+                      code: "SLOT_CAPACITY_OVERRIDE_FORBIDDEN",
+                      message: "Forbidden: Only Admin can override a full (1/1) follow-up slot.",
+                      extra: { slotsData: { ...slotsInfo, canOverrideAdvanceBooking: canOverrideAdvance } }
+                    };
+                  }
+                  if (slotCapacityOverrideReasonInput.length < 3) {
+                    throw new FirestorePersistenceError(
+                      "An override reason (at least 3 characters) is required when Admin overrides a full (1/1) slot.",
+                      422,
+                      "SLOT_CAPACITY_OVERRIDE_REASON_REQUIRED"
+                    );
+                  }
+                  adminFullSlotOverrideActive = true;
                 }
                 chosenSlot = manualMatched;
               } else {
@@ -108281,6 +108378,8 @@ function registerAnnapurnaRoutes(app, securityStore, annapurnaStore, requireAuth
                     slotStartTime: chosenSlot.slotStartTime,
                     remarks: `Follow-up visit for ${allocatedCaseId}`,
                     advanceBookingReason: advanceBookingReasonInput,
+                    allowFullSlotOverride: adminFullSlotOverrideActive,
+                    slotCapacityOverrideReason: adminFullSlotOverrideActive ? slotCapacityOverrideReasonInput : void 0,
                     bookingNote: `Follow-up slot booked during creation of Annapurna Case ${allocatedCaseId}`,
                     nowIso: now,
                     precomputedSlotsInfo: slotsInfo
@@ -108301,7 +108400,9 @@ function registerAnnapurnaRoutes(app, securityStore, annapurnaStore, requireAuth
                     isBeyondAdvanceWindow: prep.isBeyondAdvanceWindow,
                     advanceBookingDays: slotsInfo.advanceBookingDays,
                     advanceBookingReason: prep.advanceBookingReason,
-                    auditNote: `Confirmed follow-up appointment ${prep.apptRecord.appointmentId} (${formatIsoDateDdMmYyyy(effectiveDate)} ${prep.matchedSlot.label} IST)`
+                    slotCapacityOverrideUsed: adminFullSlotOverrideActive,
+                    slotCapacityOverrideReason: adminFullSlotOverrideActive ? slotCapacityOverrideReasonInput : void 0,
+                    auditNote: `Confirmed follow-up appointment ${prep.apptRecord.appointmentId} (${formatIsoDateDdMmYyyy(effectiveDate)} ${prep.matchedSlot.label} IST)${adminFullSlotOverrideActive ? " [Admin Full-Slot Override]" : ""}`
                   });
                   return prep;
                 };
@@ -108341,7 +108442,7 @@ function registerAnnapurnaRoutes(app, securityStore, annapurnaStore, requireAuth
                           "DAILY_CAPACITY_FULL"
                         );
                       }
-                      if (liveSlotCount >= slotsInfo.maxCustomersPerSlot) {
+                      if (liveSlotCount >= slotsInfo.maxCustomersPerSlot && !adminFullSlotOverrideActive) {
                         throw new FirestorePersistenceError(
                           `Slot capacity (${slotsInfo.maxCustomersPerSlot}) exceeded inside Firestore transaction.`,
                           409,
@@ -109959,6 +110060,81 @@ function registerAnnapurnaRoutes(app, securityStore, annapurnaStore, requireAuth
     onPersistRuntime?.();
     return ok9(res, annapurnaStore.settings.departments, "Departments updated.");
   });
+  app.post("/api/annapurna/settings/statuses", requireAuth, async (req, res) => {
+    const actor = req.authUser;
+    const isSettingsAdmin = hasMatrixPermission(actor, "manageSettings");
+    if (!isSettingsAdmin && !hasMatrixPermission(actor, "createCase")) {
+      return fail9(res, "Forbidden: insufficient permissions to add an application status.", 403);
+    }
+    const rawLabel = sanitizeText(String(req.body?.label || "")).trim().replace(/\s+/g, " ");
+    if (!rawLabel) {
+      return fail9(res, "Application status label is required.", 422);
+    }
+    if (rawLabel.length < 2 || rawLabel.length > 60) {
+      return fail9(res, "Application status label must be between 2 and 60 characters.", 422);
+    }
+    const normalizedLabel = rawLabel.toLowerCase();
+    const duplicate = annapurnaStore.settings.statuses.find(
+      (s2) => String(s2.label || "").trim().toLowerCase() === normalizedLabel
+    );
+    if (duplicate) {
+      return fail9(res, `Application status "${duplicate.label}" already exists.`, 409, "DUPLICATE_STATUS");
+    }
+    const baseSlug = rawLabel.toUpperCase().replace(/[^A-Z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 40);
+    const existingCodes = new Set(annapurnaStore.settings.statuses.map((s2) => s2.code));
+    let candidateCode = baseSlug || `CUSTOM_${Date.now().toString(36).toUpperCase()}`;
+    let suffix = 2;
+    while (existingCodes.has(candidateCode)) {
+      candidateCode = `${baseSlug || "CUSTOM"}_${suffix++}`;
+    }
+    const maxOrder = annapurnaStore.settings.statuses.reduce(
+      (max, s2) => Math.max(max, Number.isFinite(Number(s2.displayOrder)) ? Number(s2.displayOrder) : 0),
+      0
+    );
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const newStatus = {
+      code: candidateCode,
+      label: rawLabel,
+      displayOrder: maxOrder + 1,
+      isDefault: false,
+      isTerminal: false,
+      isRejected: false,
+      allowsReappeal: false,
+      requiresConfirmation: isSettingsAdmin ? Boolean(req.body?.requiresConfirmation) : false,
+      requiresApprovalPermission: isSettingsAdmin ? Boolean(req.body?.requiresApprovalPermission) : false,
+      active: true,
+      archivedAt: null,
+      updatedBy: actor.userId,
+      updatedAt: now
+    };
+    annapurnaStore.settings.statuses = [...annapurnaStore.settings.statuses, newStatus].sort(
+      (a, b) => a.displayOrder - b.displayOrder
+    );
+    annapurnaStore.settings.updatedAt = now;
+    annapurnaStore.settings.updatedBy = actor.userId;
+    annapurnaStore.appendAuditLog({
+      timestamp: now,
+      actorUserId: actor.userId,
+      actorRole: actor.role,
+      action: "STATUS_ADDED",
+      afterValues: {
+        code: newStatus.code,
+        label: newStatus.label,
+        displayOrder: newStatus.displayOrder,
+        requiresConfirmation: newStatus.requiresConfirmation,
+        requiresApprovalPermission: newStatus.requiresApprovalPermission
+      },
+      note: `Added custom application status "${newStatus.label}" (${newStatus.code})`
+    });
+    await persistAuxSettingsIfPossible();
+    onPersistRuntime?.();
+    return ok9(
+      res,
+      { status: newStatus, statuses: annapurnaStore.settings.statuses },
+      "Application status added.",
+      201
+    );
+  });
   app.patch("/api/annapurna/settings/statuses", requireAuth, async (req, res) => {
     const actor = req.authUser;
     if (!hasMatrixPermission(actor, "manageSettings")) {
@@ -109971,7 +110147,7 @@ function registerAnnapurnaRoutes(app, securityStore, annapurnaStore, requireAuth
     const now = (/* @__PURE__ */ new Date()).toISOString();
     const cleaned = items.map((s2, idx) => ({
       code: sanitizeText(String(s2.code || s2.label)).toUpperCase().replace(/[^A-Z0-9_]+/g, "_"),
-      label: sanitizeText(String(s2.label || "")).trim(),
+      label: sanitizeText(String(s2.label || "")).trim().replace(/\s+/g, " "),
       displayOrder: Number.isFinite(Number(s2.displayOrder)) ? Number(s2.displayOrder) : idx + 1,
       isDefault: Boolean(s2.isDefault),
       isTerminal: Boolean(s2.isTerminal),
@@ -109986,6 +110162,19 @@ function registerAnnapurnaRoutes(app, securityStore, annapurnaStore, requireAuth
     }));
     if (cleaned.some((s2) => !s2.label)) {
       return fail9(res, "Every status must have a label.", 422);
+    }
+    const seenLabels = /* @__PURE__ */ new Set();
+    for (const s2 of cleaned) {
+      const key = s2.label.toLowerCase();
+      if (seenLabels.has(key)) {
+        return fail9(
+          res,
+          `Duplicate application status label "${s2.label}" is not allowed.`,
+          409,
+          "DUPLICATE_STATUS"
+        );
+      }
+      seenLabels.add(key);
     }
     annapurnaStore.settings.statuses = cleaned.sort((a, b) => a.displayOrder - b.displayOrder);
     annapurnaStore.settings.updatedAt = now;
