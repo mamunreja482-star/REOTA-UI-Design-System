@@ -193,6 +193,7 @@ export const AnnapurnaYojanaPage: React.FC<AnnapurnaYojanaPageProps> = ({
   const [followUpSlotsData, setFollowUpSlotsData] = useState<AnnapurnaDayScheduleResponse | null>(null);
   const [loadingFollowUpSlots, setLoadingFollowUpSlots] = useState(false);
   const [followUpSlotSelection, setFollowUpSlotSelection] = useState<string>('__AUTO__');
+  const [followUpSlot, setFollowUpSlot] = useState<'Morning' | 'Afternoon' | 'Evening' | ''>('');
   const [followUpSlotSyncedAt, setFollowUpSlotSyncedAt] = useState<string | null>(null);
   const [followUpSlotAutoSyncNotice, setFollowUpSlotAutoSyncNotice] = useState<string | null>(null);
   const [followUpSlotManualAlert, setFollowUpSlotManualAlert] = useState<string | null>(null);
@@ -444,6 +445,7 @@ export const AnnapurnaYojanaPage: React.FC<AnnapurnaYojanaPageProps> = ({
     setFollowUpSlotsData(null);
     setLoadingFollowUpSlots(false);
     setFollowUpSlotSelection('__AUTO__');
+    setFollowUpSlot('');
     setFollowUpSlotSyncedAt(null);
     setFollowUpSlotAutoSyncNotice(null);
     setFollowUpSlotManualAlert(null);
@@ -1096,6 +1098,7 @@ export const AnnapurnaYojanaPage: React.FC<AnnapurnaYojanaPageProps> = ({
     setFollowUpPreviewError(null);
     setFollowUpSlotsData(null);
     setFollowUpSlotSelection('__AUTO__');
+    setFollowUpSlot('');
     setFollowUpSlotSyncedAt(null);
     setFollowUpSlotAutoSyncNotice(null);
     setFollowUpSlotManualAlert(null);
@@ -1275,6 +1278,7 @@ export const AnnapurnaYojanaPage: React.FC<AnnapurnaYojanaPageProps> = ({
             : undefined,
         ...(cleanedPortalRefs.length > 0 ? { portalReferences: cleanedPortalRefs } : {}),
         ...(followUpIntervalDays !== null ? { followUpIntervalDays } : {}),
+        ...(followUpSlot ? { followUpSlot } : {}),
         ...(nextFollowUpDate
           ? {
               nextFollowUpDate,
@@ -2676,6 +2680,53 @@ export const AnnapurnaYojanaPage: React.FC<AnnapurnaYojanaPageProps> = ({
                     </option>
                   ))}
                 </select>
+                {(() => {
+                  const st = initialStatus.toLowerCase();
+                  let suggestion = 'Record portal reference details and confirm the applicant follow-up date.';
+                  if (st.includes('new') || st.includes('draft')) {
+                    suggestion = 'Suggestion: Verify Aadhaar/ration card checklist, capture consent, and set an initial follow-up slot.';
+                  } else if (st.includes('pending') || st.includes('hold') || st.includes('missing') || st.includes('doc')) {
+                    suggestion = 'Suggestion: List missing documents in remarks and book a reminder slot with the applicant.';
+                  } else if (st.includes('submit') || st.includes('progress') || st.includes('review')) {
+                    suggestion = 'Suggestion: Save the portal reference number and schedule a 14-day status check follow-up.';
+                  } else if (st.includes('approv') || st.includes('complete') || st.includes('resolved')) {
+                    suggestion = 'Suggestion: Share confirmation receipt and notify the applicant for collection/verification.';
+                  } else if (st.includes('reject') || st.includes('cancel') || st.includes('closed')) {
+                    suggestion = 'Suggestion: Capture the official rejection/closure reason in remarks before saving.';
+                  }
+                  return (
+                    <p
+                      className="mt-1.5 px-2.5 py-1.5 rounded bg-white dark:bg-[#0B132B]/90 border border-slate-200 dark:border-slate-700 text-[11px] text-[#0D2A6C] dark:text-blue-200"
+                      role="note"
+                    >
+                      {suggestion}
+                    </p>
+                  );
+                })()}
+                <div className="mt-2.5">
+                  <label className="block text-[11px] font-medium text-neutral-600 dark:text-neutral-300 mb-1">
+                    Preferred Follow-up Slot (Optional)
+                  </label>
+                  <div className="grid grid-cols-3 gap-1.5" role="group" aria-label="Preferred follow-up slot">
+                    {(['Morning', 'Afternoon', 'Evening'] as const).map((slotOption) => {
+                      const active = followUpSlot === slotOption;
+                      return (
+                        <button
+                          key={slotOption}
+                          type="button"
+                          onClick={() => setFollowUpSlot(active ? '' : slotOption)}
+                          className={`h-8 px-2 rounded border text-[11px] font-medium cursor-pointer transition-colors ${
+                            active
+                              ? 'bg-[#0D2A6C] text-white border-[#0D2A6C]'
+                              : 'bg-white dark:bg-[#0B132B]/90 border-slate-300 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800'
+                          }`}
+                        >
+                          {slotOption}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
               </div>
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2">
@@ -2815,6 +2866,12 @@ export const AnnapurnaYojanaPage: React.FC<AnnapurnaYojanaPageProps> = ({
                         const chosenSlot = (followUpSlotsData?.slots || []).find(
                           (s) => s.slotStartTime === val
                         );
+                        if (chosenSlot?.slotStartTime) {
+                          const hour = Number(chosenSlot.slotStartTime.split(':')[0]);
+                          if (Number.isFinite(hour)) {
+                            setFollowUpSlot(hour < 12 ? 'Morning' : hour >= 17 ? 'Evening' : 'Afternoon');
+                          }
+                        }
                         const firstAvail = (followUpSlotsData?.slots || []).find(
                           (s) => isAnnapurnaSlotSelectable(s, followUpSlotsData)
                         );

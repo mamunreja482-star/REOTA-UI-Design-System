@@ -351,10 +351,12 @@ function parsePublicAppointmentFromLocation(): PublicAppointmentRoute | null {
       return { mode: 'track', appointmentId: trackId, token };
     }
     const bookFlag = params.get('bookAppointment');
+    const publicParam = params.get('public')?.trim().toLowerCase();
     const pathname = (window.location.pathname || '').replace(/\/+$/, '').toLowerCase();
     if (
       bookFlag === '1' ||
       bookFlag === 'true' ||
+      publicParam === 'booking' ||
       pathname === '/book' ||
       pathname === '/appointments/book'
     ) {

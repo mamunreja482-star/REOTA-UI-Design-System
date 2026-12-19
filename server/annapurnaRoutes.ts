@@ -1565,6 +1565,25 @@ export function registerAnnapurnaRoutes(
     if (requestedSlotMode === 'MANUAL' && !rawFollowUpSlotStart) {
       return fail(res, 'Select a valid time slot (12-hour AM/PM IST) for manual follow-up slot booking.', 422);
     }
+    const rawFollowUpSlotName = sanitizeText(String(body.followUpSlot || '')).trim();
+    const normalizedFollowUpSlot: 'Morning' | 'Afternoon' | 'Evening' | null =
+      rawFollowUpSlotName === 'Morning' ||
+      rawFollowUpSlotName === 'Afternoon' ||
+      rawFollowUpSlotName === 'Evening'
+        ? rawFollowUpSlotName
+        : /^morning$/i.test(rawFollowUpSlotName)
+          ? 'Morning'
+          : /^afternoon$/i.test(rawFollowUpSlotName)
+            ? 'Afternoon'
+            : /^evening$/i.test(rawFollowUpSlotName)
+              ? 'Evening'
+              : rawFollowUpSlotStart
+                ? Number(rawFollowUpSlotStart.split(':')[0]) < 12
+                  ? 'Morning'
+                  : Number(rawFollowUpSlotStart.split(':')[0]) >= 17
+                    ? 'Evening'
+                    : 'Afternoon'
+                : null;
     const advanceBookingReasonInput = sanitizeText(String(body.advanceBookingReason || '')).trim().slice(0, 300);
     const slotAutoSyncedAtInput =
       typeof body.slotAutoSyncedAt === 'string' && !Number.isNaN(Date.parse(body.slotAutoSyncedAt))
@@ -1863,6 +1882,9 @@ export function registerAnnapurnaRoutes(
                   : {}),
                 ...(resolvedNextFollowUpDate !== undefined
                   ? { nextFollowUpDate: resolvedNextFollowUpDate }
+                  : {}),
+                ...(normalizedFollowUpSlot
+                  ? { followUpSlot: normalizedFollowUpSlot }
                   : {}),
                 smsConsentGranted,
                 whatsappConsentGranted,
@@ -2234,10 +2256,9 @@ export function registerAnnapurnaRoutes(
                             updatedAt: now,
                           });
                           tx.set(capRef, { dayBooked: liveDayCount + 1, slots: txSlots, updatedAt: now });
-                          const { trackingTokenHash: _omit, ...safeAppt } = prep.apptRecord;
                           tx.set(
                             firestore.collection('appointments').doc(prep.apptRecord.appointmentId),
-                            stripUndefinedDeep(safeAppt) as Record<string, unknown>
+                            stripUndefinedDeep(prep.apptRecord) as unknown as Record<string, unknown>
                           );
                           tx.set(
                             firestore.collection('annapurnaCases').doc(allocatedId),
@@ -4636,10 +4657,9 @@ export function registerAnnapurnaRoutes(
 
                   txSlots[slotStartTime] = liveSlotCount + 1;
                   tx.set(capRef, { dayBooked: liveDayCount + 1, slots: txSlots, updatedAt: nowIso });
-                  const { trackingTokenHash: _omit, ...safeAppt } = prep.apptRecord;
                   tx.set(
                     firestore.collection('appointments').doc(prep.apptRecord.appointmentId),
-                    stripUndefinedDeep(safeAppt) as Record<string, unknown>
+                    stripUndefinedDeep(prep.apptRecord) as unknown as Record<string, unknown>
                   );
                   tx.set(
                     firestore.collection('annapurnaCases').doc(targetCase.caseId),

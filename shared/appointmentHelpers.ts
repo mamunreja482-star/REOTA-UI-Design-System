@@ -41,6 +41,8 @@ export const DEFAULT_LUNCH_END_TIME = '14:00';
 export const DEFAULT_SLOT_DURATION_MINUTES = 15;
 export const DEFAULT_MIN_ADVANCE_MINUTES = 30;
 export const DEFAULT_MAX_CUSTOMERS_PER_SLOT = 1;
+export const PUBLIC_MAX_ADVANCE_BOOKING_DAYS = 14;
+export type AppointmentSlotSession = 'MORNING' | 'AFTERNOON' | 'EVENING';
 
 export function parse12hTimeTo24h(input: string): string | null {
   const clean = String(input || '').trim().replace(/\s*IST$/i, '').trim();
@@ -214,7 +216,7 @@ export interface RawGeneratedSlot {
   slotStartTime: string;
   slotEndTime: string;
   label: string;
-  session: 'MORNING' | 'AFTERNOON';
+  session: AppointmentSlotSession;
 }
 
 export function generateOperatingDaySlots(params: {
@@ -249,8 +251,12 @@ export function generateOperatingDaySlots(params: {
     }
     const sStr = formatMinutesToHHMM(cursor);
     const eStr = formatMinutesToHHMM(slotEnd);
-    const session: 'MORNING' | 'AFTERNOON' =
-      hasValidLunch && cursor >= lunchEnd ? 'AFTERNOON' : 'MORNING';
+    const session: AppointmentSlotSession =
+      cursor < 12 * 60
+        ? 'MORNING'
+        : cursor >= 17 * 60
+          ? 'EVENING'
+          : 'AFTERNOON';
     slots.push({
       slotStartTime: sStr,
       slotEndTime: eStr,

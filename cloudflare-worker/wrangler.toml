@@ -1,0 +1,18 @@
+name = "mun-computer-api-proxy"
+main = "worker.js"
+compatibility_date = "2026-04-01"
+
+routes = [
+  { pattern = "muncomputer.org/api", zone_name = "muncomputer.org" },
+  { pattern = "muncomputer.org/api/*", zone_name = "muncomputer.org" },
+  { pattern = "www.muncomputer.org/api", zone_name = "muncomputer.org" },
+  { pattern = "www.muncomputer.org/api/*", zone_name = "muncomputer.org" },
+  { pattern = "app.muncomputer.org/api", zone_name = "muncomputer.org" },
+  { pattern = "app.muncomputer.org/api/*", zone_name = "muncomputer.org" }
+]
+
+[vars]
+BACKEND_API_ORIGIN = "https://asia-south1-appmuncomputerorg.cloudfunctions.net/api"
+
+# Set CF_PROXY_SHARED_SECRET via Wrangler secret (never commit plaintext):
+#   wrangler secret put CF_PROXY_SHARED_SECRET

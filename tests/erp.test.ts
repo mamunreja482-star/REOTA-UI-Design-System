@@ -446,7 +446,6 @@ test('Q13-Q35: Dynamic Form Versioning, Private Docs, 12-Status State Machine, S
           applicant_pan: 'ABCDE1234F',
           delivery_address: 'Mamudpur, Domkal, Murshidabad',
         },
-        initialPayment: { amount: 100, paymentMethod: 'Cash' },
       },
       staffCookies
     );

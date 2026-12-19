@@ -434,8 +434,13 @@ export async function securityRequest<T>(
         throw firstErr;
       }
 
+      // Never waste retries on disabled deployments (402) or error pages
+      if (res.status === 402) {
+        return res;
+      }
+
       const ct = (res.headers.get('content-type') || '').toLowerCase();
-      if (isSafeReadMethod && res.status === 200 && ct.includes('text/html')) {
+      if (isSafeReadMethod && ct.includes('text/html')) {
         let text = '';
         try {
           const clone = res.clone();
@@ -443,12 +448,17 @@ export async function securityRequest<T>(
         } catch {
           // Ignore clone text errors
         }
-        if (/Starting Server/i.test(text) || /<title>Starting Server/i.test(text) || /<!doctype html>/i.test(text)) {
+        if (/DEPLOYMENT_DISABLED/i.test(text)) {
+          return res;
+        }
+        // Only retry HTML if the dev server explicitly signals startup in progress
+        if (res.status === 200 && /<title>Starting Server/i.test(text)) {
           if (attempts < maxAttempts && !fetchOptions.signal?.aborted) {
             await new Promise((r) => setTimeout(r, attempts * 800));
             continue;
           }
         }
+        return res;
       }
       return res;
     }
@@ -494,16 +504,22 @@ export async function securityRequest<T>(
         bodySnippet,
       });
 
+      if (res.status === 402 || /DEPLOYMENT_DISABLED/i.test(bodySnippet)) {
+        throw new SecurityApiError(
+          `Backend deployment is currently disabled or unavailable (HTTP ${res.status} on ${endpoint}).`,
+          { status: 402, code: 'DEPLOYMENT_DISABLED', endpoint, retryable: false }
+        );
+      }
       if (res.redirected) {
         throw new SecurityApiError(
           `Session proxy redirected API request (${endpoint}). Refresh the portal page and retry.`,
-          { status: res.status, code: 'PROXY_REDIRECT', endpoint }
+          { status: res.status, code: 'PROXY_REDIRECT', endpoint, retryable: false }
         );
       }
       if (contentType.includes('text/html') || trimmed.startsWith('<')) {
         throw new SecurityApiError(
           `Backend API returned HTML instead of JSON (HTTP ${res.status} on ${endpoint}). Refresh the page or verify backend routing.`,
-          { status: res.status, code: 'HTML_RESPONSE', endpoint }
+          { status: res.status, code: 'HTML_RESPONSE', endpoint, retryable: false }
         );
       }
       const isVercelOrGeneric500 =
@@ -516,7 +532,7 @@ export async function securityRequest<T>(
       }
       throw new SecurityApiError(
         `Unexpected non-JSON response from server (HTTP ${res.status}) for ${endpoint}.`,
-        { status: res.status, code: 'NON_JSON_RESPONSE', endpoint }
+        { status: res.status, code: 'NON_JSON_RESPONSE', endpoint, retryable: false }
       );
     }
 
@@ -648,13 +664,20 @@ export async function securityRequest<T>(
       ) {
         window.dispatchEvent(new CustomEvent('mun:password-change-required', { detail: payload.data }));
       }
-      throw new SecurityApiError(errMessage, {
-        status: response.status,
-        code: errCode,
-        endpoint,
-        errors: payload.errors,
-        data: payload.data,
-      });
+      const isDeploymentDisabled = response.status === 402 || errCode === 'DEPLOYMENT_DISABLED';
+      throw new SecurityApiError(
+        isDeploymentDisabled && !payload.message
+          ? `Backend deployment is currently disabled or unavailable (HTTP ${response.status} on ${endpoint}).`
+          : errMessage,
+        {
+          status: response.status,
+          code: isDeploymentDisabled ? 'DEPLOYMENT_DISABLED' : errCode,
+          endpoint,
+          errors: payload.errors,
+          data: payload.data,
+          ...(isDeploymentDisabled ? { retryable: false } : {}),
+        }
+      );
     }
 
     if (isMutatingMethod) {

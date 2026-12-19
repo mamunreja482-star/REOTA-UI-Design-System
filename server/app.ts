@@ -1482,6 +1482,13 @@ export function createApp(
     }
     if (p === '/api/public/appointments/otp/send') return 'public_appointment_otp';
     if (p === '/api/public/appointments/otp/verify') return 'public_appointment_otp_verify';
+    if (p === '/api/public/appointments/book') return 'public_appointment_book';
+    if (
+      p === '/api/public/appointments/track' ||
+      /^\/api\/public\/appointments\/[^/]+\/slip\.pdf$/.test(p)
+    ) {
+      return 'public_appointment_track';
+    }
     return 'auth_login';
   };
 

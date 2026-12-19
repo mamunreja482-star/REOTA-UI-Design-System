@@ -49,6 +49,9 @@ export const WbsedclBillingPage: React.FC<WbsedclBillingPageProps> = ({
   const [submittingPayment, setSubmittingPayment] = useState(false);
 
   const [customerId, setCustomerId] = useState('');
+  const [consumerId, setConsumerId] = useState('');
+  const [installationNo, setInstallationNo] = useState('');
+  const [billDate, setBillDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [installmentId, setInstallmentId] = useState('');
   const [billAmountText, setBillAmountText] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<WbsedclPaymentMethod>('Cash');
@@ -106,12 +109,18 @@ export const WbsedclBillingPage: React.FC<WbsedclBillingPageProps> = ({
 
   const handlePaySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanCustomerId = customerId.trim();
+    const cleanConsumerId = consumerId.replace(/\D/g, '').trim();
+    const cleanInstallationNo = installationNo.replace(/\D/g, '').trim();
+    const cleanCustomerId = customerId.trim() || cleanConsumerId;
     const cleanInstallmentId = installmentId.trim();
     const billVal = Number(billAmountText);
 
-    if (!cleanCustomerId) {
-      onShowToast('error', 'Customer ID required', 'Enter or select a WBSEDCL / ERP Customer ID.');
+    if (!/^\d{9}$/.test(cleanConsumerId)) {
+      onShowToast('error', 'Consumer ID invalid', 'Consumer ID must be exactly 9 digits.');
+      return;
+    }
+    if (cleanInstallationNo && !/^\d{8}$/.test(cleanInstallationNo)) {
+      onShowToast('error', 'Installation No invalid', 'Installation No must be exactly 8 digits when provided.');
       return;
     }
     if (!cleanInstallmentId) {
@@ -127,6 +136,9 @@ export const WbsedclBillingPage: React.FC<WbsedclBillingPageProps> = ({
     try {
       const res = await wbsedclApi.payBill({
         customerId: cleanCustomerId,
+        consumerId: cleanConsumerId,
+        installationNo: cleanInstallationNo || undefined,
+        billDate: billDate || undefined,
         installmentId: cleanInstallmentId,
         billAmount: billVal,
         paymentMethod,
@@ -280,37 +292,117 @@ export const WbsedclBillingPage: React.FC<WbsedclBillingPageProps> = ({
           </div>
 
           <form onSubmit={handlePaySubmit} className="space-y-4">
-            <div>
-              <label
-                htmlFor="wbsedcl-customer-id"
-                className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1"
-              >
-                Customer / Consumer ID <span className="text-[#E61C24]">*</span>
-              </label>
-              <input
-                id="wbsedcl-customer-id"
-                list="wbsedcl-erp-customers"
-                type="text"
-                value={customerId}
-                onChange={(e) => setCustomerId(e.target.value)}
-                placeholder="Enter WBSEDCL Consumer ID or ERP Customer ID"
-                className="w-full px-3 py-2 text-sm rounded-md border border-slate-300 dark:border-neutral-700 bg-white dark:bg-[#070D1F] text-[#0B132B] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0D2A6C]"
-                required
-              />
-              {customers.length > 0 && (
-                <datalist id="wbsedcl-erp-customers">
-                  {customers.slice(0, 200).map((c) => (
-                    <option key={c.customerId} value={c.customerId}>
-                      {c.fullName} ({c.mobile})
-                    </option>
-                  ))}
-                </datalist>
-              )}
-              {matchedCustomer && (
-                <p className="mt-1 text-[11px] text-emerald-700 dark:text-emerald-400">
-                  ERP Customer: {matchedCustomer.fullName} ({matchedCustomer.mobile})
-                </p>
-              )}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label
+                    htmlFor="wbsedcl-consumer-id"
+                    className="block text-xs font-medium text-neutral-700 dark:text-neutral-300"
+                  >
+                    Consumer ID <span className="text-[#E61C24]">*</span>
+                  </label>
+                  <span
+                    className={`font-mono text-[10px] ${
+                      consumerId.length === 9
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-neutral-500'
+                    }`}
+                  >
+                    {consumerId.length}/9
+                  </span>
+                </div>
+                <input
+                  id="wbsedcl-consumer-id"
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={9}
+                  value={consumerId}
+                  onChange={(e) => setConsumerId(e.target.value.replace(/\D/g, '').slice(0, 9))}
+                  placeholder="9-digit Consumer ID"
+                  className="w-full px-3 py-2 text-sm font-mono rounded-md border border-slate-300 dark:border-neutral-700 bg-white dark:bg-[#070D1F] text-[#0B132B] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0D2A6C]"
+                  required
+                />
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label
+                    htmlFor="wbsedcl-installation-no"
+                    className="block text-xs font-medium text-neutral-700 dark:text-neutral-300"
+                  >
+                    Installation No <span className="text-neutral-400 font-normal">(Optional)</span>
+                  </label>
+                  <span
+                    className={`font-mono text-[10px] ${
+                      installationNo.length === 8
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-neutral-500'
+                    }`}
+                  >
+                    {installationNo.length}/8
+                  </span>
+                </div>
+                <input
+                  id="wbsedcl-installation-no"
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={8}
+                  value={installationNo}
+                  onChange={(e) => setInstallationNo(e.target.value.replace(/\D/g, '').slice(0, 8))}
+                  placeholder="8-digit Installation No"
+                  className="w-full px-3 py-2 text-sm font-mono rounded-md border border-slate-300 dark:border-neutral-700 bg-white dark:bg-[#070D1F] text-[#0B132B] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0D2A6C]"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label
+                  htmlFor="wbsedcl-customer-id"
+                  className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1"
+                >
+                  ERP Customer ID <span className="text-neutral-400 font-normal">(Optional)</span>
+                </label>
+                <input
+                  id="wbsedcl-customer-id"
+                  list="wbsedcl-erp-customers"
+                  type="text"
+                  value={customerId}
+                  onChange={(e) => setCustomerId(e.target.value)}
+                  placeholder="Defaults to Consumer ID"
+                  className="w-full px-3 py-2 text-sm rounded-md border border-slate-300 dark:border-neutral-700 bg-white dark:bg-[#070D1F] text-[#0B132B] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0D2A6C]"
+                />
+                {customers.length > 0 && (
+                  <datalist id="wbsedcl-erp-customers">
+                    {customers.slice(0, 200).map((c) => (
+                      <option key={c.customerId} value={c.customerId}>
+                        {c.fullName} ({c.mobile})
+                      </option>
+                    ))}
+                  </datalist>
+                )}
+                {matchedCustomer && (
+                  <p className="mt-1 text-[11px] text-emerald-700 dark:text-emerald-400">
+                    ERP Customer: {matchedCustomer.fullName} ({matchedCustomer.mobile})
+                  </p>
+                )}
+              </div>
+
+              <div>
+                <label
+                  htmlFor="wbsedcl-bill-date"
+                  className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1"
+                >
+                  Bill Date
+                </label>
+                <input
+                  id="wbsedcl-bill-date"
+                  type="date"
+                  value={billDate}
+                  onChange={(e) => setBillDate(e.target.value)}
+                  className="w-full px-3 py-2 text-sm font-mono rounded-md border border-slate-300 dark:border-neutral-700 bg-white dark:bg-[#070D1F] text-[#0B132B] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0D2A6C]"
+                />
+              </div>
             </div>
 
             <div>
@@ -430,6 +522,24 @@ export const WbsedclBillingPage: React.FC<WbsedclBillingPageProps> = ({
                 <span className="truncate">
                   {lastTransaction.customerName} ({lastTransaction.customerId})
                 </span>
+                {lastTransaction.consumerId && (
+                  <>
+                    <span className="text-emerald-700 dark:text-emerald-400">Consumer ID:</span>
+                    <span>{lastTransaction.consumerId}</span>
+                  </>
+                )}
+                {lastTransaction.installationNo && (
+                  <>
+                    <span className="text-emerald-700 dark:text-emerald-400">Installation No:</span>
+                    <span>{lastTransaction.installationNo}</span>
+                  </>
+                )}
+                {lastTransaction.billDate && (
+                  <>
+                    <span className="text-emerald-700 dark:text-emerald-400">Bill Date:</span>
+                    <span>{lastTransaction.billDate}</span>
+                  </>
+                )}
                 <span className="text-emerald-700 dark:text-emerald-400">Installment ID:</span>
                 <span>{lastTransaction.installmentId}</span>
                 <span className="text-emerald-700 dark:text-emerald-400">Total Collected:</span>

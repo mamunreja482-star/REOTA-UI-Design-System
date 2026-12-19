@@ -8,6 +8,10 @@ import { Phase03Store } from '../server/phase03Store';
 import { ErpStore } from '../server/erpStore';
 import { seedTestFixtures } from '../server/testFixtures';
 import { addDaysIstDate, getTodayIstDate } from '../server/appointmentRoutes';
+import {
+  generateOperatingDaySlots,
+  PUBLIC_MAX_ADVANCE_BOOKING_DAYS,
+} from '../shared/appointmentHelpers';
 import { performFourLayerLogin, createTestUser } from './testAuthHelper';
 
 interface HttpResult {
@@ -270,13 +274,34 @@ test('Appointments: Fail-closed OTP gateway, real OTP verify, atomic confirm, QR
     });
     assert.equal(reuseTokenRes.status, 401);
 
-    // 9. Public track + A4 PDF Slip download work with tracking token or registered mobile
+    // 9. Public track + A4 PDF Slip require valid tracking token (mobile-only lookup MUST be rejected)
     const trackBad = await apiReq(
       baseUrl,
       'GET',
       `/api/public/appointments/track?appointmentId=${encodeURIComponent(bookedApt.appointmentId)}&mobile=9999999999`
     );
     assert.equal(trackBad.status, 403);
+
+    const trackMobileOnly = await apiReq(
+      baseUrl,
+      'GET',
+      `/api/public/appointments/track?appointmentId=${encodeURIComponent(bookedApt.appointmentId)}&mobile=9832112233`
+    );
+    assert.equal(trackMobileOnly.status, 403);
+
+    const trackMobileNoId = await apiReq(
+      baseUrl,
+      'GET',
+      '/api/public/appointments/track?mobile=9832112233'
+    );
+    assert.equal(trackMobileNoId.status, 403);
+
+    const trackTokenMismatchMobile = await apiReq(
+      baseUrl,
+      'GET',
+      `/api/public/appointments/track?appointmentId=${encodeURIComponent(bookedApt.appointmentId)}&token=${encodeURIComponent(trackingToken)}&mobile=9999999999`
+    );
+    assert.equal(trackTokenMismatchMobile.status, 403);
 
     const trackOk = await apiReq(
       baseUrl,
@@ -286,10 +311,24 @@ test('Appointments: Fail-closed OTP gateway, real OTP verify, atomic confirm, QR
     assert.equal(trackOk.status, 200);
     assert.equal(trackOk.body.data.slip.tokenNumber, 'T-001');
 
-    const pdfRes = await apiReq(
+    const trackWithMatchingMobile = await apiReq(
+      baseUrl,
+      'GET',
+      `/api/public/appointments/track?appointmentId=${encodeURIComponent(bookedApt.appointmentId)}&token=${encodeURIComponent(trackingToken)}&mobile=9832112233`
+    );
+    assert.equal(trackWithMatchingMobile.status, 200);
+
+    const pdfMobileOnly = await apiReq(
       baseUrl,
       'GET',
       `/api/public/appointments/${encodeURIComponent(bookedApt.appointmentId)}/slip.pdf?mobile=9832112233`
+    );
+    assert.equal(pdfMobileOnly.status, 403);
+
+    const pdfRes = await apiReq(
+      baseUrl,
+      'GET',
+      `/api/public/appointments/${encodeURIComponent(bookedApt.appointmentId)}/slip.pdf?token=${encodeURIComponent(trackingToken)}`
     );
     assert.equal(pdfRes.status, 200);
     assert.ok(String(pdfRes.body).startsWith('%PDF-'));
@@ -853,6 +892,176 @@ test('Appointments: Complete Section 4 (Edit, Customer REF NO linking, Daily Tok
     );
     assert.equal(audStatus.status, 403);
   } finally {
+    server.close();
+  }
+});
+
+test('Phase 2: 14-day public cap, unrestricted staff dates, Morning/Afternoon/Evening slots, restart tracking persistence & rate limits', async () => {
+  // 1. Morning / Afternoon / Evening session classification
+  const sessionSlots = generateOperatingDaySlots({
+    startTime: '09:00',
+    endTime: '19:00',
+    slotDurationMinutes: 60,
+    lunchBreakEnabled: true,
+    lunchStartTime: '13:00',
+    lunchEndTime: '14:00',
+  });
+  const sessions = new Set(sessionSlots.map((s) => s.session));
+  assert.ok(sessions.has('MORNING'), 'Expected MORNING slots before 12:00');
+  assert.ok(sessions.has('AFTERNOON'), 'Expected AFTERNOON slots 12:00-16:59');
+  assert.ok(sessions.has('EVENING'), 'Expected EVENING slots at or after 17:00');
+
+  const { server, securityStore, phase03Store, erpStore } = startTestServer();
+  erpStore.appointmentSettings.advanceBookingDays = 30;
+  erpStore.appointmentSettings.otpRequired = false;
+  await new Promise<void>((resolve) => server.listen(0, resolve));
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  let restartServer: http.Server | null = null;
+  let rateServer: http.Server | null = null;
+
+  try {
+    const adminSession = await performFourLayerLogin(baseUrl, securityStore, 'MC2627110001', '8101352105');
+    const adminCookies = adminSession.cookies;
+
+    // 2. Public config caps advanceBookingDays at 14 even when admin setting is 30
+    const cfgRes = await apiReq(baseUrl, 'GET', '/api/public/appointments/config');
+    assert.equal(cfgRes.status, 200);
+    assert.equal(cfgRes.body.data.advanceBookingDays, PUBLIC_MAX_ADVANCE_BOOKING_DAYS);
+    assert.equal(cfgRes.body.data.publicMaxAdvanceDays, PUBLIC_MAX_ADVANCE_BOOKING_DAYS);
+    const serviceId = cfgRes.body.data.services[0].serviceId as string;
+
+    const today = getTodayIstDate();
+    const yesterday = addDaysIstDate(today, -1);
+    const day14 = addDaysIstDate(today, 14);
+    const day15 = addDaysIstDate(today, 15);
+    const day25 = addDaysIstDate(today, 25);
+
+    // 3. Past date and day+15 blocked for public; day+14 within window
+    const pastRes = await apiReq(baseUrl, 'GET', `/api/public/appointments/slots?date=${yesterday}`);
+    assert.equal(pastRes.status, 200);
+    assert.equal(pastRes.body.data.isPastDate, true);
+    assert.equal(pastRes.body.data.isWithinWindow, false);
+
+    const day14Res = await apiReq(baseUrl, 'GET', `/api/public/appointments/slots?date=${day14}`);
+    assert.equal(day14Res.status, 200);
+    assert.equal(day14Res.body.data.isWithinWindow, true);
+
+    const day15Res = await apiReq(baseUrl, 'GET', `/api/public/appointments/slots?date=${day15}`);
+    assert.equal(day15Res.status, 200);
+    assert.equal(day15Res.body.data.isWithinWindow, false);
+
+    const bookPast = await apiReq(baseUrl, 'POST', '/api/public/appointments/book', {
+      serviceId,
+      appointmentDate: yesterday,
+      slotStartTime: '10:00',
+      customerName: 'Past Date Citizen',
+      mobile: '9832998877',
+    });
+    assert.equal(bookPast.status, 400);
+
+    const bookDay15 = await apiReq(baseUrl, 'POST', '/api/public/appointments/book', {
+      serviceId,
+      appointmentDate: day15,
+      slotStartTime: '10:00',
+      customerName: 'Far Future Citizen',
+      mobile: '9832998877',
+    });
+    assert.equal(bookDay15.status, 400);
+
+    // 4. Admin / Staff have unrestricted future date access (no 14-day cap)
+    const adminDay25 = await apiReq(
+      baseUrl,
+      'GET',
+      `/api/appointments/slots?date=${day25}`,
+      undefined,
+      adminCookies
+    );
+    assert.equal(adminDay25.status, 200);
+    assert.equal(adminDay25.body.data.isWithinWindow, true);
+
+    // 5. Book valid appointment & verify tracking token persists across simulated server restart
+    const { date: validDate, slots } = await findNextBookableDate(baseUrl);
+    const bookOk = await apiReq(baseUrl, 'POST', '/api/public/appointments/book', {
+      serviceId,
+      appointmentDate: validDate,
+      slotStartTime: slots[0].slotStartTime,
+      customerName: 'Restart Persistence Citizen',
+      mobile: '9832554433',
+    });
+    assert.equal(bookOk.status, 201);
+    const savedApt = bookOk.body.data.appointment;
+    const savedToken = bookOk.body.data.trackingToken as string;
+    assert.equal(savedApt.trackingTokenHash, undefined, 'API response must strip trackingTokenHash');
+    const persistedHash = erpStore.appointments[0].trackingTokenHash;
+    assert.ok(persistedHash && persistedHash.length === 64, 'Store must retain SHA-256 trackingTokenHash');
+
+    // Hydrate record (simulating Firestore cold-start load) into a brand-new server instance
+    const sec2 = new SecurityStore();
+    const p32 = new Phase03Store();
+    const erp2 = new ErpStore(sec2, p32);
+    seedTestFixtures({ phase03Store: p32, erpStore: erp2 });
+    erp2.appointments.push(structuredClone(erpStore.appointments[0]));
+    const app2 = createApp(sec2, { enableRateLimit: false, phase03Store: p32, erpStore: erp2 });
+    restartServer = http.createServer(app2);
+    await new Promise<void>((resolve) => restartServer!.listen(0, resolve));
+    const url2 = `http://127.0.0.1:${(restartServer.address() as AddressInfo).port}`;
+
+    const trackAfterRestart = await apiReq(
+      url2,
+      'GET',
+      `/api/public/appointments/track?appointmentId=${encodeURIComponent(savedApt.appointmentId)}&trackingToken=${encodeURIComponent(savedToken)}`
+    );
+    assert.equal(trackAfterRestart.status, 200);
+    assert.equal(trackAfterRestart.body.data.appointment.appointmentId, savedApt.appointmentId);
+
+    const mobileOnlyAfterRestart = await apiReq(
+      url2,
+      'GET',
+      `/api/public/appointments/track?appointmentId=${encodeURIComponent(savedApt.appointmentId)}&mobile=9832554433`
+    );
+    assert.equal(mobileOnlyAfterRestart.status, 403);
+
+    const pdfAfterRestart = await apiReq(
+      url2,
+      'GET',
+      `/api/public/appointments/${encodeURIComponent(savedApt.appointmentId)}/slip.pdf?trackingToken=${encodeURIComponent(savedToken)}`
+    );
+    assert.equal(pdfAfterRestart.status, 200);
+    assert.ok(String(pdfAfterRestart.body).startsWith('%PDF-'));
+
+    // 6. Rate limits trigger 429 on public book & track routes when enabled
+    const sec3 = new SecurityStore();
+    const p33 = new Phase03Store();
+    const erp3 = new ErpStore(sec3, p33);
+    seedTestFixtures({ phase03Store: p33, erpStore: erp3 });
+    const app3 = createApp(sec3, { enableRateLimit: true, phase03Store: p33, erpStore: erp3 });
+    rateServer = http.createServer(app3);
+    await new Promise<void>((resolve) => rateServer!.listen(0, resolve));
+    const url3 = `http://127.0.0.1:${(rateServer.address() as AddressInfo).port}`;
+
+    let sawBook429 = false;
+    for (let i = 0; i < 20; i += 1) {
+      const r = await apiReq(url3, 'POST', '/api/public/appointments/book', {});
+      if (r.status === 429) {
+        sawBook429 = true;
+        break;
+      }
+    }
+    assert.equal(sawBook429, true, 'Expected HTTP 429 rate limit on /api/public/appointments/book');
+
+    let sawTrack429 = false;
+    for (let i = 0; i < 45; i += 1) {
+      const r = await apiReq(url3, 'GET', '/api/public/appointments/track?appointmentId=MAP-2026-27-999999&trackingToken=bad');
+      if (r.status === 429) {
+        sawTrack429 = true;
+        break;
+      }
+    }
+    assert.equal(sawTrack429, true, 'Expected HTTP 429 rate limit on /api/public/appointments/track');
+  } finally {
+    restartServer?.close();
+    rateServer?.close();
     server.close();
   }
 });

@@ -32,7 +32,9 @@ export type RateLimitPolicyScope =
   | 'auth_session_revoke'
   | 'phase08_sensitive_otp_send'
   | 'public_appointment_otp'
-  | 'public_appointment_otp_verify';
+  | 'public_appointment_otp_verify'
+  | 'public_appointment_book'
+  | 'public_appointment_track';
 
 export interface RateLimitPolicyConfig {
   scope: RateLimitPolicyScope;
@@ -257,6 +259,20 @@ export function resolveRateLimitPolicies(
       unverifiedFallbackMax: 8,
       windowMs: 10 * 60_000,
       message: 'Too many OTP verification attempts from this network. Please wait a few minutes.',
+    },
+    public_appointment_book: {
+      scope: 'public_appointment_book',
+      maxRequests: 15,
+      unverifiedFallbackMax: 8,
+      windowMs: 10 * 60_000,
+      message: 'Too many booking attempts from this network. Please wait a few minutes and retry.',
+    },
+    public_appointment_track: {
+      scope: 'public_appointment_track',
+      maxRequests: 40,
+      unverifiedFallbackMax: 20,
+      windowMs: 5 * 60_000,
+      message: 'Too many appointment tracking requests. Please wait a few minutes and retry.',
     },
   };
 }

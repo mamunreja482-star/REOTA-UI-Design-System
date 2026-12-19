@@ -17,6 +17,9 @@ export interface WbsedclTransactionItem {
   transactionId: string;
   receiptNo: string;
   customerId: string;
+  consumerId?: string;
+  installationNo?: string;
+  billDate?: string;
   installmentId: string;
   billAmount: number;
   serviceCharge: number;
@@ -143,6 +146,9 @@ export const wbsedclApi = {
 
   payBill(payload: {
     customerId: string;
+    consumerId?: string;
+    installationNo?: string;
+    billDate?: string;
     installmentId: string;
     billAmount: number;
     paymentMethod: WbsedclPaymentMethod;

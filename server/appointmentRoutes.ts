@@ -62,6 +62,7 @@ import {
   DEFAULT_OFFICE_END_TIME,
   DEFAULT_OFFICE_START_TIME,
   DEFAULT_SLOT_DURATION_MINUTES,
+  PUBLIC_MAX_ADVANCE_BOOKING_DAYS,
   ServiceAppointmentSetting,
   formatDateTime12hIST,
   formatMinutesToHHMM,
@@ -399,10 +400,11 @@ export function resolveEffectiveDaySchedule(
     1,
     Math.min(20, Math.round(Number(svcSetting?.maxCustomersPerSlot || settings.maxCustomersPerSlot || 1)))
   );
-  const advanceBookingDays = Math.max(
+  const rawAdvanceBookingDays = Math.max(
     1,
     Math.min(90, Math.round(Number(svcSetting?.advanceBookingDays || settings.advanceBookingDays || 7)))
   );
+  const advanceBookingDays = rawAdvanceBookingDays;
   const minAdvanceBookingMinutes = Math.max(
     0,
     Math.min(
@@ -526,13 +528,19 @@ function groupActiveAppointmentsByDate(erp: ErpStore): Map<string, AppointmentRe
   return byDate;
 }
 
+export interface SlotGenerationOptions {
+  maxAdvanceDaysCap?: number;
+  ignoreAdvanceWindow?: boolean;
+}
+
 export function generateSlotsForDate(
   erp: ErpStore,
   dateStr: string,
   now = new Date(),
   serviceId?: string,
   includeNextLookup = true,
-  preGroupedByDate?: Map<string, AppointmentRecord[]>
+  preGroupedByDate?: Map<string, AppointmentRecord[]>,
+  opts?: SlotGenerationOptions
 ): {
   date: string;
   isWorkingDay: boolean;
@@ -567,9 +575,13 @@ export function generateSlotsForDate(
   const eff = resolveEffectiveDaySchedule(settings, dateStr, serviceId);
   const todayIst = getTodayIstDate(now);
   const nowMinutesIst = getCurrentIstMinutes(now);
-  const maxDateIst = addDaysIstDate(todayIst, Math.max(1, eff.advanceBookingDays));
+  const effectiveAdvanceDays =
+    opts?.maxAdvanceDaysCap !== undefined
+      ? Math.max(1, Math.min(opts.maxAdvanceDaysCap, eff.advanceBookingDays))
+      : Math.max(1, eff.advanceBookingDays);
+  const maxDateIst = addDaysIstDate(todayIst, effectiveAdvanceDays);
   const isPastDate = dateStr < todayIst;
-  const isWithinWindow = !isPastDate && dateStr <= maxDateIst;
+  const isWithinWindow = opts?.ignoreAdvanceWindow ? !isPastDate : !isPastDate && dateStr <= maxDateIst;
 
   const dateIndex = preGroupedByDate ?? groupActiveAppointmentsByDate(erp);
   const dayAppointments = dateIndex.get(dateStr) ?? [];
@@ -631,9 +643,9 @@ export function generateSlotsForDate(
       nextAvailableWorkingDate = dateStr;
       nextAvailableSlot = firstOpen ? firstOpen.label : null;
     } else {
-      for (let i = 1; i <= Math.max(14, eff.advanceBookingDays); i += 1) {
+      for (let i = 1; i <= Math.max(14, effectiveAdvanceDays); i += 1) {
         const candDate = addDaysIstDate(dateStr < todayIst ? todayIst : dateStr, i);
-        const candInfo = generateSlotsForDate(erp, candDate, now, serviceId, false, dateIndex);
+        const candInfo = generateSlotsForDate(erp, candDate, now, serviceId, false, dateIndex, opts);
         const firstOpen = candInfo.slots.find((s) => s.status === 'AVAILABLE');
         if (candInfo.bookingEnabled && candInfo.isWorkingDay && !candInfo.isClosed && candInfo.isWithinWindow && firstOpen) {
           nextAvailableWorkingDate = candDate;
@@ -675,13 +687,20 @@ export function generateSlotsForDate(
   };
 }
 
-function getNextAvailableDates(erp: ErpStore, startDate: string, now = new Date(), serviceId?: string): string[] {
+function getNextAvailableDates(
+  erp: ErpStore,
+  startDate: string,
+  now = new Date(),
+  serviceId?: string,
+  opts?: SlotGenerationOptions
+): string[] {
   const out: string[] = [];
-  const maxDays = Math.max(7, erp.appointmentSettings.advanceBookingDays);
+  const rawMax = Math.max(7, erp.appointmentSettings.advanceBookingDays);
+  const maxDays = opts?.maxAdvanceDaysCap !== undefined ? Math.min(opts.maxAdvanceDaysCap, rawMax) : rawMax;
   const dateIndex = groupActiveAppointmentsByDate(erp);
   for (let i = 1; i <= maxDays; i += 1) {
     const d = addDaysIstDate(startDate, i);
-    const info = generateSlotsForDate(erp, d, now, serviceId, false, dateIndex);
+    const info = generateSlotsForDate(erp, d, now, serviceId, false, dateIndex, opts);
     if (
       info.bookingEnabled &&
       info.isWorkingDay &&
@@ -1188,7 +1207,8 @@ export function registerAppointmentRoutes(
       lunchEndTime: settings.lunchEndTime || DEFAULT_LUNCH_END_TIME,
       lunchStartTimeDisplay: formatTime12h(settings.lunchStartTime || DEFAULT_LUNCH_START_TIME),
       lunchEndTimeDisplay: formatTime12h(settings.lunchEndTime || DEFAULT_LUNCH_END_TIME),
-      advanceBookingDays: settings.advanceBookingDays,
+      advanceBookingDays: Math.min(PUBLIC_MAX_ADVANCE_BOOKING_DAYS, Math.max(1, settings.advanceBookingDays)),
+      publicMaxAdvanceDays: PUBLIC_MAX_ADVANCE_BOOKING_DAYS,
       minAdvanceBookingMinutes: settings.minAdvanceBookingMinutes ?? 30,
       cancelCutoffMinutes: settings.cancelCutoffMinutes ?? 60,
       maxCustomersPerSlot: settings.maxCustomersPerSlot ?? 1,
@@ -1633,9 +1653,12 @@ export function registerAppointmentRoutes(
       return fail(res, 'Invalid date format. Use YYYY-MM-DD.', 400);
     }
 
-    const slotInfo = generateSlotsForDate(erp, requestedDate, new Date(), serviceId, true);
+    const slotInfo = generateSlotsForDate(erp, requestedDate, new Date(), serviceId, true, undefined, {
+      maxAdvanceDaysCap: PUBLIC_MAX_ADVANCE_BOOKING_DAYS,
+    });
     return ok(res, {
       ...slotInfo,
+      publicMaxAdvanceDays: PUBLIC_MAX_ADVANCE_BOOKING_DAYS,
       publicBookingEnabled: erp.appointmentSettings.publicBookingEnabled,
       timezone: erp.appointmentSettings.timezone,
     });
@@ -1646,6 +1669,24 @@ export function registerAppointmentRoutes(
     const settings = erp.appointmentSettings;
     if (!settings.publicBookingEnabled) {
       return fail(res, 'Public online appointment booking is currently disabled.', 403);
+    }
+
+    if (rateLimitOptions?.enableRateLimit !== false) {
+      const bookPolicy = resolveRateLimitPolicies().public_appointment_book;
+      const ipDecision = await evaluateRequestRateLimit({
+        req,
+        policy: bookPolicy,
+        backend: rateLimitOptions?.rateLimitBackend,
+        localBucketsMap: securityStore.rateLimitBuckets,
+        dedupeKey: 'public_appointment_book',
+      });
+      applyRateLimitHeaders(res, ipDecision);
+      if (!ipDecision.allowed) {
+        if (ipDecision.unavailable) {
+          return fail(res, formatRateLimitUnavailableMessage(ipDecision), 503);
+        }
+        return fail(res, bookPolicy.message, 429);
+      }
     }
 
     const customerName = sanitizeText(String(req.body?.customerName || ''));
@@ -1744,7 +1785,9 @@ export function registerAppointmentRoutes(
         return { errorStatus: 401, errorMessage: 'OTP verification token was already consumed.' };
       }
 
-      const dayInfo = generateSlotsForDate(erp, appointmentDate, new Date(), service.serviceId, true);
+      const dayInfo = generateSlotsForDate(erp, appointmentDate, new Date(), service.serviceId, true, undefined, {
+        maxAdvanceDaysCap: PUBLIC_MAX_ADVANCE_BOOKING_DAYS,
+      });
       if (!dayInfo.bookingEnabled) {
         return {
           errorStatus: 400,
@@ -1763,14 +1806,17 @@ export function registerAppointmentRoutes(
             closedReason: dayInfo.closedReason,
             nextAvailableWorkingDate: dayInfo.nextAvailableWorkingDate,
             nextAvailableSlot: dayInfo.nextAvailableSlot,
-            alternativeDates: getNextAvailableDates(erp, appointmentDate, new Date(), service.serviceId),
+            alternativeDates: getNextAvailableDates(erp, appointmentDate, new Date(), service.serviceId, {
+              maxAdvanceDaysCap: PUBLIC_MAX_ADVANCE_BOOKING_DAYS,
+            }),
           },
         };
       }
       if (!dayInfo.isWithinWindow) {
+        const effectivePublicMax = Math.min(PUBLIC_MAX_ADVANCE_BOOKING_DAYS, Math.max(1, settings.advanceBookingDays));
         return {
           errorStatus: 400,
-          errorMessage: `Appointments can only be booked up to ${settings.advanceBookingDays} days in advance.`,
+          errorMessage: `Appointments can only be booked up to ${effectivePublicMax} days in advance.`,
         };
       }
 
@@ -1798,7 +1844,9 @@ export function registerAppointmentRoutes(
           errorStatus: 409,
           errorMessage: `Daily booking limit (${dayInfo.dailyCapacity}/${dayInfo.dailyCapacity}) is full for ${formatDateDdMmYyyy(appointmentDate)}.`,
           extraData: {
-            alternativeDates: getNextAvailableDates(erp, appointmentDate, new Date(), service.serviceId),
+            alternativeDates: getNextAvailableDates(erp, appointmentDate, new Date(), service.serviceId, {
+              maxAdvanceDaysCap: PUBLIC_MAX_ADVANCE_BOOKING_DAYS,
+            }),
             nextAvailableWorkingDate: dayInfo.nextAvailableWorkingDate,
             nextAvailableSlot: dayInfo.nextAvailableSlot,
           },
@@ -1908,7 +1956,8 @@ export function registerAppointmentRoutes(
       try {
         if (otpDb && settings.otpRequired && tokenHash) {
           const safeAppId = sanitizeKey(record.appointmentId);
-          const { trackingTokenHash: _omitHash, ...safeAppointmentPayload } = record;
+          // Persist one-way SHA-256 trackingTokenHash in Firestore so public tracking survives server restarts.
+          // Client API responses and browser snapshots still strip trackingTokenHash.
           await runCoordinatorProtectedDirectWrite({
             collection: 'appointments',
             docId: record.appointmentId,
@@ -1933,7 +1982,7 @@ export function registerAppointmentRoutes(
                 tx.set(tokenRef, { ...liveTok, consumed: true });
                 tx.set(
                   otpDb!.collection('appointments').doc(safeAppId),
-                  stripUndefinedDeep(safeAppointmentPayload) as Record<string, unknown>
+                  stripUndefinedDeep(record) as unknown as Record<string, unknown>
                 );
               }),
           });
@@ -2014,39 +2063,101 @@ export function registerAppointmentRoutes(
     );
   });
 
-  app.get('/api/public/appointments/track', (req, res) => {
+  const findAppointmentRecordForPublicTracking = async (
+    appointmentId: string
+  ): Promise<AppointmentRecord | undefined> => {
+    const inMem = erp.appointments.find(
+      (a) => a.appointmentId.toUpperCase() === appointmentId
+    );
+    if (inMem && inMem.trackingTokenHash) return inMem;
+    const db = getFirebaseAdminFirestore();
+    if (db) {
+      try {
+        const snap = await db.collection('appointments').doc(sanitizeKey(appointmentId)).get();
+        if (snap.exists) {
+          const data = snap.data() as AppointmentRecord;
+          if (data && data.appointmentId) {
+            if (!inMem) {
+              erp.appointments.unshift(data);
+            } else if (!inMem.trackingTokenHash && data.trackingTokenHash) {
+              inMem.trackingTokenHash = data.trackingTokenHash;
+            }
+            return inMem || data;
+          }
+        }
+      } catch {
+        // Fall back to in-memory record if Firestore lookup is temporarily unavailable
+      }
+    }
+    return inMem;
+  };
+
+  app.get('/api/public/appointments/track', async (req, res) => {
+    if (rateLimitOptions?.enableRateLimit !== false) {
+      const trackPolicy = resolveRateLimitPolicies().public_appointment_track;
+      const ipDecision = await evaluateRequestRateLimit({
+        req,
+        policy: trackPolicy,
+        backend: rateLimitOptions?.rateLimitBackend,
+        localBucketsMap: securityStore.rateLimitBuckets,
+        dedupeKey: 'public_appointment_track',
+      });
+      applyRateLimitHeaders(res, ipDecision);
+      if (!ipDecision.allowed) {
+        if (ipDecision.unavailable) {
+          return fail(res, formatRateLimitUnavailableMessage(ipDecision), 503);
+        }
+        return fail(res, trackPolicy.message, 429);
+      }
+    }
+
     const appointmentId = sanitizeText(String(req.query.appointmentId || '')).toUpperCase();
     const trackingToken = String(req.query.trackingToken || req.query.token || '').trim();
     const rawMobile = String(req.query.mobile || '').trim();
 
     if (!appointmentId) {
-      return fail(res, 'Appointment ID is required.', 400);
+      return fail(
+        res,
+        rawMobile
+          ? 'Valid Appointment ID and tracking token are required. Mobile-only appointment tracking is disabled for privacy protection.'
+          : 'Appointment ID is required.',
+        rawMobile ? 403 : 400
+      );
+    }
+    if (!trackingToken) {
+      return fail(
+        res,
+        'Valid tracking token is required. Mobile-only appointment tracking is disabled for privacy protection.',
+        403
+      );
     }
 
-    const record = erp.appointments.find(
-      (a) => a.appointmentId.toUpperCase() === appointmentId
-    );
+    const record = await findAppointmentRecordForPublicTracking(appointmentId);
     if (!record) {
       return fail(res, 'Appointment not found.', 404);
     }
 
     const tokenMatches =
-      Boolean(trackingToken) &&
       Boolean(record.trackingTokenHash) &&
       verifyTimingSafeHex(record.trackingTokenHash!, sha256(trackingToken));
 
-    let mobileMatches = false;
-    if (rawMobile) {
-      const mobCheck = normalizeAppointmentMobile(rawMobile);
-      mobileMatches = mobCheck.valid && mobCheck.mobile === record.mobile;
-    }
-
-    if (!tokenMatches && !mobileMatches) {
+    if (!tokenMatches) {
       return fail(
         res,
-        'Enter the registered 10-digit mobile number or valid slip tracking token to view appointment details.',
+        'Invalid tracking token for this appointment.',
         403
       );
+    }
+
+    if (rawMobile) {
+      const mobCheck = normalizeAppointmentMobile(rawMobile);
+      if (!mobCheck.valid || mobCheck.mobile !== record.mobile) {
+        return fail(
+          res,
+          'Registered 10-digit mobile number does not match this appointment.',
+          403
+        );
+      }
     }
 
     return ok(res, {
@@ -2056,30 +2167,54 @@ export function registerAppointmentRoutes(
   });
 
   app.get('/api/public/appointments/:appointmentId/slip.pdf', async (req, res) => {
+    if (rateLimitOptions?.enableRateLimit !== false) {
+      const trackPolicy = resolveRateLimitPolicies().public_appointment_track;
+      const ipDecision = await evaluateRequestRateLimit({
+        req,
+        policy: trackPolicy,
+        backend: rateLimitOptions?.rateLimitBackend,
+        localBucketsMap: securityStore.rateLimitBuckets,
+        dedupeKey: 'public_appointment_track',
+      });
+      applyRateLimitHeaders(res, ipDecision);
+      if (!ipDecision.allowed) {
+        if (ipDecision.unavailable) {
+          return fail(res, formatRateLimitUnavailableMessage(ipDecision), 503);
+        }
+        return fail(res, trackPolicy.message, 429);
+      }
+    }
+
     const appointmentId = sanitizeText(String(req.params.appointmentId || '')).toUpperCase();
     const trackingToken = String(req.query.trackingToken || req.query.token || '').trim();
     const rawMobile = String(req.query.mobile || '').trim();
 
-    const record = erp.appointments.find(
-      (a) => a.appointmentId.toUpperCase() === appointmentId
-    );
+    if (!trackingToken) {
+      return fail(
+        res,
+        'Valid tracking token is required to download slip PDF. Mobile-only lookup is disabled.',
+        403
+      );
+    }
+
+    const record = await findAppointmentRecordForPublicTracking(appointmentId);
     if (!record) {
       return fail(res, 'Appointment not found.', 404);
     }
 
     const tokenMatches =
-      Boolean(trackingToken) &&
       Boolean(record.trackingTokenHash) &&
       verifyTimingSafeHex(record.trackingTokenHash!, sha256(trackingToken));
 
-    let mobileMatches = false;
-    if (rawMobile) {
-      const mobCheck = normalizeAppointmentMobile(rawMobile);
-      mobileMatches = mobCheck.valid && mobCheck.mobile === record.mobile;
+    if (!tokenMatches) {
+      return fail(res, 'Invalid tracking token to download slip PDF.', 403);
     }
 
-    if (!tokenMatches && !mobileMatches) {
-      return fail(res, 'Valid mobile number or tracking token is required to download slip PDF.', 403);
+    if (rawMobile) {
+      const mobCheck = normalizeAppointmentMobile(rawMobile);
+      if (!mobCheck.valid || mobCheck.mobile !== record.mobile) {
+        return fail(res, 'Registered 10-digit mobile number does not match this appointment.', 403);
+      }
     }
 
     try {
@@ -2761,7 +2896,17 @@ export function registerAppointmentRoutes(
       return fail(res, 'Invalid date format. Use YYYY-MM-DD.', 400);
     }
 
-    const slotInfo = generateSlotsForDate(erp, requestedDate, new Date(), serviceId, true);
+    const slotInfo = generateSlotsForDate(
+      erp,
+      requestedDate,
+      new Date(),
+      serviceId,
+      true,
+      undefined,
+      actor.role === 'CUSTOMER'
+        ? { maxAdvanceDaysCap: PUBLIC_MAX_ADVANCE_BOOKING_DAYS }
+        : { ignoreAdvanceWindow: true }
+    );
     return ok(res, {
       ...slotInfo,
       settings: erp.appointmentSettings,
@@ -2971,7 +3116,9 @@ export function registerAppointmentRoutes(
     }
 
     const atomicRes = await erp.runAppointmentAtomic(async () => {
-      const dayInfo = generateSlotsForDate(erp, appointmentDate, new Date(), service.serviceId, true);
+      const dayInfo = generateSlotsForDate(erp, appointmentDate, new Date(), service.serviceId, true, undefined, {
+        ignoreAdvanceWindow: true,
+      });
       if (dayInfo.isPastDate) {
         return { errorStatus: 400, errorMessage: 'Cannot create appointments on a past date.' };
       }
@@ -3285,7 +3432,9 @@ export function registerAppointmentRoutes(
       let resolvedSlotEnd = record.slotEndTime;
 
       if (scheduleChanged) {
-        const dayInfo = generateSlotsForDate(erp, nextDate, new Date(), nextService.serviceId, true);
+        const dayInfo = generateSlotsForDate(erp, nextDate, new Date(), nextService.serviceId, true, undefined, {
+          ignoreAdvanceWindow: true,
+        });
         if (dayInfo.isPastDate) {
           return { errorStatus: 400, errorMessage: 'Cannot move appointment to a past date.' };
         }
@@ -3553,7 +3702,9 @@ export function registerAppointmentRoutes(
         };
       }
 
-      const dayInfo = generateSlotsForDate(erp, newDate, new Date(), record.serviceId, true);
+      const dayInfo = generateSlotsForDate(erp, newDate, new Date(), record.serviceId, true, undefined, {
+        ignoreAdvanceWindow: true,
+      });
       if (dayInfo.isPastDate) {
         return { errorStatus: 400, errorMessage: 'Cannot reschedule into a past date.' };
       }
@@ -4252,7 +4403,18 @@ export function registerAppointmentRoutes(
     }
 
     const atomicRes = await erp.runAppointmentAtomic(async () => {
-      const dayInfo = generateSlotsForDate(erp, appointmentDate, new Date(), service.serviceId, true);
+      const isCustomer = actor.role === 'CUSTOMER';
+      const dayInfo = generateSlotsForDate(
+        erp,
+        appointmentDate,
+        new Date(),
+        service.serviceId,
+        true,
+        undefined,
+        isCustomer
+          ? { maxAdvanceDaysCap: PUBLIC_MAX_ADVANCE_BOOKING_DAYS }
+          : { ignoreAdvanceWindow: true }
+      );
       if (dayInfo.isPastDate) {
         return { errorStatus: 400, errorMessage: 'Past dates cannot be booked.' };
       }
@@ -4260,9 +4422,10 @@ export function registerAppointmentRoutes(
         return { errorStatus: 400, errorMessage: `Online appointment booking is disabled for ${service.name}.` };
       }
       if (!dayInfo.isWithinWindow) {
+        const effectivePublicMax = Math.min(PUBLIC_MAX_ADVANCE_BOOKING_DAYS, Math.max(1, settings.advanceBookingDays));
         return {
           errorStatus: 400,
-          errorMessage: `Appointments can only be booked up to ${dayInfo.minAdvanceBookingMinutes >= 0 ? settings.advanceBookingDays : 7} days in advance.`,
+          errorMessage: `Appointments can only be booked up to ${effectivePublicMax} days in advance.`,
         };
       }
       if (dayInfo.isClosed || !dayInfo.isWorkingDay) {
@@ -4554,9 +4717,27 @@ export function registerAppointmentRoutes(
         return { errorStatus: 400, errorMessage: cutoff.message! };
       }
 
-      const dayInfo = generateSlotsForDate(erp, newDate, new Date(), record.serviceId, true);
+      const isCustomer = actor.role === 'CUSTOMER';
+      const dayInfo = generateSlotsForDate(
+        erp,
+        newDate,
+        new Date(),
+        record.serviceId,
+        true,
+        undefined,
+        isCustomer
+          ? { maxAdvanceDaysCap: PUBLIC_MAX_ADVANCE_BOOKING_DAYS }
+          : { ignoreAdvanceWindow: true }
+      );
       if (dayInfo.isPastDate) {
         return { errorStatus: 400, errorMessage: 'Cannot reschedule into a past date.' };
+      }
+      if (!dayInfo.isWithinWindow) {
+        const effectivePublicMax = Math.min(PUBLIC_MAX_ADVANCE_BOOKING_DAYS, Math.max(1, erp.appointmentSettings.advanceBookingDays));
+        return {
+          errorStatus: 400,
+          errorMessage: `Appointments can only be scheduled up to ${effectivePublicMax} days in advance.`,
+        };
       }
       if (dayInfo.isClosed || !dayInfo.isWorkingDay) {
         return {

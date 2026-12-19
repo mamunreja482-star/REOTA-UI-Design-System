@@ -6,6 +6,7 @@ import { createApp } from '../server/app';
 import { SecurityStore } from '../server/securityStore';
 import { Phase03Store } from '../server/phase03Store';
 import { CscStore } from '../server/cscStore';
+import { ErpStore } from '../server/erpStore';
 import { performFourLayerLogin, createTestUser } from './testAuthHelper';
 import {
   ALL_CSC_APPLICATION_STATUSES,
@@ -90,15 +91,56 @@ function startCscTestServer() {
   const securityStore = new SecurityStore();
   const phase03Store = new Phase03Store();
   const cscStore = new CscStore();
+  const erpStore = new ErpStore(securityStore, phase03Store);
   const reportStore = new ReportStore();
   const app = createApp(securityStore, {
     enableRateLimit: false,
     phase03Store,
     cscStore,
+    erpStore,
     reportStore,
   });
   const server = http.createServer(app);
-  return { server, securityStore, cscStore };
+  return { server, securityStore, cscStore, erpStore };
+}
+
+function seedParentErpApp(
+  erpStore: ErpStore,
+  opts: {
+    customerId: string;
+    fullName: string;
+    mobile: string;
+    address?: string;
+    applicationNo: string;
+    appNumericId: number;
+  }
+) {
+  const now = new Date().toISOString();
+  if (!erpStore.customers.some((c) => c.customerId === opts.customerId)) {
+    erpStore.customers.push({
+      id: opts.appNumericId,
+      customerId: opts.customerId,
+      fullName: opts.fullName,
+      mobile: opts.mobile,
+      presentAddress: opts.address || 'Murshidabad, WB',
+      village: opts.address || 'Murshidabad',
+      status: 'Active',
+      createdAt: now,
+      updatedAt: now,
+    } as any);
+  }
+  if (!erpStore.applications.some((a) => a.applicationNo === opts.applicationNo)) {
+    erpStore.applications.push({
+      id: opts.appNumericId,
+      applicationNo: opts.applicationNo,
+      customerId: opts.customerId,
+      customerName: opts.fullName,
+      mobile: opts.mobile,
+      status: 'Submitted',
+      createdAt: now,
+      updatedAt: now,
+    } as any);
+  }
 }
 
 const SAMPLE_DOC_B64 = Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF').toString('base64');
@@ -226,7 +268,7 @@ test('CSC Parts 1-4: 21 Categories, 550+ Services + 30 PM-JAY initialize with BL
 });
 
 test('CSC Part 5: PVC Individual slabs preloaded vs Wholesale slabs start EMPTY + overlap guard + shop profile + due collection', async () => {
-  const { server, securityStore } = startCscTestServer();
+  const { server, securityStore, erpStore } = startCscTestServer();
   await new Promise<void>((resolve) => server.listen(0, resolve));
   const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
@@ -327,13 +369,26 @@ test('CSC Part 5: PVC Individual slabs preloaded vs Wholesale slabs start EMPTY 
     );
     assert.equal(overlapRes.status, 422);
 
-    // Create Wholesale PVC order: 25 cards * 55 = 1375; advance 500 -> due 875
+    // Seed real active customer & parent ERP application required by server validation
+    seedParentErpApp(erpStore, {
+      customerId: 'MCC-2026-27-000101',
+      fullName: 'Subrata Roy',
+      mobile: '9732112233',
+      address: 'Habra Station Road',
+      applicationNo: 'MCA-2026-27-000101',
+      appNumericId: 9101,
+    });
+
+    // Create Wholesale PVC order linked to an ERP Service Application: 25 cards * 55 = 1375; advance 500 -> due 875
     const whOrder = await requestApi(
       baseUrl,
       'POST',
       '/api/csc/pvc/orders',
       {
         orderMode: 'WHOLESALE',
+        customerId: 'MCC-2026-27-000101',
+        parentApplicationId: '9101',
+        parentApplicationNo: 'MCA-2026-27-000101',
         shopId,
         items: [{ cardTypeId: cardA, quantity: 25 }],
         advancePayment: 500,
@@ -345,7 +400,7 @@ test('CSC Part 5: PVC Individual slabs preloaded vs Wholesale slabs start EMPTY 
     assert.equal(whOrder.body.data.grandTotal, 1375);
     assert.equal(whOrder.body.data.remainingDue, 875);
 
-    // Collect remaining due 875 -> Paid
+    // Direct standalone due collection is rejected for application-linked PVC orders (must go through parent ERP app)
     const payRes = await requestApi(
       baseUrl,
       'POST',
@@ -353,9 +408,8 @@ test('CSC Part 5: PVC Individual slabs preloaded vs Wholesale slabs start EMPTY 
       { amount: 875, paymentMethod: 'UPI' },
       adminCookies
     );
-    assert.equal(payRes.status, 201);
-    assert.equal(payRes.body.data.order.remainingDue, 0);
-    assert.equal(payRes.body.data.order.paymentStatus, 'Paid');
+    assert.equal(payRes.status, 422);
+    assert.match(String(payRes.body.message || ''), /parent application/i);
 
     // Verify Wholesale Shop Profile metrics
     const profileRes = await requestApi(
@@ -369,8 +423,8 @@ test('CSC Part 5: PVC Individual slabs preloaded vs Wholesale slabs start EMPTY 
     assert.equal(profileRes.body.data.totalOrders, 1);
     assert.equal(profileRes.body.data.totalCardsPrinted, 25);
     assert.equal(profileRes.body.data.totalAmount, 1375);
-    assert.equal(profileRes.body.data.totalPaid, 1375);
-    assert.equal(profileRes.body.data.pendingDue, 0);
+    assert.equal(profileRes.body.data.totalPaid, 500);
+    assert.equal(profileRes.body.data.pendingDue, 875);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
@@ -710,7 +764,7 @@ test('CSC Parts 7, 13, 14, 15: Operator RBAC, Customer Portal isolation, 24 KPIs
 });
 
 test('CSC PVC Complete Workflow: Shop Custom Rates, Rate History, Discounts, Zero-Advance A4 Invoice, Customer Profiles, All 8 PVC Reports & Service Dedupe', async () => {
-  const { server, securityStore, cscStore } = startCscTestServer();
+  const { server, securityStore, cscStore, erpStore } = startCscTestServer();
   await new Promise<void>((resolve) => server.listen(0, resolve));
   const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
@@ -772,6 +826,14 @@ test('CSC PVC Complete Workflow: Shop Custom Rates, Rate History, Discounts, Zer
     assert.ok(histRes.body.data.some((h: any) => h.targetId === shopId && h.newRate === 45));
 
     // 4. Create 0-advance Wholesale PVC Order with custom rate & discount -> verify A4 Invoice works with 0 advance
+    seedParentErpApp(erpStore, {
+      customerId: 'MCC-2026-27-000201',
+      fullName: 'Imran Hossain',
+      mobile: '9830112200',
+      address: 'Domkal Bazar, Murshidabad',
+      applicationNo: 'MCA-2026-27-000201',
+      appNumericId: 9201,
+    });
     const cards = (await requestApi(baseUrl, 'GET', '/api/csc/pvc/card-types', undefined, adminCookies)).body.data;
     const whOrderRes = await requestApi(
       baseUrl,
@@ -779,6 +841,9 @@ test('CSC PVC Complete Workflow: Shop Custom Rates, Rate History, Discounts, Zer
       '/api/csc/pvc/orders',
       {
         orderMode: 'WHOLESALE',
+        customerId: 'MCC-2026-27-000201',
+        parentApplicationId: '9201',
+        parentApplicationNo: 'MCA-2026-27-000201',
         shopId,
         items: [{ cardTypeId: cards[0].id, quantity: 10 }],
         discountAmount: 50,
@@ -810,12 +875,23 @@ test('CSC PVC Complete Workflow: Shop Custom Rates, Rate History, Discounts, Zer
     assert.equal(invoiceRes.body.data.receipt.amount, 0);
 
     // 5. Individual PVC order + profiles + All 8 PVC Reports
+    seedParentErpApp(erpStore, {
+      customerId: 'MCC-2026-27-000202',
+      fullName: 'Ananya Sarkar',
+      mobile: '9830998877',
+      address: 'Ranaghat',
+      applicationNo: 'MCA-2026-27-000202',
+      appNumericId: 9202,
+    });
     const indOrdRes = await requestApi(
       baseUrl,
       'POST',
       '/api/csc/pvc/orders',
       {
         orderMode: 'INDIVIDUAL',
+        customerId: 'MCC-2026-27-000202',
+        parentApplicationId: '9202',
+        parentApplicationNo: 'MCA-2026-27-000202',
         customerName: 'Ananya Sarkar',
         mobile: '9830998877',
         address: 'Ranaghat',
@@ -940,7 +1016,7 @@ test('Billing Discount Engine: FLAT & PERCENT calculation, clamping [0, subtotal
 });
 
 test('CscStore PVC PERCENT/FLAT discounts, maxDiscountPercent guardrail, and relinkCustomer across PVC, Orders, Grievances & Documents', async () => {
-  const { server, securityStore, cscStore } = startCscTestServer();
+  const { server, securityStore, cscStore, erpStore } = startCscTestServer();
   await new Promise<void>((resolve) => server.listen(0, resolve));
   const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
@@ -978,6 +1054,14 @@ test('CscStore PVC PERCENT/FLAT discounts, maxDiscountPercent guardrail, and rel
     // API Individual PVC order with linked customerId & percentage discount
     const linkedCustId = 'MCC-2026-27-000501';
     const dupCustId = 'MCC-2026-27-000502';
+    seedParentErpApp(erpStore, {
+      customerId: dupCustId,
+      fullName: 'Dup Customer Name',
+      mobile: '9830777888',
+      address: 'Habra, WB',
+      applicationNo: 'MCA-2026-27-000502',
+      appNumericId: 9502,
+    });
 
     const pvcApiRes = await requestApi(
       baseUrl,
@@ -986,6 +1070,8 @@ test('CscStore PVC PERCENT/FLAT discounts, maxDiscountPercent guardrail, and rel
       {
         orderMode: 'INDIVIDUAL',
         customerId: dupCustId,
+        parentApplicationId: '9502',
+        parentApplicationNo: 'MCA-2026-27-000502',
         customerName: 'Dup Customer Name',
         mobile: '9830777888',
         address: 'Habra, WB',

@@ -4014,8 +4014,7 @@ export async function syncAppointmentToFirebase(appointment: AppointmentRecord):
   const firestore = await requireAdminFirestore('appointment write');
   const safeId = sanitizeKey(appointment.appointmentId);
   try {
-    const { trackingTokenHash: _omitHash, ...safePayload } = appointment;
-    await firestore.collection('appointments').doc(safeId).set(safePayload, { merge: true });
+    await firestore.collection('appointments').doc(safeId).set(appointment, { merge: true });
   } catch (err) {
     throw formatAdminFirestoreError(`appointments/${safeId}`, err);
   }

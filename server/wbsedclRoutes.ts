@@ -146,14 +146,34 @@ export function registerWbsedclRoutes(
 
   app.post('/api/wbsedcl/pay', requireAuth, (req: any, res: Response) => {
     erpStore.ensureWbsedclSlabsSeeded();
-    const { customerId, installmentId, billAmount, paymentMethod, idempotencyKey } = req.body || {};
+    const {
+      customerId,
+      consumerId,
+      installationNo,
+      billDate,
+      installmentId,
+      billAmount,
+      paymentMethod,
+      idempotencyKey,
+    } = req.body || {};
 
-    const cleanCustId = String(customerId ?? '').trim();
+    const cleanCustId = String(customerId ?? consumerId ?? '').trim();
+    const cleanConsumerId = String(consumerId ?? '').replace(/\D/g, '').trim();
+    const cleanInstallationNo = String(installationNo ?? '').replace(/\D/g, '').trim();
+    const cleanBillDate = typeof billDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(billDate.trim())
+      ? billDate.trim()
+      : '';
     const cleanInstId = String(installmentId ?? '').trim();
     const bill = Number(billAmount);
 
     if (!cleanCustId) {
-      return res.status(422).json({ success: false, message: 'Customer ID is required and cannot be empty.', data: null });
+      return res.status(422).json({ success: false, message: 'Customer / Consumer ID is required and cannot be empty.', data: null });
+    }
+    if (cleanConsumerId && !/^\d{9}$/.test(cleanConsumerId)) {
+      return res.status(422).json({ success: false, message: 'Consumer ID must be exactly 9 digits.', data: null });
+    }
+    if (cleanInstallationNo && !/^\d{8}$/.test(cleanInstallationNo)) {
+      return res.status(422).json({ success: false, message: 'Installation No must be exactly 8 digits when provided.', data: null });
     }
     if (!cleanInstId) {
       return res.status(422).json({ success: false, message: 'Installment ID is required and cannot be empty.', data: null });
@@ -203,6 +223,9 @@ export function registerWbsedclRoutes(
       transactionId,
       receiptNo,
       customerId: cleanCustId,
+      ...(cleanConsumerId ? { consumerId: cleanConsumerId } : {}),
+      ...(cleanInstallationNo ? { installationNo: cleanInstallationNo } : {}),
+      ...(cleanBillDate ? { billDate: cleanBillDate } : {}),
       installmentId: cleanInstId,
       billAmount: round2(bill),
       serviceCharge: round2(serviceCharge),
@@ -240,7 +263,7 @@ export function registerWbsedclRoutes(
       verifiedBy: req.authUser?.userId || 'SYSTEM',
       verifiedAt: now,
       recordedAt: now,
-      notes: `WBSEDCL Bill Payment · Customer ID: ${cleanCustId} · Installment ID: ${cleanInstId} · Bill: ₹${bill} + Svc: ₹${serviceCharge} + Rcpt: ₹${receiptCharge}`,
+      notes: `WBSEDCL Bill Payment · Customer ID: ${cleanCustId}${cleanConsumerId ? ` · Consumer: ${cleanConsumerId}` : ''}${cleanInstallationNo ? ` · InstNo: ${cleanInstallationNo}` : ''}${cleanBillDate ? ` · Bill Date: ${cleanBillDate}` : ''} · Installment ID: ${cleanInstId} · Bill: ₹${bill} + Svc: ₹${serviceCharge} + Rcpt: ₹${receiptCharge}`,
     };
     erpStore.payments.unshift(paymentRecord);
 

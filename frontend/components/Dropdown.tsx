@@ -63,8 +63,8 @@ export const Dropdown: React.FC<DropdownProps> = ({
       {open && (
         <div
           className={`absolute z-40 mt-2 ${
-            align === 'right' ? 'right-0' : 'left-0'
-          } ${widthClass} bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 rounded-lg shadow-lg py-1.5`}
+            align === 'right' ? 'right-0 left-auto' : 'left-0'
+          } ${widthClass} max-w-[calc(100vw-16px)] bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 rounded-lg shadow-lg py-1.5`}
           role="menu"
         >
           {header && (

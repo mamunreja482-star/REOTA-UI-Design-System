@@ -1625,7 +1625,7 @@ export interface AppointmentSlotInfo {
   slotEndTime: string;
   slotStartTimeDisplay?: string;
   slotEndTimeDisplay?: string;
-  session?: 'MORNING' | 'AFTERNOON';
+  session?: 'MORNING' | 'AFTERNOON' | 'EVENING';
   label: string;
   status: 'AVAILABLE' | 'BOOKED' | 'PAST' | 'CLOSED';
   bookedCount: number;

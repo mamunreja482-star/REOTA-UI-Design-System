@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import {
   AlertCircle,
@@ -29,8 +29,10 @@ import {
   PublicAppointmentServiceItem,
 } from '../services/appointmentApi';
 import {
+  AppointmentSlotSession,
   calculateCapacityUnits,
   DEFAULT_MAX_SERVICES_PER_APPOINTMENT,
+  PUBLIC_MAX_ADVANCE_BOOKING_DAYS,
   resolveBaseSlotMinutes,
   resolveMaxServicesPerAppointment,
   resolvePublicSlotsRequireOtp,
@@ -124,12 +126,15 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
   const [loadingSlots, setLoadingSlots] = useState(false);
   const [slotsError, setSlotsError] = useState<string | null>(null);
   const [selectedSlotStart, setSelectedSlotStart] = useState<string>('');
+  const [slotSessionFilter, setSlotSessionFilter] = useState<'ALL' | AppointmentSlotSession>('ALL');
 
   // Submission & Confirmed Slip
+  const bookingInFlightRef = useRef(false);
   const [bookingSubmitting, setBookingSubmitting] = useState(false);
   const [bookingError, setBookingError] = useState<string | null>(null);
   const [confirmedSlip, setConfirmedSlip] = useState<AppointmentConfirmationSlip | null>(null);
   const [confirmedTrackingToken, setConfirmedTrackingToken] = useState<string | null>(null);
+  const [trackingTokenCopied, setTrackingTokenCopied] = useState(false);
   const [slipQrDataUrl, setSlipQrDataUrl] = useState<string>('');
   const [downloadingPdf, setDownloadingPdf] = useState(false);
 
@@ -525,16 +530,46 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
   };
 
   const minDate = config?.todayIst || getTodayIsoIST();
-  const effectiveAdvanceDays = Math.max(1, Number(config?.advanceBookingDays ?? 14));
-  const maxDate = config ? addIsoDays(minDate, effectiveAdvanceDays) : '';
+  const effectiveAdvanceDays = Math.max(
+    1,
+    Math.min(PUBLIC_MAX_ADVANCE_BOOKING_DAYS, Number(config?.advanceBookingDays ?? PUBLIC_MAX_ADVANCE_BOOKING_DAYS))
+  );
+  const maxDate = addIsoDays(minDate, effectiveAdvanceDays);
 
   const selectedSlotInfo = useMemo(
     () => slotsData?.slots.find((s) => s.slotStartTime === selectedSlotStart) ?? null,
     [slotsData, selectedSlotStart]
   );
 
+  const classifySlotSession = (slot: { session?: string; slotStartTime: string }): AppointmentSlotSession => {
+    if (slot.session === 'MORNING' || slot.session === 'AFTERNOON' || slot.session === 'EVENING') {
+      return slot.session;
+    }
+    const [hStr] = String(slot.slotStartTime || '00:00').split(':');
+    const hour = Number(hStr);
+    if (hour < 12) return 'MORNING';
+    if (hour >= 17) return 'EVENING';
+    return 'AFTERNOON';
+  };
+
+  const slotSessionCounts = useMemo(() => {
+    const counts = { ALL: 0, MORNING: 0, AFTERNOON: 0, EVENING: 0 };
+    for (const s of slotsData?.slots || []) {
+      counts.ALL += 1;
+      counts[classifySlotSession(s)] += 1;
+    }
+    return counts;
+  }, [slotsData]);
+
+  const filteredSlots = useMemo(() => {
+    const all = slotsData?.slots || [];
+    if (slotSessionFilter === 'ALL') return all;
+    return all.filter((s) => classifySlotSession(s) === slotSessionFilter);
+  }, [slotsData, slotSessionFilter]);
+
   const handleBookAppointment = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (bookingInFlightRef.current || bookingSubmitting) return;
     setBookingError(null);
 
     if (selectedServiceIds.length === 0) {
@@ -578,6 +613,7 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
       return;
     }
 
+    bookingInFlightRef.current = true;
     setBookingSubmitting(true);
     try {
       const res = await appointmentApi.bookPublicAppointment({
@@ -596,12 +632,14 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
       });
       setConfirmedSlip(res.slip);
       setConfirmedTrackingToken(res.trackingToken);
+      setTrackingTokenCopied(false);
     } catch (err) {
       setBookingError(err instanceof Error ? err.message : 'Appointment booking failed.');
       if (selectedDate && canLoadSlots) {
         void loadSlotsForDate(selectedDate, selectedServiceIds);
       }
     } finally {
+      bookingInFlightRef.current = false;
       setBookingSubmitting(false);
     }
   };
@@ -609,23 +647,33 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
   const handleTrackLookup = async (e: React.FormEvent) => {
     e.preventDefault();
     setTrackError(null);
-    if (!trackAppId.trim()) {
+    const cleanedAppId = trackAppId.trim().toUpperCase();
+    const cleanedToken = trackToken.trim();
+    const cleanedMobile = trackMobile.trim();
+    if (!cleanedAppId) {
       setTrackError('Enter your Appointment ID (e.g. MAP-2026-27-000001).');
       return;
     }
-    if (!trackMobile.trim() && !trackToken.trim()) {
-      setTrackError('Enter your registered 10-digit mobile number.');
+    if (!cleanedToken) {
+      setTrackError(
+        'Enter your Tracking Token from the confirmation slip. Mobile-only tracking is disabled for privacy protection.'
+      );
+      return;
+    }
+    if (cleanedMobile && !/^[6-9]\d{9}$/.test(cleanedMobile)) {
+      setTrackError('Optional mobile verification must be a valid 10-digit Indian mobile number.');
       return;
     }
     setTrackLoading(true);
     try {
       const res = await appointmentApi.trackPublicAppointment({
-        appointmentId: trackAppId.trim().toUpperCase(),
-        mobile: trackMobile.trim() || undefined,
-        trackingToken: trackToken.trim() || undefined,
+        appointmentId: cleanedAppId,
+        trackingToken: cleanedToken,
+        mobile: cleanedMobile || undefined,
       });
       setConfirmedSlip(res.slip);
-      setConfirmedTrackingToken(trackToken.trim() || null);
+      setConfirmedTrackingToken(cleanedToken);
+      setTrackingTokenCopied(false);
     } catch (err) {
       setTrackError(err instanceof Error ? err.message : 'Unable to locate appointment.');
     } finally {
@@ -635,12 +683,16 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
 
   const handleDownloadPdf = async () => {
     if (!confirmedSlip) return;
+    if (!confirmedTrackingToken) {
+      setBookingError('Tracking token is required to download the PDF slip. Use Track & Print Slip with your tracking token.');
+      return;
+    }
     setDownloadingPdf(true);
     try {
       await appointmentApi.downloadPublicSlipPdf({
         appointmentId: confirmedSlip.appointmentId,
-        mobile: confirmedTrackingToken ? undefined : confirmedSlip.mobile,
-        trackingToken: confirmedTrackingToken || undefined,
+        trackingToken: confirmedTrackingToken,
+        mobile: trackMobile.trim() || undefined,
       });
     } catch (err) {
       setBookingError(err instanceof Error ? err.message : 'PDF download failed.');
@@ -827,6 +879,36 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                 </Button>
               </div>
             </div>
+
+            {confirmedTrackingToken && (
+              <div className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-amber-950 print:hidden">
+                <div className="space-y-0.5 min-w-0">
+                  <div className="font-bold">Save Your Private Tracking Token</div>
+                  <div className="text-amber-800">
+                    Use this token with your Appointment ID (<span className="font-mono">{confirmedSlip.appointmentId}</span>) to track or re-download your slip anytime.
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <code className="px-2.5 py-1 rounded bg-white border border-amber-300 font-mono text-[11px] font-bold select-all">
+                    {confirmedTrackingToken}
+                  </code>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      if (navigator.clipboard?.writeText) {
+                        void navigator.clipboard.writeText(confirmedTrackingToken);
+                        setTrackingTokenCopied(true);
+                        window.setTimeout(() => setTrackingTokenCopied(false), 2000);
+                      }
+                    }}
+                  >
+                    {trackingTokenCopied ? 'Copied' : 'Copy'}
+                  </Button>
+                </div>
+              </div>
+            )}
 
             {/* Printable A4 Appointment Slip */}
             <section className="bg-white border border-slate-300 rounded-xl p-6 sm:p-8 shadow-sm print:shadow-none print:border-[#0B132B]">
@@ -1038,8 +1120,9 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                 Track Appointment &amp; Download Slip
               </h2>
               <p className="text-xs text-slate-600">
-                Enter your Appointment ID and registered 10-digit mobile number to view your
-                confirmed schedule, selected services, and download the PDF slip.
+                Enter your Appointment ID and private Tracking Token from your confirmation slip
+                (or QR link) to view your schedule and download the PDF slip. Mobile-only lookup is
+                disabled for privacy.
               </p>
             </div>
 
@@ -1066,7 +1149,20 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
               </div>
               <div>
                 <label className="block text-xs font-semibold text-slate-800 mb-1">
-                  Registered Mobile Number (10 digits)
+                  Tracking Token <span className="text-[#E61C24]">*</span>
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={trackToken}
+                  onChange={(e) => setTrackToken(e.target.value.trim())}
+                  placeholder="Enter tracking token from your slip"
+                  className="w-full h-10 px-3 text-sm font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-[#0D2A6C]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-800 mb-1">
+                  Registered Mobile Number <span className="text-slate-400 font-normal">(optional extra check)</span>
                 </label>
                 <input
                   type="tel"
@@ -1649,40 +1745,79 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                           !slotsData.isClosed &&
                           slotsData.bookingEnabled !== false &&
                           slotsData.remainingCapacity >= selectionTotals.totalCapacityUnits && (
-                            <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 gap-2">
-                              {slotsData.slots.map((slot) => {
-                                const isSelected = selectedSlotStart === slot.slotStartTime;
-                                const isAvailable = slot.status === 'AVAILABLE';
-                                const spanEnd =
-                                  slot.bookingEndTimeDisplay || formatTimeIST(slot.bookingEndTime);
-                                return (
-                                  <button
-                                    key={slot.slotStartTime}
-                                    type="button"
-                                    disabled={!isAvailable}
-                                    onClick={() => setSelectedSlotStart(slot.slotStartTime)}
-                                    className={`px-2.5 py-2 rounded-md border text-xs font-mono tabular-nums transition-colors ${
-                                      isSelected
-                                        ? 'bg-[#0D2A6C] text-white border-blue-900 font-bold'
-                                        : isAvailable
-                                          ? 'bg-white text-[#0B132B] border-slate-300 hover:border-[#0D2A6C] hover:bg-[#0D2A6C]/5'
-                                          : 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed line-through'
-                                    }`}
-                                    title={
-                                      slot.status === 'PAST'
-                                        ? 'Past time in IST'
-                                        : slot.status === 'BOOKED'
-                                          ? 'Already booked'
-                                          : `${formatTimeIST(slot.slotStartTime)} - ${spanEnd}`
-                                    }
-                                  >
-                                    <div>{formatTimeIST(slot.slotStartTime)}</div>
-                                    {spanEnd && (
-                                      <div className="text-[10px] opacity-80">to {spanEnd}</div>
-                                    )}
-                                  </button>
-                                );
-                              })}
+                            <div className="space-y-3">
+                              <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter slots by session">
+                                {(
+                                  [
+                                    { key: 'ALL', label: 'All Sessions' },
+                                    { key: 'MORNING', label: 'Morning' },
+                                    { key: 'AFTERNOON', label: 'Afternoon' },
+                                    { key: 'EVENING', label: 'Evening' },
+                                  ] as Array<{ key: 'ALL' | AppointmentSlotSession; label: string }>
+                                ).map((sessionOpt) => {
+                                  const active = slotSessionFilter === sessionOpt.key;
+                                  const count = slotSessionCounts[sessionOpt.key];
+                                  return (
+                                    <button
+                                      key={sessionOpt.key}
+                                      type="button"
+                                      onClick={() => setSlotSessionFilter(sessionOpt.key)}
+                                      className={`px-3 py-1.5 rounded-md border text-xs font-semibold transition-colors ${
+                                        active
+                                          ? 'bg-[#0B132B] text-white border-[#0B132B]'
+                                          : 'bg-white text-slate-700 border-slate-300 hover:bg-[#F4F6FA]'
+                                      }`}
+                                    >
+                                      {sessionOpt.label}{' '}
+                                      <span className="font-mono text-[11px] opacity-80">({count})</span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+
+                              {filteredSlots.length === 0 ? (
+                                <div className="p-4 rounded-lg bg-[#F4F6FA] border border-slate-200 text-xs text-slate-600 text-center">
+                                  No slots scheduled in the{' '}
+                                  <strong className="capitalize">{slotSessionFilter.toLowerCase()}</strong>{' '}
+                                  session for this date. Switch to another session above.
+                                </div>
+                              ) : (
+                                <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 gap-2">
+                                  {filteredSlots.map((slot) => {
+                                    const isSelected = selectedSlotStart === slot.slotStartTime;
+                                    const isAvailable = slot.status === 'AVAILABLE';
+                                    const spanEnd =
+                                      slot.bookingEndTimeDisplay || formatTimeIST(slot.bookingEndTime);
+                                    return (
+                                      <button
+                                        key={slot.slotStartTime}
+                                        type="button"
+                                        disabled={!isAvailable}
+                                        onClick={() => setSelectedSlotStart(slot.slotStartTime)}
+                                        className={`px-2.5 py-2 rounded-md border text-xs font-mono tabular-nums transition-colors ${
+                                          isSelected
+                                            ? 'bg-[#0D2A6C] text-white border-blue-900 font-bold'
+                                            : isAvailable
+                                              ? 'bg-white text-[#0B132B] border-slate-300 hover:border-[#0D2A6C] hover:bg-[#0D2A6C]/5'
+                                              : 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed line-through'
+                                        }`}
+                                        title={
+                                          slot.status === 'PAST'
+                                            ? 'Past time in IST'
+                                            : slot.status === 'BOOKED'
+                                              ? 'Already booked'
+                                              : `${formatTimeIST(slot.slotStartTime)} - ${spanEnd}`
+                                        }
+                                      >
+                                        <div>{formatTimeIST(slot.slotStartTime)}</div>
+                                        {spanEnd && (
+                                          <div className="text-[10px] opacity-80">to {spanEnd}</div>
+                                        )}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              )}
                             </div>
                           )}
                       </div>
@@ -1887,7 +2022,7 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                       type="submit"
                       variant="primary"
                       loading={bookingSubmitting}
-                      disabled={!step1Done || !canConfirmBooking || !step3Done}
+                      disabled={!step1Done || !canConfirmBooking || !step3Done || bookingSubmitting}
                       icon={<CheckCircle2 className="h-4 w-4" />}
                     >
                       Confirm Appointment

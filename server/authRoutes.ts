@@ -866,6 +866,7 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
         );
       }
 
+      await hydratePhase03IntegrationsFromFirebase(phase03Store);
       const otp = generateNumericOtp(6);
       const smsResult = await sendFast2SmsOtp({
         mobile: cleanMobile,
@@ -1061,6 +1062,7 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
           return apiError(res, 'Hourly OTP resend limit reached. Try again later.', 429);
         }
 
+        await hydratePhase03IntegrationsFromFirebase(phase03Store);
         const newOtp = generateNumericOtp(6);
         const smsResult = await sendFast2SmsOtp({
           mobile: cleanMobile,
@@ -1235,6 +1237,7 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
         return apiError(res, 'Hourly OTP resend limit reached. Try again later.', 429);
       }
 
+      await hydratePhase03IntegrationsFromFirebase(phase03Store);
       const newOtp = generateNumericOtp(6);
       const smsResult = await sendFast2SmsOtp({
         mobile: existing.target,
