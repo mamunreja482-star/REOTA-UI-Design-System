@@ -42,7 +42,22 @@ export const DEFAULT_SLOT_DURATION_MINUTES = 15;
 export const DEFAULT_MIN_ADVANCE_MINUTES = 30;
 export const DEFAULT_MAX_CUSTOMERS_PER_SLOT = 1;
 export const PUBLIC_MAX_ADVANCE_BOOKING_DAYS = 14;
+export const DEFAULT_TRACKING_TOKEN_TTL_DAYS = 90;
+export const DEFAULT_SLOT_SESSION_TTL_MS = 30 * 60 * 1000;
+export const APPOINTMENT_IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000;
 export type AppointmentSlotSession = 'MORNING' | 'AFTERNOON' | 'EVENING';
+
+export function buildSlotCounterDocId(dateStr: string, slotStartTime: string): string {
+  const cleanDate = String(dateStr || '').trim();
+  const cleanTime = String(normalizeTimeTo24h(slotStartTime) || slotStartTime || '')
+    .trim()
+    .replace(':', '');
+  return `${cleanDate}__${cleanTime}`;
+}
+
+export function buildDayCounterDocId(dateStr: string): string {
+  return `${String(dateStr || '').trim()}__DAY`;
+}
 
 export function parse12hTimeTo24h(input: string): string | null {
   const clean = String(input || '').trim().replace(/\s*IST$/i, '').trim();

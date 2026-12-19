@@ -29,6 +29,7 @@ import {
 } from '../../services/appointmentApi';
 import {
   DEFAULT_MAX_SERVICES_PER_APPOINTMENT,
+  PUBLIC_MAX_ADVANCE_BOOKING_DAYS,
   resolveMaxServicesPerAppointment,
   resolveServiceDurationMinutes,
   synthesizeAppointmentServiceItems,
@@ -162,7 +163,10 @@ export const CustomerPortalPage: React.FC<CustomerPortalPageProps> = ({
     });
   }, [mySettings]);
 
-  const advanceBookingDays = Math.max(1, Number(mySettings?.advanceBookingDays ?? 14));
+  const advanceBookingDays = Math.min(
+    PUBLIC_MAX_ADVANCE_BOOKING_DAYS,
+    Math.max(1, Number(mySettings?.advanceBookingDays ?? PUBLIC_MAX_ADVANCE_BOOKING_DAYS))
+  );
   const maxBookableDate = addIsoDays(todayIst, advanceBookingDays);
 
   const selectedBookServices = useMemo(() => {
@@ -1088,8 +1092,8 @@ export const CustomerPortalPage: React.FC<CustomerPortalPageProps> = ({
                   Reschedule Appointment — {reschedTarget.appointmentId}
                 </h3>
                 <p className="text-[11px] text-neutral-500">
-                  Window: {formatAppointmentDateDDMMYYYY(todayIst)} to{' '}
-                  {formatAppointmentDateDDMMYYYY(maxBookableDate)} ·{' '}
+                  Available within next {advanceBookingDays} days ({formatAppointmentDateDDMMYYYY(todayIst)} to{' '}
+                  {formatAppointmentDateDDMMYYYY(maxBookableDate)}) ·{' '}
                   {reschedTarget.totalServices ?? 1} service(s) ·{' '}
                   {reschedTarget.totalDurationMinutes ?? reschedTarget.slotDurationMinutes ?? 15}{' '}
                   mins

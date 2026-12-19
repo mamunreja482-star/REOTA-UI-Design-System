@@ -1,0 +1,638 @@
+import crypto from 'node:crypto';
+import type { Firestore, Transaction } from 'firebase-admin/firestore';
+import {
+  APPOINTMENT_IDEMPOTENCY_TTL_MS,
+  buildDayCounterDocId,
+  buildSlotCounterDocId,
+  getAppointmentCapacityUnits,
+} from '../shared/appointmentHelpers.js';
+import {
+  AppointmentAuditEntry,
+  AppointmentAuditLogRecord,
+  AppointmentRecord,
+  AppointmentSecurityFlagRecord,
+  AppointmentSecurityFlagType,
+} from './erpTypes.js';
+import { sha256 } from './crypto.js';
+import { sanitizeKey, stripUndefinedDeep } from './firebaseAdminDb.js';
+
+export const APPOINTMENT_SLOT_COUNTERS_COL = 'appointment_slot_counters';
+export const APPOINTMENT_IDEMPOTENCY_KEYS_COL = 'appointment_idempotency_keys';
+export const APPOINTMENT_AUDIT_LOGS_COL = 'appointment_audit_logs';
+export const APPOINTMENT_SECURITY_FLAGS_COL = 'appointment_security_flags';
+export const APPOINTMENT_SLOT_SESSIONS_COL = 'appointment_slot_sessions';
+
+export interface SlotCounterDoc {
+  key: string;
+  date: string;
+  slotStartTime: string | null;
+  bookedUnits: number;
+  maxCapacity: number;
+  updatedAt: string;
+}
+
+export interface AppointmentIdempotencyDoc {
+  key: string;
+  scope: 'public_book' | 'admin_book' | 'portal_book';
+  requestHash: string;
+  responseCode: number;
+  responseBody: Record<string, unknown>;
+  appointmentId?: string;
+  createdAt: string;
+  expiresAt: string;
+  expiresAtMs: number;
+}
+
+export interface AppointmentSlotSessionDoc {
+  tokenHash: string;
+  mobile: string;
+  bookingSessionId: string;
+  challengeId: string;
+  createdAt: string;
+  expiresAtMs: number;
+}
+
+export class SlotCapacityConflictError extends Error {
+  public readonly statusCode: number;
+  public readonly code: string;
+  constructor(message: string, statusCode = 409, code = 'SLOT_CAPACITY_CONFLICT') {
+    super(message);
+    this.name = 'SlotCapacityConflictError';
+    this.statusCode = statusCode;
+    this.code = code;
+  }
+}
+
+export function maskAppointmentMobile(mobile: string): string {
+  const clean = String(mobile || '').replace(/\D/g, '');
+  if (clean.length < 4) return '******';
+  return `${clean.slice(0, 2)}XXXXXX${clean.slice(-2)}`;
+}
+
+export function canonicalizeBookingBodyHash(raw: Record<string, unknown> | undefined): string {
+  const sortValue = (val: unknown): unknown => {
+    if (Array.isArray(val)) return val.map(sortValue);
+    if (val && typeof val === 'object') {
+      const entries = Object.entries(val as Record<string, unknown>)
+        .filter(([k, v]) => v !== undefined && k !== 'idempotencyKey')
+        .sort(([a], [b]) => a.localeCompare(b));
+      return Object.fromEntries(entries.map(([k, v]) => [k, sortValue(v)]));
+    }
+    return val;
+  };
+  return sha256(JSON.stringify(sortValue(raw || {})));
+}
+
+export function isValidIdempotencyKey(key: string): boolean {
+  const clean = key.trim();
+  return clean.length >= 8 && clean.length <= 128 && /^[A-Za-z0-9._:-]+$/.test(clean);
+}
+
+export function sanitizePublicAppointment(record: AppointmentRecord) {
+  return {
+    appointmentId: record.appointmentId,
+    tokenNumber: record.tokenNumber,
+    status: record.status,
+    confirmationMode: record.confirmationMode,
+    bookingSource: record.bookingSource,
+    appointmentDate: record.appointmentDate,
+    slotStartTime: record.slotStartTime,
+    slotEndTime: record.slotEndTime,
+    slotDurationMinutes: record.slotDurationMinutes,
+    serviceCode: record.serviceCode,
+    serviceName: record.serviceName,
+    categoryName: record.categoryName,
+    estimatedCharge: record.estimatedCharge,
+    customerName: record.customerName,
+    mobileMasked: maskAppointmentMobile(record.mobile),
+    otpVerified: Boolean(record.otpVerified),
+    assignedCounterCode: record.assignedCounterCode || null,
+    assignedStaffName: record.assignedStaffName || null,
+    trackingTokenExpiresAt: record.trackingTokenExpiresAt || null,
+    createdAt: record.createdAt,
+    updatedAt: record.updatedAt,
+  };
+}
+
+export function buildAuditSnapshot(record: AppointmentRecord): Record<string, unknown> {
+  return {
+    appointmentId: record.appointmentId,
+    status: record.status,
+    appointmentDate: record.appointmentDate,
+    slotStartTime: record.slotStartTime,
+    slotEndTime: record.slotEndTime,
+    tokenNumber: record.tokenNumber,
+    serviceId: record.serviceId,
+    serviceCode: record.serviceCode,
+    mobileMasked: maskAppointmentMobile(record.mobile),
+    assignedStaffId: record.assignedStaffId || null,
+    assignedCounterCode: record.assignedCounterCode || null,
+    capacityUnits: getAppointmentCapacityUnits(record),
+    cancelReason: record.cancelReason || null,
+  };
+}
+
+export class AppointmentPhase1Store {
+  private readonly slotCounters = new Map<string, SlotCounterDoc>();
+  private readonly idempotencyKeys = new Map<string, AppointmentIdempotencyDoc>();
+  private readonly auditLogs = new Map<string, AppointmentAuditLogRecord[]>();
+  private readonly securityFlags: AppointmentSecurityFlagRecord[] = [];
+  private readonly slotSessions = new Map<string, AppointmentSlotSessionDoc>();
+
+  public async reserveSlotInTransaction(params: {
+    tx: Transaction;
+    db: Firestore;
+    date: string;
+    slotStartTime: string;
+    deltaUnits: number;
+    slotMaxCapacity: number;
+    dayMaxCapacity: number;
+    capacityOverride?: boolean;
+    baselineSlotUnits: number;
+    baselineDayUnits: number;
+  }): Promise<void> {
+    const slotId = buildSlotCounterDocId(params.date, params.slotStartTime);
+    const dayId = buildDayCounterDocId(params.date);
+    const slotRef = params.db.collection(APPOINTMENT_SLOT_COUNTERS_COL).doc(slotId);
+    const dayRef = params.db.collection(APPOINTMENT_SLOT_COUNTERS_COL).doc(dayId);
+
+    const [slotSnap, daySnap] = await Promise.all([params.tx.get(slotRef), params.tx.get(dayRef)]);
+    const liveSlotUnits = slotSnap.exists
+      ? Math.max(0, Number((slotSnap.data() as SlotCounterDoc)?.bookedUnits || 0))
+      : params.baselineSlotUnits;
+    const liveDayUnits = daySnap.exists
+      ? Math.max(0, Number((daySnap.data() as SlotCounterDoc)?.bookedUnits || 0))
+      : params.baselineDayUnits;
+
+    if (!params.capacityOverride) {
+      if (liveSlotUnits + params.deltaUnits > params.slotMaxCapacity) {
+        throw new SlotCapacityConflictError(
+          `Selected slot capacity (${liveSlotUnits}/${params.slotMaxCapacity}) is full.`,
+          409,
+          'SLOT_FULL'
+        );
+      }
+      if (liveDayUnits + params.deltaUnits > params.dayMaxCapacity) {
+        throw new SlotCapacityConflictError(
+          `Daily capacity (${liveDayUnits}/${params.dayMaxCapacity}) is full.`,
+          409,
+          'DAY_FULL'
+        );
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    params.tx.set(slotRef, {
+      key: slotId,
+      date: params.date,
+      slotStartTime: params.slotStartTime,
+      bookedUnits: liveSlotUnits + params.deltaUnits,
+      maxCapacity: params.slotMaxCapacity,
+      updatedAt: nowIso,
+    });
+    params.tx.set(dayRef, {
+      key: dayId,
+      date: params.date,
+      slotStartTime: null,
+      bookedUnits: liveDayUnits + params.deltaUnits,
+      maxCapacity: params.dayMaxCapacity,
+      updatedAt: nowIso,
+    });
+  }
+
+  public async moveSlotInTransaction(params: {
+    tx: Transaction;
+    db: Firestore;
+    oldDate: string;
+    oldSlotStartTime: string;
+    oldUnits: number;
+    newDate: string;
+    newSlotStartTime: string;
+    newUnits: number;
+    newSlotMaxCapacity: number;
+    newDayMaxCapacity: number;
+    capacityOverride?: boolean;
+    baselineNewSlotUnits: number;
+    baselineNewDayUnits: number;
+    baselineOldSlotUnits: number;
+    baselineOldDayUnits: number;
+  }): Promise<void> {
+    const oldSlotId = buildSlotCounterDocId(params.oldDate, params.oldSlotStartTime);
+    const oldDayId = buildDayCounterDocId(params.oldDate);
+    const newSlotId = buildSlotCounterDocId(params.newDate, params.newSlotStartTime);
+    const newDayId = buildDayCounterDocId(params.newDate);
+    const sameDay = oldDayId === newDayId;
+    const sameSlot = oldSlotId === newSlotId;
+
+    const refs = new Map<string, FirebaseFirestore.DocumentReference>();
+    for (const id of [oldSlotId, oldDayId, newSlotId, newDayId]) {
+      if (!refs.has(id)) {
+        refs.set(id, params.db.collection(APPOINTMENT_SLOT_COUNTERS_COL).doc(id));
+      }
+    }
+
+    const entries = Array.from(refs.entries());
+    const snaps = await Promise.all(entries.map(([, ref]) => params.tx.get(ref)));
+    const snapMap = new Map<string, FirebaseFirestore.DocumentSnapshot>();
+    entries.forEach(([id], i) => snapMap.set(id, snaps[i]));
+
+    const readCount = (id: string, fallback: number): number => {
+      const snap = snapMap.get(id);
+      return snap && snap.exists
+        ? Math.max(0, Number((snap.data() as SlotCounterDoc)?.bookedUnits || 0))
+        : fallback;
+    };
+
+    const curNewSlot = readCount(newSlotId, params.baselineNewSlotUnits);
+    const curNewDay = readCount(newDayId, params.baselineNewDayUnits);
+    const curOldSlot = readCount(oldSlotId, params.baselineOldSlotUnits);
+    const curOldDay = readCount(oldDayId, params.baselineOldDayUnits);
+
+    const projectedNewSlot = sameSlot
+      ? Math.max(0, curNewSlot - params.oldUnits) + params.newUnits
+      : curNewSlot + params.newUnits;
+    const projectedNewDay = sameDay
+      ? Math.max(0, curNewDay - params.oldUnits) + params.newUnits
+      : curNewDay + params.newUnits;
+
+    if (!params.capacityOverride) {
+      if (projectedNewSlot > params.newSlotMaxCapacity) {
+        throw new SlotCapacityConflictError(
+          `Target slot capacity (${curNewSlot}/${params.newSlotMaxCapacity}) is full.`,
+          409,
+          'SLOT_FULL'
+        );
+      }
+      if (projectedNewDay > params.newDayMaxCapacity) {
+        throw new SlotCapacityConflictError(
+          `Target date daily capacity (${curNewDay}/${params.newDayMaxCapacity}) is full.`,
+          409,
+          'DAY_FULL'
+        );
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    if (!sameSlot) {
+      params.tx.set(refs.get(oldSlotId)!, {
+        key: oldSlotId,
+        date: params.oldDate,
+        slotStartTime: params.oldSlotStartTime,
+        bookedUnits: Math.max(0, curOldSlot - params.oldUnits),
+        maxCapacity: params.newSlotMaxCapacity,
+        updatedAt: nowIso,
+      });
+    }
+    if (!sameDay) {
+      params.tx.set(refs.get(oldDayId)!, {
+        key: oldDayId,
+        date: params.oldDate,
+        slotStartTime: null,
+        bookedUnits: Math.max(0, curOldDay - params.oldUnits),
+        maxCapacity: params.newDayMaxCapacity,
+        updatedAt: nowIso,
+      });
+    }
+    params.tx.set(refs.get(newSlotId)!, {
+      key: newSlotId,
+      date: params.newDate,
+      slotStartTime: params.newSlotStartTime,
+      bookedUnits: projectedNewSlot,
+      maxCapacity: params.newSlotMaxCapacity,
+      updatedAt: nowIso,
+    });
+    params.tx.set(refs.get(newDayId)!, {
+      key: newDayId,
+      date: params.newDate,
+      slotStartTime: null,
+      bookedUnits: projectedNewDay,
+      maxCapacity: params.newDayMaxCapacity,
+      updatedAt: nowIso,
+    });
+  }
+
+  public async releaseSlotInTransaction(params: {
+    tx: Transaction;
+    db: Firestore;
+    date: string;
+    slotStartTime: string;
+    deltaUnits: number;
+    slotMaxCapacity: number;
+    dayMaxCapacity: number;
+    baselineSlotUnits: number;
+    baselineDayUnits: number;
+  }): Promise<void> {
+    const slotId = buildSlotCounterDocId(params.date, params.slotStartTime);
+    const dayId = buildDayCounterDocId(params.date);
+    const slotRef = params.db.collection(APPOINTMENT_SLOT_COUNTERS_COL).doc(slotId);
+    const dayRef = params.db.collection(APPOINTMENT_SLOT_COUNTERS_COL).doc(dayId);
+    const [slotSnap, daySnap] = await Promise.all([params.tx.get(slotRef), params.tx.get(dayRef)]);
+    const curSlot = slotSnap.exists
+      ? Math.max(0, Number((slotSnap.data() as SlotCounterDoc)?.bookedUnits || 0))
+      : params.baselineSlotUnits;
+    const curDay = daySnap.exists
+      ? Math.max(0, Number((daySnap.data() as SlotCounterDoc)?.bookedUnits || 0))
+      : params.baselineDayUnits;
+    const nowIso = new Date().toISOString();
+
+    params.tx.set(slotRef, {
+      key: slotId,
+      date: params.date,
+      slotStartTime: params.slotStartTime,
+      bookedUnits: Math.max(0, curSlot - params.deltaUnits),
+      maxCapacity: params.slotMaxCapacity,
+      updatedAt: nowIso,
+    });
+    params.tx.set(dayRef, {
+      key: dayId,
+      date: params.date,
+      slotStartTime: null,
+      bookedUnits: Math.max(0, curDay - params.deltaUnits),
+      maxCapacity: params.dayMaxCapacity,
+      updatedAt: nowIso,
+    });
+  }
+
+  public syncLocalCounter(date: string, slotStartTime: string, slotUnits: number, slotMax: number, dayUnits: number, dayMax: number) {
+    const nowIso = new Date().toISOString();
+    const slotId = buildSlotCounterDocId(date, slotStartTime);
+    const dayId = buildDayCounterDocId(date);
+    this.slotCounters.set(slotId, {
+      key: slotId,
+      date,
+      slotStartTime,
+      bookedUnits: Math.max(0, slotUnits),
+      maxCapacity: slotMax,
+      updatedAt: nowIso,
+    });
+    this.slotCounters.set(dayId, {
+      key: dayId,
+      date,
+      slotStartTime: null,
+      bookedUnits: Math.max(0, dayUnits),
+      maxCapacity: dayMax,
+      updatedAt: nowIso,
+    });
+  }
+
+  public getLocalCounter(date: string, slotStartTime?: string): SlotCounterDoc | undefined {
+    return this.slotCounters.get(
+      slotStartTime ? buildSlotCounterDocId(date, slotStartTime) : buildDayCounterDocId(date)
+    );
+  }
+
+  public async lookupIdempotency(
+    db: Firestore | null,
+    scope: AppointmentIdempotencyDoc['scope'],
+    rawKey: string,
+    requestHash: string
+  ): Promise<
+    | { status: 'MISS' }
+    | { status: 'REPLAY'; doc: AppointmentIdempotencyDoc }
+    | { status: 'MISMATCH' }
+  > {
+    const docId = `${scope}__${sha256(rawKey.trim()).slice(0, 32)}`;
+    const now = Date.now();
+    let existing: AppointmentIdempotencyDoc | undefined;
+
+    if (db) {
+      const snap = await db.collection(APPOINTMENT_IDEMPOTENCY_KEYS_COL).doc(docId).get();
+      if (snap.exists) existing = snap.data() as AppointmentIdempotencyDoc;
+    } else {
+      existing = this.idempotencyKeys.get(docId);
+    }
+
+    if (!existing) return { status: 'MISS' };
+    if (now > existing.expiresAtMs) {
+      this.idempotencyKeys.delete(docId);
+      if (db) {
+        await db.collection(APPOINTMENT_IDEMPOTENCY_KEYS_COL).doc(docId).delete().catch(() => {});
+      }
+      return { status: 'MISS' };
+    }
+    if (existing.requestHash !== requestHash) {
+      return { status: 'MISMATCH' };
+    }
+    return { status: 'REPLAY', doc: existing };
+  }
+
+  public async saveIdempotency(
+    db: Firestore | null,
+    scope: AppointmentIdempotencyDoc['scope'],
+    rawKey: string,
+    requestHash: string,
+    responseCode: number,
+    responseBody: Record<string, unknown>,
+    appointmentId?: string
+  ): Promise<void> {
+    const docId = `${scope}__${sha256(rawKey.trim()).slice(0, 32)}`;
+    const now = Date.now();
+    const doc: AppointmentIdempotencyDoc = {
+      key: docId,
+      scope,
+      requestHash,
+      responseCode,
+      responseBody,
+      appointmentId,
+      createdAt: new Date(now).toISOString(),
+      expiresAt: new Date(now + APPOINTMENT_IDEMPOTENCY_TTL_MS).toISOString(),
+      expiresAtMs: now + APPOINTMENT_IDEMPOTENCY_TTL_MS,
+    };
+    this.idempotencyKeys.set(docId, doc);
+    if (db) {
+      await db
+        .collection(APPOINTMENT_IDEMPOTENCY_KEYS_COL)
+        .doc(docId)
+        .set(stripUndefinedDeep(doc) as unknown as Record<string, unknown>);
+    }
+  }
+
+  public async appendAuditLog(
+    db: Firestore | null,
+    params: {
+      appointmentId: string;
+      action: AppointmentAuditEntry['action'];
+      actorUserId: string;
+      actorRole: string;
+      before: Record<string, unknown> | null;
+      after: Record<string, unknown> | null;
+      reason?: string;
+      notes?: string;
+      at?: string;
+    }
+  ): Promise<AppointmentAuditLogRecord> {
+    const at = params.at || new Date().toISOString();
+    const rand = crypto.randomBytes(3).toString('hex');
+    const logId = `${sanitizeKey(params.appointmentId)}__${Date.now()}_${rand}`;
+    const entry: AppointmentAuditLogRecord = {
+      logId,
+      appointmentId: params.appointmentId,
+      action: params.action,
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      before: params.before,
+      after: params.after,
+      reason: params.reason,
+      notes: params.notes,
+      at,
+    };
+    const list = this.auditLogs.get(params.appointmentId.toUpperCase()) || [];
+    list.push(entry);
+    this.auditLogs.set(params.appointmentId.toUpperCase(), list);
+    if (db) {
+      await db
+        .collection(APPOINTMENT_AUDIT_LOGS_COL)
+        .doc(logId)
+        .set(stripUndefinedDeep(entry) as unknown as Record<string, unknown>);
+    }
+    return entry;
+  }
+
+  public async listAuditLogs(
+    db: Firestore | null,
+    appointmentId: string
+  ): Promise<AppointmentAuditLogRecord[]> {
+    const cleanId = appointmentId.toUpperCase();
+    if (db) {
+      const snap = await db
+        .collection(APPOINTMENT_AUDIT_LOGS_COL)
+        .where('appointmentId', '==', appointmentId)
+        .get();
+      if (!snap.empty) {
+        return snap.docs
+          .map((d) => d.data() as AppointmentAuditLogRecord)
+          .sort((a, b) => String(a.at || '').localeCompare(String(b.at || '')));
+      }
+    }
+    return [...(this.auditLogs.get(cleanId) || [])];
+  }
+
+  public async recordSecurityFlag(
+    db: Firestore | null,
+    params: {
+      type: AppointmentSecurityFlagType;
+      severity: 'LOW' | 'MEDIUM' | 'HIGH';
+      mobile?: string;
+      ip?: string;
+      bookingSessionId?: string;
+      appointmentId?: string;
+      reason: string;
+      count?: number;
+    }
+  ): Promise<AppointmentSecurityFlagRecord> {
+    const rand = crypto.randomBytes(3).toString('hex');
+    const flagId = `flag_${Date.now()}_${rand}`;
+    const record: AppointmentSecurityFlagRecord = {
+      flagId,
+      type: params.type,
+      severity: params.severity,
+      mobileMasked: params.mobile ? maskAppointmentMobile(params.mobile) : undefined,
+      ipHash: params.ip ? sha256(params.ip).slice(0, 16) : undefined,
+      bookingSessionId: params.bookingSessionId || undefined,
+      appointmentId: params.appointmentId || undefined,
+      reason: params.reason,
+      count: Math.max(1, Math.trunc(params.count || 1)),
+      createdAt: new Date().toISOString(),
+      resolvedAt: null,
+      resolvedBy: null,
+    };
+    this.securityFlags.unshift(record);
+    if (this.securityFlags.length > 500) {
+      this.securityFlags.length = 500;
+    }
+    if (db) {
+      await db
+        .collection(APPOINTMENT_SECURITY_FLAGS_COL)
+        .doc(flagId)
+        .set(stripUndefinedDeep(record) as unknown as Record<string, unknown>)
+        .catch(() => {});
+    }
+    return record;
+  }
+
+  public async listSecurityFlags(
+    db: Firestore | null,
+    limitCount = 100
+  ): Promise<AppointmentSecurityFlagRecord[]> {
+    const cap = Math.max(1, Math.min(200, limitCount));
+    if (db) {
+      const snap = await db
+        .collection(APPOINTMENT_SECURITY_FLAGS_COL)
+        .orderBy('createdAt', 'desc')
+        .limit(cap)
+        .get();
+      if (!snap.empty) {
+        return snap.docs.map((d) => d.data() as AppointmentSecurityFlagRecord);
+      }
+    }
+    return this.securityFlags.slice(0, cap);
+  }
+
+  public async resolveSecurityFlag(
+    db: Firestore | null,
+    flagId: string,
+    actorUserId: string
+  ): Promise<AppointmentSecurityFlagRecord | null> {
+    const nowIso = new Date().toISOString();
+    const local = this.securityFlags.find((f) => f.flagId === flagId);
+    if (local) {
+      local.resolvedAt = nowIso;
+      local.resolvedBy = actorUserId;
+    }
+    if (db) {
+      const ref = db.collection(APPOINTMENT_SECURITY_FLAGS_COL).doc(flagId);
+      const snap = await ref.get();
+      if (!snap.exists && !local) return null;
+      const updated: AppointmentSecurityFlagRecord = {
+        ...((snap.exists ? snap.data() : local) as AppointmentSecurityFlagRecord),
+        resolvedAt: nowIso,
+        resolvedBy: actorUserId,
+      };
+      await ref.set(stripUndefinedDeep(updated) as unknown as Record<string, unknown>);
+      return updated;
+    }
+    return local || null;
+  }
+
+  public async saveSlotSession(
+    db: Firestore | null,
+    doc: AppointmentSlotSessionDoc
+  ): Promise<void> {
+    this.slotSessions.set(doc.tokenHash, doc);
+    if (db) {
+      await db
+        .collection(APPOINTMENT_SLOT_SESSIONS_COL)
+        .doc(doc.tokenHash)
+        .set(stripUndefinedDeep(doc) as unknown as Record<string, unknown>);
+    }
+  }
+
+  public async verifySlotSession(
+    db: Firestore | null,
+    rawToken: string,
+    expectedMobile?: string
+  ): Promise<boolean> {
+    const clean = String(rawToken || '').trim();
+    if (!clean || clean.length < 16) return false;
+    const tokenHash = sha256(clean);
+    let doc: AppointmentSlotSessionDoc | undefined;
+    if (db) {
+      const snap = await db.collection(APPOINTMENT_SLOT_SESSIONS_COL).doc(tokenHash).get();
+      if (snap.exists) doc = snap.data() as AppointmentSlotSessionDoc;
+    } else {
+      doc = this.slotSessions.get(tokenHash);
+    }
+    if (!doc) return false;
+    if (Date.now() > doc.expiresAtMs) {
+      this.slotSessions.delete(tokenHash);
+      if (db) {
+        await db.collection(APPOINTMENT_SLOT_SESSIONS_COL).doc(tokenHash).delete().catch(() => {});
+      }
+      return false;
+    }
+    if (expectedMobile && expectedMobile.replace(/\D/g, '').slice(-10) !== doc.mobile) {
+      return false;
+    }
+    return true;
+  }
+}

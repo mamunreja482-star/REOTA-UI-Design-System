@@ -24,8 +24,10 @@ import {
 import {
   AdminAppointmentsListResponse,
   appointmentApi,
+  AppointmentAuditLogEntry,
   AppointmentConfirmationSlip,
   AppointmentRecord,
+  AppointmentSecurityFlag,
   AppointmentServiceItem,
   AppointmentSettings,
   AppointmentSlotsResponse,
@@ -726,6 +728,15 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
   // Slip Preview / Audit Modal
   const [inspectTarget, setInspectTarget] = useState<AppointmentRecord | null>(null);
   const [inspectSlipQr, setInspectSlipQr] = useState('');
+  const [inspectAuditLogs, setInspectAuditLogs] = useState<AppointmentAuditLogEntry[]>([]);
+  const [inspectAuditLoading, setInspectAuditLoading] = useState(false);
+
+  // Admin / Manager Security Flags Modal
+  const isAdminOrManager = currentUser.role === 'ADMIN' || currentUser.role === 'MANAGER';
+  const [flagsOpen, setFlagsOpen] = useState(false);
+  const [securityFlags, setSecurityFlags] = useState<AppointmentSecurityFlag[]>([]);
+  const [flagsLoading, setFlagsLoading] = useState(false);
+  const [resolvingFlagId, setResolvingFlagId] = useState<string | null>(null);
 
   // Customer Appointment History Modal
   const [historyModal, setHistoryModal] = useState<{
@@ -1019,6 +1030,8 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
   useEffect(() => {
     if (!inspectTarget) {
       setInspectSlipQr('');
+      setInspectAuditLogs([]);
+      setInspectAuditLoading(false);
       return;
     }
     const base = typeof window !== 'undefined' ? window.location.origin : '';
@@ -1028,7 +1041,61 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
     void QRCode.toDataURL(target, { width: 160, margin: 1 })
       .then((url) => setInspectSlipQr(url))
       .catch(() => setInspectSlipQr(''));
+
+    let cancelled = false;
+    setInspectAuditLoading(true);
+    void appointmentApi
+      .getAppointmentAuditLogs(inspectTarget.appointmentId)
+      .then((res) => {
+        if (!cancelled) setInspectAuditLogs(res.data?.auditLogs || []);
+      })
+      .catch(() => {
+        if (!cancelled) setInspectAuditLogs([]);
+      })
+      .finally(() => {
+        if (!cancelled) setInspectAuditLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [inspectTarget]);
+
+  const loadSecurityFlags = useCallback(async () => {
+    if (!isAdminOrManager) return;
+    setFlagsLoading(true);
+    try {
+      const res = await appointmentApi.listSecurityFlags();
+      setSecurityFlags(res.data?.flags || []);
+    } catch (err) {
+      onShowToastRef.current(
+        'error',
+        'Unable to load security flags',
+        err instanceof Error ? err.message : undefined
+      );
+    } finally {
+      setFlagsLoading(false);
+    }
+  }, [isAdminOrManager]);
+
+  const handleResolveSecurityFlag = async (flagId: string) => {
+    setResolvingFlagId(flagId);
+    try {
+      const res = await appointmentApi.resolveSecurityFlag(flagId);
+      const updated = res.data?.flag;
+      setSecurityFlags((prev) =>
+        prev.map((f) => (f.flagId === flagId ? updated || { ...f, resolvedAt: new Date().toISOString() } : f))
+      );
+      onShowToastRef.current('success', 'Security flag resolved');
+    } catch (err) {
+      onShowToastRef.current(
+        'error',
+        'Failed to resolve security flag',
+        err instanceof Error ? err.message : undefined
+      );
+    } finally {
+      setResolvingFlagId(null);
+    }
+  };
 
   const activeServices = useMemo(() => {
     const baseList: ErpServiceItem[] =
@@ -1445,6 +1512,19 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
           >
             Public Link &amp; QR
           </Button>
+          {isAdminOrManager && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setFlagsOpen(true);
+                void loadSecurityFlags();
+              }}
+              icon={<ShieldAlert className="h-3.5 w-3.5" />}
+            >
+              Security Flags
+            </Button>
+          )}
           <Button
             variant="outline"
             size="sm"
@@ -2790,21 +2870,50 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
             </div>
 
             <div className="space-y-2">
-              <div className="font-bold text-neutral-900 dark:text-white">Audit History</div>
-              <div className="max-h-48 overflow-y-auto divide-y divide-neutral-100 dark:divide-neutral-800 border border-slate-200 dark:border-slate-800 rounded-md">
-                {inspectTarget.auditHistory.map((ev, idx) => (
-                  <div key={idx} className="p-2.5 flex items-start justify-between gap-2">
-                    <div>
-                      <span className="font-mono font-bold">{ev.action}</span> by{' '}
-                      <span className="font-mono">{ev.actorUserId}</span>
-                      {ev.reason && <div className="text-neutral-600">Reason: {ev.reason}</div>}
-                      {ev.notes && <div className="text-neutral-500">{ev.notes}</div>}
-                    </div>
-                    <div className="text-[11px] font-mono text-neutral-500 shrink-0">
-                      {formatDateTimeIST(ev.at)}
-                    </div>
-                  </div>
-                ))}
+              <div className="flex items-center justify-between">
+                <div className="font-bold text-neutral-900 dark:text-white">
+                  Audit History {inspectAuditLogs.length > 0 ? '(Append-Only Log)' : '(Legacy History)'}
+                </div>
+                {inspectAuditLoading && (
+                  <span className="text-[11px] text-neutral-500">Loading audit logs...</span>
+                )}
+              </div>
+              <div className="max-h-56 overflow-y-auto divide-y divide-neutral-100 dark:divide-neutral-800 border border-slate-200 dark:border-slate-800 rounded-md">
+                {inspectAuditLogs.length > 0
+                  ? inspectAuditLogs.map((ev) => (
+                      <div key={ev.logId} className="p-2.5 flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <span className="font-mono font-bold">{ev.action}</span> by{' '}
+                          <span className="font-mono">{ev.actorUserId}</span>{' '}
+                          <span className="text-[10px] text-neutral-500">({ev.actorRole})</span>
+                          {ev.reason && <div className="text-neutral-600 dark:text-neutral-300">Reason: {ev.reason}</div>}
+                          {ev.notes && <div className="text-neutral-500">{ev.notes}</div>}
+                          {(ev.before || ev.after) && (
+                            <div className="mt-1 text-[10px] font-mono text-neutral-500 break-words">
+                              {ev.before ? `Before: ${String(ev.before.status || '')} ${String(ev.before.appointmentDate || '')} ${String(ev.before.slotStartTime || '')}`.trim() : 'Before: (new)'}
+                              {' -> '}
+                              {ev.after ? `After: ${String(ev.after.status || '')} ${String(ev.after.appointmentDate || '')} ${String(ev.after.slotStartTime || '')}`.trim() : 'After: (none)'}
+                            </div>
+                          )}
+                        </div>
+                        <div className="text-[11px] font-mono text-neutral-500 shrink-0">
+                          {formatDateTimeIST(ev.at)}
+                        </div>
+                      </div>
+                    ))
+                  : inspectTarget.auditHistory.map((ev, idx) => (
+                      <div key={idx} className="p-2.5 flex items-start justify-between gap-2">
+                        <div>
+                          <span className="font-mono font-bold">{ev.action}</span> by{' '}
+                          <span className="font-mono">{ev.actorUserId}</span>
+                          {ev.reason && <div className="text-neutral-600">Reason: {ev.reason}</div>}
+                          {ev.notes && <div className="text-neutral-500">{ev.notes}</div>}
+                        </div>
+                        <div className="text-[11px] font-mono text-neutral-500 shrink-0">
+                          {formatDateTimeIST(ev.at)}
+                        </div>
+                      </div>
+                    ))}
               </div>
             </div>
 
@@ -2869,6 +2978,80 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
             </div>
           </div>
         )}
+      </Modal>
+
+      {/* Modal 8: Security Flags (Admin / Manager) */}
+      <Modal
+        isOpen={flagsOpen}
+        onClose={() => setFlagsOpen(false)}
+        title="Appointment Security & OTP Abuse Flags"
+        size="lg"
+      >
+        <div className="space-y-3 text-xs">
+          <div className="flex items-center justify-between">
+            <p className="text-neutral-500">
+              Tracks OTP rate limits, max verification attempts, session mismatches, and invalid/expired tracking token probes (masked identifiers only).
+            </p>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => void loadSecurityFlags()}
+              icon={<RefreshCw className="h-3.5 w-3.5" />}
+            >
+              Refresh
+            </Button>
+          </div>
+          {flagsLoading ? (
+            <div className="py-8 text-center text-neutral-500">Loading security flags...</div>
+          ) : securityFlags.length === 0 ? (
+            <div className="py-8 text-center text-neutral-500 border border-dashed border-slate-200 dark:border-slate-800 rounded-md">
+              No appointment security flags recorded.
+            </div>
+          ) : (
+            <div className="max-h-96 overflow-y-auto divide-y divide-neutral-100 dark:divide-neutral-800 border border-slate-200 dark:border-slate-800 rounded-md">
+              {securityFlags.map((flag) => (
+                <div key={flag.flagId} className="p-3 flex items-start justify-between gap-3">
+                  <div className="space-y-0.5 min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-mono font-bold text-[#0B132B] dark:text-white">
+                        {flag.type}
+                      </span>
+                      <span className="font-mono text-[10px] font-semibold uppercase text-neutral-600 dark:text-neutral-400">
+                        {flag.severity}
+                      </span>
+                      {flag.resolvedAt ? (
+                        <span className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400">
+                          RESOLVED
+                        </span>
+                      ) : (
+                        <span className="text-[10px] font-semibold text-rose-700 dark:text-rose-400">
+                          OPEN
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-neutral-700 dark:text-neutral-300">{flag.reason}</div>
+                    <div className="text-[11px] font-mono text-neutral-500">
+                      {flag.mobileMasked ? `Mobile: ${flag.mobileMasked} · ` : ''}
+                      {flag.appointmentId ? `Appt: ${flag.appointmentId} · ` : ''}
+                      {formatDateTimeIST(flag.createdAt)}
+                      {flag.resolvedBy ? ` · Resolved by ${flag.resolvedBy}` : ''}
+                    </div>
+                  </div>
+                  {isAdmin && !flag.resolvedAt && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={resolvingFlagId === flag.flagId}
+                      onClick={() => void handleResolveSecurityFlag(flag.flagId)}
+                    >
+                      {resolvingFlagId === flag.flagId ? 'Saving...' : 'Resolve'}
+                    </Button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
       </Modal>
     </div>
   );

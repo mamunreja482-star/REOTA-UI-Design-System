@@ -27,6 +27,40 @@ export interface AppointmentRecord extends BaseAppointmentRecord {
   totalFee?: number;
   totalDurationMinutes?: number;
   totalCapacityUnits?: number;
+  trackingTokenExpiresAt?: string;
+}
+
+export interface AppointmentSecurityFlag {
+  flagId: string;
+  type:
+    | 'OTP_RATE_LIMIT'
+    | 'OTP_MAX_ATTEMPTS'
+    | 'OTP_SESSION_MISMATCH'
+    | 'TRACKING_TOKEN_INVALID'
+    | 'TRACKING_TOKEN_EXPIRED';
+  severity: 'LOW' | 'MEDIUM' | 'HIGH';
+  mobileMasked?: string;
+  ipHash?: string;
+  bookingSessionId?: string;
+  appointmentId?: string;
+  reason: string;
+  count: number;
+  createdAt: string;
+  resolvedAt?: string | null;
+  resolvedBy?: string | null;
+}
+
+export interface AppointmentAuditLogEntry {
+  logId: string;
+  appointmentId: string;
+  action: string;
+  actorUserId: string;
+  actorRole: string;
+  before: Record<string, unknown> | null;
+  after: Record<string, unknown> | null;
+  reason?: string;
+  notes?: string;
+  at: string;
 }
 
 export interface AppointmentSlotInfo extends BaseAppointmentSlotInfo {
@@ -317,26 +351,30 @@ export const appointmentApi = {
     );
   },
 
-  bookPublicAppointment: (payload: {
-    serviceId?: string;
-    serviceIds?: string[];
-    customerName: string;
-    fatherOrHusbandName?: string;
-    mobile: string;
-    existingCustomerId?: string;
-    referenceNumber?: string;
-    remarks?: string;
-    appointmentDate: string;
-    slotStartTime: string;
-    bookingSessionId: string;
-    bookingToken: string;
-  }) =>
+  bookPublicAppointment: (
+    payload: {
+      serviceId?: string;
+      serviceIds?: string[];
+      customerName: string;
+      fatherOrHusbandName?: string;
+      mobile: string;
+      existingCustomerId?: string;
+      referenceNumber?: string;
+      remarks?: string;
+      appointmentDate: string;
+      slotStartTime: string;
+      bookingSessionId: string;
+      bookingToken: string;
+    },
+    opts?: { idempotencyKey?: string }
+  ) =>
     parsePublicJson<{
       appointment: AppointmentRecord;
       trackingToken: string;
       slip: AppointmentConfirmationSlip;
     }>('/api/public/appointments/book', {
       method: 'POST',
+      headers: opts?.idempotencyKey ? { 'Idempotency-Key': opts.idempotencyKey } : undefined,
       body: JSON.stringify(payload),
     }),
 
@@ -396,22 +434,26 @@ export const appointmentApi = {
       todayIst: string;
     }>('/api/appointments/my'),
 
-  bookMyAppointment: (payload: {
-    serviceId?: string;
-    serviceIds?: string[];
-    appointmentDate: string;
-    slotStartTime: string;
-    customerName?: string;
-    fatherOrHusbandName?: string;
-    mobile?: string;
-    remarks?: string;
-  }) =>
+  bookMyAppointment: (
+    payload: {
+      serviceId?: string;
+      serviceIds?: string[];
+      appointmentDate: string;
+      slotStartTime: string;
+      customerName?: string;
+      fatherOrHusbandName?: string;
+      mobile?: string;
+      remarks?: string;
+    },
+    opts?: { idempotencyKey?: string }
+  ) =>
     apiRequest<{
       appointment: AppointmentRecord;
       trackingToken: string;
       slip: AppointmentConfirmationSlip;
     }>('/api/appointments/my/book', {
       method: 'POST',
+      headers: opts?.idempotencyKey ? { 'Idempotency-Key': opts.idempotencyKey } : undefined,
       body: JSON.stringify(payload),
     }),
 
@@ -474,28 +516,32 @@ export const appointmentApi = {
     );
   },
 
-  createAdminAppointment: (payload: {
-    serviceId?: string;
-    serviceIds?: string[];
-    customerName: string;
-    fatherOrHusbandName?: string;
-    mobile: string;
-    existingCustomerId?: string;
-    referenceNumber?: string;
-    remarks?: string;
-    appointmentDate: string;
-    slotStartTime: string;
-    assignedStaffId?: string;
-    assignedCounterCode?: string;
-    capacityOverride?: boolean;
-    overrideReason?: string;
-  }) =>
+  createAdminAppointment: (
+    payload: {
+      serviceId?: string;
+      serviceIds?: string[];
+      customerName: string;
+      fatherOrHusbandName?: string;
+      mobile: string;
+      existingCustomerId?: string;
+      referenceNumber?: string;
+      remarks?: string;
+      appointmentDate: string;
+      slotStartTime: string;
+      assignedStaffId?: string;
+      assignedCounterCode?: string;
+      capacityOverride?: boolean;
+      overrideReason?: string;
+    },
+    opts?: { idempotencyKey?: string }
+  ) =>
     apiRequest<{
       appointment: AppointmentRecord;
       trackingToken: string;
       slip: AppointmentConfirmationSlip;
     }>('/api/appointments', {
       method: 'POST',
+      headers: opts?.idempotencyKey ? { 'Idempotency-Key': opts.idempotencyKey } : undefined,
       body: JSON.stringify(payload),
     }),
 
@@ -589,6 +635,22 @@ export const appointmentApi = {
       appointmentPrefix: string;
       publicBookingPath: string;
     }>('/api/appointments/settings'),
+
+  listSecurityFlags: () =>
+    apiRequest<{ flags: AppointmentSecurityFlag[] }>('/api/appointments/security-flags'),
+
+  resolveSecurityFlag: (flagId: string) =>
+    apiRequest<{ flag: AppointmentSecurityFlag }>(
+      `/api/appointments/security-flags/${encodeURIComponent(flagId)}/resolve`,
+      { method: 'PATCH' }
+    ),
+
+  getAppointmentAuditLogs: (appointmentId: string) =>
+    apiRequest<{
+      appointmentId: string;
+      auditLogs: AppointmentAuditLogEntry[];
+      legacyAuditCount: number;
+    }>(`/api/appointments/${encodeURIComponent(appointmentId)}/audit-logs`),
 
   saveSettings: (payload: Partial<AppointmentSettings> & { reason?: string }) =>
     apiRequest<{ settings: AppointmentSettings }>('/api/appointments/settings', {

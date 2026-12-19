@@ -893,6 +893,7 @@ export interface AppointmentSettings {
   publicBookingEnabled: boolean;
   confirmationMode: AppointmentConfirmationMode;
   otpRequired: boolean;
+  publicSlotsRequireOtp?: boolean;
   dailyCapacity: number;
   slotDurationMinutes: number;
   timezone: 'Asia/Kolkata';
@@ -906,6 +907,7 @@ export interface AppointmentSettings {
   minAdvanceBookingMinutes?: number; // default 30
   cancelCutoffMinutes?: number; // default 60
   maxCustomersPerSlot?: number; // default 1
+  maxServicesPerAppointment?: number;
   perServiceSettings?: Record<string, ServiceAppointmentSetting>;
   holidays?: AppointmentHolidayRecord[];
   updatedAt: string;
@@ -948,7 +950,10 @@ export interface AppointmentRecord {
   capacityOverride?: boolean;
   capacityOverrideReason?: string | null;
   trackingTokenHash?: string;
+  trackingTokenExpiresAt?: string;
   qrPayload?: string;
+  totalDurationMinutes?: number;
+  totalCapacityUnits?: number;
   cancelReason?: string | null;
   rescheduledFromDate?: string | null;
   rescheduledFromSlot?: string | null;
@@ -958,6 +963,41 @@ export interface AppointmentRecord {
   createdBy: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export type AppointmentSecurityFlagType =
+  | 'OTP_MAX_ATTEMPTS'
+  | 'OTP_RATE_LIMIT'
+  | 'OTP_SESSION_MISMATCH'
+  | 'TRACKING_TOKEN_INVALID'
+  | 'TRACKING_TOKEN_EXPIRED';
+
+export interface AppointmentSecurityFlagRecord {
+  flagId: string;
+  type: AppointmentSecurityFlagType;
+  severity: 'LOW' | 'MEDIUM' | 'HIGH';
+  mobileMasked?: string;
+  ipHash?: string;
+  bookingSessionId?: string;
+  appointmentId?: string;
+  reason: string;
+  count: number;
+  createdAt: string;
+  resolvedAt?: string | null;
+  resolvedBy?: string | null;
+}
+
+export interface AppointmentAuditLogRecord {
+  logId: string;
+  appointmentId: string;
+  action: AppointmentAuditEntry['action'];
+  actorUserId: string;
+  actorRole: string;
+  before: Record<string, unknown> | null;
+  after: Record<string, unknown> | null;
+  reason?: string;
+  notes?: string;
+  at: string;
 }
 
 export interface AppointmentSlotInfo {

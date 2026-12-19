@@ -62,16 +62,29 @@ import {
   DEFAULT_OFFICE_END_TIME,
   DEFAULT_OFFICE_START_TIME,
   DEFAULT_SLOT_DURATION_MINUTES,
+  DEFAULT_SLOT_SESSION_TTL_MS,
+  DEFAULT_TRACKING_TOKEN_TTL_DAYS,
   PUBLIC_MAX_ADVANCE_BOOKING_DAYS,
   ServiceAppointmentSetting,
+  calculateDayBookedUnits,
   formatDateTime12hIST,
   formatMinutesToHHMM,
   formatSlotRange12h,
   formatTime12h,
   generateOperatingDaySlots,
+  getAppointmentCapacityUnits,
   normalizeTimeTo24h,
   parseTimeToMinutes,
+  resolvePublicSlotsRequireOtp,
 } from '../shared/appointmentHelpers.js';
+import {
+  AppointmentPhase1Store,
+  SlotCapacityConflictError,
+  buildAuditSnapshot,
+  canonicalizeBookingBodyHash,
+  isValidIdempotencyKey,
+  sanitizePublicAppointment,
+} from './appointmentPhase1Store.js';
 
 interface AuthedRequest extends Request {
   authUser?: ServerUser;
@@ -352,7 +365,7 @@ function buildConfirmationSlip(
     remarks: record.remarks || '',
     assignedCounterCode: record.assignedCounterCode || 'Counter Allocation at Desk',
     assignedStaffName: record.assignedStaffName || 'Assigned at Check-In',
-    qrPayload: record.qrPayload || record.appointmentId,
+    qrPayload: record.qrPayload || `?trackAppointment=${encodeURIComponent(record.appointmentId)}`,
     bookedAt: record.createdAt,
     company: {
       companyName: cp.companyName,
@@ -370,6 +383,44 @@ function buildConfirmationSlip(
       'Carry original identity proof and supporting service documents.',
       `Present Appointment ID (${record.appointmentId}) or Token (${record.tokenNumber}) at the MUN COMPUTER counter.`,
     ],
+  };
+}
+
+function buildPublicConfirmationSlip(
+  record: AppointmentRecord,
+  p3: Phase03Store
+) {
+  const full = buildConfirmationSlip(record, p3);
+  return {
+    appointmentId: full.appointmentId,
+    tokenNumber: full.tokenNumber,
+    status: full.status,
+    confirmationMode: full.confirmationMode,
+    bookingSource: full.bookingSource,
+    appointmentDate: full.appointmentDate,
+    appointmentDateDisplay: full.appointmentDateDisplay,
+    slotStartTime: full.slotStartTime,
+    slotEndTime: full.slotEndTime,
+    slotStartTimeDisplay: full.slotStartTimeDisplay,
+    slotEndTimeDisplay: full.slotEndTimeDisplay,
+    appointmentTimeDisplay: full.appointmentTimeDisplay,
+    slotRangeIst: full.slotRangeIst,
+    slotLabel: full.slotLabel,
+    slotDurationMinutes: full.slotDurationMinutes,
+    serviceCode: full.serviceCode,
+    serviceName: full.serviceName,
+    categoryName: full.categoryName,
+    estimatedCharge: full.estimatedCharge,
+    customerName: full.customerName,
+    mobile: maskMobile(record.mobile),
+    mobileMasked: maskMobile(record.mobile),
+    assignedCounterCode: full.assignedCounterCode,
+    assignedStaffName: full.assignedStaffName,
+    qrPayload: `?trackAppointment=${encodeURIComponent(record.appointmentId)}`,
+    bookedAt: full.bookedAt,
+    trackingTokenExpiresAt: record.trackingTokenExpiresAt || null,
+    company: full.company,
+    instructions: full.instructions,
   };
 }
 
@@ -591,12 +642,15 @@ export function generateSlotsForDate(
     if (arr) arr.push(a);
     else bookingsBySlot.set(a.slotStartTime, [a]);
   }
-  const bookedCount = dayAppointments.length;
+  const bookedCount = calculateDayBookedUnits(dayAppointments, dateStr);
   const remainingCapacity = Math.max(0, eff.dailyCapacity - bookedCount);
 
   const slots: AppointmentSlotInfo[] = eff.rawSlots.map((raw) => {
     const slotBookings = bookingsBySlot.get(raw.slotStartTime) ?? [];
-    const slotBookedCount = slotBookings.length;
+    const slotBookedCount = slotBookings.reduce(
+      (sum, item) => sum + getAppointmentCapacityUnits(item),
+      0
+    );
     const cursor = parseTimeToMinutes(raw.slotStartTime);
     const remainingSlotCap = Math.max(0, eff.maxCustomersPerSlot - slotBookedCount);
 
@@ -718,10 +772,14 @@ function getNextAvailableDates(
 
 async function generateAppointmentSlipPdfBuffer(
   record: AppointmentRecord,
-  p3: Phase03Store
+  p3: Phase03Store,
+  options?: { publicMasked?: boolean }
 ): Promise<Buffer> {
   const { default: PDFDocument } = await import('pdfkit');
-  const slip = buildConfirmationSlip(record, p3);
+  const isPublicMasked = Boolean(options?.publicMasked);
+  const slip = isPublicMasked
+    ? buildPublicConfirmationSlip(record, p3)
+    : buildConfirmationSlip(record, p3);
   const qrBuffer = await QRCode.toBuffer(slip.qrPayload, {
     width: 140,
     margin: 1,
@@ -817,20 +875,31 @@ async function generateAppointmentSlipPdfBuffer(
 
     // Citizen & Service Details + QR
     const detailsTop = 218;
-    const rows: Array<[string, string]> = [
-      ['Appointment ID', slip.appointmentId],
-      ['Booking Mode', `${slip.confirmationMode} Confirmation (${slip.bookingSource})`],
-      ['Applicant Name', slip.customerName],
-      ['Father / Husband', slip.fatherOrHusbandName || 'Not Provided'],
-      ['Mobile Number', `${slip.mobile}${record.otpVerified ? ' (OTP Verified)' : ''}`],
-      ['Service Selected', `${slip.serviceName} (${slip.serviceCode})`],
-      ['Service Category', slip.categoryName || 'General Service'],
-      ['Estimated Charge', `INR ${Number(slip.estimatedCharge || 0).toFixed(2)}`],
-      ['Existing Customer ID', slip.existingCustomerId || 'Walk-In / New Visitor'],
-      ['Reference No', slip.referenceNumber || 'N/A'],
-      ['Counter / Staff', `${slip.assignedCounterCode} · ${slip.assignedStaffName}`],
-      ['Remarks', slip.remarks || 'None'],
-    ];
+    const rows: Array<[string, string]> = isPublicMasked
+      ? [
+          ['Appointment ID', slip.appointmentId],
+          ['Booking Mode', `${slip.confirmationMode} Confirmation (${slip.bookingSource})`],
+          ['Applicant Name', slip.customerName],
+          ['Mobile Number', `${maskMobile(record.mobile)}${record.otpVerified ? ' (OTP Verified)' : ''}`],
+          ['Service Selected', `${slip.serviceName} (${slip.serviceCode})`],
+          ['Service Category', slip.categoryName || 'General Service'],
+          ['Estimated Charge', `INR ${Number(slip.estimatedCharge || 0).toFixed(2)}`],
+          ['Counter / Staff', `${slip.assignedCounterCode} · ${slip.assignedStaffName}`],
+        ]
+      : [
+          ['Appointment ID', slip.appointmentId],
+          ['Booking Mode', `${slip.confirmationMode} Confirmation (${slip.bookingSource})`],
+          ['Applicant Name', slip.customerName],
+          ['Father / Husband', (slip as ReturnType<typeof buildConfirmationSlip>).fatherOrHusbandName || 'Not Provided'],
+          ['Mobile Number', `${slip.mobile}${record.otpVerified ? ' (OTP Verified)' : ''}`],
+          ['Service Selected', `${slip.serviceName} (${slip.serviceCode})`],
+          ['Service Category', slip.categoryName || 'General Service'],
+          ['Estimated Charge', `INR ${Number(slip.estimatedCharge || 0).toFixed(2)}`],
+          ['Existing Customer ID', (slip as ReturnType<typeof buildConfirmationSlip>).existingCustomerId || 'Walk-In / New Visitor'],
+          ['Reference No', (slip as ReturnType<typeof buildConfirmationSlip>).referenceNumber || 'N/A'],
+          ['Counter / Staff', `${slip.assignedCounterCode} · ${slip.assignedStaffName}`],
+          ['Remarks', (slip as ReturnType<typeof buildConfirmationSlip>).remarks || 'None'],
+        ];
 
     let y = detailsTop;
     for (const [label, value] of rows) {
@@ -899,6 +968,7 @@ export function registerAppointmentRoutes(
   const publicOtpChallenges = new Map<string, PublicOtpChallengeRecord>();
   const verifiedBookingTokens = new Map<string, VerifiedBookingTokenRecord>();
   const mobileSendTimestamps = new Map<string, number[]>();
+  const phase1Store = new AppointmentPhase1Store();
 
   const APPOINTMENT_OTP_CHALLENGES_COL = 'appointment_otp_challenges';
   const APPOINTMENT_BOOKING_TOKENS_COL = 'appointment_booking_tokens';
@@ -911,6 +981,48 @@ export function registerAppointmentRoutes(
       throw buildAuthoritativeAuthPersistenceError('appointment OTP verification');
     }
     return db;
+  };
+
+  const getPhase1Firestore = () => {
+    if (isTestRuntimeWithoutEmulator()) return null;
+    return getFirebaseAdminFirestore();
+  };
+
+  const readIdempotencyHeader = (req: Request): { present: boolean; valid: boolean; key: string } => {
+    const raw = String(req.header('Idempotency-Key') || req.header('X-Idempotency-Key') || '').trim();
+    if (!raw) return { present: false, valid: true, key: '' };
+    return { present: true, valid: isValidIdempotencyKey(raw), key: raw };
+  };
+
+  const computeTrackingTokenExpiry = (appointmentDate: string): string => {
+    const baseMs = Date.now() + DEFAULT_TRACKING_TOKEN_TTL_DAYS * 24 * 60 * 60 * 1000;
+    const aptEndMs = Date.parse(`${appointmentDate}T23:59:59+05:30`);
+    const floorMs = Number.isFinite(aptEndMs) ? aptEndMs + 30 * 24 * 60 * 60 * 1000 : baseMs;
+    return new Date(Math.max(baseMs, floorMs)).toISOString();
+  };
+
+  const getActiveUnitsForSlot = (dateStr: string, slotStart: string, excludeAppointmentId?: string) =>
+    erp.appointments
+      .filter(
+        (a) =>
+          (!excludeAppointmentId || a.appointmentId !== excludeAppointmentId) &&
+          a.appointmentDate === dateStr &&
+          a.slotStartTime === slotStart &&
+          !INACTIVE_SLOT_STATUSES.has(a.status)
+      )
+      .reduce((sum, a) => sum + getAppointmentCapacityUnits(a), 0);
+
+  const getActiveUnitsForDay = (dateStr: string, excludeAppointmentId?: string) =>
+    calculateDayBookedUnits(
+      erp.appointments.filter((a) => !INACTIVE_SLOT_STATUSES.has(a.status)),
+      dateStr,
+      excludeAppointmentId
+    );
+
+  const isTrackingTokenExpired = (record: AppointmentRecord): boolean => {
+    if (!record.trackingTokenExpiresAt) return false;
+    const expMs = Date.parse(record.trackingTokenExpiresAt);
+    return Number.isFinite(expMs) && Date.now() > expMs;
   };
 
   const pruneEphemMaps = () => {
@@ -1194,6 +1306,7 @@ export function registerAppointmentRoutes(
       publicBookingEnabled: settings.publicBookingEnabled,
       confirmationMode: settings.confirmationMode,
       otpRequired: settings.otpRequired,
+      publicSlotsRequireOtp: resolvePublicSlotsRequireOtp(settings),
       dailyCapacity: settings.dailyCapacity,
       slotDurationMinutes: settings.slotDurationMinutes,
       timezone: settings.timezone,
@@ -1355,6 +1468,15 @@ export function registerAppointmentRoutes(
 
     // Per-mobile window rate limit
     if (mobRecent.length >= MOBILE_MAX_SENDS_PER_WINDOW) {
+      void phase1Store.recordSecurityFlag(getPhase1Firestore(), {
+        type: 'OTP_RATE_LIMIT',
+        severity: 'MEDIUM',
+        mobile,
+        ip: getClientIp(req),
+        bookingSessionId,
+        reason: `Exceeded ${MOBILE_MAX_SENDS_PER_WINDOW} OTP sends in 10 minutes`,
+        count: mobRecent.length,
+      });
       return fail(
         res,
         'Too many OTP requests for this mobile number. Please wait 10 minutes before retrying.',
@@ -1561,13 +1683,43 @@ export function registerAppointmentRoutes(
         });
 
         if (!txResult.ok) {
+          if (txResult.status === 429) {
+            void phase1Store.recordSecurityFlag(getPhase1Firestore(), {
+              type: 'OTP_MAX_ATTEMPTS',
+              severity: 'HIGH',
+              mobile: mobCheck.mobile,
+              ip: getClientIp(req),
+              bookingSessionId,
+              reason: txResult.message,
+            });
+          } else if (txResult.status === 403) {
+            void phase1Store.recordSecurityFlag(getPhase1Firestore(), {
+              type: 'OTP_SESSION_MISMATCH',
+              severity: 'MEDIUM',
+              mobile: mobCheck.mobile,
+              ip: getClientIp(req),
+              bookingSessionId,
+              reason: txResult.message,
+            });
+          }
           return fail(res, txResult.message, txResult.status);
         }
+        const slotSessionToken = `apt_slot_${generateToken(24)}`;
+        await phase1Store.saveSlotSession(getPhase1Firestore(), {
+          tokenHash: sha256(slotSessionToken),
+          mobile: txResult.mobile,
+          bookingSessionId,
+          challengeId,
+          createdAt: new Date(now).toISOString(),
+          expiresAtMs: now + DEFAULT_SLOT_SESSION_TTL_MS,
+        });
         return ok(
           res,
           {
             verified: true,
             bookingToken: txResult.bookingToken,
+            slotSessionToken,
+            slotSessionExpiresInSeconds: Math.round(DEFAULT_SLOT_SESSION_TTL_MS / 1000),
             expiresInSeconds: Math.round(BOOKING_TOKEN_TTL_MS / 1000),
             mobile: txResult.mobile,
           },
@@ -1596,9 +1748,26 @@ export function registerAppointmentRoutes(
       return fail(res, 'This OTP has already been used. Please request a new OTP if needed.', 400);
     }
     if (ch.mobile !== mobCheck.mobile || ch.bookingSessionId !== bookingSessionId) {
+      void phase1Store.recordSecurityFlag(getPhase1Firestore(), {
+        type: 'OTP_SESSION_MISMATCH',
+        severity: 'MEDIUM',
+        mobile: mobCheck.mobile,
+        ip: getClientIp(req),
+        bookingSessionId,
+        reason: 'Mobile or session mismatch on OTP verify',
+      });
       return fail(res, 'Mobile number or booking session does not match the OTP request.', 403);
     }
     if (ch.attempts >= ch.maxAttempts) {
+      void phase1Store.recordSecurityFlag(getPhase1Firestore(), {
+        type: 'OTP_MAX_ATTEMPTS',
+        severity: 'HIGH',
+        mobile: ch.mobile,
+        ip: getClientIp(req),
+        bookingSessionId,
+        reason: 'OTP challenge attempts exhausted',
+        count: ch.attempts,
+      });
       return fail(res, 'Maximum OTP verification attempts exceeded. Request a new OTP.', 429);
     }
 
@@ -1607,6 +1776,15 @@ export function registerAppointmentRoutes(
       ch.attempts += 1;
       const remaining = Math.max(0, ch.maxAttempts - ch.attempts);
       if (remaining === 0) {
+        void phase1Store.recordSecurityFlag(getPhase1Firestore(), {
+          type: 'OTP_MAX_ATTEMPTS',
+          severity: 'HIGH',
+          mobile: ch.mobile,
+          ip: getClientIp(req),
+          bookingSessionId,
+          reason: 'Maximum OTP verification attempts exceeded',
+          count: ch.attempts,
+        });
         return fail(res, 'Maximum OTP verification attempts exceeded. Request a new OTP.', 429);
       }
       return fail(res, `Incorrect OTP. ${remaining} attempt${remaining === 1 ? '' : 's'} remaining.`, 400);
@@ -1626,12 +1804,23 @@ export function registerAppointmentRoutes(
       expiresAtMs: now + BOOKING_TOKEN_TTL_MS,
       consumed: false,
     });
+    const slotSessionToken = `apt_slot_${generateToken(24)}`;
+    await phase1Store.saveSlotSession(getPhase1Firestore(), {
+      tokenHash: sha256(slotSessionToken),
+      mobile: ch.mobile,
+      bookingSessionId: ch.bookingSessionId,
+      challengeId: ch.challengeId,
+      createdAt: new Date(now).toISOString(),
+      expiresAtMs: now + DEFAULT_SLOT_SESSION_TTL_MS,
+    });
 
     return ok(
       res,
       {
         verified: true,
         bookingToken,
+        slotSessionToken,
+        slotSessionExpiresInSeconds: Math.round(DEFAULT_SLOT_SESSION_TTL_MS / 1000),
         expiresInSeconds: Math.round(BOOKING_TOKEN_TTL_MS / 1000),
         mobile: ch.mobile,
       },
@@ -1639,7 +1828,7 @@ export function registerAppointmentRoutes(
     );
   });
 
-  app.get('/api/public/appointments/slots', (req, res) => {
+  app.get('/api/public/appointments/slots', async (req, res) => {
     const requestedDate =
       typeof req.query.date === 'string' && req.query.date.trim()
         ? req.query.date.trim()
@@ -1653,12 +1842,35 @@ export function registerAppointmentRoutes(
       return fail(res, 'Invalid date format. Use YYYY-MM-DD.', 400);
     }
 
+    if (resolvePublicSlotsRequireOtp(erp.appointmentSettings)) {
+      const slotSessionToken = String(
+        req.header('X-Slot-Session-Token') || req.query.slotSessionToken || ''
+      ).trim();
+      const queryMobile =
+        typeof req.query.mobile === 'string' && req.query.mobile.trim()
+          ? req.query.mobile.trim()
+          : undefined;
+      const validSession = await phase1Store.verifySlotSession(
+        getPhase1Firestore(),
+        slotSessionToken,
+        queryMobile
+      );
+      if (!validSession) {
+        return fail(
+          res,
+          'Mobile OTP verification is required before viewing live appointment slots.',
+          401
+        );
+      }
+    }
+
     const slotInfo = generateSlotsForDate(erp, requestedDate, new Date(), serviceId, true, undefined, {
       maxAdvanceDaysCap: PUBLIC_MAX_ADVANCE_BOOKING_DAYS,
     });
     return ok(res, {
       ...slotInfo,
       publicMaxAdvanceDays: PUBLIC_MAX_ADVANCE_BOOKING_DAYS,
+      publicSlotsRequireOtp: resolvePublicSlotsRequireOtp(erp.appointmentSettings),
       publicBookingEnabled: erp.appointmentSettings.publicBookingEnabled,
       timezone: erp.appointmentSettings.timezone,
     });
@@ -1726,6 +1938,25 @@ export function registerAppointmentRoutes(
     }
     if (parseHhMmToMinutes(slotStartTime) < 0) {
       return fail(res, 'Valid appointment time (12-hour AM/PM IST) is required.', 400);
+    }
+
+    const idem = readIdempotencyHeader(req);
+    if (idem.present && !idem.valid) {
+      return fail(res, 'Invalid Idempotency-Key header format.', 400);
+    }
+    const requestHash = canonicalizeBookingBodyHash(req.body as Record<string, unknown>);
+    const phase1Db = getPhase1Firestore();
+    if (idem.present) {
+      const lookup = await phase1Store.lookupIdempotency(phase1Db, 'public_book', idem.key, requestHash);
+      if (lookup.status === 'MISMATCH') {
+        return fail(res, 'Idempotency-Key already used with a different booking payload.', 409, {
+          code: 'IDEMPOTENCY_KEY_PAYLOAD_MISMATCH',
+        });
+      }
+      if (lookup.status === 'REPLAY') {
+        res.setHeader('X-Idempotent-Replay', 'true');
+        return res.status(200).json(lookup.doc.responseBody);
+      }
     }
 
     let otpDb: ReturnType<typeof getAppointmentOtpFirestore> = null;
@@ -1896,7 +2127,9 @@ export function registerAppointmentRoutes(
       const resolvedReferenceNo =
         referenceNumber || (matchedCustomer ? getCustomerReferenceNo(matchedCustomer) : undefined);
 
-      const qrPayload = `?trackAppointment=${encodeURIComponent(formattedAppointmentId)}&token=${encodeURIComponent(trackingToken)}`;
+      const trackingTokenExpiresAt = computeTrackingTokenExpiry(appointmentDate);
+      const qrPayloadPersisted = `?trackAppointment=${encodeURIComponent(formattedAppointmentId)}`;
+      const qrPayloadEphemeral = `?trackAppointment=${encodeURIComponent(formattedAppointmentId)}&token=${encodeURIComponent(trackingToken)}`;
 
       const record: AppointmentRecord = {
         id: erp.nextNumericId('appointment'),
@@ -1921,6 +2154,8 @@ export function registerAppointmentRoutes(
         slotStartTime: requestedSlot.slotStartTime,
         slotEndTime: requestedSlot.slotEndTime,
         slotDurationMinutes: settings.slotDurationMinutes,
+        totalDurationMinutes: settings.slotDurationMinutes,
+        totalCapacityUnits: 1,
         customerName,
         fatherOrHusbandName: fatherOrHusbandName || undefined,
         mobile: mobCheck.mobile,
@@ -1936,7 +2171,8 @@ export function registerAppointmentRoutes(
         capacityOverride: false,
         capacityOverrideReason: null,
         trackingTokenHash,
-        qrPayload,
+        trackingTokenExpiresAt,
+        qrPayload: qrPayloadPersisted,
         auditHistory: [
           {
             at: nowIso,
@@ -1944,7 +2180,7 @@ export function registerAppointmentRoutes(
             actorRole: 'PUBLIC',
             action: 'BOOKED',
             newValue: `${formatDateDdMmYyyy(appointmentDate)} ${formatTime12h(requestedSlot.slotStartTime)} IST (${tokenAlloc.tokenNumber})`,
-            notes: `Automatic confirmation via Public Online Booking (${mobCheck.mobile})`,
+            notes: `Automatic confirmation via Public Online Booking (${maskMobile(mobCheck.mobile)})`,
           },
         ],
         createdBy: 'PUBLIC_PORTAL',
@@ -1952,12 +2188,14 @@ export function registerAppointmentRoutes(
         updatedAt: nowIso,
       };
 
+      const baselineSlotUnits = getActiveUnitsForSlot(appointmentDate, requestedSlot.slotStartTime);
+      const baselineDayUnits = getActiveUnitsForDay(appointmentDate);
+      const deltaUnits = getAppointmentCapacityUnits(record);
+
       erp.appointments.unshift(record);
       try {
-        if (otpDb && settings.otpRequired && tokenHash) {
+        if (otpDb) {
           const safeAppId = sanitizeKey(record.appointmentId);
-          // Persist one-way SHA-256 trackingTokenHash in Firestore so public tracking survives server restarts.
-          // Client API responses and browser snapshots still strip trackingTokenHash.
           await runCoordinatorProtectedDirectWrite({
             collection: 'appointments',
             docId: record.appointmentId,
@@ -1965,21 +2203,46 @@ export function registerAppointmentRoutes(
             rawBody: req.body,
             writeFn: () =>
               otpDb!.runTransaction(async (tx) => {
-                const tokenRef = otpDb!.collection(APPOINTMENT_BOOKING_TOKENS_COL).doc(tokenHash);
-                const tSnap = await tx.get(tokenRef);
-                if (!tSnap.exists) {
-                  throw new FirestorePersistenceError('OTP verification token is missing or expired.', 401, 'OTP_TOKEN_INVALID');
+                if (settings.otpRequired && tokenHash) {
+                  const tokenRef = otpDb!.collection(APPOINTMENT_BOOKING_TOKENS_COL).doc(tokenHash);
+                  const tSnap = await tx.get(tokenRef);
+                  if (!tSnap.exists) {
+                    throw new FirestorePersistenceError('OTP verification token is missing or expired.', 401, 'OTP_TOKEN_INVALID');
+                  }
+                  const liveTok = tSnap.data() as VerifiedBookingTokenRecord;
+                  if (
+                    liveTok.consumed ||
+                    Date.now() > liveTok.expiresAtMs ||
+                    liveTok.mobile !== mobCheck.mobile ||
+                    liveTok.bookingSessionId !== bookingSessionId
+                  ) {
+                    throw new FirestorePersistenceError('OTP verification token was already consumed or mismatched.', 401, 'OTP_TOKEN_CONSUMED');
+                  }
+                  await phase1Store.reserveSlotInTransaction({
+                    tx,
+                    db: otpDb!,
+                    date: appointmentDate,
+                    slotStartTime: requestedSlot.slotStartTime,
+                    deltaUnits,
+                    slotMaxCapacity: dayInfo.maxCustomersPerSlot,
+                    dayMaxCapacity: dayInfo.dailyCapacity,
+                    baselineSlotUnits,
+                    baselineDayUnits,
+                  });
+                  tx.set(tokenRef, { ...liveTok, consumed: true });
+                } else {
+                  await phase1Store.reserveSlotInTransaction({
+                    tx,
+                    db: otpDb!,
+                    date: appointmentDate,
+                    slotStartTime: requestedSlot.slotStartTime,
+                    deltaUnits,
+                    slotMaxCapacity: dayInfo.maxCustomersPerSlot,
+                    dayMaxCapacity: dayInfo.dailyCapacity,
+                    baselineSlotUnits,
+                    baselineDayUnits,
+                  });
                 }
-                const liveTok = tSnap.data() as VerifiedBookingTokenRecord;
-                if (
-                  liveTok.consumed ||
-                  Date.now() > liveTok.expiresAtMs ||
-                  liveTok.mobile !== mobCheck.mobile ||
-                  liveTok.bookingSessionId !== bookingSessionId
-                ) {
-                  throw new FirestorePersistenceError('OTP verification token was already consumed or mismatched.', 401, 'OTP_TOKEN_CONSUMED');
-                }
-                tx.set(tokenRef, { ...liveTok, consumed: true });
                 tx.set(
                   otpDb!.collection('appointments').doc(safeAppId),
                   stripUndefinedDeep(record) as unknown as Record<string, unknown>
@@ -1996,6 +2259,14 @@ export function registerAppointmentRoutes(
             writeFn: () => syncAppointmentToFirebase(record),
           });
         }
+        phase1Store.syncLocalCounter(
+          appointmentDate,
+          requestedSlot.slotStartTime,
+          baselineSlotUnits + deltaUnits,
+          dayInfo.maxCustomersPerSlot,
+          baselineDayUnits + deltaUnits,
+          dayInfo.dailyCapacity
+        );
       } catch (err) {
         const opCtx = operationContextStorage.getStore();
         if (!hasContextDurableOrUncertainWrites(opCtx) && !isFirestoreTimeoutError(err)) {
@@ -2003,6 +2274,9 @@ export function registerAppointmentRoutes(
           if (idx >= 0) erp.appointments.splice(idx, 1);
           p3.docSequence.hydrateState(prevDocSeq);
           if (tokenRecord && !otpDb) tokenRecord.consumed = false;
+        }
+        if (err instanceof SlotCapacityConflictError) {
+          return { errorStatus: err.statusCode, errorMessage: err.message };
         }
         const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
         const msg = err instanceof FirestorePersistenceError ? err.message : 'Unable to persist appointment booking to Cloud Firestore.';
@@ -2029,11 +2303,23 @@ export function registerAppointmentRoutes(
         return { errorStatus: status, errorMessage: msg };
       }
 
+      await phase1Store.appendAuditLog(phase1Db, {
+        appointmentId: record.appointmentId,
+        action: 'BOOKED',
+        actorUserId: 'PUBLIC_PORTAL',
+        actorRole: 'PUBLIC',
+        before: null,
+        after: buildAuditSnapshot(record),
+        notes: `Public booking confirmed (${maskMobile(mobCheck.mobile)})`,
+        at: nowIso,
+      }).catch(() => {});
+
       onPersistRuntime?.();
 
       return {
         record,
         trackingToken,
+        qrPayloadEphemeral,
       };
     });
 
@@ -2046,21 +2332,38 @@ export function registerAppointmentRoutes(
       );
     }
 
-    const { record, trackingToken } = atomicResult as {
+    const { record, trackingToken, qrPayloadEphemeral } = atomicResult as {
       record: AppointmentRecord;
       trackingToken: string;
+      qrPayloadEphemeral: string;
     };
 
-    return ok(
-      res,
-      {
+    const responseSlip = {
+      ...buildConfirmationSlip(record, p3),
+      qrPayload: qrPayloadEphemeral,
+    };
+    const responsePayload = {
+      success: true,
+      message: `Appointment ${record.appointmentId} confirmed automatically! Queue Token: ${record.tokenNumber}.`,
+      data: {
         appointment: sanitizeAppointmentForResponse(record),
         trackingToken,
-        slip: buildConfirmationSlip(record, p3),
+        slip: responseSlip,
       },
-      `Appointment ${record.appointmentId} confirmed automatically! Queue Token: ${record.tokenNumber}.`,
-      201
-    );
+      meta: { timestamp: new Date().toISOString() },
+    };
+    if (idem.present) {
+      await phase1Store.saveIdempotency(
+        phase1Db,
+        'public_book',
+        idem.key,
+        requestHash,
+        201,
+        responsePayload as unknown as Record<string, unknown>,
+        record.appointmentId
+      ).catch(() => {});
+    }
+    return res.status(201).json(responsePayload);
   });
 
   const findAppointmentRecordForPublicTracking = async (
@@ -2142,10 +2445,32 @@ export function registerAppointmentRoutes(
       verifyTimingSafeHex(record.trackingTokenHash!, sha256(trackingToken));
 
     if (!tokenMatches) {
+      void phase1Store.recordSecurityFlag(getPhase1Firestore(), {
+        type: 'TRACKING_TOKEN_INVALID',
+        severity: 'MEDIUM',
+        ip: getClientIp(req),
+        appointmentId,
+        reason: 'Invalid tracking token presented on /track',
+      });
       return fail(
         res,
         'Invalid tracking token for this appointment.',
         403
+      );
+    }
+
+    if (isTrackingTokenExpired(record)) {
+      void phase1Store.recordSecurityFlag(getPhase1Firestore(), {
+        type: 'TRACKING_TOKEN_EXPIRED',
+        severity: 'LOW',
+        ip: getClientIp(req),
+        appointmentId,
+        reason: 'Expired tracking token presented on /track',
+      });
+      return fail(
+        res,
+        'Tracking link has expired. Please contact MUN COMPUTER desk for assistance.',
+        410
       );
     }
 
@@ -2161,8 +2486,8 @@ export function registerAppointmentRoutes(
     }
 
     return ok(res, {
-      appointment: sanitizeAppointmentForResponse(record),
-      slip: buildConfirmationSlip(record, p3),
+      appointment: sanitizePublicAppointment(record),
+      slip: buildPublicConfirmationSlip(record, p3),
     });
   });
 
@@ -2207,7 +2532,29 @@ export function registerAppointmentRoutes(
       verifyTimingSafeHex(record.trackingTokenHash!, sha256(trackingToken));
 
     if (!tokenMatches) {
+      void phase1Store.recordSecurityFlag(getPhase1Firestore(), {
+        type: 'TRACKING_TOKEN_INVALID',
+        severity: 'MEDIUM',
+        ip: getClientIp(req),
+        appointmentId,
+        reason: 'Invalid tracking token presented on public slip.pdf',
+      });
       return fail(res, 'Invalid tracking token to download slip PDF.', 403);
+    }
+
+    if (isTrackingTokenExpired(record)) {
+      void phase1Store.recordSecurityFlag(getPhase1Firestore(), {
+        type: 'TRACKING_TOKEN_EXPIRED',
+        severity: 'LOW',
+        ip: getClientIp(req),
+        appointmentId,
+        reason: 'Expired tracking token presented on public slip.pdf',
+      });
+      return fail(
+        res,
+        'Tracking link has expired. Please contact MUN COMPUTER desk for assistance.',
+        410
+      );
     }
 
     if (rawMobile) {
@@ -2218,7 +2565,7 @@ export function registerAppointmentRoutes(
     }
 
     try {
-      const pdfBuf = await generateAppointmentSlipPdfBuffer(record, p3);
+      const pdfBuf = await generateAppointmentSlipPdfBuffer(record, p3, { publicMasked: true });
       res.setHeader('Content-Type', 'application/pdf');
       res.setHeader(
         'Content-Disposition',
@@ -2243,6 +2590,48 @@ export function registerAppointmentRoutes(
       settings: erp.appointmentSettings,
       appointmentPrefix: p3.globalConfig.prefixes.APPOINTMENT || 'MAP',
       publicBookingPath: '?bookAppointment=1',
+    });
+  });
+
+  app.get('/api/appointments/security-flags', requireAuth, async (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (
+      actor.role !== 'ADMIN' &&
+      actor.role !== 'MANAGER' &&
+      !securityStore.isMasterAdminUser(actor)
+    ) {
+      return fail(res, 'Forbidden: Admin or Manager access required to view appointment security flags.', 403);
+    }
+    const flags = await phase1Store.listSecurityFlags(getPhase1Firestore(), 100);
+    return ok(res, { flags });
+  });
+
+  app.patch('/api/appointments/security-flags/:flagId/resolve', requireAuth, async (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (actor.role !== 'ADMIN' && !securityStore.isMasterAdminUser(actor)) {
+      return fail(res, 'Forbidden: Only Admin can resolve appointment security flags.', 403);
+    }
+    const flagId = sanitizeText(String(req.params.flagId || ''));
+    const updated = await phase1Store.resolveSecurityFlag(getPhase1Firestore(), flagId, actor.userId);
+    if (!updated) return fail(res, 'Security flag not found.', 404);
+    return ok(res, { flag: updated }, 'Security flag marked as resolved.');
+  });
+
+  app.get('/api/appointments/:appointmentId/audit-logs', requireAuth, requireAppointmentPerm('VIEW'), async (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (actor.role === 'CUSTOMER') {
+      return fail(res, 'Forbidden: Customers cannot view internal appointment audit logs.', 403);
+    }
+    const appointmentId = sanitizeText(String(req.params.appointmentId || '')).toUpperCase();
+    const record = erp.appointments.find((a) => a.appointmentId.toUpperCase() === appointmentId);
+    if (!record) {
+      return fail(res, 'Appointment not found.', 404);
+    }
+    const logs = await phase1Store.listAuditLogs(getPhase1Firestore(), record.appointmentId);
+    return ok(res, {
+      appointmentId: record.appointmentId,
+      auditLogs: logs,
+      legacyAuditCount: Array.isArray(record.auditHistory) ? record.auditHistory.length : 0,
     });
   });
 
@@ -2382,6 +2771,10 @@ export function registerAppointmentRoutes(
         req.body?.confirmationMode === 'MANUAL' ? 'MANUAL' : cur.confirmationMode === 'MANUAL' && req.body?.confirmationMode === undefined ? 'MANUAL' : 'AUTOMATIC',
       otpRequired:
         typeof req.body?.otpRequired === 'boolean' ? req.body.otpRequired : cur.otpRequired,
+      publicSlotsRequireOtp:
+        typeof req.body?.publicSlotsRequireOtp === 'boolean'
+          ? req.body.publicSlotsRequireOtp
+          : cur.publicSlotsRequireOtp,
       dailyCapacity: nextDailyCapacity,
       slotDurationMinutes: nextSlotDuration,
       timezone: 'Asia/Kolkata',
@@ -3115,6 +3508,25 @@ export function registerAppointmentRoutes(
       );
     }
 
+    const idem = readIdempotencyHeader(req);
+    if (idem.present && !idem.valid) {
+      return fail(res, 'Invalid Idempotency-Key header format.', 400);
+    }
+    const requestHash = canonicalizeBookingBodyHash(req.body as Record<string, unknown>);
+    const phase1Db = getPhase1Firestore();
+    if (idem.present) {
+      const lookup = await phase1Store.lookupIdempotency(phase1Db, 'admin_book', idem.key, requestHash);
+      if (lookup.status === 'MISMATCH') {
+        return fail(res, 'Idempotency-Key already used with a different booking payload.', 409, {
+          code: 'IDEMPOTENCY_KEY_PAYLOAD_MISMATCH',
+        });
+      }
+      if (lookup.status === 'REPLAY') {
+        res.setHeader('X-Idempotent-Replay', 'true');
+        return res.status(200).json(lookup.doc.responseBody);
+      }
+    }
+
     const atomicRes = await erp.runAppointmentAtomic(async () => {
       const dayInfo = generateSlotsForDate(erp, appointmentDate, new Date(), service.serviceId, true, undefined, {
         ignoreAdvanceWindow: true,
@@ -3149,20 +3561,17 @@ export function registerAppointmentRoutes(
         return { errorStatus: 400, errorMessage: 'Selected slot has already passed in IST.' };
       }
 
-      const slotBookings = erp.appointments.filter(
-        (a) =>
-          a.appointmentDate === appointmentDate &&
-          a.slotStartTime === slotStartTime &&
-          !INACTIVE_SLOT_STATUSES.has(a.status)
-      );
-      if (slotBookings.length >= dayInfo.maxCustomersPerSlot && !capacityOverride) {
+      const baselineSlotUnits = getActiveUnitsForSlot(appointmentDate, slotStartTime);
+      const baselineDayUnits = getActiveUnitsForDay(appointmentDate);
+      const deltaUnits = 1;
+      if (baselineSlotUnits + deltaUnits > dayInfo.maxCustomersPerSlot && !capacityOverride) {
         return {
           errorStatus: 409,
-          errorMessage: `Slot ${formatTime12h(slotStartTime)} on ${formatDateDdMmYyyy(appointmentDate)} has reached max slot capacity (${slotBookings.length}/${dayInfo.maxCustomersPerSlot}).`,
+          errorMessage: `Slot ${formatTime12h(slotStartTime)} on ${formatDateDdMmYyyy(appointmentDate)} has reached max slot capacity (${baselineSlotUnits}/${dayInfo.maxCustomersPerSlot}).`,
         };
       }
 
-      if (dayInfo.bookedCount >= dayInfo.dailyCapacity && !capacityOverride) {
+      if (baselineDayUnits + deltaUnits > dayInfo.dailyCapacity && !capacityOverride) {
         return {
           errorStatus: 409,
           errorMessage: `Daily capacity (${dayInfo.dailyCapacity}/${dayInfo.dailyCapacity}) is reached for ${formatDateDdMmYyyy(appointmentDate)}. Enable Admin Capacity Override with reason if urgent.`,
@@ -3182,11 +3591,15 @@ export function registerAppointmentRoutes(
       }
 
       const prefix = p3.globalConfig.prefixes.APPOINTMENT || 'MAP';
+      const prevDocSeq = structuredClone(p3.docSequence.exportState());
       const formattedAppointmentId = await p3.docSequence.allocateNext('APPOINTMENT', prefix);
       const financialYear = p3.docSequence.getCurrentFinancialYear();
       const tokenAlloc = erp.allocateNextDailyToken(appointmentDate);
       const trackingToken = generateToken(18);
       const trackingTokenHash = sha256(trackingToken);
+      const trackingTokenExpiresAt = computeTrackingTokenExpiry(appointmentDate);
+      const qrPayloadPersisted = `?trackAppointment=${encodeURIComponent(formattedAppointmentId)}`;
+      const qrPayloadEphemeral = `?trackAppointment=${encodeURIComponent(formattedAppointmentId)}&token=${encodeURIComponent(trackingToken)}`;
       const nowIso = new Date().toISOString();
 
       const matchedCustomer = resolveLinkedCustomer(erp, {
@@ -3223,8 +3636,8 @@ export function registerAppointmentRoutes(
           actorUserId: actor.userId,
           actorRole: actor.role,
           action: 'CAPACITY_OVERRIDE',
-          previousValue: `${dayInfo.bookedCount}/${settings.dailyCapacity}`,
-          newValue: `${dayInfo.bookedCount + 1}/${settings.dailyCapacity}`,
+          previousValue: `${baselineDayUnits}/${settings.dailyCapacity}`,
+          newValue: `${baselineDayUnits + deltaUnits}/${settings.dailyCapacity}`,
           reason: overrideReason,
           notes: `Admin capacity/schedule override applied on ${formatDateDdMmYyyy(appointmentDate)} ${formatTime12h(slotStartTime)} IST`,
         });
@@ -3261,6 +3674,8 @@ export function registerAppointmentRoutes(
         slotStartTime,
         slotEndTime,
         slotDurationMinutes: settings.slotDurationMinutes,
+        totalDurationMinutes: settings.slotDurationMinutes,
+        totalCapacityUnits: deltaUnits,
         customerName,
         fatherOrHusbandName: fatherOrHusbandName || undefined,
         mobile: mobCheck.mobile,
@@ -3276,7 +3691,8 @@ export function registerAppointmentRoutes(
         capacityOverride,
         capacityOverrideReason: capacityOverride ? overrideReason : null,
         trackingTokenHash,
-        qrPayload: `?trackAppointment=${encodeURIComponent(formattedAppointmentId)}&token=${encodeURIComponent(trackingToken)}`,
+        trackingTokenExpiresAt,
+        qrPayload: qrPayloadPersisted,
         auditHistory,
         createdBy: actor.userId,
         createdAt: nowIso,
@@ -3285,18 +3701,59 @@ export function registerAppointmentRoutes(
 
       erp.appointments.unshift(record);
       try {
-        await runCoordinatorProtectedDirectWrite({
-          collection: 'appointments',
-          docId: record.appointmentId,
-          label: `appointments/${record.appointmentId}`,
-          rawBody: req.body,
-          writeFn: () => syncAppointmentToFirebase(record),
-        });
+        if (phase1Db) {
+          const safeAppId = sanitizeKey(record.appointmentId);
+          await runCoordinatorProtectedDirectWrite({
+            collection: 'appointments',
+            docId: record.appointmentId,
+            label: `appointments/${record.appointmentId}`,
+            rawBody: req.body,
+            writeFn: () =>
+              phase1Db.runTransaction(async (tx) => {
+                await phase1Store.reserveSlotInTransaction({
+                  tx,
+                  db: phase1Db,
+                  date: appointmentDate,
+                  slotStartTime,
+                  deltaUnits,
+                  slotMaxCapacity: dayInfo.maxCustomersPerSlot,
+                  dayMaxCapacity: dayInfo.dailyCapacity,
+                  capacityOverride,
+                  baselineSlotUnits,
+                  baselineDayUnits,
+                });
+                tx.set(
+                  phase1Db.collection('appointments').doc(safeAppId),
+                  stripUndefinedDeep(record) as unknown as Record<string, unknown>
+                );
+              }),
+          });
+        } else {
+          await runCoordinatorProtectedDirectWrite({
+            collection: 'appointments',
+            docId: record.appointmentId,
+            label: `appointments/${record.appointmentId}`,
+            rawBody: req.body,
+            writeFn: () => syncAppointmentToFirebase(record),
+          });
+        }
+        phase1Store.syncLocalCounter(
+          appointmentDate,
+          slotStartTime,
+          baselineSlotUnits + deltaUnits,
+          dayInfo.maxCustomersPerSlot,
+          baselineDayUnits + deltaUnits,
+          dayInfo.dailyCapacity
+        );
       } catch (err) {
         const opCtx = operationContextStorage.getStore();
         if (!hasContextDurableOrUncertainWrites(opCtx) && !isFirestoreTimeoutError(err)) {
           const idx = erp.appointments.indexOf(record);
           if (idx >= 0) erp.appointments.splice(idx, 1);
+          p3.docSequence.hydrateState(prevDocSeq);
+        }
+        if (err instanceof SlotCapacityConflictError) {
+          return { errorStatus: err.statusCode, errorMessage: err.message };
         }
         const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
         const msg = err instanceof FirestorePersistenceError ? err.message : 'Unable to persist appointment to Cloud Firestore.';
@@ -3315,37 +3772,67 @@ export function registerAppointmentRoutes(
         if (!hasContextDurableOrUncertainWrites(opCtx) && !isFirestoreTimeoutError(err)) {
           const idx = erp.appointments.indexOf(record);
           if (idx >= 0) erp.appointments.splice(idx, 1);
+          p3.docSequence.hydrateState(prevDocSeq);
         }
         const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
         const msg = err instanceof FirestorePersistenceError ? err.message : 'Unable to persist appointment notification to Cloud Firestore.';
         return { errorStatus: status, errorMessage: msg };
       }
 
+      await phase1Store.appendAuditLog(phase1Db, {
+        appointmentId: record.appointmentId,
+        action: capacityOverride ? 'CAPACITY_OVERRIDE' : 'BOOKED',
+        actorUserId: actor.userId,
+        actorRole: actor.role,
+        before: null,
+        after: buildAuditSnapshot(record),
+        reason: capacityOverride ? overrideReason : undefined,
+        notes: `Admin Created Booking by ${actor.userId}`,
+        at: nowIso,
+      }).catch(() => {});
+
       onPersistRuntime?.();
 
-      return { record, trackingToken };
+      return { record, trackingToken, qrPayloadEphemeral };
     });
 
     if ('errorStatus' in atomicRes && atomicRes.errorStatus) {
       return fail(res, atomicRes.errorMessage, atomicRes.errorStatus, (atomicRes as { extraData?: unknown }).extraData ?? null);
     }
 
-    const { record, trackingToken } = atomicRes as {
+    const { record, trackingToken, qrPayloadEphemeral } = atomicRes as {
       record: AppointmentRecord;
       trackingToken: string;
+      qrPayloadEphemeral: string;
     };
 
-    return ok(
-      res,
-      {
+    const responseSlip = {
+      ...buildConfirmationSlip(record, p3),
+      qrPayload: qrPayloadEphemeral,
+    };
+    const responsePayload = {
+      success: true,
+      message: `Appointment ${record.appointmentId} created & confirmed (${record.tokenNumber}).`,
+      data: {
         appointmentId: record.appointmentId,
         appointment: sanitizeAppointmentForResponse(record),
         trackingToken,
-        slip: buildConfirmationSlip(record, p3),
+        slip: responseSlip,
       },
-      `Appointment ${record.appointmentId} created & confirmed (${record.tokenNumber}).`,
-      201
-    );
+      meta: { timestamp: new Date().toISOString() },
+    };
+    if (idem.present) {
+      await phase1Store.saveIdempotency(
+        phase1Db,
+        'admin_book',
+        idem.key,
+        requestHash,
+        201,
+        responsePayload as unknown as Record<string, unknown>,
+        record.appointmentId
+      ).catch(() => {});
+    }
+    return res.status(201).json(responsePayload);
   });
 
   app.put('/api/appointments/:appointmentId', requireAuth, requireAppointmentPerm('EDIT'), async (req: AuthedRequest, res) => {
@@ -3429,12 +3916,24 @@ export function registerAppointmentRoutes(
 
       const scheduleChanged = nextDate !== record.appointmentDate || nextSlotStart !== record.slotStartTime;
       const dateChanged = nextDate !== record.appointmentDate;
+      const oldDate = record.appointmentDate;
+      const oldSlotStart = record.slotStartTime;
+      const recordUnits = getAppointmentCapacityUnits(record);
+      const wasActive = !INACTIVE_SLOT_STATUSES.has(record.status);
+      const baselineOldSlotUnits = getActiveUnitsForSlot(oldDate, oldSlotStart);
+      const baselineOldDayUnits = getActiveUnitsForDay(oldDate);
+      const baselineNewSlotUnits = getActiveUnitsForSlot(nextDate, nextSlotStart);
+      const baselineNewDayUnits = getActiveUnitsForDay(nextDate);
       let resolvedSlotEnd = record.slotEndTime;
+      let moveSlotMaxCap = Math.max(1, Number(erp.appointmentSettings.maxCustomersPerSlot || 2));
+      let moveDayMaxCap = Math.max(1, Number(erp.appointmentSettings.dailyCapacity || 30));
 
       if (scheduleChanged) {
         const dayInfo = generateSlotsForDate(erp, nextDate, new Date(), nextService.serviceId, true, undefined, {
           ignoreAdvanceWindow: true,
         });
+        moveSlotMaxCap = dayInfo.maxCustomersPerSlot;
+        moveDayMaxCap = dayInfo.dailyCapacity;
         if (dayInfo.isPastDate) {
           return { errorStatus: 400, errorMessage: 'Cannot move appointment to a past date.' };
         }
@@ -3453,20 +3952,15 @@ export function registerAppointmentRoutes(
         if (matchingSlot?.status === 'PAST' && !capacityOverride) {
           return { errorStatus: 400, errorMessage: 'Target time slot has already passed in IST.' };
         }
-        const slotBookings = erp.appointments.filter(
-          (a) =>
-            a.appointmentId !== record.appointmentId &&
-            a.appointmentDate === nextDate &&
-            a.slotStartTime === nextSlotStart &&
-            !INACTIVE_SLOT_STATUSES.has(a.status)
-        );
-        if (slotBookings.length >= dayInfo.maxCustomersPerSlot && !capacityOverride) {
+        const otherSlotUnits = getActiveUnitsForSlot(nextDate, nextSlotStart, record.appointmentId);
+        if (otherSlotUnits + recordUnits > dayInfo.maxCustomersPerSlot && !capacityOverride) {
           return {
             errorStatus: 409,
-            errorMessage: `Slot ${formatTime12h(nextSlotStart)} IST on ${formatDateDdMmYyyy(nextDate)} is already full (${slotBookings.length}/${dayInfo.maxCustomersPerSlot}).`,
+            errorMessage: `Slot ${formatTime12h(nextSlotStart)} IST on ${formatDateDdMmYyyy(nextDate)} is already full (${otherSlotUnits}/${dayInfo.maxCustomersPerSlot}).`,
           };
         }
-        if (dateChanged && dayInfo.bookedCount >= dayInfo.dailyCapacity && !capacityOverride) {
+        const otherDayUnits = getActiveUnitsForDay(nextDate, record.appointmentId);
+        if (dateChanged && otherDayUnits + recordUnits > dayInfo.dailyCapacity && !capacityOverride) {
           return {
             errorStatus: 409,
             errorMessage: `Daily capacity (${dayInfo.dailyCapacity}) reached on ${formatDateDdMmYyyy(nextDate)}.`,
@@ -3575,7 +4069,8 @@ export function registerAppointmentRoutes(
       if ((nextCounterCode || '') !== (record.assignedCounterCode || '')) changedFields.push('counter');
       if ((nextStaffId || '') !== (record.assignedStaffId || '')) changedFields.push('staff');
 
-      const prevSummary = `${record.customerName} (${record.mobile}) · ${record.serviceCode} · ${formatDateDdMmYyyy(record.appointmentDate)} ${formatTime12h(record.slotStartTime)} IST`;
+      const prevAuditSnapshot = buildAuditSnapshot(record);
+      const prevSummary = `${record.customerName} (${maskMobile(record.mobile)}) · ${record.serviceCode} · ${formatDateDdMmYyyy(record.appointmentDate)} ${formatTime12h(record.slotStartTime)} IST`;
 
       if (dateChanged) {
         const nextTok = erp.allocateNextDailyToken(nextDate);
@@ -3608,7 +4103,7 @@ export function registerAppointmentRoutes(
       record.assignedCounterCode = nextCounterCode;
       record.updatedAt = nowIso;
 
-      const newSummary = `${record.customerName} (${record.mobile}) · ${record.serviceCode} · ${formatDateDdMmYyyy(record.appointmentDate)} ${formatTime12h(record.slotStartTime)} IST (${record.tokenNumber})`;
+      const newSummary = `${record.customerName} (${maskMobile(record.mobile)}) · ${record.serviceCode} · ${formatDateDdMmYyyy(record.appointmentDate)} ${formatTime12h(record.slotStartTime)} IST (${record.tokenNumber})`;
       const reason = sanitizeText(String(req.body?.reason || ''));
       record.auditHistory.push({
         at: nowIso,
@@ -3624,23 +4119,94 @@ export function registerAppointmentRoutes(
             : 'Appointment details saved',
       });
 
+      const phase1Db = getPhase1Firestore();
       try {
-        await runCoordinatorProtectedDirectWrite({
-          collection: 'appointments',
-          docId: record.appointmentId,
-          label: `appointments/${record.appointmentId}`,
-          rawBody: req.body,
-          writeFn: () => syncAppointmentToFirebase(record),
-        });
+        if (phase1Db && scheduleChanged && wasActive) {
+          const safeAppId = sanitizeKey(record.appointmentId);
+          await runCoordinatorProtectedDirectWrite({
+            collection: 'appointments',
+            docId: record.appointmentId,
+            label: `appointments/${record.appointmentId}`,
+            rawBody: req.body,
+            writeFn: () =>
+              phase1Db.runTransaction(async (tx) => {
+                await phase1Store.moveSlotInTransaction({
+                  tx,
+                  db: phase1Db,
+                  oldDate,
+                  oldSlotStartTime: oldSlotStart,
+                  oldUnits: recordUnits,
+                  newDate: nextDate,
+                  newSlotStartTime: nextSlotStart,
+                  newUnits: recordUnits,
+                  newSlotMaxCapacity: moveSlotMaxCap,
+                  newDayMaxCapacity: moveDayMaxCap,
+                  capacityOverride,
+                  baselineNewSlotUnits,
+                  baselineNewDayUnits,
+                  baselineOldSlotUnits,
+                  baselineOldDayUnits,
+                });
+                tx.set(
+                  phase1Db.collection('appointments').doc(safeAppId),
+                  stripUndefinedDeep(record) as unknown as Record<string, unknown>
+                );
+              }),
+          });
+        } else {
+          await runCoordinatorProtectedDirectWrite({
+            collection: 'appointments',
+            docId: record.appointmentId,
+            label: `appointments/${record.appointmentId}`,
+            rawBody: req.body,
+            writeFn: () => syncAppointmentToFirebase(record),
+          });
+        }
+        if (scheduleChanged && wasActive) {
+          phase1Store.syncLocalCounter(
+            oldDate,
+            oldSlotStart,
+            getActiveUnitsForSlot(oldDate, oldSlotStart),
+            moveSlotMaxCap,
+            getActiveUnitsForDay(oldDate),
+            moveDayMaxCap
+          );
+          phase1Store.syncLocalCounter(
+            nextDate,
+            nextSlotStart,
+            getActiveUnitsForSlot(nextDate, nextSlotStart),
+            moveSlotMaxCap,
+            getActiveUnitsForDay(nextDate),
+            moveDayMaxCap
+          );
+        }
       } catch (err) {
         const opCtx = operationContextStorage.getStore();
         if (!hasContextDurableOrUncertainWrites(opCtx) && !isFirestoreTimeoutError(err)) {
           Object.assign(record, prevRecordSnapshot);
         }
+        if (err instanceof SlotCapacityConflictError) {
+          return { errorStatus: err.statusCode, errorMessage: err.message };
+        }
         const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
         const msg = err instanceof FirestorePersistenceError ? err.message : 'Unable to persist appointment edit to Cloud Firestore.';
         return { errorStatus: status, errorMessage: msg };
       }
+
+      await phase1Store.appendAuditLog(phase1Db, {
+        appointmentId: record.appointmentId,
+        action: 'EDITED',
+        actorUserId: actor.userId,
+        actorRole: actor.role,
+        before: prevAuditSnapshot,
+        after: buildAuditSnapshot(record),
+        reason: reason || undefined,
+        notes:
+          changedFields.length > 0
+            ? `Updated fields: ${changedFields.join(', ')}`
+            : 'Appointment details saved',
+        at: nowIso,
+      }).catch(() => {});
 
       onPersistRuntime?.();
 
@@ -3725,24 +4291,26 @@ export function registerAppointmentRoutes(
         return { errorStatus: 400, errorMessage: 'Target time slot has already passed in IST.' };
       }
 
-      const slotBookings = erp.appointments.filter(
-        (a) =>
-          a.appointmentId !== record.appointmentId &&
-          a.appointmentDate === newDate &&
-          a.slotStartTime === newSlotStart &&
-          !INACTIVE_SLOT_STATUSES.has(a.status)
-      );
-      if (slotBookings.length >= dayInfo.maxCustomersPerSlot && !capacityOverride) {
+      const recordUnits = getAppointmentCapacityUnits(record);
+      const wasActive = !INACTIVE_SLOT_STATUSES.has(record.status);
+      const baselineOldSlotUnits = getActiveUnitsForSlot(record.appointmentDate, record.slotStartTime);
+      const baselineOldDayUnits = getActiveUnitsForDay(record.appointmentDate);
+      const baselineNewSlotUnits = getActiveUnitsForSlot(newDate, newSlotStart);
+      const baselineNewDayUnits = getActiveUnitsForDay(newDate);
+
+      const otherSlotUnits = getActiveUnitsForSlot(newDate, newSlotStart, record.appointmentId);
+      if (otherSlotUnits + recordUnits > dayInfo.maxCustomersPerSlot && !capacityOverride) {
         return {
           errorStatus: 409,
-          errorMessage: `Target slot ${formatTime12h(newSlotStart)} on ${formatDateDdMmYyyy(newDate)} has reached max slot capacity (${slotBookings.length}/${dayInfo.maxCustomersPerSlot}).`,
+          errorMessage: `Target slot ${formatTime12h(newSlotStart)} on ${formatDateDdMmYyyy(newDate)} has reached max slot capacity (${otherSlotUnits}/${dayInfo.maxCustomersPerSlot}).`,
         };
       }
 
       const sameDayMove = record.appointmentDate === newDate;
+      const otherDayUnits = getActiveUnitsForDay(newDate, record.appointmentId);
       if (
         !sameDayMove &&
-        dayInfo.bookedCount >= dayInfo.dailyCapacity &&
+        otherDayUnits + recordUnits > dayInfo.dailyCapacity &&
         !capacityOverride
       ) {
         return {
@@ -3751,6 +4319,7 @@ export function registerAppointmentRoutes(
         };
       }
 
+      const prevAuditSnapshot = buildAuditSnapshot(record);
       const prevDateVal = record.appointmentDate;
       const prevSlotVal = record.slotStartTime;
       const prevEndVal = record.slotEndTime;
@@ -3796,14 +4365,80 @@ export function registerAppointmentRoutes(
         reason,
       });
 
+      const phase1Db = getPhase1Firestore();
       try {
-        await runCoordinatorProtectedDirectWrite({
-          collection: 'appointments',
-          docId: record.appointmentId,
-          label: `appointments/${record.appointmentId}`,
-          rawBody: req.body,
-          writeFn: () => syncAppointmentToFirebase(record),
-        });
+        if (phase1Db) {
+          const safeAppId = sanitizeKey(record.appointmentId);
+          await runCoordinatorProtectedDirectWrite({
+            collection: 'appointments',
+            docId: record.appointmentId,
+            label: `appointments/${record.appointmentId}`,
+            rawBody: req.body,
+            writeFn: () =>
+              phase1Db.runTransaction(async (tx) => {
+                if (wasActive) {
+                  await phase1Store.moveSlotInTransaction({
+                    tx,
+                    db: phase1Db,
+                    oldDate: prevDate,
+                    oldSlotStartTime: prevSlot,
+                    oldUnits: recordUnits,
+                    newDate,
+                    newSlotStartTime: newSlotStart,
+                    newUnits: recordUnits,
+                    newSlotMaxCapacity: dayInfo.maxCustomersPerSlot,
+                    newDayMaxCapacity: dayInfo.dailyCapacity,
+                    capacityOverride,
+                    baselineNewSlotUnits,
+                    baselineNewDayUnits,
+                    baselineOldSlotUnits,
+                    baselineOldDayUnits,
+                  });
+                } else {
+                  await phase1Store.reserveSlotInTransaction({
+                    tx,
+                    db: phase1Db,
+                    date: newDate,
+                    slotStartTime: newSlotStart,
+                    deltaUnits: recordUnits,
+                    slotMaxCapacity: dayInfo.maxCustomersPerSlot,
+                    dayMaxCapacity: dayInfo.dailyCapacity,
+                    capacityOverride,
+                    baselineSlotUnits: baselineNewSlotUnits,
+                    baselineDayUnits: baselineNewDayUnits,
+                  });
+                }
+                tx.set(
+                  phase1Db.collection('appointments').doc(safeAppId),
+                  stripUndefinedDeep(record) as unknown as Record<string, unknown>
+                );
+              }),
+          });
+        } else {
+          await runCoordinatorProtectedDirectWrite({
+            collection: 'appointments',
+            docId: record.appointmentId,
+            label: `appointments/${record.appointmentId}`,
+            rawBody: req.body,
+            writeFn: () => syncAppointmentToFirebase(record),
+          });
+        }
+        phase1Store.syncLocalCounter(
+          prevDate,
+          prevSlot,
+          getActiveUnitsForSlot(prevDate, prevSlot),
+          dayInfo.maxCustomersPerSlot,
+          getActiveUnitsForDay(prevDate),
+          dayInfo.dailyCapacity
+        );
+        phase1Store.syncLocalCounter(
+          newDate,
+          newSlotStart,
+          getActiveUnitsForSlot(newDate, newSlotStart),
+          dayInfo.maxCustomersPerSlot,
+          getActiveUnitsForDay(newDate),
+          dayInfo.dailyCapacity
+        );
       } catch (err) {
         const opCtx = operationContextStorage.getStore();
         if (!hasContextDurableOrUncertainWrites(opCtx) && !isFirestoreTimeoutError(err)) {
@@ -3818,6 +4453,9 @@ export function registerAppointmentRoutes(
           record.status = prevStatusVal;
           record.updatedAt = prevUpdatedVal;
           record.auditHistory.length = prevAuditLen;
+        }
+        if (err instanceof SlotCapacityConflictError) {
+          return { errorStatus: err.statusCode, errorMessage: err.message };
         }
         const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
         const msg = err instanceof FirestorePersistenceError ? err.message : 'Unable to persist reschedule to Cloud Firestore.';
@@ -3850,6 +4488,17 @@ export function registerAppointmentRoutes(
         const msg = err instanceof FirestorePersistenceError ? err.message : 'Unable to persist reschedule notification to Cloud Firestore.';
         return { errorStatus: status, errorMessage: msg };
       }
+
+      await phase1Store.appendAuditLog(phase1Db, {
+        appointmentId: record.appointmentId,
+        action: 'RESCHEDULED',
+        actorUserId: actor.userId,
+        actorRole: actor.role,
+        before: prevAuditSnapshot,
+        after: buildAuditSnapshot(record),
+        reason,
+        at: nowIso,
+      }).catch(() => {});
 
       onPersistRuntime?.();
 
@@ -3910,10 +4559,19 @@ export function registerAppointmentRoutes(
         return { errorStatus: 400, errorMessage: 'Cancelled appointments cannot be reopened. Create a new booking instead.' };
       }
 
+      const prevAuditSnapshot = buildAuditSnapshot(record);
       const prevStatus = record.status;
       const prevCancelReason = record.cancelReason;
       const prevUpdatedAt = record.updatedAt;
       const prevAuditLen = record.auditHistory.length;
+      const wasActive = !INACTIVE_SLOT_STATUSES.has(prevStatus);
+      const nextActive = !INACTIVE_SLOT_STATUSES.has(targetStatus);
+      const deltaUnits = getAppointmentCapacityUnits(record);
+      const baselineSlotUnits = getActiveUnitsForSlot(record.appointmentDate, record.slotStartTime);
+      const baselineDayUnits = getActiveUnitsForDay(record.appointmentDate);
+      const slotMaxCap = Math.max(1, Number(erp.appointmentSettings.maxCustomersPerSlot || 2));
+      const dayMaxCap = Math.max(1, Number(erp.appointmentSettings.dailyCapacity || 30));
+
       const nowIso = new Date().toISOString();
       record.status = targetStatus;
       if (targetStatus === 'Cancelled') {
@@ -3931,14 +4589,68 @@ export function registerAppointmentRoutes(
         notes: notes || undefined,
       });
 
+      const phase1Db = getPhase1Firestore();
       try {
-        await runCoordinatorProtectedDirectWrite({
-          collection: 'appointments',
-          docId: record.appointmentId,
-          label: `appointments/${record.appointmentId}`,
-          rawBody: req.body,
-          writeFn: () => syncAppointmentToFirebase(record),
-        });
+        if (phase1Db && wasActive !== nextActive) {
+          const safeAppId = sanitizeKey(record.appointmentId);
+          await runCoordinatorProtectedDirectWrite({
+            collection: 'appointments',
+            docId: record.appointmentId,
+            label: `appointments/${record.appointmentId}`,
+            rawBody: req.body,
+            writeFn: () =>
+              phase1Db.runTransaction(async (tx) => {
+                if (wasActive && !nextActive) {
+                  await phase1Store.releaseSlotInTransaction({
+                    tx,
+                    db: phase1Db,
+                    date: record.appointmentDate,
+                    slotStartTime: record.slotStartTime,
+                    deltaUnits,
+                    slotMaxCapacity: slotMaxCap,
+                    dayMaxCapacity: dayMaxCap,
+                    baselineSlotUnits,
+                    baselineDayUnits,
+                  });
+                } else {
+                  await phase1Store.reserveSlotInTransaction({
+                    tx,
+                    db: phase1Db,
+                    date: record.appointmentDate,
+                    slotStartTime: record.slotStartTime,
+                    deltaUnits,
+                    slotMaxCapacity: slotMaxCap,
+                    dayMaxCapacity: dayMaxCap,
+                    capacityOverride: true,
+                    baselineSlotUnits,
+                    baselineDayUnits,
+                  });
+                }
+                tx.set(
+                  phase1Db.collection('appointments').doc(safeAppId),
+                  stripUndefinedDeep(record) as unknown as Record<string, unknown>
+                );
+              }),
+          });
+        } else {
+          await runCoordinatorProtectedDirectWrite({
+            collection: 'appointments',
+            docId: record.appointmentId,
+            label: `appointments/${record.appointmentId}`,
+            rawBody: req.body,
+            writeFn: () => syncAppointmentToFirebase(record),
+          });
+        }
+        if (wasActive !== nextActive) {
+          phase1Store.syncLocalCounter(
+            record.appointmentDate,
+            record.slotStartTime,
+            getActiveUnitsForSlot(record.appointmentDate, record.slotStartTime),
+            slotMaxCap,
+            getActiveUnitsForDay(record.appointmentDate),
+            dayMaxCap
+          );
+        }
       } catch (err) {
         const opCtx = operationContextStorage.getStore();
         if (!hasContextDurableOrUncertainWrites(opCtx) && !isFirestoreTimeoutError(err)) {
@@ -3973,6 +4685,18 @@ export function registerAppointmentRoutes(
           return { errorStatus: status, errorMessage: msg };
         }
       }
+
+      await phase1Store.appendAuditLog(phase1Db, {
+        appointmentId: record.appointmentId,
+        action: targetStatus === 'Cancelled' ? 'CANCELLED' : 'STATUS_CHANGED',
+        actorUserId: actor.userId,
+        actorRole: actor.role,
+        before: prevAuditSnapshot,
+        after: buildAuditSnapshot(record),
+        reason: reason || undefined,
+        notes: notes || undefined,
+        at: nowIso,
+      }).catch(() => {});
 
       onPersistRuntime?.();
       return { record };
@@ -4024,6 +4748,7 @@ export function registerAppointmentRoutes(
         return { errorStatus: 404, errorMessage: 'Selected staff user not found.' };
       }
 
+      const prevAuditSnapshot = buildAuditSnapshot(record);
       const prevStaffId = record.assignedStaffId;
       const prevStaffName = record.assignedStaffName;
       const prevCounter = record.assignedCounterCode;
@@ -4068,6 +4793,17 @@ export function registerAppointmentRoutes(
           errorMessage: err instanceof Error ? err.message : 'Unable to persist assignment to Cloud Firestore.',
         };
       }
+
+      await phase1Store.appendAuditLog(getPhase1Firestore(), {
+        appointmentId: record.appointmentId,
+        action: 'STAFF_ASSIGNED',
+        actorUserId: actor.userId,
+        actorRole: actor.role,
+        before: prevAuditSnapshot,
+        after: buildAuditSnapshot(record),
+        notes: notes || undefined,
+        at: record.updatedAt,
+      }).catch(() => {});
 
       onPersistRuntime?.();
       return { record };
@@ -4402,6 +5138,25 @@ export function registerAppointmentRoutes(
       return fail(res, 'Valid appointment time (12-hour AM/PM IST) is required.', 400);
     }
 
+    const idem = readIdempotencyHeader(req);
+    if (idem.present && !idem.valid) {
+      return fail(res, 'Invalid Idempotency-Key header format.', 400);
+    }
+    const requestHash = canonicalizeBookingBodyHash(req.body as Record<string, unknown>);
+    const phase1Db = getPhase1Firestore();
+    if (idem.present) {
+      const lookup = await phase1Store.lookupIdempotency(phase1Db, 'portal_book', idem.key, requestHash);
+      if (lookup.status === 'MISMATCH') {
+        return fail(res, 'Idempotency-Key already used with a different booking payload.', 409, {
+          code: 'IDEMPOTENCY_KEY_PAYLOAD_MISMATCH',
+        });
+      }
+      if (lookup.status === 'REPLAY') {
+        res.setHeader('X-Idempotent-Replay', 'true');
+        return res.status(200).json(lookup.doc.responseBody);
+      }
+    }
+
     const atomicRes = await erp.runAppointmentAtomic(async () => {
       const isCustomer = actor.role === 'CUSTOMER';
       const dayInfo = generateSlotsForDate(
@@ -4450,7 +5205,11 @@ export function registerAppointmentRoutes(
       if (requestedSlot.status === 'PAST') {
         return { errorStatus: 400, errorMessage: 'Selected slot has already passed in IST or is within minimum advance notice.' };
       }
-      if (dayInfo.remainingCapacity <= 0) {
+      const baselineSlotUnits = getActiveUnitsForSlot(appointmentDate, requestedSlot.slotStartTime);
+      const baselineDayUnits = getActiveUnitsForDay(appointmentDate);
+      const deltaUnits = 1;
+
+      if (baselineDayUnits + deltaUnits > dayInfo.dailyCapacity || dayInfo.remainingCapacity <= 0) {
         return {
           errorStatus: 409,
           errorMessage: `All ${dayInfo.dailyCapacity} appointment slots for ${formatDateDdMmYyyy(appointmentDate)} are booked.`,
@@ -4460,7 +5219,7 @@ export function registerAppointmentRoutes(
           },
         };
       }
-      if (requestedSlot.status !== 'AVAILABLE') {
+      if (baselineSlotUnits + deltaUnits > dayInfo.maxCustomersPerSlot || requestedSlot.status !== 'AVAILABLE') {
         return {
           errorStatus: 409,
           errorMessage: `Slot ${requestedSlot.label} on ${formatDateDdMmYyyy(appointmentDate)} is already full. Please select another slot.`,
@@ -4480,11 +5239,15 @@ export function registerAppointmentRoutes(
       }
 
       const prefix = p3.globalConfig.prefixes.APPOINTMENT || 'MAP';
+      const prevDocSeq = structuredClone(p3.docSequence.exportState());
       const formattedAppointmentId = await p3.docSequence.allocateNext('APPOINTMENT', prefix);
       const financialYear = p3.docSequence.getCurrentFinancialYear();
       const tokenAlloc = erp.allocateNextDailyToken(appointmentDate);
       const trackingToken = generateToken(18);
       const trackingTokenHash = sha256(trackingToken);
+      const trackingTokenExpiresAt = computeTrackingTokenExpiry(appointmentDate);
+      const qrPayloadPersisted = `?trackAppointment=${encodeURIComponent(formattedAppointmentId)}`;
+      const qrPayloadEphemeral = `?trackAppointment=${encodeURIComponent(formattedAppointmentId)}&token=${encodeURIComponent(trackingToken)}`;
       const nowIso = new Date().toISOString();
 
       const record: AppointmentRecord = {
@@ -4510,6 +5273,8 @@ export function registerAppointmentRoutes(
         slotStartTime: requestedSlot.slotStartTime,
         slotEndTime: requestedSlot.slotEndTime,
         slotDurationMinutes: dayInfo.slotDurationMinutes,
+        totalDurationMinutes: dayInfo.slotDurationMinutes,
+        totalCapacityUnits: deltaUnits,
         customerName,
         fatherOrHusbandName: fatherOrHusbandName || undefined,
         mobile: mobCheck.mobile,
@@ -4525,7 +5290,8 @@ export function registerAppointmentRoutes(
         capacityOverride: false,
         capacityOverrideReason: null,
         trackingTokenHash,
-        qrPayload: `?trackAppointment=${encodeURIComponent(formattedAppointmentId)}&token=${encodeURIComponent(trackingToken)}`,
+        trackingTokenExpiresAt,
+        qrPayload: qrPayloadPersisted,
         auditHistory: [
           {
             at: nowIso,
@@ -4533,7 +5299,7 @@ export function registerAppointmentRoutes(
             actorRole: actor.role,
             action: 'BOOKED',
             newValue: `${formatDateDdMmYyyy(appointmentDate)} ${formatTime12h(requestedSlot.slotStartTime)} IST (${tokenAlloc.tokenNumber})`,
-            notes: `Booked via logged-in Customer Portal (${mobCheck.mobile})`,
+            notes: `Booked via logged-in Customer Portal (${maskMobile(mobCheck.mobile)})`,
           },
         ],
         createdBy: actor.userId,
@@ -4543,18 +5309,58 @@ export function registerAppointmentRoutes(
 
       erp.appointments.unshift(record);
       try {
-        await runCoordinatorProtectedDirectWrite({
-          collection: 'appointments',
-          docId: record.appointmentId,
-          label: `appointments/${record.appointmentId}`,
-          rawBody: req.body,
-          writeFn: () => syncAppointmentToFirebase(record),
-        });
+        if (phase1Db) {
+          const safeAppId = sanitizeKey(record.appointmentId);
+          await runCoordinatorProtectedDirectWrite({
+            collection: 'appointments',
+            docId: record.appointmentId,
+            label: `appointments/${record.appointmentId}`,
+            rawBody: req.body,
+            writeFn: () =>
+              phase1Db.runTransaction(async (tx) => {
+                await phase1Store.reserveSlotInTransaction({
+                  tx,
+                  db: phase1Db,
+                  date: appointmentDate,
+                  slotStartTime: requestedSlot.slotStartTime,
+                  deltaUnits,
+                  slotMaxCapacity: dayInfo.maxCustomersPerSlot,
+                  dayMaxCapacity: dayInfo.dailyCapacity,
+                  baselineSlotUnits,
+                  baselineDayUnits,
+                });
+                tx.set(
+                  phase1Db.collection('appointments').doc(safeAppId),
+                  stripUndefinedDeep(record) as unknown as Record<string, unknown>
+                );
+              }),
+          });
+        } else {
+          await runCoordinatorProtectedDirectWrite({
+            collection: 'appointments',
+            docId: record.appointmentId,
+            label: `appointments/${record.appointmentId}`,
+            rawBody: req.body,
+            writeFn: () => syncAppointmentToFirebase(record),
+          });
+        }
+        phase1Store.syncLocalCounter(
+          appointmentDate,
+          requestedSlot.slotStartTime,
+          baselineSlotUnits + deltaUnits,
+          dayInfo.maxCustomersPerSlot,
+          baselineDayUnits + deltaUnits,
+          dayInfo.dailyCapacity
+        );
       } catch (err) {
         const opCtx = operationContextStorage.getStore();
         if (!hasContextDurableOrUncertainWrites(opCtx) && !isFirestoreTimeoutError(err)) {
           const idx = erp.appointments.indexOf(record);
           if (idx >= 0) erp.appointments.splice(idx, 1);
+          p3.docSequence.hydrateState(prevDocSeq);
+        }
+        if (err instanceof SlotCapacityConflictError) {
+          return { errorStatus: err.statusCode, errorMessage: err.message };
         }
         const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
         const msg = err instanceof FirestorePersistenceError ? err.message : 'Unable to persist appointment to Cloud Firestore.';
@@ -4573,32 +5379,64 @@ export function registerAppointmentRoutes(
         if (!hasContextDurableOrUncertainWrites(opCtx) && !isFirestoreTimeoutError(err)) {
           const idx = erp.appointments.indexOf(record);
           if (idx >= 0) erp.appointments.splice(idx, 1);
+          p3.docSequence.hydrateState(prevDocSeq);
         }
         const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
         const msg = err instanceof FirestorePersistenceError ? err.message : 'Unable to persist appointment notification to Cloud Firestore.';
         return { errorStatus: status, errorMessage: msg };
       }
 
+      await phase1Store.appendAuditLog(phase1Db, {
+        appointmentId: record.appointmentId,
+        action: 'BOOKED',
+        actorUserId: actor.userId,
+        actorRole: actor.role,
+        before: null,
+        after: buildAuditSnapshot(record),
+        notes: `Booked via logged-in Customer Portal (${maskMobile(mobCheck.mobile)})`,
+        at: nowIso,
+      }).catch(() => {});
+
       onPersistRuntime?.();
 
-      return { record, trackingToken };
+      return { record, trackingToken, qrPayloadEphemeral };
     });
 
     if ('errorStatus' in atomicRes && atomicRes.errorStatus) {
       return fail(res, atomicRes.errorMessage, atomicRes.errorStatus, (atomicRes as { extraData?: unknown }).extraData ?? null);
     }
 
-    const { record, trackingToken } = atomicRes as { record: AppointmentRecord; trackingToken: string };
-    return ok(
-      res,
-      {
+    const { record, trackingToken, qrPayloadEphemeral } = atomicRes as {
+      record: AppointmentRecord;
+      trackingToken: string;
+      qrPayloadEphemeral: string;
+    };
+    const responseSlip = {
+      ...buildConfirmationSlip(record, p3),
+      qrPayload: qrPayloadEphemeral,
+    };
+    const responsePayload = {
+      success: true,
+      message: `Appointment ${record.appointmentId} confirmed! Token: ${record.tokenNumber}.`,
+      data: {
         appointment: sanitizeAppointmentForResponse(record),
         trackingToken,
-        slip: buildConfirmationSlip(record, p3),
+        slip: responseSlip,
       },
-      `Appointment ${record.appointmentId} confirmed! Token: ${record.tokenNumber}.`,
-      201
-    );
+      meta: { timestamp: new Date().toISOString() },
+    };
+    if (idem.present) {
+      await phase1Store.saveIdempotency(
+        phase1Db,
+        'portal_book',
+        idem.key,
+        requestHash,
+        201,
+        responsePayload as unknown as Record<string, unknown>,
+        record.appointmentId
+      ).catch(() => {});
+    }
+    return res.status(201).json(responsePayload);
   });
 
   app.patch('/api/appointments/my/:appointmentId/cancel', requireAuth, async (req: AuthedRequest, res) => {
@@ -4620,10 +5458,18 @@ export function registerAppointmentRoutes(
         return { errorStatus: 400, errorMessage: cutoff.message! };
       }
 
+      const prevAuditSnapshot = buildAuditSnapshot(record);
       const prevStatus = record.status;
       const prevCancelReason = record.cancelReason;
       const prevUpdatedAt = record.updatedAt;
       const prevAuditLen = record.auditHistory.length;
+      const wasActive = !INACTIVE_SLOT_STATUSES.has(prevStatus);
+      const deltaUnits = getAppointmentCapacityUnits(record);
+      const baselineSlotUnits = getActiveUnitsForSlot(record.appointmentDate, record.slotStartTime);
+      const baselineDayUnits = getActiveUnitsForDay(record.appointmentDate);
+      const slotMaxCap = Math.max(1, Number(erp.appointmentSettings.maxCustomersPerSlot || 2));
+      const dayMaxCap = Math.max(1, Number(erp.appointmentSettings.dailyCapacity || 30));
+
       const nowIso = new Date().toISOString();
       record.status = 'Cancelled';
       record.cancelReason = reason;
@@ -4639,14 +5485,53 @@ export function registerAppointmentRoutes(
         notes: 'Cancelled via Customer Portal',
       });
 
+      const phase1Db = getPhase1Firestore();
       try {
-        await runCoordinatorProtectedDirectWrite({
-          collection: 'appointments',
-          docId: record.appointmentId,
-          label: `appointments/${record.appointmentId}`,
-          rawBody: req.body,
-          writeFn: () => syncAppointmentToFirebase(record),
-        });
+        if (phase1Db && wasActive) {
+          const safeAppId = sanitizeKey(record.appointmentId);
+          await runCoordinatorProtectedDirectWrite({
+            collection: 'appointments',
+            docId: record.appointmentId,
+            label: `appointments/${record.appointmentId}`,
+            rawBody: req.body,
+            writeFn: () =>
+              phase1Db.runTransaction(async (tx) => {
+                await phase1Store.releaseSlotInTransaction({
+                  tx,
+                  db: phase1Db,
+                  date: record.appointmentDate,
+                  slotStartTime: record.slotStartTime,
+                  deltaUnits,
+                  slotMaxCapacity: slotMaxCap,
+                  dayMaxCapacity: dayMaxCap,
+                  baselineSlotUnits,
+                  baselineDayUnits,
+                });
+                tx.set(
+                  phase1Db.collection('appointments').doc(safeAppId),
+                  stripUndefinedDeep(record) as unknown as Record<string, unknown>
+                );
+              }),
+          });
+        } else {
+          await runCoordinatorProtectedDirectWrite({
+            collection: 'appointments',
+            docId: record.appointmentId,
+            label: `appointments/${record.appointmentId}`,
+            rawBody: req.body,
+            writeFn: () => syncAppointmentToFirebase(record),
+          });
+        }
+        if (wasActive) {
+          phase1Store.syncLocalCounter(
+            record.appointmentDate,
+            record.slotStartTime,
+            getActiveUnitsForSlot(record.appointmentDate, record.slotStartTime),
+            slotMaxCap,
+            getActiveUnitsForDay(record.appointmentDate),
+            dayMaxCap
+          );
+        }
       } catch (err) {
         const opCtx = operationContextStorage.getStore();
         if (!hasContextDurableOrUncertainWrites(opCtx) && !isFirestoreTimeoutError(err)) {
@@ -4679,6 +5564,18 @@ export function registerAppointmentRoutes(
         const msg = err instanceof FirestorePersistenceError ? err.message : 'Unable to persist cancellation notification to Cloud Firestore.';
         return { errorStatus: status, errorMessage: msg };
       }
+
+      await phase1Store.appendAuditLog(phase1Db, {
+        appointmentId: record.appointmentId,
+        action: 'CANCELLED',
+        actorUserId: actor.userId,
+        actorRole: actor.role,
+        before: prevAuditSnapshot,
+        after: buildAuditSnapshot(record),
+        reason,
+        notes: 'Cancelled via Customer Portal',
+        at: nowIso,
+      }).catch(() => {});
 
       onPersistRuntime?.();
       return { record };
@@ -4736,7 +5633,7 @@ export function registerAppointmentRoutes(
         const effectivePublicMax = Math.min(PUBLIC_MAX_ADVANCE_BOOKING_DAYS, Math.max(1, erp.appointmentSettings.advanceBookingDays));
         return {
           errorStatus: 400,
-          errorMessage: `Appointments can only be scheduled up to ${effectivePublicMax} days in advance.`,
+          errorMessage: `Appointments can only be rescheduled within next ${effectivePublicMax} days.`,
         };
       }
       if (dayInfo.isClosed || !dayInfo.isWorkingDay) {
@@ -4752,15 +5649,25 @@ export function registerAppointmentRoutes(
       if (matchingSlot.status === 'PAST') {
         return { errorStatus: 400, errorMessage: 'Target time slot has already passed in IST.' };
       }
-      if (matchingSlot.status !== 'AVAILABLE') {
+      const recordUnits = getAppointmentCapacityUnits(record);
+      const wasActive = !INACTIVE_SLOT_STATUSES.has(record.status);
+      const sameSlotMove = record.appointmentDate === newDate && record.slotStartTime === newSlotStart;
+      const baselineOldSlotUnits = getActiveUnitsForSlot(record.appointmentDate, record.slotStartTime);
+      const baselineOldDayUnits = getActiveUnitsForDay(record.appointmentDate);
+      const baselineNewSlotUnits = getActiveUnitsForSlot(newDate, newSlotStart);
+      const baselineNewDayUnits = getActiveUnitsForDay(newDate);
+      const otherSlotUnits = getActiveUnitsForSlot(newDate, newSlotStart, record.appointmentId);
+      if (otherSlotUnits + recordUnits > dayInfo.maxCustomersPerSlot || (!sameSlotMove && matchingSlot.status !== 'AVAILABLE')) {
         return { errorStatus: 409, errorMessage: `Target slot ${matchingSlot.label} on ${formatDateDdMmYyyy(newDate)} is already full.` };
       }
 
       const sameDayMove = record.appointmentDate === newDate;
-      if (!sameDayMove && dayInfo.remainingCapacity <= 0) {
+      const otherDayUnits = getActiveUnitsForDay(newDate, record.appointmentId);
+      if (!sameDayMove && (otherDayUnits + recordUnits > dayInfo.dailyCapacity || dayInfo.remainingCapacity <= 0)) {
         return { errorStatus: 409, errorMessage: `Target date ${formatDateDdMmYyyy(newDate)} has reached daily capacity.` };
       }
 
+      const prevAuditSnapshot = buildAuditSnapshot(record);
       const prevReschDate = record.rescheduledFromDate;
       const prevReschSlot = record.rescheduledFromSlot;
       const prevEndTime = record.slotEndTime;
@@ -4799,14 +5706,78 @@ export function registerAppointmentRoutes(
         notes: 'Rescheduled via Customer Portal',
       });
 
+      const phase1Db = getPhase1Firestore();
       try {
-        await runCoordinatorProtectedDirectWrite({
-          collection: 'appointments',
-          docId: record.appointmentId,
-          label: `appointments/${record.appointmentId}`,
-          rawBody: req.body,
-          writeFn: () => syncAppointmentToFirebase(record),
-        });
+        if (phase1Db) {
+          const safeAppId = sanitizeKey(record.appointmentId);
+          await runCoordinatorProtectedDirectWrite({
+            collection: 'appointments',
+            docId: record.appointmentId,
+            label: `appointments/${record.appointmentId}`,
+            rawBody: req.body,
+            writeFn: () =>
+              phase1Db.runTransaction(async (tx) => {
+                if (wasActive) {
+                  await phase1Store.moveSlotInTransaction({
+                    tx,
+                    db: phase1Db,
+                    oldDate: prevDate,
+                    oldSlotStartTime: prevSlot,
+                    oldUnits: recordUnits,
+                    newDate,
+                    newSlotStartTime: newSlotStart,
+                    newUnits: recordUnits,
+                    newSlotMaxCapacity: dayInfo.maxCustomersPerSlot,
+                    newDayMaxCapacity: dayInfo.dailyCapacity,
+                    baselineNewSlotUnits,
+                    baselineNewDayUnits,
+                    baselineOldSlotUnits,
+                    baselineOldDayUnits,
+                  });
+                } else {
+                  await phase1Store.reserveSlotInTransaction({
+                    tx,
+                    db: phase1Db,
+                    date: newDate,
+                    slotStartTime: newSlotStart,
+                    deltaUnits: recordUnits,
+                    slotMaxCapacity: dayInfo.maxCustomersPerSlot,
+                    dayMaxCapacity: dayInfo.dailyCapacity,
+                    baselineSlotUnits: baselineNewSlotUnits,
+                    baselineDayUnits: baselineNewDayUnits,
+                  });
+                }
+                tx.set(
+                  phase1Db.collection('appointments').doc(safeAppId),
+                  stripUndefinedDeep(record) as unknown as Record<string, unknown>
+                );
+              }),
+          });
+        } else {
+          await runCoordinatorProtectedDirectWrite({
+            collection: 'appointments',
+            docId: record.appointmentId,
+            label: `appointments/${record.appointmentId}`,
+            rawBody: req.body,
+            writeFn: () => syncAppointmentToFirebase(record),
+          });
+        }
+        phase1Store.syncLocalCounter(
+          prevDate,
+          prevSlot,
+          getActiveUnitsForSlot(prevDate, prevSlot),
+          dayInfo.maxCustomersPerSlot,
+          getActiveUnitsForDay(prevDate),
+          dayInfo.dailyCapacity
+        );
+        phase1Store.syncLocalCounter(
+          newDate,
+          newSlotStart,
+          getActiveUnitsForSlot(newDate, newSlotStart),
+          dayInfo.maxCustomersPerSlot,
+          getActiveUnitsForDay(newDate),
+          dayInfo.dailyCapacity
+        );
       } catch (err) {
         const opCtx = operationContextStorage.getStore();
         if (!hasContextDurableOrUncertainWrites(opCtx) && !isFirestoreTimeoutError(err)) {
@@ -4821,6 +5792,9 @@ export function registerAppointmentRoutes(
           record.tokenSequence = prevTokenSeq;
           record.updatedAt = prevUpdatedVal;
           record.auditHistory.length = prevAuditLen;
+        }
+        if (err instanceof SlotCapacityConflictError) {
+          return { errorStatus: err.statusCode, errorMessage: err.message };
         }
         const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
         const msg = err instanceof FirestorePersistenceError ? err.message : 'Unable to persist reschedule to Cloud Firestore.';
@@ -4853,6 +5827,18 @@ export function registerAppointmentRoutes(
         const msg = err instanceof FirestorePersistenceError ? err.message : 'Unable to persist reschedule notification to Cloud Firestore.';
         return { errorStatus: status, errorMessage: msg };
       }
+
+      await phase1Store.appendAuditLog(phase1Db, {
+        appointmentId: record.appointmentId,
+        action: 'RESCHEDULED',
+        actorUserId: actor.userId,
+        actorRole: actor.role,
+        before: prevAuditSnapshot,
+        after: buildAuditSnapshot(record),
+        reason,
+        notes: 'Rescheduled via Customer Portal',
+        at: nowIso,
+      }).catch(() => {});
 
       onPersistRuntime?.();
       return { record };

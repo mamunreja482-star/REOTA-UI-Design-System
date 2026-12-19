@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { AddressInfo } from 'node:net';
+import zlib from 'node:zlib';
 import { createApp } from '../server/app';
 import { SecurityStore } from '../server/securityStore';
 import { Phase03Store } from '../server/phase03Store';
@@ -9,10 +10,17 @@ import { ErpStore } from '../server/erpStore';
 import { seedTestFixtures } from '../server/testFixtures';
 import { addDaysIstDate, getTodayIstDate } from '../server/appointmentRoutes';
 import {
+  AppointmentPhase1Store,
+  SlotCapacityConflictError,
+} from '../server/appointmentPhase1Store';
+import { sha256 } from '../server/crypto';
+import {
+  buildDayCounterDocId,
+  buildSlotCounterDocId,
   generateOperatingDaySlots,
   PUBLIC_MAX_ADVANCE_BOOKING_DAYS,
 } from '../shared/appointmentHelpers';
-import { performFourLayerLogin, createTestUser } from './testAuthHelper';
+import { performFourLayerLogin, createTestUser, seedLegacyTestUser } from './testAuthHelper';
 
 interface HttpResult {
   status: number;
@@ -26,7 +34,8 @@ async function apiReq(
   method: string,
   path: string,
   body?: unknown,
-  cookies: Record<string, string> = {}
+  cookies: Record<string, string> = {},
+  extraHeaders: Record<string, string> = {}
 ): Promise<HttpResult> {
   const cookieHeader = Object.entries(cookies)
     .map(([k, v]) => `${k}=${encodeURIComponent(v)}`)
@@ -38,6 +47,7 @@ async function apiReq(
       ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
       ...(cookieHeader ? { Cookie: cookieHeader } : {}),
       ...(cookies.mun_csrf ? { 'X-CSRF-Token': cookies.mun_csrf } : {}),
+      ...extraHeaders,
     },
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
@@ -81,12 +91,23 @@ function startTestServer() {
 
 async function findNextBookableDate(
   baseUrl: string,
-  startOffsetDays = 1
+  startOffsetDays = 1,
+  opts?: { cookies?: Record<string, string>; slotSessionToken?: string }
 ): Promise<{ date: string; slots: Array<{ slotStartTime: string; status: string }> }> {
   const today = getTodayIstDate();
   for (let i = startOffsetDays; i <= 12; i += 1) {
     const candidate = addDaysIstDate(today, i);
-    const res = await apiReq(baseUrl, 'GET', `/api/public/appointments/slots?date=${candidate}`);
+    const endpoint = opts?.cookies
+      ? `/api/appointments/slots?date=${candidate}`
+      : `/api/public/appointments/slots?date=${candidate}`;
+    const res = await apiReq(
+      baseUrl,
+      'GET',
+      endpoint,
+      undefined,
+      opts?.cookies || {},
+      opts?.slotSessionToken ? { 'X-Slot-Session-Token': opts.slotSessionToken } : {}
+    );
     if (res.status === 200 && res.body.data.isWorkingDay) {
       const avail = (res.body.data.slots as Array<{ slotStartTime: string; status: string }>).filter(
         (s) => s.status === 'AVAILABLE'
@@ -97,6 +118,33 @@ async function findNextBookableDate(
     }
   }
   throw new Error('Could not find a working date with available slots in advance window.');
+}
+
+function extractPdfSearchableText(buf: Buffer): string {
+  const chunks: string[] = [buf.toString('latin1')];
+  const streamMarker = Buffer.from('stream');
+  const endMarker = Buffer.from('endstream');
+  let offset = 0;
+  while (offset < buf.length) {
+    const startIdx = buf.indexOf(streamMarker, offset);
+    if (startIdx < 0) break;
+    let dataStart = startIdx + streamMarker.length;
+    if (buf[dataStart] === 0x0d && buf[dataStart + 1] === 0x0a) dataStart += 2;
+    else if (buf[dataStart] === 0x0a || buf[dataStart] === 0x0d) dataStart += 1;
+    const endIdx = buf.indexOf(endMarker, dataStart);
+    if (endIdx < 0) break;
+    const slice = buf.subarray(dataStart, endIdx);
+    const trimmed = slice.length > 0 && slice[slice.length - 1] === 0x0a
+      ? slice.subarray(0, slice[slice.length - 2] === 0x0d ? slice.length - 2 : slice.length - 1)
+      : slice;
+    try {
+      chunks.push(zlib.inflateSync(trimmed).toString('latin1'));
+    } catch {
+      // Non-compressed stream (e.g., image/raw)
+    }
+    offset = endIdx + endMarker.length;
+  }
+  return chunks.join('\n');
 }
 
 test('Appointments: Fail-closed OTP gateway, real OTP verify, atomic confirm, QR slip PDF & tracking', async () => {
@@ -198,12 +246,19 @@ test('Appointments: Fail-closed OTP gateway, real OTP verify, atomic confirm, QR
     });
     assert.equal(resendTooFast.status, 429);
 
-    // 6. Booking without verified OTP token is rejected (401)
-    const { date: targetDate, slots } = await findNextBookableDate(baseUrl);
+    // 6. publicSlotsRequireOtp enforced server-side: unverified GET /slots returns 401
+    const unauthSlotsRes = await apiReq(
+      baseUrl,
+      'GET',
+      `/api/public/appointments/slots?date=${addDaysIstDate(getTodayIstDate(), 1)}`
+    );
+    assert.equal(unauthSlotsRes.status, 401);
+
+    // Booking without verified OTP token is rejected (401)
     const unverifiedBook = await apiReq(baseUrl, 'POST', '/api/public/appointments/book', {
       serviceId,
-      appointmentDate: targetDate,
-      slotStartTime: slots[0].slotStartTime,
+      appointmentDate: addDaysIstDate(getTodayIstDate(), 1),
+      slotStartTime: '10:00',
       customerName: 'Suman Biswas',
       mobile: '9832112233',
       bookingSessionId: sessionA,
@@ -236,7 +291,13 @@ test('Appointments: Fail-closed OTP gateway, real OTP verify, atomic confirm, QR
     assert.equal(verifyOk.status, 200);
     assert.equal(verifyOk.body.data.verified, true);
     const bookingToken = verifyOk.body.data.bookingToken as string;
+    const slotSessionToken = verifyOk.body.data.slotSessionToken as string;
     assert.ok(bookingToken.startsWith('apt_tok_'));
+    assert.ok(slotSessionToken && slotSessionToken.length > 16);
+
+    const { date: targetDate, slots } = await findNextBookableDate(baseUrl, 1, {
+      slotSessionToken,
+    });
 
     // 8. Complete public booking -> Instant Confirmed + MAP ID + T-001 Token + QR slip + PDF
     const bookRes = await apiReq(baseUrl, 'POST', '/api/public/appointments/book', {
@@ -334,8 +395,15 @@ test('Appointments: Fail-closed OTP gateway, real OTP verify, atomic confirm, QR
     assert.ok(String(pdfRes.body).startsWith('%PDF-'));
     assert.ok((pdfRes.rawBuffer?.length ?? 0) > 500);
 
-    // Verify slot is now marked BOOKED and capacity decremented to 29/30
-    const slotsAfter = await apiReq(baseUrl, 'GET', `/api/public/appointments/slots?date=${targetDate}`);
+    // Verify slot is now marked BOOKED and capacity decremented to 29/30 (with valid slot session token)
+    const slotsAfter = await apiReq(
+      baseUrl,
+      'GET',
+      `/api/public/appointments/slots?date=${targetDate}`,
+      undefined,
+      {},
+      { 'X-Slot-Session-Token': slotSessionToken }
+    );
     assert.equal(slotsAfter.status, 200);
     assert.equal(slotsAfter.body.data.bookedCount, 1);
     assert.equal(slotsAfter.body.data.remainingCapacity, 29);
@@ -395,7 +463,9 @@ test('Appointments: Concurrent double-booking lock, 30/day shared capacity, Admi
 
     const cfgRes = await apiReq(baseUrl, 'GET', '/api/public/appointments/config');
     const serviceId = cfgRes.body.data.services[0].serviceId as string;
-    const { date: targetDate, slots } = await findNextBookableDate(baseUrl);
+    const { date: targetDate, slots } = await findNextBookableDate(baseUrl, 1, {
+      cookies: adminCookies,
+    });
 
     // 1. Setup Fast2SMS for 2 concurrent public bookings competing for the SAME slot
     phase03Store.saveIntegrationCredential('SMS', 'test-fast2sms-key-concurrent');
@@ -722,12 +792,12 @@ test('Appointments: Complete Section 4 (Edit, Customer REF NO linking, Daily Tok
     const svc2 = services[1];
     assert.match(svc1.serviceCode, /^MC\d{4}SRV-\d{3}$/);
 
-    const day1 = await findNextBookableDate(baseUrl, 1);
+    const day1 = await findNextBookableDate(baseUrl, 1, { cookies: adminCookies });
     // Find a second distinct bookable date (Day 2)
     let day2Date = '';
     let day2Slots: Array<{ slotStartTime: string; status: string }> = [];
     for (let offset = 2; offset <= 12; offset += 1) {
-      const cand = await findNextBookableDate(baseUrl, offset);
+      const cand = await findNextBookableDate(baseUrl, offset, { cookies: adminCookies });
       if (cand.date !== day1.date) {
         day2Date = cand.date;
         day2Slots = cand.slots;
@@ -914,6 +984,7 @@ test('Phase 2: 14-day public cap, unrestricted staff dates, Morning/Afternoon/Ev
   const { server, securityStore, phase03Store, erpStore } = startTestServer();
   erpStore.appointmentSettings.advanceBookingDays = 30;
   erpStore.appointmentSettings.otpRequired = false;
+  erpStore.appointmentSettings.publicSlotsRequireOtp = false;
   await new Promise<void>((resolve) => server.listen(0, resolve));
   const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
@@ -1062,6 +1133,444 @@ test('Phase 2: 14-day public cap, unrestricted staff dates, Morning/Afternoon/Ev
   } finally {
     restartServer?.close();
     rateServer?.close();
+    server.close();
+  }
+});
+
+test('Phase 1 (1A-1F): 25-way concurrency, transactional counters, OTP-gated slots, token expiry, PII masking, Idempotency-Key, audit logs, security flags, portal reschedule & legacy compat', async () => {
+  // 1A: Transactional counter concurrency unit test (mock optimistic Firestore runTransaction)
+  const mockDocs = new Map<string, Record<string, unknown>>();
+  const mockDb = {
+    collection: (col: string) => ({
+      doc: (id: string) => ({ __key: `${col}/${id}` }),
+    }),
+    runTransaction: async <T,>(fn: (tx: any) => Promise<T>): Promise<T> => {
+      for (let attempt = 0; attempt < 40; attempt += 1) {
+        const readSnapshot = new Map<string, string>();
+        const stagedWrites = new Map<string, Record<string, unknown>>();
+        const tx = {
+          get: async (ref: { __key: string }) => {
+            const exists = mockDocs.has(ref.__key);
+            const raw = exists ? JSON.stringify(mockDocs.get(ref.__key)) : '__MISSING__';
+            readSnapshot.set(ref.__key, raw);
+            return {
+              exists,
+              data: () => (exists ? JSON.parse(raw) : undefined),
+            };
+          },
+          set: (ref: { __key: string }, data: Record<string, unknown>) => {
+            stagedWrites.set(ref.__key, JSON.parse(JSON.stringify(data)));
+          },
+        };
+        const result = await fn(tx);
+        await new Promise((r) => setTimeout(r, 0));
+        let conflict = false;
+        for (const [k, prevRaw] of readSnapshot.entries()) {
+          const curRaw = mockDocs.has(k) ? JSON.stringify(mockDocs.get(k)) : '__MISSING__';
+          if (curRaw !== prevRaw) {
+            conflict = true;
+            break;
+          }
+        }
+        if (conflict) continue;
+        for (const [k, v] of stagedWrites.entries()) {
+          mockDocs.set(k, v);
+        }
+        return result;
+      }
+      throw new Error('Mock transaction contention retry limit exceeded');
+    },
+  } as any;
+
+  const p1Unit = new AppointmentPhase1Store();
+  const txResults = await Promise.allSettled(
+    Array.from({ length: 25 }, () =>
+      mockDb.runTransaction(async (tx: any) =>
+        p1Unit.reserveSlotInTransaction({
+          tx,
+          db: mockDb,
+          date: '2026-12-25',
+          slotStartTime: '10:00',
+          deltaUnits: 1,
+          slotMaxCapacity: 1,
+          dayMaxCapacity: 10,
+          baselineSlotUnits: 0,
+          baselineDayUnits: 0,
+        })
+      )
+    )
+  );
+  const txSucceeded = txResults.filter((r) => r.status === 'fulfilled').length;
+  const txConflicts = txResults.filter(
+    (r) => r.status === 'rejected' && r.reason instanceof SlotCapacityConflictError
+  ).length;
+  assert.equal(txSucceeded, 1, 'Exactly 1 transactional reservation must win capacity-1 slot');
+  assert.equal(txConflicts, 24, 'Remaining 24 transactional reservations must throw 409 SlotCapacityConflictError');
+
+  // Same-day & cross-day moveSlotInTransaction + releaseSlotInTransaction checks
+  await mockDb.runTransaction(async (tx: any) =>
+    p1Unit.moveSlotInTransaction({
+      tx,
+      db: mockDb,
+      oldDate: '2026-12-25',
+      oldSlotStartTime: '10:00',
+      oldUnits: 1,
+      newDate: '2026-12-25',
+      newSlotStartTime: '11:00',
+      newUnits: 1,
+      newSlotMaxCapacity: 1,
+      newDayMaxCapacity: 10,
+      baselineOldSlotUnits: 1,
+      baselineOldDayUnits: 1,
+      baselineNewSlotUnits: 0,
+      baselineNewDayUnits: 1,
+    })
+  );
+  assert.equal((mockDocs.get(`appointment_slot_counters/${buildSlotCounterDocId('2026-12-25', '10:00')}`) as any).bookedUnits, 0);
+  assert.equal((mockDocs.get(`appointment_slot_counters/${buildSlotCounterDocId('2026-12-25', '11:00')}`) as any).bookedUnits, 1);
+  assert.equal((mockDocs.get(`appointment_slot_counters/${buildDayCounterDocId('2026-12-25')}`) as any).bookedUnits, 1);
+
+  await mockDb.runTransaction(async (tx: any) =>
+    p1Unit.releaseSlotInTransaction({
+      tx,
+      db: mockDb,
+      date: '2026-12-25',
+      slotStartTime: '11:00',
+      deltaUnits: 1,
+      slotMaxCapacity: 1,
+      dayMaxCapacity: 10,
+      baselineSlotUnits: 1,
+      baselineDayUnits: 1,
+    })
+  );
+  assert.equal((mockDocs.get(`appointment_slot_counters/${buildSlotCounterDocId('2026-12-25', '11:00')}`) as any).bookedUnits, 0);
+  assert.equal((mockDocs.get(`appointment_slot_counters/${buildDayCounterDocId('2026-12-25')}`) as any).bookedUnits, 0);
+
+  // Full end-to-end HTTP checks for 1A-1F
+  const { server, securityStore, erpStore } = startTestServer();
+  erpStore.appointmentSettings.otpRequired = false;
+  erpStore.appointmentSettings.publicSlotsRequireOtp = false;
+  erpStore.appointmentSettings.maxCustomersPerSlot = 1;
+  erpStore.appointmentSettings.dailyCapacity = 30;
+  erpStore.appointmentSettings.advanceBookingDays = 30;
+  await new Promise<void>((resolve) => server.listen(0, resolve));
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  try {
+    const adminSession = await performFourLayerLogin(baseUrl, securityStore, 'MC2627110001', '8101352105');
+    const adminCookies = adminSession.cookies;
+    const managerUser = await createTestUser(baseUrl, adminCookies, { role: 'MANAGER' });
+    const managerSession = await performFourLayerLogin(baseUrl, securityStore, managerUser.userId, managerUser.password);
+    const managerCookies = managerSession.cookies;
+    const staffUser = await createTestUser(baseUrl, adminCookies, { role: 'STAFF' });
+    const staffSession = await performFourLayerLogin(baseUrl, securityStore, staffUser.userId, staffUser.password);
+    const staffCookies = staffSession.cookies;
+    const custUser = seedLegacyTestUser(securityStore, {
+      role: 'CUSTOMER',
+      fullName: 'Portal Customer',
+      mobile: '9832778899',
+    });
+    const custSession = await performFourLayerLogin(baseUrl, securityStore, custUser.userId, custUser.password);
+    const custCookies = custSession.cookies;
+
+    const cfgRes = await apiReq(baseUrl, 'GET', '/api/public/appointments/config');
+    const serviceId = cfgRes.body.data.services[0].serviceId as string;
+    const { date: raceDate, slots } = await findNextBookableDate(baseUrl, 1, { cookies: adminCookies });
+
+    // 1A + (k): 25 parallel public bookings on a capacity-1 slot => strictly 1x 201, 24x 409
+    const raceResponses = await Promise.all(
+      Array.from({ length: 25 }, (_, idx) =>
+        apiReq(baseUrl, 'POST', '/api/public/appointments/book', {
+          serviceId,
+          appointmentDate: raceDate,
+          slotStartTime: slots[0].slotStartTime,
+          customerName: `Parallel Citizen ${idx}`,
+          fatherOrHusbandName: `Guardian ${idx}`,
+          mobile: `983200${String(1000 + idx)}`,
+          remarks: `PrivateRemark-${idx}`,
+        })
+      )
+    );
+    const winners = raceResponses.filter((r) => r.status === 201);
+    const conflicts = raceResponses.filter((r) => r.status === 409);
+    assert.equal(winners.length, 1, '25 parallel bookings on capacity-1 must produce strictly 1 winner');
+    assert.equal(conflicts.length, 24, '25 parallel bookings on capacity-1 must produce strictly 24 conflicts (409)');
+
+    const winnerRec = erpStore.appointments.find(
+      (a) => a.appointmentId === winners[0].body.data.appointment.appointmentId
+    )!;
+    const winnerToken = winners[0].body.data.trackingToken as string;
+
+    // 1C: trackingTokenExpiresAt set & raw token stripped from persisted qrPayload
+    assert.ok(winnerRec.trackingTokenExpiresAt, 'trackingTokenExpiresAt must be persisted');
+    assert.equal(
+      winnerRec.qrPayload?.includes(winnerToken),
+      false,
+      'Raw tracking token must never be persisted inside qrPayload'
+    );
+    assert.equal(winnerRec.auditHistory.some((h) => (h.notes || '').includes(winnerRec.mobile)), false);
+
+    // 1D: /track strict whitelist (sanitizePublicAppointment)
+    const trackRes = await apiReq(
+      baseUrl,
+      'GET',
+      `/api/public/appointments/track?appointmentId=${encodeURIComponent(winnerRec.appointmentId)}&token=${encodeURIComponent(winnerToken)}`
+    );
+    assert.equal(trackRes.status, 200);
+    const pubApt = trackRes.body.data.appointment;
+    assert.ok(pubApt.mobileMasked && pubApt.mobileMasked.includes('XXXXXX'));
+    for (const forbidden of [
+      'mobile',
+      'fatherOrHusbandName',
+      'existingCustomerId',
+      'referenceNumber',
+      'remarks',
+      'auditHistory',
+      'trackingTokenHash',
+      'qrPayload',
+      'id',
+      'otpChallengeId',
+      'createdBy',
+      'capacityOverrideReason',
+      'cancelReason',
+    ]) {
+      assert.equal(pubApt[forbidden], undefined, `/track appointment must omit ${forbidden}`);
+    }
+    assert.equal(trackRes.body.data.slip.qrPayload.includes(winnerToken), false);
+
+    // 1E: Public slip.pdf masks mobile & omits private fields
+    const pdfRes = await apiReq(
+      baseUrl,
+      'GET',
+      `/api/public/appointments/${encodeURIComponent(winnerRec.appointmentId)}/slip.pdf?token=${encodeURIComponent(winnerToken)}`
+    );
+    assert.equal(pdfRes.status, 200);
+    const pdfText = extractPdfSearchableText(pdfRes.rawBuffer!);
+    assert.equal(pdfText.includes(winnerRec.mobile), false, 'Public slip.pdf must not contain raw mobile');
+    assert.equal(pdfText.includes(winnerRec.fatherOrHusbandName!), false, 'Public slip.pdf must not contain father/husband name');
+    assert.equal(pdfText.includes(winnerRec.remarks!), false, 'Public slip.pdf must not contain private remarks');
+    assert.equal(pdfText.includes(winnerToken), false, 'Public slip.pdf must not embed raw tracking token');
+
+    // Invalid token triggers 403 + security flag; expired token triggers 410 + security flag
+    const badTrack = await apiReq(
+      baseUrl,
+      'GET',
+      `/api/public/appointments/track?appointmentId=${encodeURIComponent(winnerRec.appointmentId)}&token=wrong_token_123`
+    );
+    assert.equal(badTrack.status, 403);
+
+    const savedExpiry = winnerRec.trackingTokenExpiresAt;
+    winnerRec.trackingTokenExpiresAt = new Date(Date.now() - 86_400_000).toISOString();
+    const expiredTrack = await apiReq(
+      baseUrl,
+      'GET',
+      `/api/public/appointments/track?appointmentId=${encodeURIComponent(winnerRec.appointmentId)}&token=${encodeURIComponent(winnerToken)}`
+    );
+    assert.equal(expiredTrack.status, 410);
+    winnerRec.trackingTokenExpiresAt = savedExpiry;
+
+    // 1B: Toggle publicSlotsRequireOtp ON -> 401 without token; OFF -> 200
+    const openSlotsRes = await apiReq(baseUrl, 'GET', `/api/public/appointments/slots?date=${raceDate}`);
+    assert.equal(openSlotsRes.status, 200);
+    erpStore.appointmentSettings.publicSlotsRequireOtp = true;
+    const lockedSlotsRes = await apiReq(baseUrl, 'GET', `/api/public/appointments/slots?date=${raceDate}`);
+    assert.equal(lockedSlotsRes.status, 401);
+    erpStore.appointmentSettings.publicSlotsRequireOtp = false;
+
+    // 1H: Idempotency-Key on all 3 booking endpoints (replay 200 + header, mismatch 409)
+    const pubIdemKey = 'idem_public_booking_001';
+    const pubBody = {
+      serviceId,
+      appointmentDate: raceDate,
+      slotStartTime: slots[1].slotStartTime,
+      customerName: 'Idem Public',
+      mobile: '9832441122',
+    };
+    const p1 = await apiReq(baseUrl, 'POST', '/api/public/appointments/book', pubBody, {}, { 'Idempotency-Key': pubIdemKey });
+    assert.equal(p1.status, 201);
+    const pReplay = await apiReq(baseUrl, 'POST', '/api/public/appointments/book', pubBody, {}, { 'Idempotency-Key': pubIdemKey });
+    assert.equal(pReplay.status, 200);
+    assert.equal(pReplay.headers.get('x-idempotent-replay'), 'true');
+    assert.equal(pReplay.body.data.appointment.appointmentId, p1.body.data.appointment.appointmentId);
+    const pMismatch = await apiReq(
+      baseUrl,
+      'POST',
+      '/api/public/appointments/book',
+      { ...pubBody, customerName: 'Different Name' },
+      {},
+      { 'Idempotency-Key': pubIdemKey }
+    );
+    assert.equal(pMismatch.status, 409);
+
+    const adminIdemKey = 'idem_admin_booking_001';
+    const adminBody = {
+      serviceId,
+      appointmentDate: raceDate,
+      slotStartTime: slots[2]?.slotStartTime || '16:00',
+      customerName: 'Idem Admin',
+      mobile: '9832442233',
+    };
+    const a1 = await apiReq(baseUrl, 'POST', '/api/appointments', adminBody, adminCookies, { 'Idempotency-Key': adminIdemKey });
+    assert.equal(a1.status, 201);
+    const aRec = erpStore.appointments.find((a) => a.appointmentId === a1.body.data.appointment.appointmentId)!;
+    assert.ok(aRec.trackingTokenExpiresAt);
+    assert.equal(aRec.qrPayload?.includes(a1.body.data.trackingToken), false);
+    const aReplay = await apiReq(baseUrl, 'POST', '/api/appointments', adminBody, adminCookies, { 'Idempotency-Key': adminIdemKey });
+    assert.equal(aReplay.status, 200);
+    assert.equal(aReplay.headers.get('x-idempotent-replay'), 'true');
+    assert.equal(aReplay.body.data.appointment.appointmentId, a1.body.data.appointment.appointmentId);
+    const aMismatch = await apiReq(
+      baseUrl,
+      'POST',
+      '/api/appointments',
+      { ...adminBody, mobile: '9832999900' },
+      adminCookies,
+      { 'Idempotency-Key': adminIdemKey }
+    );
+    assert.equal(aMismatch.status, 409);
+
+    // Edit appointment -> verify raw mobile masked in auditHistory & appended to audit_logs
+    const editRes = await apiReq(
+      baseUrl,
+      'PUT',
+      `/api/appointments/${encodeURIComponent(aRec.appointmentId)}`,
+      { customerName: 'Idem Admin Edited', reason: 'Spelling fix' },
+      adminCookies
+    );
+    assert.equal(editRes.status, 200);
+    assert.equal(
+      JSON.stringify(editRes.body.data.appointment.auditHistory).includes(aRec.mobile),
+      false,
+      'auditHistory must not store raw mobile after edit'
+    );
+
+    const portalIdemKey = 'idem_portal_booking_001';
+    const portalBody = {
+      serviceId,
+      appointmentDate: raceDate,
+      slotStartTime: slots[3]?.slotStartTime || '16:15',
+      customerName: 'Portal Customer',
+      mobile: '9832778899',
+    };
+    const m1 = await apiReq(baseUrl, 'POST', '/api/appointments/my/book', portalBody, custCookies, { 'Idempotency-Key': portalIdemKey });
+    assert.equal(m1.status, 201);
+    const mRec = erpStore.appointments.find((a) => a.appointmentId === m1.body.data.appointment.appointmentId)!;
+    assert.ok(mRec.trackingTokenExpiresAt);
+    assert.equal(mRec.qrPayload?.includes(m1.body.data.trackingToken), false);
+    assert.equal(JSON.stringify(mRec.auditHistory).includes('9832778899'), false);
+    const mReplay = await apiReq(baseUrl, 'POST', '/api/appointments/my/book', portalBody, custCookies, { 'Idempotency-Key': portalIdemKey });
+    assert.equal(mReplay.status, 200);
+    assert.equal(mReplay.headers.get('x-idempotent-replay'), 'true');
+    assert.equal(mReplay.body.data.appointment.appointmentId, m1.body.data.appointment.appointmentId);
+    const mMismatch = await apiReq(
+      baseUrl,
+      'POST',
+      '/api/appointments/my/book',
+      { ...portalBody, remarks: 'Altered' },
+      custCookies,
+      { 'Idempotency-Key': portalIdemKey }
+    );
+    assert.equal(mMismatch.status, 409);
+
+    // 1J: Customer Portal reschedule out-of-window returns "within next 14 days"
+    const reschedFar = await apiReq(
+      baseUrl,
+      'PATCH',
+      `/api/appointments/my/${encodeURIComponent(mRec.appointmentId)}/reschedule`,
+      { appointmentDate: addDaysIstDate(getTodayIstDate(), 20), slotStartTime: '10:00' },
+      custCookies
+    );
+    assert.equal(reschedFar.status, 400);
+    assert.match(String(reschedFar.body.message), /within next 14 days/i);
+
+    // 1I: appointment_audit_logs append-only + CUSTOMER denied
+    const logsAdmin = await apiReq(
+      baseUrl,
+      'GET',
+      `/api/appointments/${encodeURIComponent(aRec.appointmentId)}/audit-logs`,
+      undefined,
+      adminCookies
+    );
+    assert.equal(logsAdmin.status, 200);
+    assert.ok(logsAdmin.body.data.auditLogs.length >= 2);
+    assert.equal(logsAdmin.body.data.auditLogs[0].action, 'BOOKED');
+    assert.equal(logsAdmin.body.data.auditLogs[1].action, 'EDITED');
+    assert.ok(logsAdmin.body.data.auditLogs[1].before);
+    assert.ok(logsAdmin.body.data.auditLogs[1].after);
+    const logsCust = await apiReq(
+      baseUrl,
+      'GET',
+      `/api/appointments/${encodeURIComponent(aRec.appointmentId)}/audit-logs`,
+      undefined,
+      custCookies
+    );
+    assert.equal(logsCust.status, 403);
+
+    // 1G: Security flags RBAC (Admin list+resolve, Manager list only, Staff/Customer 403)
+    const flagsAdmin = await apiReq(baseUrl, 'GET', '/api/appointments/security-flags', undefined, adminCookies);
+    assert.equal(flagsAdmin.status, 200);
+    assert.ok(flagsAdmin.body.data.flags.length >= 2);
+    assert.equal(JSON.stringify(flagsAdmin.body.data.flags).includes(winnerRec.mobile), false);
+    assert.equal(JSON.stringify(flagsAdmin.body.data.flags).includes(winnerToken), false);
+
+    const flagId = flagsAdmin.body.data.flags[0].flagId as string;
+    const flagsMgr = await apiReq(baseUrl, 'GET', '/api/appointments/security-flags', undefined, managerCookies);
+    assert.equal(flagsMgr.status, 200);
+    const mgrResolve = await apiReq(baseUrl, 'PATCH', `/api/appointments/security-flags/${flagId}/resolve`, {}, managerCookies);
+    assert.equal(mgrResolve.status, 403);
+    const staffFlags = await apiReq(baseUrl, 'GET', '/api/appointments/security-flags', undefined, staffCookies);
+    assert.equal(staffFlags.status, 403);
+    const custFlags = await apiReq(baseUrl, 'GET', '/api/appointments/security-flags', undefined, custCookies);
+    assert.equal(custFlags.status, 403);
+    const adminResolve = await apiReq(baseUrl, 'PATCH', `/api/appointments/security-flags/${flagId}/resolve`, {}, adminCookies);
+    assert.equal(adminResolve.status, 200);
+    assert.ok(adminResolve.body.data.flag.resolvedAt);
+
+    // Legacy backward compatibility (pre-Phase-1 record without trackingTokenExpiresAt / serviceItems / totalCapacityUnits)
+    const legacyToken = 'legacy_tok_1234567890';
+    erpStore.appointments.unshift({
+      id: 999999,
+      appointmentId: 'MAP-2025-26-000001',
+      financialYear: '2025-26',
+      tokenNumber: 'T-099',
+      tokenSequence: 99,
+      bookingSource: 'Public Online Booking',
+      confirmationMode: 'AUTOMATIC',
+      status: 'Confirmed',
+      serviceId,
+      serviceCode: 'MC2627SRV-001',
+      serviceName: 'Legacy Service',
+      categoryName: 'Legacy',
+      estimatedCharge: 50,
+      appointmentDate: raceDate,
+      slotStartTime: '15:00',
+      slotEndTime: '15:15',
+      slotDurationMinutes: 15,
+      customerName: 'Legacy Citizen',
+      mobile: '9832123456',
+      otpVerified: true,
+      trackingTokenHash: sha256(legacyToken),
+      auditHistory: [],
+      createdBy: 'PUBLIC_PORTAL',
+      createdAt: '2025-05-01T10:00:00.000Z',
+      updatedAt: '2025-05-01T10:00:00.000Z',
+    } as any);
+    const legacyTrack = await apiReq(
+      baseUrl,
+      'GET',
+      `/api/public/appointments/track?appointmentId=MAP-2025-26-000001&token=${legacyToken}`
+    );
+    assert.equal(legacyTrack.status, 200);
+    assert.equal(legacyTrack.body.data.appointment.mobileMasked, '98XXXXXX56');
+    assert.equal(legacyTrack.body.data.appointment.mobile, undefined);
+    const legacyPdf = await apiReq(
+      baseUrl,
+      'GET',
+      `/api/public/appointments/MAP-2025-26-000001/slip.pdf?token=${legacyToken}`
+    );
+    assert.equal(legacyPdf.status, 200);
+    assert.equal(extractPdfSearchableText(legacyPdf.rawBuffer!).includes('9832123456'), false);
+  } finally {
     server.close();
   }
 });
