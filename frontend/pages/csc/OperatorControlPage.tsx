@@ -63,14 +63,9 @@ export const OperatorControlPage: React.FC<OperatorControlPageProps> = ({
   return (
     <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <h2 className="text-xl font-bold tracking-tight text-[#0B132B] dark:text-white">
-            Operator Control &amp; Granular CSC Permissions
-          </h2>
-          <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-1">
-            Control all 11 CSC Operator privileges per Staff/Manager account. Service Rate Edit defaults OFF until explicitly granted by Admin.
-          </p>
-        </div>
+        <h2 className="text-xl font-bold tracking-tight text-[#0B132B] dark:text-white">
+          Operator Control &amp; Granular CSC Permissions
+        </h2>
         <Button variant="outline" size="sm" onClick={loadOperators} loading={loading} icon={<RefreshCw className="h-3.5 w-3.5" />}>
           Refresh
         </Button>

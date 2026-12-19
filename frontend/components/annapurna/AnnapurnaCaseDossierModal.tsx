@@ -1811,7 +1811,6 @@ export const AnnapurnaCaseDossierModal: React.FC<AnnapurnaCaseDossierModalProps>
           isOpen={true}
           onClose={() => setApptOpen(false)}
           title={`Book Appointment — ${caseItem.caseId}`}
-          description={`Reads live ERP Scheduler Settings & Annapurna Holiday Rules (12-hour AM/PM IST slots).`}
           size="md"
         >
           <form onSubmit={handleBookAppointment} className="space-y-3 text-xs">

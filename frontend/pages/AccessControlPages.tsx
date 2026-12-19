@@ -125,12 +125,7 @@ export const RolesPage: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h2 className="text-xl font-bold text-[#0B132B] dark:text-white">Role Management &amp; Custom Roles</h2>
-        <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-          Four-tier hierarchy + Phase 08 Custom Role templates enforced at backend API boundaries
-        </p>
-      </div>
+      <h2 className="text-xl font-bold text-[#0B132B] dark:text-white">Role Management &amp; Custom Roles</h2>
 
       {loadError && (
         <div
@@ -324,12 +319,7 @@ export const PermissionsPage: React.FC<PermissionsPageProps> = ({
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-xl font-bold text-[#0B132B] dark:text-white">Permission &amp; Service RBAC</h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            Default-Deny Matrix across {data?.modules.length ?? 26} modules and {data?.permissionTypes.length ?? 12} permission types (Admin → Manager → Staff)
-          </p>
-        </div>
+        <h2 className="text-xl font-bold text-[#0B132B] dark:text-white">Permission &amp; Service RBAC</h2>
 
         {currentUser.role === 'ADMIN' && selectedUser && (
           <Button
@@ -405,14 +395,9 @@ export const PermissionsPage: React.FC<PermissionsPageProps> = ({
 
       {data?.reportPermissions && selectedUser && (
         <section className="bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 rounded-lg p-5">
-          <div className="mb-3">
-            <h3 className="text-sm font-semibold text-[#0B132B] dark:text-white">
-              Phase 07 Reporting, Export, Print &amp; BI Permissions
-            </h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Enforced on every backend /api/v1/reports/* endpoint and audit trail.
-            </p>
-          </div>
+          <h3 className="text-sm font-semibold text-[#0B132B] dark:text-white mb-3">
+            Phase 07 Reporting, Export, Print &amp; BI Permissions
+          </h3>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
             {data.reportPermissions.map((rPerm) => {
               const checked = Boolean(draftPerms[rPerm]);
@@ -677,14 +662,9 @@ export const PermissionsPage: React.FC<PermissionsPageProps> = ({
         <section className="bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 rounded-lg p-5 space-y-5">
           <div className="flex items-center gap-2">
             <Layers className="h-4 w-4 text-[#0D2A6C] dark:text-blue-400" />
-            <div>
-              <h3 className="text-sm font-semibold text-[#0B132B] dark:text-white">
-                3-Tier Service Permissions (Admin → Manager → Staff)
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Admin assigns services to Managers; Managers request Staff access strictly from their active services; only Admin approves. Suspending a Manager assignment automatically cascades to dependent Staff.
-              </p>
-            </div>
+            <h3 className="text-sm font-semibold text-[#0B132B] dark:text-white">
+              3-Tier Service Permissions (Admin → Manager → Staff)
+            </h3>
           </div>
 
           {currentUser.role === 'ADMIN' && (

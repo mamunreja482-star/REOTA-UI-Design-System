@@ -136,14 +136,9 @@ export const DueRecoveryReportModal: React.FC<DueRecoveryReportModalProps> = ({
       <div className="w-full max-w-[1400px] max-h-[94vh] flex flex-col rounded-xl bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden">
         {/* Header */}
         <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5 border-b border-slate-200 dark:border-slate-800">
-          <div>
-            <h2 className="text-sm sm:text-base font-bold text-[#0B132B] dark:text-white">
-              CUSTOMER DUE &amp; PAYMENT FOLLOW-UP REPORT
-            </h2>
-            <p className="text-[11px] text-slate-500">
-              Asia/Kolkata: {report?.todayKolkata || '—'} · Totals match displayed records &amp; exports
-            </p>
-          </div>
+          <h2 className="text-sm sm:text-base font-bold text-[#0B132B] dark:text-white">
+            CUSTOMER DUE &amp; PAYMENT FOLLOW-UP REPORT
+          </h2>
           <div className="flex flex-wrap items-center gap-2">
             {(currentUser.role === 'ADMIN' || currentUser.role === 'MANAGER') && (
               <Button

@@ -116,14 +116,9 @@ export const OfficialSchemesHubPage: React.FC<OfficialSchemesHubPageProps> = ({
   return (
     <div className="space-y-5">
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div>
-          <h2 className="text-xl font-bold tracking-tight text-[#0B132B] dark:text-white">
-            Official Schemes, Banking Compliance &amp; Cyber Crime Support
-          </h2>
-          <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-1">
-            Dedicated operational modules for Ayushman Bharat PM-JAY (30), MMSBY (25), NPCI Bank/PSP Routing (53), and Cyber Crime 1930 Assistance (70).
-          </p>
-        </div>
+        <h2 className="text-xl font-bold tracking-tight text-[#0B132B] dark:text-white">
+          Official Schemes, Banking Compliance &amp; Cyber Crime Support
+        </h2>
         <Button variant="outline" size="sm" onClick={loadData} loading={loading} icon={<RefreshCw className="h-3.5 w-3.5" />}>
           Refresh
         </Button>
@@ -131,13 +126,8 @@ export const OfficialSchemesHubPage: React.FC<OfficialSchemesHubPageProps> = ({
 
       {currentUser.role !== 'CUSTOMER' && onOpenAnnapurnaCases && (
         <div className="p-4 rounded-lg bg-[#F4F6FA] dark:bg-[#0B132B]/90 border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-          <div>
-            <div className="font-semibold text-[#0B132B] dark:text-white">
-              Annapurna Yojana Beneficiary Case Management
-            </div>
-            <p className="text-neutral-500 dark:text-neutral-400 mt-0.5">
-              Register ration card cases, verify KYC checklists, approve workflows, and disburse DBT/voucher tranches.
-            </p>
+          <div className="font-semibold text-[#0B132B] dark:text-white">
+            Annapurna Yojana Beneficiary Case Management
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <Button variant="outline" size="sm" onClick={() => onOpenAnnapurnaCases()}>

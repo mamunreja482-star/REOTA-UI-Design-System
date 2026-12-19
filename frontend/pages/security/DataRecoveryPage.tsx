@@ -161,14 +161,9 @@ export const DataRecoveryPage: React.FC<DataRecoveryPageProps> = ({
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-xl font-bold text-[#0B132B] dark:text-white">
-            Data Recovery &amp; Soft Delete Archive
-          </h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            Recover soft-deleted Customers, Services, Applications, Documents &amp; Templates · Admin approval required for permanent deletion · Financial ledgers cannot be silently purged
-          </p>
-        </div>
+        <h2 className="text-xl font-bold text-[#0B132B] dark:text-white">
+          Data Recovery &amp; Soft Delete Archive
+        </h2>
         <Button variant="outline" size="sm" onClick={loadData} icon={<RefreshCw className="h-3.5 w-3.5" />}>
           Refresh Archive
         </Button>

@@ -214,14 +214,9 @@ export const TestExecutionWorkbenchPage: React.FC<TestExecutionWorkbenchPageProp
     <div className="space-y-6">
       {/* Header */}
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-4">
-        <div>
-          <h1 className="text-xl font-semibold text-[#0B132B] dark:text-white tracking-tight">
-            Test Execution Workbench & Compatibility Matrix
-          </h1>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            Isolated environment controls, automated Unit/Integration/System runners, custom test registration & cross-browser QA matrix.
-          </p>
-        </div>
+        <h1 className="text-xl font-semibold text-[#0B132B] dark:text-white tracking-tight">
+          Test Execution Workbench & Compatibility Matrix
+        </h1>
 
         <div className="flex flex-wrap items-center gap-2">
           <select

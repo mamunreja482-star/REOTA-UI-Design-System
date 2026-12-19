@@ -115,7 +115,7 @@ var require_main = __commonJS({
     var fs9 = require("fs");
     var path9 = require("path");
     var os2 = require("os");
-    var crypto21 = require("crypto");
+    var crypto20 = require("crypto");
     var packageJson = require_package();
     var version = packageJson.version;
     var TIPS = [
@@ -369,7 +369,7 @@ var require_main = __commonJS({
       const authTag = ciphertext.subarray(-16);
       ciphertext = ciphertext.subarray(12, -16);
       try {
-        const aesgcm = crypto21.createDecipheriv("aes-256-gcm", key, nonce);
+        const aesgcm = crypto20.createDecipheriv("aes-256-gcm", key, nonce);
         aesgcm.setAuthTag(authTag);
         return `${aesgcm.update(ciphertext)}${aesgcm.final()}`;
       } catch (error) {
@@ -21330,14 +21330,14 @@ var require_etag = __commonJS({
   "node_modules/etag/index.js"(exports2, module2) {
     "use strict";
     module2.exports = etag;
-    var crypto21 = require("crypto");
+    var crypto20 = require("crypto");
     var Stats = require("fs").Stats;
     var toString = Object.prototype.toString;
     function entitytag(entity) {
       if (entity.length === 0) {
         return '"0-2jmj7l5rSw0yVb/vlWAYkK/YBwk"';
       }
-      var hash2 = crypto21.createHash("sha1").update(entity, "utf8").digest("base64").substring(0, 27);
+      var hash2 = crypto20.createHash("sha1").update(entity, "utf8").digest("base64").substring(0, 27);
       var len = typeof entity === "string" ? Buffer.byteLength(entity, "utf8") : entity.length;
       return '"' + len.toString(16) + "-" + hash2 + '"';
     }
@@ -24255,11 +24255,11 @@ var require_request = __commonJS({
 // node_modules/cookie-signature/index.js
 var require_cookie_signature = __commonJS({
   "node_modules/cookie-signature/index.js"(exports2) {
-    var crypto21 = require("crypto");
+    var crypto20 = require("crypto");
     exports2.sign = function(val, secret) {
       if ("string" !== typeof val) throw new TypeError("Cookie value must be provided as a string.");
       if (null == secret) throw new TypeError("Secret key must be provided.");
-      return val + "." + crypto21.createHmac("sha256", secret).update(val).digest("base64").replace(/\=+$/, "");
+      return val + "." + crypto20.createHmac("sha256", secret).update(val).digest("base64").replace(/\=+$/, "");
     };
     exports2.unsign = function(val, secret) {
       if ("string" !== typeof val) throw new TypeError("Signed cookie string must be provided.");
@@ -24268,7 +24268,7 @@ var require_cookie_signature = __commonJS({
       return sha1(mac) == sha1(val) ? str : false;
     };
     function sha1(str) {
-      return crypto21.createHash("sha1").update(str).digest("hex");
+      return crypto20.createHash("sha1").update(str).digest("hex");
     }
   }
 });
@@ -32694,7 +32694,7 @@ module.exports = __toCommonJS(vercelHandler_exports);
 })();
 
 // server/app.ts
-var import_node_crypto19 = __toESM(require("node:crypto"), 1);
+var import_node_crypto18 = __toESM(require("node:crypto"), 1);
 var import_node_fs8 = __toESM(require("node:fs"), 1);
 var import_node_path8 = __toESM(require("node:path"), 1);
 var import_express3 = __toESM(require_express2(), 1);
@@ -34753,6 +34753,43 @@ function parseCookies(cookieHeader) {
     }
   });
   return out;
+}
+function verifyCsrfTokenPair(csrfCookieRaw, csrfHeaderRaw) {
+  const cookieToken = typeof csrfCookieRaw === "string" ? csrfCookieRaw.trim() : "";
+  const headerToken = typeof csrfHeaderRaw === "string" ? csrfHeaderRaw.trim() : "";
+  const hasCsrfCookie = cookieToken.length > 0;
+  const hasCsrfHeader = headerToken.length > 0;
+  if (!hasCsrfCookie) {
+    return {
+      valid: false,
+      rejectionReason: "CSRF_COOKIE_MISSING",
+      message: "Missing CSRF cookie.",
+      hasCsrfCookie,
+      hasCsrfHeader
+    };
+  }
+  if (!hasCsrfHeader) {
+    return {
+      valid: false,
+      rejectionReason: "CSRF_HEADER_MISSING",
+      message: "Missing CSRF header token.",
+      hasCsrfCookie,
+      hasCsrfHeader
+    };
+  }
+  const cookieBuf = Buffer.from(cookieToken, "utf8");
+  const headerBuf = Buffer.from(headerToken, "utf8");
+  const matches = cookieBuf.length === headerBuf.length && import_node_crypto2.default.timingSafeEqual(cookieBuf, headerBuf);
+  if (!matches) {
+    return {
+      valid: false,
+      rejectionReason: "CSRF_MISMATCH",
+      message: "CSRF token mismatch.",
+      hasCsrfCookie,
+      hasCsrfHeader
+    };
+  }
+  return { valid: true, hasCsrfCookie: true, hasCsrfHeader: true };
 }
 function sanitizeText(value) {
   return value.replace(/[<>]/g, "").trim();
@@ -45878,8 +45915,142 @@ function validateStrongPassword(password) {
   return null;
 }
 
-// server/authRoutes.ts
-var import_node_crypto8 = __toESM(require("node:crypto"), 1);
+// shared/originPolicy.ts
+var DEFAULT_ALLOWED_ORIGINS = [
+  "https://muncomputer.org",
+  "https://www.muncomputer.org",
+  "https://app.muncomputer.org"
+];
+var CORS_ALLOW_METHODS = "GET, POST, PUT, PATCH, DELETE, OPTIONS";
+var CORS_ALLOW_HEADERS = "Content-Type, Authorization, X-CSRF-Token, Idempotency-Key, X-Slot-Session-Token, X-Requested-With, Accept";
+var CORS_EXPOSE_HEADERS = "X-Idempotent-Replay, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset, Retry-After, X-Runtime-Boot-Id, X-Runtime-Revision";
+var CORS_MAX_AGE_SECONDS = "86400";
+function normalizeOrigin(raw) {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.toLowerCase() === "null") return null;
+  const candidate = trimmed.includes("://") ? trimmed : `https://${trimmed}`;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return null;
+    }
+    if (!parsed.hostname) return null;
+    return parsed.origin.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+function normalizeOriginHeader(raw) {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.toLowerCase() === "null") return null;
+  if (!/^https?:\/\//i.test(trimmed)) return null;
+  return normalizeOrigin(trimmed);
+}
+function buildAllowedOrigins(env = process.env) {
+  const allowed = /* @__PURE__ */ new Set();
+  for (const origin of DEFAULT_ALLOWED_ORIGINS) {
+    const norm = normalizeOrigin(origin);
+    if (norm) allowed.add(norm);
+  }
+  const listVars = [env.ALLOWED_ORIGINS, env.CORS_ALLOWED_ORIGINS];
+  for (const rawList of listVars) {
+    if (!rawList) continue;
+    for (const part of rawList.split(",")) {
+      const norm = normalizeOrigin(part);
+      if (norm) allowed.add(norm);
+    }
+  }
+  const singleVars = [env.APP_URL, env.FRONTEND_URL, env.STAGING_URL, env.VERCEL_URL];
+  for (const rawUrl of singleVars) {
+    const norm = normalizeOrigin(rawUrl);
+    if (norm) allowed.add(norm);
+  }
+  return allowed;
+}
+function evaluateOriginAllowed(params) {
+  const rawOrigin = typeof params.origin === "string" ? params.origin.trim() : "";
+  if (!rawOrigin) {
+    return { allowed: true, normalizedOrigin: null };
+  }
+  if (rawOrigin.toLowerCase() === "null") {
+    return {
+      allowed: false,
+      normalizedOrigin: null,
+      code: "ORIGIN_NOT_ALLOWED",
+      rejectionReason: "ORIGIN_OPAQUE_NULL",
+      reason: 'Cross-origin state mutation blocked: opaque "null" Origin is not allowed.'
+    };
+  }
+  const normalizedOrigin = normalizeOriginHeader(rawOrigin);
+  if (!normalizedOrigin) {
+    return {
+      allowed: false,
+      normalizedOrigin: null,
+      code: "ORIGIN_MALFORMED",
+      rejectionReason: "ORIGIN_MALFORMED",
+      reason: "Malformed Origin header."
+    };
+  }
+  const allowedOrigins = buildAllowedOrigins(params.env);
+  if (allowedOrigins.has(normalizedOrigin)) {
+    return { allowed: true, normalizedOrigin };
+  }
+  const rawHost = typeof params.host === "string" ? params.host.trim().toLowerCase() : "";
+  if (rawHost && !/[\s/@\\]/.test(rawHost)) {
+    try {
+      const originUrl = new URL(normalizedOrigin);
+      if (originUrl.host.toLowerCase() === rawHost) {
+        return { allowed: true, normalizedOrigin };
+      }
+    } catch {
+    }
+  }
+  return {
+    allowed: false,
+    normalizedOrigin,
+    code: "ORIGIN_NOT_ALLOWED",
+    rejectionReason: "ORIGIN_MISMATCH",
+    reason: `Cross-origin request blocked by Origin policy (${normalizedOrigin}).`
+  };
+}
+function isTrustedOriginUrl(rawUrl, baseFallback = "https://app.muncomputer.org", env = process.env) {
+  try {
+    const parsed = new URL(rawUrl, baseFallback);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+    const normOrigin = parsed.origin.toLowerCase();
+    const allowedOrigins = buildAllowedOrigins(env);
+    if (allowedOrigins.has(normOrigin)) return true;
+    if (parsed.protocol === "https:" && parsed.hostname.toLowerCase().endsWith(".vercel.app")) {
+      return true;
+    }
+    const hostname = parsed.hostname.toLowerCase();
+    if (hostname === "127.0.0.1" || hostname === "localhost") return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
+function buildCorsHeaders(params) {
+  const headers = {
+    Vary: "Origin"
+  };
+  if (params.allowed && params.normalizedOrigin) {
+    headers["Access-Control-Allow-Origin"] = params.normalizedOrigin;
+    headers["Access-Control-Allow-Credentials"] = "true";
+    headers["Access-Control-Expose-Headers"] = CORS_EXPOSE_HEADERS;
+    if (params.isPreflight) {
+      headers["Access-Control-Allow-Methods"] = CORS_ALLOW_METHODS;
+      headers["Access-Control-Allow-Headers"] = CORS_ALLOW_HEADERS;
+      headers["Access-Control-Max-Age"] = CORS_MAX_AGE_SECONDS;
+    }
+  } else if (params.isPreflight && !params.normalizedOrigin) {
+    headers["Access-Control-Allow-Methods"] = CORS_ALLOW_METHODS;
+    headers["Access-Control-Allow-Headers"] = CORS_ALLOW_HEADERS;
+  }
+  return headers;
+}
 
 // server/captchaService.ts
 var CAPTCHA_TTL_MS = 10 * 6e4;
@@ -53753,6 +53924,7 @@ function registerAuthRoutes(deps) {
     requireAuth,
     resolveSessionFromRequest,
     requirePermission,
+    evaluateMutationOrigin,
     validateMutationOrigin,
     setSessionCookies,
     clearSessionCookies,
@@ -56002,7 +56174,7 @@ function registerAuthRoutes(deps) {
         return apiError2(res, "Unable to verify active session state with Firestore.", 503);
       }
       session.lastActiveAt = (/* @__PURE__ */ new Date()).toISOString();
-      let csrfToken = cookies["mun_csrf"] ? decodeURIComponent(cookies["mun_csrf"]) : null;
+      let csrfToken = cookies["mun_csrf"] ? cookies["mun_csrf"].trim() || null : null;
       if (resolved.source === "cookie" && !csrfToken) {
         csrfToken = generateToken(24);
         const remainingMs = Math.max(6e4, session.expiresAt - Date.now());
@@ -56049,21 +56221,52 @@ function registerAuthRoutes(deps) {
         if (resolved.hasCookieToken) {
           clearSessionCookies(res);
         }
+        if (resolved.status === 401) {
+          return apiError2(res, resolved.message, resolved.status, {
+            code: ["SESSION_INVALID"],
+            rejectionReason: ["SESSION_INVALID"]
+          });
+        }
         return apiError2(res, resolved.message, resolved.status);
       }
       const { user, session, rawToken, source, cookies } = resolved;
       if (source === "cookie") {
-        const originErr = validateMutationOrigin?.(req);
-        if (originErr) {
-          return apiError2(res, originErr, 403);
+        if (evaluateMutationOrigin) {
+          const originCheck = evaluateMutationOrigin(req);
+          if (!originCheck.allowed) {
+            const code = originCheck.code || "ORIGIN_NOT_ALLOWED";
+            const rejectionReason = originCheck.rejectionReason || "ORIGIN_MISMATCH";
+            return apiError2(
+              res,
+              originCheck.reason || "Cross-origin state mutation blocked by Origin policy.",
+              403,
+              { code: [code], rejectionReason: [rejectionReason] }
+            );
+          }
+        } else {
+          const originErr = validateMutationOrigin?.(req);
+          if (originErr) {
+            const isMalformed = /malformed/i.test(originErr);
+            const isNull = /opaque "null"/i.test(originErr);
+            const code = isMalformed ? "ORIGIN_MALFORMED" : "ORIGIN_NOT_ALLOWED";
+            const rejectionReason = isMalformed ? "ORIGIN_MALFORMED" : isNull ? "ORIGIN_OPAQUE_NULL" : "ORIGIN_MISMATCH";
+            return apiError2(res, originErr, 403, {
+              code: [code],
+              rejectionReason: [rejectionReason]
+            });
+          }
         }
-        const csrfCookie = cookies["mun_csrf"];
-        const csrfHeader = typeof req.headers["x-csrf-token"] === "string" ? req.headers["x-csrf-token"] : "";
-        const csrfCookieBuf = Buffer.from(csrfCookie || "", "utf8");
-        const csrfHeaderBuf = Buffer.from(csrfHeader, "utf8");
-        const csrfValid = csrfCookieBuf.length > 0 && csrfCookieBuf.length === csrfHeaderBuf.length && import_node_crypto8.default.timingSafeEqual(csrfCookieBuf, csrfHeaderBuf);
-        if (!csrfValid) {
-          return apiError2(res, "Invalid or missing CSRF token for session refresh.", 403);
+        const csrfCheck = verifyCsrfTokenPair(cookies["mun_csrf"], req.headers["x-csrf-token"]);
+        if (!csrfCheck.valid) {
+          return apiError2(
+            res,
+            `Invalid or missing CSRF token for session refresh: ${csrfCheck.message}`,
+            403,
+            {
+              code: ["CSRF_TOKEN_INVALID"],
+              rejectionReason: [csrfCheck.rejectionReason]
+            }
+          );
         }
       }
       try {
@@ -56172,7 +56375,7 @@ function registerAuthRoutes(deps) {
         );
       }
       const remainingMs = Math.max(1e3, nextExpiresAt - nowMs);
-      const nextCsrf = (cookies["mun_csrf"] ? decodeURIComponent(cookies["mun_csrf"]) : "") || generateToken(24);
+      const nextCsrf = (cookies["mun_csrf"] ? cookies["mun_csrf"].trim() : "") || generateToken(24);
       setSessionCookies(res, rawToken, nextCsrf, remainingMs);
       if (session.deviceId) {
         appendDeviceBindingCookie(req, res, session.deviceId);
@@ -56221,7 +56424,14 @@ function registerAuthRoutes(deps) {
     const session = req.authSession;
     const cookieHeader = req.headers.cookie || "";
     const csrfMatch = cookieHeader.match(/(?:^|;\s*)mun_csrf=([^;]+)/);
-    const csrfToken = csrfMatch ? decodeURIComponent(csrfMatch[1]) : null;
+    let csrfToken = null;
+    if (csrfMatch) {
+      try {
+        csrfToken = decodeURIComponent(csrfMatch[1]);
+      } catch {
+        csrfToken = csrfMatch[1];
+      }
+    }
     return apiSuccess2(res, {
       user: store.sanitizePublicUser(user, true),
       permissions: store.getEffectivePermissions(user),
@@ -56324,7 +56534,7 @@ function registerAuthRoutes(deps) {
 }
 
 // server/phase03Store.ts
-var import_node_crypto9 = __toESM(require("node:crypto"), 1);
+var import_node_crypto8 = __toESM(require("node:crypto"), 1);
 
 // shared/blockMunicipalityMaster.ts
 var BLOCK_MUNICIPALITY_NAME_MAX_LENGTH = 60;
@@ -57164,7 +57374,7 @@ var Phase03Store = class {
   addBlockMunicipalityAudit(entry) {
     const now = /* @__PURE__ */ new Date();
     const record = {
-      id: `BMA-${Date.now()}-${import_node_crypto9.default.randomBytes(3).toString("hex").toUpperCase()}`,
+      id: `BMA-${Date.now()}-${import_node_crypto8.default.randomBytes(3).toString("hex").toUpperCase()}`,
       ...entry,
       timestampIso: now.toISOString(),
       timestampIst: formatBlockIstTimestamp(now)
@@ -57326,7 +57536,7 @@ var Phase03Store = class {
     const now = (/* @__PURE__ */ new Date()).toISOString();
     const record = {
       id: this.nextBackupId++,
-      backupCode: `BKP-${Date.now().toString().slice(-6)}-${import_node_crypto9.default.randomBytes(2).toString("hex").toUpperCase()}`,
+      backupCode: `BKP-${Date.now().toString().slice(-6)}-${import_node_crypto8.default.randomBytes(2).toString("hex").toUpperCase()}`,
       storageTarget,
       encryptionAlgo: "AES-256-GCM",
       checksumSha256,
@@ -57498,7 +57708,7 @@ var Phase03Store = class {
 };
 
 // server/phase03Routes.ts
-var import_node_crypto10 = __toESM(require("node:crypto"), 1);
+var import_node_crypto9 = __toESM(require("node:crypto"), 1);
 
 // server/finance/accountingEngine.ts
 function round2(n) {
@@ -60346,7 +60556,7 @@ function registerPhase03Routes(app, securityStore, p3, requireAuth, persistSecur
     }
     const item = {
       id: p3.uploadedDocuments.length + 1,
-      fileUuid: `doc-${import_node_crypto10.default.randomUUID()}`,
+      fileUuid: `doc-${import_node_crypto9.default.randomUUID()}`,
       originalName: sanitizeText(rawName),
       mimeType: mimeStr,
       fileSizeBytes: Number(fileSizeBytes),
@@ -60969,7 +61179,7 @@ function registerPhase03Routes(app, securityStore, p3, requireAuth, persistSecur
 }
 
 // server/erpRoutes.ts
-var import_node_crypto12 = __toESM(require("node:crypto"), 1);
+var import_node_crypto11 = __toESM(require("node:crypto"), 1);
 
 // shared/paymentLedger.ts
 function toPaiseInt(n) {
@@ -61824,7 +62034,7 @@ function buildCustomerRecoverySummary(customerId, customerName, mobileNumber, al
 }
 
 // server/rewardsService.ts
-var import_node_crypto11 = __toESM(require("node:crypto"), 1);
+var import_node_crypto10 = __toESM(require("node:crypto"), 1);
 var pendingExpiryWrites = /* @__PURE__ */ new WeakMap();
 async function flushPendingRewardExpiryWrites(erp) {
   const bucket = pendingExpiryWrites.get(erp);
@@ -61895,7 +62105,7 @@ function generateCustomerReferralCode(customerId) {
   if (clean.startsWith("MCC-")) {
     return `REF-${clean.slice(4)}`;
   }
-  return `REF-${clean.replace(/[^A-Z0-9-]/g, "") || import_node_crypto11.default.randomBytes(4).toString("hex").toUpperCase()}`;
+  return `REF-${clean.replace(/[^A-Z0-9-]/g, "") || import_node_crypto10.default.randomBytes(4).toString("hex").toUpperCase()}`;
 }
 function resolveCustomerByReferralInput(erp, rawCode) {
   const trimmed = String(rawCode || "").trim();
@@ -61981,7 +62191,7 @@ function expireDueScratchCardsForCustomer(erp, customerId, nowIso = (/* @__PURE_
         const currentBal = getWalletBalanceFromLedger(erp, card.customerId, "SCRATCH");
         const nextBal = round22(Math.max(0, currentBal - remaining));
         createdExpiryLedger = {
-          ledgerId: `LED-${Date.now()}-${import_node_crypto11.default.randomBytes(3).toString("hex").toUpperCase()}`,
+          ledgerId: `LED-${Date.now()}-${import_node_crypto10.default.randomBytes(3).toString("hex").toUpperCase()}`,
           customerId: card.customerId,
           ...ownerUid ? { customerUid: ownerUid } : {},
           walletType: "SCRATCH",
@@ -62294,7 +62504,7 @@ async function redeemRewardsForInvoice(erp, params) {
         const currBal = getWalletBalanceFromLedger(erp, params.customerId, "SCRATCH");
         const balAfter = round22(Math.max(0, currBal - scratchRedeemed));
         const ledgerEntry = {
-          ledgerId: `LED-${Date.now()}-${import_node_crypto11.default.randomBytes(3).toString("hex").toUpperCase()}`,
+          ledgerId: `LED-${Date.now()}-${import_node_crypto10.default.randomBytes(3).toString("hex").toUpperCase()}`,
           customerId: params.customerId,
           ...ownerUid ? { customerUid: ownerUid } : {},
           walletType: "SCRATCH",
@@ -62335,7 +62545,7 @@ async function redeemRewardsForInvoice(erp, params) {
       referralRedeemed = targetReferral;
       const balAfter = round22(Math.max(0, availableReferral - referralRedeemed));
       const refEntry = {
-        ledgerId: `LED-${Date.now()}-${import_node_crypto11.default.randomBytes(3).toString("hex").toUpperCase()}`,
+        ledgerId: `LED-${Date.now()}-${import_node_crypto10.default.randomBytes(3).toString("hex").toUpperCase()}`,
         customerId: params.customerId,
         ...ownerUid ? { customerUid: ownerUid } : {},
         walletType: "REFERRAL",
@@ -62467,7 +62677,7 @@ async function issueScratchCardForInvoice(erp, params) {
         (settings.consolationPoolSlots ?? 10) - stats.consolationsToday
       );
       const totalTickets = remainingPrizes.length + remainingConsolationSlots;
-      const pick = import_node_crypto11.default.randomInt(0, Math.max(1, totalTickets));
+      const pick = import_node_crypto10.default.randomInt(0, Math.max(1, totalTickets));
       if (pick < remainingPrizes.length) {
         const candidate = remainingPrizes[pick];
         if (candidate <= stats.remainingBudget + 1e-3) {
@@ -62477,7 +62687,7 @@ async function issueScratchCardForInvoice(erp, params) {
     }
     const nowIso = (/* @__PURE__ */ new Date()).toISOString();
     const expiresAt = addDaysToIsoTimestamp(nowIso, settings.scratchExpiryDays || 30);
-    const cardId = `SC-${campaignDate.replace(/-/g, "")}-${import_node_crypto11.default.randomBytes(3).toString("hex").toUpperCase()}`;
+    const cardId = `SC-${campaignDate.replace(/-/g, "")}-${import_node_crypto10.default.randomBytes(3).toString("hex").toUpperCase()}`;
     const outcome = prizeAmount > 0 ? "WON" : "CONSOLATION";
     const card = {
       cardId,
@@ -62557,7 +62767,7 @@ async function revealScratchCard(erp, cardId, actorUserId) {
         const currentBal = getWalletBalanceFromLedger(erp, card.customerId, "SCRATCH");
         const nextBal = round22(currentBal + card.prizeAmount);
         createdLedger = {
-          ledgerId: `LED-${Date.now()}-${import_node_crypto11.default.randomBytes(3).toString("hex").toUpperCase()}`,
+          ledgerId: `LED-${Date.now()}-${import_node_crypto10.default.randomBytes(3).toString("hex").toUpperCase()}`,
           customerId: card.customerId,
           ...ownerUid ? { customerUid: ownerUid } : {},
           walletType: "SCRATCH",
@@ -62664,7 +62874,7 @@ async function creditReferralIncomeForInvoice(erp, params) {
       return { earning: null, alreadyCredited: false, skippedReason: "Computed referral amount is 0." };
     }
     const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-    const earningId = `REFE-${Date.now().toString().slice(-6)}-${import_node_crypto11.default.randomBytes(2).toString("hex").toUpperCase()}`;
+    const earningId = `REFE-${Date.now().toString().slice(-6)}-${import_node_crypto10.default.randomBytes(2).toString("hex").toUpperCase()}`;
     const referrerUid = resolveCustomerFirebaseUid(erp, referrer.customerId);
     const earning = {
       earningId,
@@ -62690,7 +62900,7 @@ async function creditReferralIncomeForInvoice(erp, params) {
     const prevBal = getWalletBalanceFromLedger(erp, referrer.customerId, "REFERRAL");
     const nextBal = round22(prevBal + earnedAmount);
     const ledgerEntry = {
-      ledgerId: `LED-${Date.now()}-${import_node_crypto11.default.randomBytes(3).toString("hex").toUpperCase()}`,
+      ledgerId: `LED-${Date.now()}-${import_node_crypto10.default.randomBytes(3).toString("hex").toUpperCase()}`,
       customerId: referrer.customerId,
       ...referrerUid ? { customerUid: referrerUid } : {},
       walletType: "REFERRAL",
@@ -62772,7 +62982,7 @@ async function reverseRewardsForInvoice(erp, params) {
       }
       const currBal = getWalletBalanceFromLedger(erp, entry.customerId, entry.walletType);
       const revLedger = {
-        ledgerId: `LED-${Date.now()}-${import_node_crypto11.default.randomBytes(3).toString("hex").toUpperCase()}`,
+        ledgerId: `LED-${Date.now()}-${import_node_crypto10.default.randomBytes(3).toString("hex").toUpperCase()}`,
         customerId: entry.customerId,
         ...ownerUid ? { customerUid: ownerUid } : {},
         walletType: entry.walletType,
@@ -62809,7 +63019,7 @@ async function reverseRewardsForInvoice(erp, params) {
       const currBal = getWalletBalanceFromLedger(erp, earning.referrerCustomerId, "REFERRAL");
       const nextBal = round22(Math.max(0, currBal - earning.earnedAmount));
       const revLedger = {
-        ledgerId: `LED-${Date.now()}-${import_node_crypto11.default.randomBytes(3).toString("hex").toUpperCase()}`,
+        ledgerId: `LED-${Date.now()}-${import_node_crypto10.default.randomBytes(3).toString("hex").toUpperCase()}`,
         customerId: earning.referrerCustomerId,
         ...referrerUid ? { customerUid: referrerUid } : {},
         walletType: "REFERRAL",
@@ -62848,7 +63058,7 @@ async function reverseRewardsForInvoice(erp, params) {
         if (!erp.rewardLedger.some((x) => x.idempotencyKey === idemKey)) {
           const currBal = getWalletBalanceFromLedger(erp, card.customerId, "SCRATCH");
           const revLedger = {
-            ledgerId: `LED-${Date.now()}-${import_node_crypto11.default.randomBytes(3).toString("hex").toUpperCase()}`,
+            ledgerId: `LED-${Date.now()}-${import_node_crypto10.default.randomBytes(3).toString("hex").toUpperCase()}`,
             customerId: card.customerId,
             ...ownerUid ? { customerUid: ownerUid } : {},
             walletType: "SCRATCH",
@@ -62970,7 +63180,7 @@ async function updateRewardCampaignSettings(erp, input, actorUserId) {
     const reason = sanitizeText(
       String(input.reason || (rateChanged ? "Referral rate configuration updated" : "Campaign settings updated"))
     );
-    const auditId = `AUD-${Date.now().toString().slice(-6)}-${import_node_crypto11.default.randomBytes(2).toString("hex").toUpperCase()}`;
+    const auditId = `AUD-${Date.now().toString().slice(-6)}-${import_node_crypto10.default.randomBytes(2).toString("hex").toUpperCase()}`;
     let lifetimeAdjustmentSummary;
     const touchedEarnings = [];
     const createdAdjLedger = [];
@@ -63005,7 +63215,7 @@ async function updateRewardCampaignSettings(erp, input, actorUserId) {
         const currBal = getWalletBalanceFromLedger(erp, earning.referrerCustomerId, "REFERRAL");
         const nextBal = round22(Math.max(0, currBal + delta));
         const adjEntry = {
-          ledgerId: `LED-${Date.now()}-${import_node_crypto11.default.randomBytes(3).toString("hex").toUpperCase()}`,
+          ledgerId: `LED-${Date.now()}-${import_node_crypto10.default.randomBytes(3).toString("hex").toUpperCase()}`,
           customerId: earning.referrerCustomerId,
           ...referrerUid ? { customerUid: referrerUid } : {},
           walletType: "REFERRAL",
@@ -63129,7 +63339,7 @@ async function manualAdjustCustomerWallet(erp, params) {
       if (params.direction === "CREDIT") {
         const expAt = addDaysToIsoTimestamp(nowIso, erp.rewardCampaignSettings.scratchExpiryDays || 30);
         createdCard = {
-          cardId: `SC-ADJ-${Date.now().toString().slice(-6)}-${import_node_crypto11.default.randomBytes(2).toString("hex").toUpperCase()}`,
+          cardId: `SC-ADJ-${Date.now().toString().slice(-6)}-${import_node_crypto10.default.randomBytes(2).toString("hex").toUpperCase()}`,
           customerId: customer.customerId,
           ...ownerUid ? { customerUid: ownerUid } : {},
           customerName: customer.fullName,
@@ -63145,7 +63355,7 @@ async function manualAdjustCustomerWallet(erp, params) {
           issuedAt: nowIso,
           scratchedAt: nowIso,
           expiresAt: expAt,
-          idempotencyKey: `SC-ADJ:${nowIso}:${import_node_crypto11.default.randomBytes(4).toString("hex")}`
+          idempotencyKey: `SC-ADJ:${nowIso}:${import_node_crypto10.default.randomBytes(4).toString("hex")}`
         };
         erp.scratchCards.unshift(createdCard);
       } else {
@@ -63178,7 +63388,7 @@ async function manualAdjustCustomerWallet(erp, params) {
     const currBal = getWalletBalanceFromLedger(erp, customer.customerId, params.walletType);
     const nextBal = round22(Math.max(0, currBal + signedAmount));
     const entry = {
-      ledgerId: `LED-${Date.now()}-${import_node_crypto11.default.randomBytes(3).toString("hex").toUpperCase()}`,
+      ledgerId: `LED-${Date.now()}-${import_node_crypto10.default.randomBytes(3).toString("hex").toUpperCase()}`,
       customerId: customer.customerId,
       ...ownerUid ? { customerUid: ownerUid } : {},
       walletType: params.walletType,
@@ -63189,12 +63399,12 @@ async function manualAdjustCustomerWallet(erp, params) {
       status: "POSTED",
       reason: `Admin ${params.direction}: ${reason}`,
       actorUserId: params.actorUserId,
-      idempotencyKey: `MANUAL-ADJ:${Date.now()}:${import_node_crypto11.default.randomBytes(4).toString("hex")}`,
+      idempotencyKey: `MANUAL-ADJ:${Date.now()}:${import_node_crypto10.default.randomBytes(4).toString("hex")}`,
       createdAt: nowIso
     };
     erp.rewardLedger.unshift(entry);
     const auditLog = {
-      auditId: `AUD-${Date.now().toString().slice(-6)}-${import_node_crypto11.default.randomBytes(2).toString("hex").toUpperCase()}`,
+      auditId: `AUD-${Date.now().toString().slice(-6)}-${import_node_crypto10.default.randomBytes(2).toString("hex").toUpperCase()}`,
       changeType: "WALLET_ADJUSTMENT",
       targetCustomerId: customer.customerId,
       walletType: params.walletType,
@@ -63546,7 +63756,7 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
   const CUSTOMER_RESERVATION_IDEMP_COLLECTION = "customerReservationIdempotency";
   const reservedCustomerIds = /* @__PURE__ */ new Set();
   const customerReservationIdempotencyMap = /* @__PURE__ */ new Map();
-  const buildReservationIdempDocId = (idemKey) => `resv_${import_node_crypto12.default.createHash("sha256").update(idemKey, "utf8").digest("hex").slice(0, 40)}`;
+  const buildReservationIdempDocId = (idemKey) => `resv_${import_node_crypto11.default.createHash("sha256").update(idemKey, "utf8").digest("hex").slice(0, 40)}`;
   const extractReservationIdempotencyKey = (req) => {
     const b = req.body && typeof req.body === "object" ? req.body : {};
     const bodyIdem = typeof b.idempotencyKey === "string" ? b.idempotencyKey.trim() : "";
@@ -63559,7 +63769,7 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
     const rawHeader = typeof req.headers["x-correlation-id"] === "string" ? req.headers["x-correlation-id"].trim() : "";
     const rawBody = typeof b.correlationId === "string" ? b.correlationId.trim() : "";
     const candidate = (rawHeader || rawBody).replace(/[^A-Za-z0-9_-]/g, "").slice(0, 64);
-    return candidate || `res_${import_node_crypto12.default.randomUUID().slice(0, 12)}`;
+    return candidate || `res_${import_node_crypto11.default.randomUUID().slice(0, 12)}`;
   };
   const computeReservationPayloadHash = (params) => {
     const canonical = JSON.stringify({
@@ -63567,15 +63777,15 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
       fullName: params.fullName.replace(/\s+/g, " ").trim().toLowerCase(),
       mobile: params.mobileNormalized ? normalizePhone(params.mobileNormalized) : "",
       village: params.village.replace(/\s+/g, " ").trim().toLowerCase(),
-      aadhaarHash: params.aadhaarRaw ? import_node_crypto12.default.createHash("sha256").update(params.aadhaarRaw, "utf8").digest("hex") : "",
+      aadhaarHash: params.aadhaarRaw ? import_node_crypto11.default.createHash("sha256").update(params.aadhaarRaw, "utf8").digest("hex") : "",
       pinCode: params.pinCode.trim(),
-      panHash: params.panRaw ? import_node_crypto12.default.createHash("sha256").update(params.panRaw.trim().toUpperCase(), "utf8").digest("hex") : "",
+      panHash: params.panRaw ? import_node_crypto11.default.createHash("sha256").update(params.panRaw.trim().toUpperCase(), "utf8").digest("hex") : "",
       minSequence: params.minSequence
     });
-    return import_node_crypto12.default.createHash("sha256").update(canonical, "utf8").digest("hex");
+    return import_node_crypto11.default.createHash("sha256").update(canonical, "utf8").digest("hex");
   };
   const logReservationEvent = (event, fields) => {
-    const keyTag = fields.idempotencyKey ? `k_${import_node_crypto12.default.createHash("sha256").update(fields.idempotencyKey, "utf8").digest("hex").slice(0, 10)}` : "none";
+    const keyTag = fields.idempotencyKey ? `k_${import_node_crypto11.default.createHash("sha256").update(fields.idempotencyKey, "utf8").digest("hex").slice(0, 10)}` : "none";
     console.info(
       JSON.stringify({
         scope: "CustomerReservation",
@@ -68629,7 +68839,7 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
           const assignedCounterCode = b.assignedCounterCode ? sanitizeText(String(b.assignedCounterCode)) : "COUNTER-2";
           const assignedStaffUser = securityStore.findUserByUserId(assignedStaffId);
           const assignedStaffName = assignedStaffUser?.fullName || assignedStaffId;
-          const makeRecId = (prefix) => `${prefix}-${Date.now().toString(36).toUpperCase()}-${import_node_crypto12.default.randomBytes(3).toString("hex").toUpperCase()}`;
+          const makeRecId = (prefix) => `${prefix}-${Date.now().toString(36).toUpperCase()}-${import_node_crypto11.default.randomBytes(3).toString("hex").toUpperCase()}`;
           const createdMasterEntries = [];
           let discountAuditRecord = null;
           if (manualDiscountPaise > 0) {
@@ -68822,7 +69032,7 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
             const mime = d.mimeType;
             erp.documents.unshift({
               id: erp.nextNumericId("doc"),
-              fileUuid: import_node_crypto12.default.randomUUID(),
+              fileUuid: import_node_crypto11.default.randomUUID(),
               applicationNo,
               customerId: customer.customerId,
               docKey: sanitizeText(String(d.docKey || "supporting_doc")),
@@ -69455,7 +69665,7 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
           }
           const now = (/* @__PURE__ */ new Date()).toISOString();
           const prevStatus = application.status;
-          const makeRecId = (prefix) => `${prefix}-${Date.now().toString(36).toUpperCase()}-${import_node_crypto12.default.randomBytes(3).toString("hex").toUpperCase()}`;
+          const makeRecId = (prefix) => `${prefix}-${Date.now().toString(36).toUpperCase()}-${import_node_crypto11.default.randomBytes(3).toString("hex").toUpperCase()}`;
           if (isDraftSubmit) {
             application.submissionDate = now;
           }
@@ -69987,7 +70197,7 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
     try {
       const now = (/* @__PURE__ */ new Date()).toISOString();
       const todayKolkata = getKolkataDateStr(now);
-      const makeRecId = (prefix) => `${prefix}-${Date.now().toString(36).toUpperCase()}-${import_node_crypto12.default.randomBytes(3).toString("hex").toUpperCase()}`;
+      const makeRecId = (prefix) => `${prefix}-${Date.now().toString(36).toUpperCase()}-${import_node_crypto11.default.randomBytes(3).toString("hex").toUpperCase()}`;
       const prevType = application.discountType ?? "FLAT";
       const prevVal = Number(application.discountValue ?? application.manualDiscountAmount ?? 0);
       const prevAmt = Number(application.manualDiscountAmount ?? application.discountAmount ?? 0);
@@ -70545,7 +70755,7 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
     const now = (/* @__PURE__ */ new Date()).toISOString();
     const newDoc = {
       id: erp.nextNumericId("doc"),
-      fileUuid: import_node_crypto12.default.randomUUID(),
+      fileUuid: import_node_crypto11.default.randomUUID(),
       applicationNo: application.applicationNo,
       customerId: application.customerId,
       docKey: sanitizeText(String(docKey || "supporting_doc")),
@@ -74599,7 +74809,7 @@ function registerWbsedclRoutes(app, erpStore, requireAuth) {
 }
 
 // server/paymentRecoveryRoutes.ts
-var import_node_crypto13 = __toESM(require("node:crypto"), 1);
+var import_node_crypto12 = __toESM(require("node:crypto"), 1);
 var import_exceljs = __toESM(require("exceljs"), 1);
 var import_pdfkit = __toESM(require("pdfkit"), 1);
 var VALID_PAYMENT_METHODS = ["Cash", "UPI", "Card", "Bank Transfer", "Other"];
@@ -74669,10 +74879,10 @@ function timingSafeSecretEqual(provided, expected) {
   const a = Buffer.from(provided, "utf8");
   const b = Buffer.from(expected, "utf8");
   if (a.length !== b.length) return false;
-  return import_node_crypto13.default.timingSafeEqual(a, b);
+  return import_node_crypto12.default.timingSafeEqual(a, b);
 }
 function makeShortId(prefix) {
-  return `${prefix}-${Date.now().toString(36).toUpperCase()}-${import_node_crypto13.default.randomBytes(3).toString("hex").toUpperCase()}`;
+  return `${prefix}-${Date.now().toString(36).toUpperCase()}-${import_node_crypto12.default.randomBytes(3).toString("hex").toUpperCase()}`;
 }
 function registerPaymentRecoveryRoutes(app, securityStore, erp, requireAuth) {
   const resolveUserName = (userId) => {
@@ -76837,7 +77047,7 @@ function registerRewardsRoutes(app, securityStore, p3, erp, requireAuth, onPersi
 }
 
 // server/appointmentRoutes.ts
-var import_node_crypto15 = __toESM(require("node:crypto"), 1);
+var import_node_crypto14 = __toESM(require("node:crypto"), 1);
 var import_qrcode = __toESM(require_lib3(), 1);
 
 // server/reports/pdfExportService.ts
@@ -83088,8 +83298,41 @@ async function generatePdfBuffer(datasets, company, options = {}) {
   return assertValidPdfBuffer(finalBuffer, "Report PDF");
 }
 
+// shared/appointmentQr.ts
+function resolveConfiguredAppBaseUrl(env = typeof process !== "undefined" ? process.env : {}) {
+  const raw = String(env?.APP_URL || "").trim();
+  if (!raw) return "";
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return "";
+    }
+    const cleanPath = parsed.pathname && parsed.pathname !== "/" ? parsed.pathname.replace(/\/+$/, "") : "";
+    return `${parsed.origin}${cleanPath}`;
+  } catch {
+    return "";
+  }
+}
+function buildAppointmentQrUrl(params) {
+  const encodedId = encodeURIComponent(String(params.appointmentId || "").trim());
+  const cleanToken = typeof params.trackingToken === "string" ? params.trackingToken.trim() : "";
+  const fragment = cleanToken ? `#token=${encodeURIComponent(cleanToken)}` : "";
+  const rawAppUrl = typeof params.appUrl === "string" ? params.appUrl.trim() : "";
+  if (rawAppUrl) {
+    try {
+      const parsed = new URL(rawAppUrl);
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+        const cleanPath = parsed.pathname && parsed.pathname !== "/" ? parsed.pathname.replace(/\/+$/, "") : "";
+        return `${parsed.origin}${cleanPath}/?trackAppointment=${encodedId}${fragment}`;
+      }
+    } catch {
+    }
+  }
+  return cleanToken ? `/?trackAppointment=${encodedId}${fragment}` : `?trackAppointment=${encodedId}`;
+}
+
 // server/appointmentPhase1Store.ts
-var import_node_crypto14 = __toESM(require("node:crypto"), 1);
+var import_node_crypto13 = __toESM(require("node:crypto"), 1);
 var APPOINTMENT_SLOT_COUNTERS_COL = "appointment_slot_counters";
 var APPOINTMENT_IDEMPOTENCY_KEYS_COL = "appointment_idempotency_keys";
 var APPOINTMENT_AUDIT_LOGS_COL = "appointment_audit_logs";
@@ -83393,7 +83636,7 @@ var AppointmentPhase1Store = class {
   }
   async appendAuditLog(db, params) {
     const at = params.at || (/* @__PURE__ */ new Date()).toISOString();
-    const rand = import_node_crypto14.default.randomBytes(3).toString("hex");
+    const rand = import_node_crypto13.default.randomBytes(3).toString("hex");
     const logId = `${sanitizeKey(params.appointmentId)}__${Date.now()}_${rand}`;
     const entry = {
       logId,
@@ -83426,7 +83669,7 @@ var AppointmentPhase1Store = class {
     return [...this.auditLogs.get(cleanId) || []];
   }
   async recordSecurityFlag(db, params) {
-    const rand = import_node_crypto14.default.randomBytes(3).toString("hex");
+    const rand = import_node_crypto13.default.randomBytes(3).toString("hex");
     const flagId = `flag_${Date.now()}_${rand}`;
     const record = {
       flagId,
@@ -83710,7 +83953,10 @@ function buildConfirmationSlip(record, p3) {
     remarks: record.remarks || "",
     assignedCounterCode: record.assignedCounterCode || "Counter Allocation at Desk",
     assignedStaffName: record.assignedStaffName || "Assigned at Check-In",
-    qrPayload: record.qrPayload || `?trackAppointment=${encodeURIComponent(record.appointmentId)}`,
+    qrPayload: buildAppointmentQrUrl({
+      appUrl: resolveConfiguredAppBaseUrl(),
+      appointmentId: record.appointmentId
+    }),
     bookedAt: record.createdAt,
     company: {
       companyName: cp.companyName,
@@ -83757,7 +84003,10 @@ function buildPublicConfirmationSlip(record, p3) {
     mobileMasked: maskMobile(record.mobile),
     assignedCounterCode: full.assignedCounterCode,
     assignedStaffName: full.assignedStaffName,
-    qrPayload: `?trackAppointment=${encodeURIComponent(record.appointmentId)}`,
+    qrPayload: buildAppointmentQrUrl({
+      appUrl: resolveConfiguredAppBaseUrl(),
+      appointmentId: record.appointmentId
+    }),
     bookedAt: full.bookedAt,
     trackingTokenExpiresAt: record.trackingTokenExpiresAt || null,
     company: full.company,
@@ -84004,7 +84253,12 @@ async function generateAppointmentSlipPdfBuffer(record, p3, options) {
   const { default: PDFDocument2 } = await import("pdfkit");
   const isPublicMasked = Boolean(options?.publicMasked);
   const slip = isPublicMasked ? buildPublicConfirmationSlip(record, p3) : buildConfirmationSlip(record, p3);
-  const qrBuffer = await import_qrcode.default.toBuffer(slip.qrPayload, {
+  const qrContent = buildAppointmentQrUrl({
+    appUrl: resolveConfiguredAppBaseUrl(),
+    appointmentId: record.appointmentId,
+    trackingToken: options?.trackingToken || null
+  });
+  const qrBuffer = await import_qrcode.default.toBuffer(qrContent, {
     width: 140,
     margin: 1,
     errorCorrectionLevel: "M"
@@ -84363,6 +84617,7 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
       };
     });
     return ok4(res, {
+      appUrl: resolveConfiguredAppBaseUrl(),
       publicBookingEnabled: settings.publicBookingEnabled,
       confirmationMode: settings.confirmationMode,
       otpRequired: settings.otpRequired,
@@ -84535,7 +84790,7 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
       );
     }
     const challengeId = `aptotp_${generateToken(12)}`;
-    const salt = import_node_crypto15.default.randomBytes(16).toString("hex");
+    const salt = import_node_crypto14.default.randomBytes(16).toString("hex");
     const otp = generateNumericOtp(6);
     const otpHash = hmacOtp(otp, `${challengeId}:${salt}`);
     const challenge = {
@@ -85102,8 +85357,16 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
       const resolvedCustomerId = matchedCustomer?.customerId || (existingCustomerId || void 0);
       const resolvedReferenceNo = referenceNumber || (matchedCustomer ? getCustomerReferenceNo(matchedCustomer) : void 0);
       const trackingTokenExpiresAt = computeTrackingTokenExpiry(appointmentDate);
-      const qrPayloadPersisted = `?trackAppointment=${encodeURIComponent(formattedAppointmentId)}`;
-      const qrPayloadEphemeral2 = `?trackAppointment=${encodeURIComponent(formattedAppointmentId)}&token=${encodeURIComponent(trackingToken2)}`;
+      const appUrl = resolveConfiguredAppBaseUrl();
+      const qrPayloadPersisted = buildAppointmentQrUrl({
+        appUrl,
+        appointmentId: formattedAppointmentId
+      });
+      const qrPayloadEphemeral2 = buildAppointmentQrUrl({
+        appUrl,
+        appointmentId: formattedAppointmentId,
+        trackingToken: trackingToken2
+      });
       const record2 = {
         id: erp.nextNumericId("appointment"),
         appointmentId: formattedAppointmentId,
@@ -85490,7 +85753,10 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
       }
     }
     try {
-      const pdfBuf = await generateAppointmentSlipPdfBuffer(record, p3, { publicMasked: true });
+      const pdfBuf = await generateAppointmentSlipPdfBuffer(record, p3, {
+        publicMasked: true,
+        trackingToken
+      });
       res.setHeader("Content-Type", "application/pdf");
       res.setHeader(
         "Content-Disposition",
@@ -85793,7 +86059,7 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
       return fail4(res, "Custom start/end times must be valid IST times.", 400);
     }
     const record = {
-      holidayId: `HOL-${date}-${import_node_crypto15.default.randomBytes(2).toString("hex").toUpperCase()}`,
+      holidayId: `HOL-${date}-${import_node_crypto14.default.randomBytes(2).toString("hex").toUpperCase()}`,
       date,
       name,
       type,
@@ -86269,8 +86535,16 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
       const trackingToken2 = generateToken(18);
       const trackingTokenHash = sha256(trackingToken2);
       const trackingTokenExpiresAt = computeTrackingTokenExpiry(appointmentDate);
-      const qrPayloadPersisted = `?trackAppointment=${encodeURIComponent(formattedAppointmentId)}`;
-      const qrPayloadEphemeral2 = `?trackAppointment=${encodeURIComponent(formattedAppointmentId)}&token=${encodeURIComponent(trackingToken2)}`;
+      const appUrl = resolveConfiguredAppBaseUrl();
+      const qrPayloadPersisted = buildAppointmentQrUrl({
+        appUrl,
+        appointmentId: formattedAppointmentId
+      });
+      const qrPayloadEphemeral2 = buildAppointmentQrUrl({
+        appUrl,
+        appointmentId: formattedAppointmentId,
+        trackingToken: trackingToken2
+      });
       const nowIso = (/* @__PURE__ */ new Date()).toISOString();
       const matchedCustomer = resolveLinkedCustomer(erp, {
         existingCustomerId,
@@ -87680,8 +87954,16 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
       const trackingToken2 = generateToken(18);
       const trackingTokenHash = sha256(trackingToken2);
       const trackingTokenExpiresAt = computeTrackingTokenExpiry(appointmentDate);
-      const qrPayloadPersisted = `?trackAppointment=${encodeURIComponent(formattedAppointmentId)}`;
-      const qrPayloadEphemeral2 = `?trackAppointment=${encodeURIComponent(formattedAppointmentId)}&token=${encodeURIComponent(trackingToken2)}`;
+      const appUrl = resolveConfiguredAppBaseUrl();
+      const qrPayloadPersisted = buildAppointmentQrUrl({
+        appUrl,
+        appointmentId: formattedAppointmentId
+      });
+      const qrPayloadEphemeral2 = buildAppointmentQrUrl({
+        appUrl,
+        appointmentId: formattedAppointmentId,
+        trackingToken: trackingToken2
+      });
       const nowIso = (/* @__PURE__ */ new Date()).toISOString();
       const record2 = {
         id: erp.nextNumericId("appointment"),
@@ -92203,7 +92485,7 @@ function registerFinanceRoutes(app, securityStore, finance, requireAuth) {
 // server/reports/reportStore.ts
 var import_node_fs4 = __toESM(require("node:fs"), 1);
 var import_node_path4 = __toESM(require("node:path"), 1);
-var import_node_crypto16 = __toESM(require("node:crypto"), 1);
+var import_node_crypto15 = __toESM(require("node:crypto"), 1);
 var MAX_REPORT_ARCHIVE_BLOB_BYTES = 35e5;
 var ReportStore = class {
   constructor(options) {
@@ -92405,7 +92687,7 @@ var ReportStore = class {
     const versionNo = existingVersions.length > 0 ? Math.max(...existingVersions.map((v) => v.versionNo)) + 1 : 1;
     const archiveCode = `ARC-${params.financialYear.replace("-", "")}-${String(
       this.nextArchiveId
-    ).padStart(5, "0")}-${import_node_crypto16.default.randomBytes(2).toString("hex").toUpperCase()}`;
+    ).padStart(5, "0")}-${import_node_crypto15.default.randomBytes(2).toString("hex").toUpperCase()}`;
     const base64Raw = params.fileBuffer.toString("base64");
     const encryptedBlob = encryptSensitiveField(base64Raw);
     const checksumSha256 = sha256(params.fileBuffer.toString("hex"));
@@ -94151,7 +94433,7 @@ function registerReportRoutes(app, securityStore, phase03Store, erpStore, financ
 // server/phase08/phase08Store.ts
 var import_node_fs5 = __toESM(require("node:fs"), 1);
 var import_node_path5 = __toESM(require("node:path"), 1);
-var import_node_crypto17 = __toESM(require("node:crypto"), 1);
+var import_node_crypto16 = __toESM(require("node:crypto"), 1);
 var APP_BOOT_TIME = Date.now();
 function createFirestoreDistributedLockAdapter() {
   const localLocks = /* @__PURE__ */ new Map();
@@ -94763,7 +95045,7 @@ var Phase08Store = class _Phase08Store {
   }
   recordBeforeAfterAudit(entry) {
     const createdAt = (/* @__PURE__ */ new Date()).toISOString();
-    const auditUuid = import_node_crypto17.default.randomUUID();
+    const auditUuid = import_node_crypto16.default.randomUUID();
     const previousHash = this.lastAuditHash;
     const frozenBefore = entry.beforeValues ? JSON.parse(JSON.stringify(entry.beforeValues)) : null;
     const frozenAfter = entry.afterValues ? JSON.parse(JSON.stringify(entry.afterValues)) : null;
@@ -94964,7 +95246,7 @@ var Phase08Store = class _Phase08Store {
     if (this.backupOperationActive) {
       throw new Error("CONCURRENT_BACKUP_IN_PROGRESS: Another encrypted backup is already running.");
     }
-    const lockOwner = `bkp_${process.pid}_${import_node_crypto17.default.randomUUID()}`;
+    const lockOwner = `bkp_${process.pid}_${import_node_crypto16.default.randomUUID()}`;
     const lockAcquired = await this.distributedLock.tryAcquireLock("phase08_full_backup", lockOwner, 12e4);
     if (!lockAcquired) {
       throw new Error("CONCURRENT_BACKUP_IN_PROGRESS: Another encrypted backup is already running on an active instance.");
@@ -95338,7 +95620,7 @@ var Phase08Store = class _Phase08Store {
     const existingVoucherNos = new Set(this.financeStore.vouchers.map((v) => v.voucherNo));
     const backupVouchers = parsed.finance?.vouchers ?? [];
     const duplicateVouchers = backupVouchers.filter((v) => existingVoucherNos.has(v.voucherNo)).length;
-    const previewId = `PRV-${import_node_crypto17.default.randomBytes(6).toString("hex").toUpperCase()}`;
+    const previewId = `PRV-${import_node_crypto16.default.randomBytes(6).toString("hex").toUpperCase()}`;
     const preview = {
       previewId,
       backupCode,
@@ -95388,7 +95670,7 @@ var Phase08Store = class _Phase08Store {
     if (this.restoreOperationActive) {
       throw new Error("CONCURRENT_RESTORE_IN_PROGRESS: Another restore operation is already in progress.");
     }
-    const lockOwner = `rst_${process.pid}_${import_node_crypto17.default.randomUUID()}`;
+    const lockOwner = `rst_${process.pid}_${import_node_crypto16.default.randomUUID()}`;
     const lockAcquired = await this.distributedLock.tryAcquireLock("phase08_restore", lockOwner, 18e4);
     if (!lockAcquired) {
       throw new Error("CONCURRENT_RESTORE_IN_PROGRESS: Another restore operation is already active on another instance.");
@@ -98396,7 +98678,7 @@ function registerPhase08Routes(app, securityStore, p8, backupScheduler, requireA
 }
 
 // server/backup/backupOrchestrator.ts
-var import_node_crypto18 = __toESM(require("node:crypto"), 1);
+var import_node_crypto17 = __toESM(require("node:crypto"), 1);
 
 // server/backup/backupMetadataStore.ts
 var import_node_fs6 = __toESM(require("node:fs"), 1);
@@ -99746,7 +100028,7 @@ var BackupOrchestrator = class {
     this.healthChecker = options?.healthChecker;
   }
   nextId(prefix) {
-    return `${prefix}-${Date.now().toString(36).toUpperCase()}-${import_node_crypto18.default.randomBytes(3).toString("hex").toUpperCase()}`;
+    return `${prefix}-${Date.now().toString(36).toUpperCase()}-${import_node_crypto17.default.randomBytes(3).toString("hex").toUpperCase()}`;
   }
   async buildConnectionStatus() {
     if (this.healthChecker) {
@@ -106952,7 +107234,10 @@ function registerAnnapurnaRoutes(app, securityStore, annapurnaStore, requireAuth
       assignedStaffName: actor.fullName,
       assignedCounterCode: null,
       trackingTokenHash: sha256(trackingToken),
-      qrPayload: `?trackAppointment=${encodeURIComponent(formattedAppointmentId)}&token=${encodeURIComponent(trackingToken)}`,
+      qrPayload: buildAppointmentQrUrl({
+        appUrl: resolveConfiguredAppBaseUrl(),
+        appointmentId: formattedAppointmentId
+      }),
       auditHistory,
       createdBy: actor.userId,
       createdAt: nowIso,
@@ -111091,15 +111376,44 @@ function apiSuccess(res, data, message2 = "OK", status = 200) {
 }
 function apiError(res, message2, status = 400, errors) {
   const explicitCode = Array.isArray(errors?.code) && typeof errors.code[0] === "string" && errors.code[0].trim() ? errors.code[0].trim() : void 0;
+  const explicitReason = Array.isArray(errors?.rejectionReason) && typeof errors.rejectionReason[0] === "string" && errors.rejectionReason[0].trim() ? errors.rejectionReason[0].trim() : void 0;
   return res.status(status).json({
     success: false,
-    ...explicitCode ? { code: explicitCode, error: { code: explicitCode, message: message2 } } : {},
+    ...explicitCode ? {
+      code: explicitCode,
+      ...explicitReason ? { rejectionReason: explicitReason } : {},
+      error: {
+        code: explicitCode,
+        ...explicitReason ? { reason: explicitReason } : {},
+        message: message2
+      }
+    } : explicitReason ? { rejectionReason: explicitReason } : {},
     message: message2,
     data: null,
     meta: {
       timestamp: (/* @__PURE__ */ new Date()).toISOString()
     },
     ...errors ? { errors } : {}
+  });
+}
+function logAuthPolicyRejection(req, details) {
+  const safePath = String(req.originalUrl || req.path || "").split("?")[0].slice(0, 160);
+  const safeOrigin = typeof req.headers.origin === "string" ? req.headers.origin.trim().slice(0, 160) : null;
+  const safeHost = typeof req.headers.host === "string" ? req.headers.host.trim().slice(0, 160) : null;
+  const safeFetchSite = typeof req.headers["sec-fetch-site"] === "string" ? req.headers["sec-fetch-site"].trim().slice(0, 40) : null;
+  console.warn("[AuthPolicyRejection]", {
+    stage: details.stage,
+    code: details.code,
+    rejectionReason: details.rejectionReason,
+    method: (req.method || "GET").toUpperCase(),
+    path: safePath,
+    origin: safeOrigin,
+    host: safeHost,
+    secFetchSite: safeFetchSite,
+    ...details.authSource ? { authSource: details.authSource } : {},
+    ...typeof details.hasSessionCookie === "boolean" ? { hasSessionCookie: details.hasSessionCookie } : {},
+    ...typeof details.hasCsrfCookie === "boolean" ? { hasCsrfCookie: details.hasCsrfCookie } : {},
+    ...typeof details.hasCsrfHeader === "boolean" ? { hasCsrfHeader: details.hasCsrfHeader } : {}
   });
 }
 function createApp(store = new SecurityStore(), options = {}) {
@@ -111426,6 +111740,71 @@ function createApp(store = new SecurityStore(), options = {}) {
       return next();
     }
     return jsonBodyParser(req, res, next);
+  });
+  app.use((req, res, next) => {
+    const isApiRoute = req.path === "/api" || req.path.startsWith("/api/");
+    if (!isApiRoute) return next();
+    res.vary("Origin");
+    const originHeader = typeof req.headers.origin === "string" ? req.headers.origin : void 0;
+    const hostHeader = typeof req.headers.host === "string" ? req.headers.host : void 0;
+    const originCheck = evaluateOriginAllowed({ origin: originHeader, host: hostHeader });
+    const methodUpper = (req.method || "GET").toUpperCase();
+    if (methodUpper === "OPTIONS") {
+      if (!originCheck.allowed) {
+        const code = originCheck.code || "ORIGIN_NOT_ALLOWED";
+        const rejectionReason = originCheck.rejectionReason || "ORIGIN_MISMATCH";
+        logAuthPolicyRejection(req, {
+          stage: "cors_preflight",
+          code,
+          rejectionReason
+        });
+        return apiError(
+          res,
+          originCheck.reason || "Cross-origin preflight blocked by Origin policy.",
+          403,
+          { code: [code], rejectionReason: [rejectionReason] }
+        );
+      }
+      const preflightHeaders = buildCorsHeaders({
+        allowed: true,
+        normalizedOrigin: originCheck.normalizedOrigin,
+        isPreflight: true
+      });
+      for (const [k, v] of Object.entries(preflightHeaders)) {
+        if (k.toLowerCase() === "vary") res.vary("Origin");
+        else res.setHeader(k, v);
+      }
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      return res.status(204).end();
+    }
+    if (originCheck.allowed && originCheck.normalizedOrigin) {
+      const corsHeaders = buildCorsHeaders({
+        allowed: true,
+        normalizedOrigin: originCheck.normalizedOrigin,
+        isPreflight: false
+      });
+      for (const [k, v] of Object.entries(corsHeaders)) {
+        if (k.toLowerCase() === "vary") res.vary("Origin");
+        else res.setHeader(k, v);
+      }
+    } else if (!originCheck.allowed && ["POST", "PUT", "PATCH", "DELETE"].includes(methodUpper)) {
+      const code = originCheck.code || "ORIGIN_NOT_ALLOWED";
+      const rejectionReason = originCheck.rejectionReason || "ORIGIN_MISMATCH";
+      logAuthPolicyRejection(req, {
+        stage: "origin_middleware",
+        code,
+        rejectionReason
+      });
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+      return apiError(
+        res,
+        originCheck.reason || "Cross-origin state mutation blocked by Origin policy.",
+        403,
+        { code: [code], rejectionReason: [rejectionReason] }
+      );
+    }
+    return next();
   });
   app.use((req, res, next) => {
     res.setHeader("X-Content-Type-Options", "nosniff");
@@ -112326,35 +112705,13 @@ function createApp(store = new SecurityStore(), options = {}) {
       hasBearerToken: Boolean(bearerToken)
     };
   };
+  const evaluateMutationOrigin = (req) => evaluateOriginAllowed({
+    origin: typeof req.headers.origin === "string" ? req.headers.origin : void 0,
+    host: typeof req.headers.host === "string" ? req.headers.host : void 0
+  });
   const validateMutationOrigin = (req) => {
-    const originHeader = typeof req.headers.origin === "string" ? req.headers.origin.trim() : "";
-    if (!originHeader) return null;
-    const expectedHosts = /* @__PURE__ */ new Set();
-    const reqHost = typeof req.headers.host === "string" ? req.headers.host.trim().toLowerCase() : "";
-    if (reqHost) expectedHosts.add(reqHost);
-    const extraOrigins = (process.env.ALLOWED_ORIGINS || "").split(",").map((s2) => s2.trim()).filter(Boolean);
-    for (const rawUrl of [
-      process.env.FRONTEND_URL,
-      process.env.STAGING_URL,
-      process.env.VERCEL_URL,
-      ...extraOrigins
-    ]) {
-      if (!rawUrl) continue;
-      try {
-        const parsed = new URL(rawUrl.includes("://") ? rawUrl : `https://${rawUrl}`);
-        expectedHosts.add(parsed.host.toLowerCase());
-      } catch {
-      }
-    }
-    try {
-      const originHost = new URL(originHeader).host.toLowerCase();
-      if (expectedHosts.size > 0 && !expectedHosts.has(originHost)) {
-        return "Cross-origin state mutation blocked by Origin policy.";
-      }
-    } catch {
-      return "Malformed Origin header.";
-    }
-    return null;
+    const check2 = evaluateMutationOrigin(req);
+    return check2.allowed ? null : check2.reason || "Cross-origin state mutation blocked by Origin policy.";
   };
   const remoteSessionCheckAt = /* @__PURE__ */ new Map();
   const requireAuth = async (req, res, next) => {
@@ -112374,6 +112731,19 @@ function createApp(store = new SecurityStore(), options = {}) {
     }
     const resolved = resolveSessionFromRequest(req);
     if (!resolved.ok) {
+      if (resolved.status === 401) {
+        logAuthPolicyRejection(req, {
+          stage: "require_auth_session",
+          code: "SESSION_INVALID",
+          rejectionReason: "SESSION_INVALID",
+          authSource: resolved.hasBearerToken ? "bearer" : resolved.hasCookieToken ? "cookie" : "none",
+          hasSessionCookie: resolved.hasCookieToken
+        });
+        return apiError(res, resolved.message, resolved.status, {
+          code: ["SESSION_INVALID"],
+          rejectionReason: ["SESSION_INVALID"]
+        });
+      }
       return apiError(res, resolved.message, resolved.status);
     }
     const { user, session, rawToken, source, cookies } = resolved;
@@ -112390,7 +112760,10 @@ function createApp(store = new SecurityStore(), options = {}) {
               session.status = "REVOKED";
               store.revokedTokenHashes.add(session.tokenHash);
               store.revokedTokenHashes.add(sha256(rawToken));
-              return apiError(res, remote.reason || "Session has been invalidated.", 401);
+              return apiError(res, remote.reason || "Session has been invalidated.", 401, {
+                code: ["SESSION_INVALID"],
+                rejectionReason: ["SESSION_INVALID"]
+              });
             }
             if (remote.remoteRole && !store.isProtectedCoreUser(user)) {
               user.role = remote.remoteRole;
@@ -112465,17 +112838,41 @@ function createApp(store = new SecurityStore(), options = {}) {
       }
     }
     if (source === "cookie" && ["POST", "PUT", "PATCH", "DELETE"].includes(req.method.toUpperCase())) {
-      const originErr = validateMutationOrigin(req);
-      if (originErr) {
-        return apiError(res, originErr, 403);
+      const originCheck = evaluateMutationOrigin(req);
+      if (!originCheck.allowed) {
+        const code = originCheck.code || "ORIGIN_NOT_ALLOWED";
+        const rejectionReason = originCheck.rejectionReason || "ORIGIN_MISMATCH";
+        logAuthPolicyRejection(req, {
+          stage: "require_auth_origin",
+          code,
+          rejectionReason,
+          authSource: source,
+          hasSessionCookie: Boolean(cookies[SESSION_COOKIE]),
+          hasCsrfCookie: Boolean(cookies[CSRF_COOKIE]),
+          hasCsrfHeader: typeof req.headers["x-csrf-token"] === "string" && req.headers["x-csrf-token"].trim().length > 0
+        });
+        return apiError(
+          res,
+          originCheck.reason || "Cross-origin state mutation blocked by Origin policy.",
+          403,
+          { code: [code], rejectionReason: [rejectionReason] }
+        );
       }
-      const csrfCookie = cookies[CSRF_COOKIE];
-      const csrfHeader = typeof req.headers["x-csrf-token"] === "string" ? req.headers["x-csrf-token"] : "";
-      const csrfBufA = Buffer.from(String(csrfCookie || ""), "utf8");
-      const csrfBufB = Buffer.from(csrfHeader, "utf8");
-      const csrfValid = csrfBufA.length > 0 && csrfBufA.length === csrfBufB.length && import_node_crypto19.default.timingSafeEqual(csrfBufA, csrfBufB);
-      if (!csrfValid) {
-        return apiError(res, "Invalid or missing CSRF token.", 403);
+      const csrfCheck = verifyCsrfTokenPair(cookies[CSRF_COOKIE], req.headers["x-csrf-token"]);
+      if (!csrfCheck.valid) {
+        logAuthPolicyRejection(req, {
+          stage: "require_auth_csrf",
+          code: "CSRF_TOKEN_INVALID",
+          rejectionReason: csrfCheck.rejectionReason,
+          authSource: source,
+          hasSessionCookie: Boolean(cookies[SESSION_COOKIE]),
+          hasCsrfCookie: csrfCheck.hasCsrfCookie,
+          hasCsrfHeader: csrfCheck.hasCsrfHeader
+        });
+        return apiError(res, `Invalid or missing CSRF token: ${csrfCheck.message}`, 403, {
+          code: ["CSRF_TOKEN_INVALID"],
+          rejectionReason: [csrfCheck.rejectionReason]
+        });
       }
     }
     session.lastActiveAt = (/* @__PURE__ */ new Date()).toISOString();
@@ -112766,7 +113163,7 @@ data: ${serialized}
       if (typeof res.flushHeaders === "function") {
         res.flushHeaders();
       }
-      const clientId = import_node_crypto19.default.randomUUID();
+      const clientId = import_node_crypto18.default.randomUUID();
       sseClients.set(clientId, { res, userId: actor.userId, role: actor.role });
       res.write(
         `event: connected
@@ -112919,9 +113316,9 @@ data: ${JSON.stringify({ userId: actor.userId, role: actor.role, timestamp: (/* 
     if (!provided) {
       return apiError(res, "Missing CRON_SECRET credential.", 401);
     }
-    const expectedHash = import_node_crypto19.default.createHash("sha256").update(expectedSecret, "utf8").digest();
-    const providedHash = import_node_crypto19.default.createHash("sha256").update(provided, "utf8").digest();
-    if (!import_node_crypto19.default.timingSafeEqual(expectedHash, providedHash)) {
+    const expectedHash = import_node_crypto18.default.createHash("sha256").update(expectedSecret, "utf8").digest();
+    const providedHash = import_node_crypto18.default.createHash("sha256").update(provided, "utf8").digest();
+    if (!import_node_crypto18.default.timingSafeEqual(expectedHash, providedHash)) {
       return apiError(res, "Forbidden: Invalid CRON_SECRET.", 403);
     }
     try {
@@ -112950,6 +113347,7 @@ data: ${JSON.stringify({ userId: actor.userId, role: actor.role, timestamp: (/* 
     requireAuth,
     resolveSessionFromRequest,
     requirePermission,
+    evaluateMutationOrigin,
     validateMutationOrigin,
     setSessionCookies,
     clearSessionCookies,
@@ -115334,9 +115732,9 @@ function normalizeVercelApiUrl(req) {
     const fwdHeader = (typeof forwardedPathParam === "string" && !/[\r\n\0]/.test(forwardedPathParam) ? forwardedPathParam.trim() : "") || readSingleSafePathHeader(req.headers["x-vercel-forwarded-url"]) || readSingleSafePathHeader(req.headers["x-vercel-original-uri"]) || readSingleSafePathHeader(req.headers["x-forwarded-uri"]) || readSingleSafePathHeader(req.headers["x-rewrite-url"]);
     if (fwdHeader && !fwdHeader.startsWith("/api/index")) {
       try {
-        const fwdParsed = new URL(fwdHeader, "https://app.muncomputer.org");
-        const isTrustedOrigin = fwdParsed.origin === "https://app.muncomputer.org" || fwdParsed.protocol === "https:" && fwdParsed.hostname.endsWith(".vercel.app") || fwdParsed.hostname === "127.0.0.1" || fwdParsed.hostname === "localhost";
+        const isTrustedOrigin = isTrustedOriginUrl(fwdHeader, "https://app.muncomputer.org");
         if (isTrustedOrigin) {
+          const fwdParsed = new URL(fwdHeader, "https://app.muncomputer.org");
           resolvedPath = fwdParsed.pathname;
           fwdParsed.searchParams.forEach((v, k) => {
             if (k !== "__path" && !parsedUrl.searchParams.has(k)) {

@@ -66,14 +66,9 @@ export const SecuritySettingsPanel: React.FC<{
       <div className={cardCls}>
         <div className="flex items-center gap-2 border-b border-slate-100 dark:border-slate-800 pb-3">
           <ShieldCheck className="h-4 w-4 text-[#0D2A6C] dark:text-blue-400" />
-          <div>
-            <h3 className="text-sm font-semibold text-[#0B132B] dark:text-white">
-              Security Governance Policy (Enforced Server-Side)
-            </h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Hardened authentication, session duration, lockout protection, and strict role isolation.
-            </p>
-          </div>
+          <h3 className="text-sm font-semibold text-[#0B132B] dark:text-white">
+            Security Governance Policy (Enforced Server-Side)
+          </h3>
         </div>
 
         <dl className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
@@ -108,14 +103,9 @@ export const SecuritySettingsPanel: React.FC<{
             <div className="p-2 bg-blue-100 dark:bg-blue-950/60 text-[#0D2A6C] dark:text-blue-400 rounded-lg">
               <Smartphone className="h-5 w-5" />
             </div>
-            <div>
-              <h3 className="text-sm font-semibold text-[#0B132B] dark:text-white">
-                Two-Factor Authentication (Fast2SMS OTP)
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Active secure 2FA channel for {currentUserRole} ({currentUserId}): Fast2SMS 6-digit OTP (3-Layer Auth).
-              </p>
-            </div>
+            <h3 className="text-sm font-semibold text-[#0B132B] dark:text-white">
+              Two-Factor Authentication (Fast2SMS OTP)
+            </h3>
           </div>
           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium w-fit bg-green-100 dark:bg-green-950/60 text-green-700 dark:text-green-300">
             <span className="h-1.5 w-1.5 rounded-full bg-green-600" />
@@ -135,10 +125,7 @@ export const SecuritySettingsPanel: React.FC<{
               ACTIVE DEFAULT
             </span>
           </div>
-          <p className="text-xs text-slate-600 dark:text-slate-400">
-            Primary 6-digit OTP channel enforced on User ID sign-in and password reset after credential and CAPTCHA verification.
-          </p>
-          <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 pt-1">
+          <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
             Channel: Fast2SMS OTP · 5-minute TTL · Account: {currentUserId}
           </div>
         </div>
@@ -225,14 +212,9 @@ export const SettingsProposalsPanel: React.FC<{
     <div className="space-y-5">
       <form onSubmit={handleSubmitProposal} className={cardCls}>
         <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
-          <div>
-            <h3 className="text-sm font-semibold text-[#0B132B] dark:text-white">
-              Submit Permitted Settings Change Proposal
-            </h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Workflow: MANAGER PROPOSES → ADMIN REVIEWS → APPROVES OR REJECTS. Pending/Rejected never modify live settings.
-            </p>
-          </div>
+          <h3 className="text-sm font-semibold text-[#0B132B] dark:text-white">
+            Submit Permitted Settings Change Proposal
+          </h3>
           <Button type="submit" variant="primary" size="sm">
             Submit Proposal
           </Button>
@@ -497,14 +479,9 @@ export const DocumentsPanel: React.FC<{
   return (
     <div className={cardCls}>
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-3">
-        <div>
-          <h3 className="text-sm font-semibold text-[#0B132B] dark:text-white">
-            Document Upload Settings (PDF / JPEG / PNG · Max 10 MB)
-          </h3>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            Strict MIME + size enforcement. Stored permanently in Firebase Storage; delete restricted to Admin.
-          </p>
-        </div>
+        <h3 className="text-sm font-semibold text-[#0B132B] dark:text-white">
+          Document Upload Settings (PDF / JPEG / PNG · Max 10 MB)
+        </h3>
         <div className="flex items-center gap-2">
           <input value={category} onChange={(e) => setCategory(e.target.value)} className="h-8 px-2.5 text-xs bg-white dark:bg-[#070D1F] border border-slate-200 dark:border-slate-700 rounded-md w-36" />
           <label className="h-8 px-3 inline-flex items-center gap-1.5 bg-[#0B132B] dark:bg-white text-white dark:text-[#0B132B] rounded-md text-xs font-medium cursor-pointer">
@@ -1006,14 +983,9 @@ export const MaintenancePanel: React.FC<{
         <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
           <div className="flex items-center gap-2">
             <Wrench className="h-4 w-4 text-slate-700 dark:text-slate-300" />
-            <div>
-              <h3 className="text-sm font-semibold text-[#0B132B] dark:text-white">
-                Maintenance Mode &amp; System Health
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Admin can always log in during maintenance; Manager &amp; Staff logins return HTTP 503.
-              </p>
-            </div>
+            <h3 className="text-sm font-semibold text-[#0B132B] dark:text-white">
+              Maintenance Mode &amp; System Health
+            </h3>
           </div>
           <Button variant="primary" size="sm" onClick={handleSave} icon={<Save className="h-3.5 w-3.5" />}>
             Save Maintenance Settings
@@ -1063,14 +1035,9 @@ export const MaintenancePanel: React.FC<{
 
       <div className={cardCls}>
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
-            <h3 className="text-sm font-semibold text-[#0B132B] dark:text-white">
-              Clear Demo Data (Safe Selective Purge)
-            </h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Removes seeded/demo sample customers, applications, test receipts, and mock records while preserving all real customer records, core configuration, Admin (MC2627110001), and Manager (MC2627110002).
-            </p>
-          </div>
+          <h3 className="text-sm font-semibold text-[#0B132B] dark:text-white">
+            Clear Demo Data (Safe Selective Purge)
+          </h3>
           <Button
             variant="outline"
             size="sm"
@@ -1112,14 +1079,9 @@ export const SettingsHistoryPanel: React.FC<{ history: SettingsHistoryEntry[] }>
   return (
     <div className={cardCls}>
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-3">
-        <div>
-          <h3 className="text-sm font-semibold text-[#0B132B] dark:text-white">
-            Immutable Master Settings Change History
-          </h3>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            Tracks Old Value, New Value, Reason, Actor, Approver, and IST Timestamp.
-          </p>
-        </div>
+        <h3 className="text-sm font-semibold text-[#0B132B] dark:text-white">
+          Immutable Master Settings Change History
+        </h3>
         <input
           type="search"
           value={query}

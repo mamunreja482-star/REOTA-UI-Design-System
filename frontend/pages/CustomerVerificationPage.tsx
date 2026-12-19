@@ -476,14 +476,9 @@ export const CustomerVerificationPage: React.FC<CustomerVerificationPageProps> =
                   onSubmit={handleRevealWithMobile}
                   className="p-4 rounded-lg border border-sky-200 dark:border-sky-900 bg-sky-50/70 dark:bg-sky-950/30 space-y-3"
                 >
-                  <div className="flex items-start gap-2.5 text-xs text-sky-950 dark:text-sky-100">
-                    <ShieldCheck className="h-4 w-4 text-sky-700 dark:text-sky-400 shrink-0 mt-0.5" />
-                    <div>
-                      <div className="font-bold">Privacy Protection Active</div>
-                      <p className="mt-0.5 text-sky-900/90 dark:text-sky-200/90">
-                        Customer identity records are private. Scan the official QR code on the ID card or enter the registered 10-digit mobile number to view full card details.
-                      </p>
-                    </div>
+                  <div className="flex items-center gap-2 text-xs text-sky-950 dark:text-sky-100">
+                    <ShieldCheck className="h-4 w-4 text-sky-700 dark:text-sky-400 shrink-0" />
+                    <div className="font-bold">Privacy Protection Active</div>
                   </div>
                   <div className="flex flex-col sm:flex-row gap-2">
                     <input

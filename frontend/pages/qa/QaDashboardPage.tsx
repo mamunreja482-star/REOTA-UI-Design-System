@@ -125,14 +125,9 @@ export const QaDashboardPage: React.FC<QaDashboardPageProps> = ({
     <div className="space-y-6">
       {/* Header Bar */}
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-4">
-        <div>
-          <h1 className="text-xl font-semibold text-[#0B132B] dark:text-white tracking-tight">
-            Phase 09 Quality Assurance & Release Readiness
-          </h1>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            Live verification evidence across Unit, Integration, System, OWASP Security, Performance, Financial Reconciliation, Backup Drills, Regression & UAT.
-          </p>
-        </div>
+        <h1 className="text-xl font-semibold text-[#0B132B] dark:text-white tracking-tight">
+          Phase 09 Quality Assurance & Release Readiness
+        </h1>
 
         <div className="flex flex-wrap items-center gap-2">
           <select

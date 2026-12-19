@@ -977,9 +977,6 @@ export const CscServicesAndRatesPage: React.FC<CscServicesAndRatesPageProps> = (
                     </h3>
                   </div>
                 </div>
-                <p className="mt-1.5 text-xs text-neutral-600 dark:text-neutral-300">
-                  Individual slabs (₹80→₹70), Wholesale shop custom rates, slab editor, rate history, shop registration, ledgers, A4 invoices &amp; 8 PVC reports.
-                </p>
               </div>
               <div className="pt-3 border-t border-[#0D2A6C]/25 dark:border-[#0D2A6C] flex items-center justify-between gap-2">
                 <span className="text-xs font-mono text-[#0D2A6C] dark:text-blue-300">All 7 Workflows</span>

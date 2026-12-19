@@ -452,9 +452,6 @@ export const FinancialLedgerPage: React.FC<FinancialLedgerPageProps> = ({
                   ? 'Expenses & Disbursement Vouchers'
                   : 'Service Income & Net Revenue'}
           </h2>
-          <p className="text-xs text-neutral-500 mt-1">
-            Linked strictly to MCA Applications, MCR Receipts, MCI Invoices, MCRF Refund Guards &amp; Double-Entry General Ledger
-          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">

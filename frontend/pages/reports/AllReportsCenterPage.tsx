@@ -257,14 +257,9 @@ export const AllReportsCenterPage: React.FC<AllReportsCenterPageProps> = ({
     <div className="space-y-5">
       {/* Header */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-bold text-[#0B132B] dark:text-white tracking-tight">
-            All Reports Center
-          </h1>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            Customer, Application, Service, Financial (Posted GL), and Business Inventory reports with Unicode PDF, multi-sheet Excel, CSV &amp; Print Studio.
-          </p>
-        </div>
+        <h1 className="text-xl font-bold text-[#0B132B] dark:text-white tracking-tight">
+          All Reports Center
+        </h1>
 
         {bundleKeys.length > 0 && (
           <Button

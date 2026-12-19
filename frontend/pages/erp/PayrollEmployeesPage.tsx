@@ -376,14 +376,9 @@ export const PayrollEmployeesPage: React.FC<PayrollEmployeesPageProps> = ({
   return (
     <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-xl font-bold text-[#0B132B] dark:text-white">
-            Employees &amp; Staff Payroll Engine (Module 09)
-          </h2>
-          <p className="text-xs text-neutral-500 mt-1">
-            Staff compensation master, cloud photo IDs, daily attendance &amp; double-entry General Ledger payroll runs
-          </p>
-        </div>
+        <h2 className="text-xl font-bold text-[#0B132B] dark:text-white">
+          Employees &amp; Staff Payroll Engine (Module 09)
+        </h2>
 
         <div className="flex flex-wrap items-center gap-2">
           <div className="inline-flex rounded-md border border-slate-200 dark:border-neutral-700 overflow-hidden bg-[#F4F6FA] dark:bg-[#0B132B]/90">

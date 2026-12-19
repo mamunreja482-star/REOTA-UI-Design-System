@@ -306,17 +306,11 @@ export const FinanceEngineHubPage: React.FC<FinanceEngineHubPageProps> = ({
     <div className={`space-y-5 ${mobileCompact ? 'max-w-md mx-auto border-x border-slate-200 dark:border-slate-800 px-3 py-2' : ''}`}>
       {/* Header */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 no-print">
-        <div>
-          <div className="flex items-center gap-2">
-            <Layers className="h-5 w-5 text-[#0D2A6C] dark:text-blue-400" />
-            <h2 className="text-xl font-bold text-[#0B132B] dark:text-white">
-              Enterprise Financial Engine (Modules 01–94)
-            </h2>
-          </div>
-          <p className="text-xs text-slate-500 mt-1">
-            Unified Double-Entry General Ledger · Real-Time Consolidation · Strict PNB CSP Segregation ·{' '}
-            {isAuditor ? 'Read-Only AUDITOR Mode Active' : 'Maker-Checker Governed'}
-          </p>
+        <div className="flex items-center gap-2">
+          <Layers className="h-5 w-5 text-[#0D2A6C] dark:text-blue-400" />
+          <h2 className="text-xl font-bold text-[#0B132B] dark:text-white">
+            Enterprise Financial Engine (Modules 01–94)
+          </h2>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -1234,14 +1228,9 @@ export const FinanceEngineHubPage: React.FC<FinanceEngineHubPageProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-3 no-print">
               <div className="flex items-center gap-2">
                 <ShieldCheck className="h-5 w-5 text-emerald-600" />
-                <div>
-                  <h3 className="text-sm font-bold text-[#0B132B] dark:text-white">
-                    Module 94: Automated Self-Audit &amp; Production Audit Certificate
-                  </h3>
-                  <p className="text-slate-500">
-                    Runs live cryptographic, Trial Balance, Balance Sheet, PNB CSP Segregation, and RBAC checks directly against memory/DB state.
-                  </p>
-                </div>
+                <h3 className="text-sm font-bold text-[#0B132B] dark:text-white">
+                  Module 94: Automated Self-Audit &amp; Production Audit Certificate
+                </h3>
               </div>
               <div className="flex gap-2">
                 <Button

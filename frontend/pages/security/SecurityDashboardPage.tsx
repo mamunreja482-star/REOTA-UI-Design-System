@@ -231,14 +231,9 @@ export const SecurityDashboardPage: React.FC<SecurityDashboardPageProps> = ({
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-xl font-bold text-[#0B132B] dark:text-white">
-            Security Command Center &amp; Health Monitor
-          </h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            Phase 08 Enterprise Security, Intrusion Alerts, Incident Response &amp; Disaster Recovery Posture
-          </p>
-        </div>
+        <h2 className="text-xl font-bold text-[#0B132B] dark:text-white">
+          Security Command Center &amp; Health Monitor
+        </h2>
 
         <div className="flex flex-wrap items-center gap-2">
           <Button variant="outline" size="sm" loading={busyAction === 'verify-chain'} disabled={Boolean(busyAction)} onClick={handleVerifyAuditChain} icon={<CheckCircle2 className="h-3.5 w-3.5" />}>

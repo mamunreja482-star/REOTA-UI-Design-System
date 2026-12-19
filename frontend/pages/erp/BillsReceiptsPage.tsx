@@ -207,15 +207,10 @@ export const BillsReceiptsPage: React.FC<BillsReceiptsPageProps> = ({
   return (
     <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-xl font-bold text-[#0B132B] dark:text-white flex items-center gap-2">
-            <Receipt className="h-5 w-5" />
-            Customer Bills &amp; Payment Receipts
-          </h2>
-          <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-1">
-            Find any Customer Bill, Acknowledgement (MCA), or MCR Payment Receipt immediately by Customer Name, MCC ID, or Application / Receipt No.
-          </p>
-        </div>
+        <h2 className="text-xl font-bold text-[#0B132B] dark:text-white flex items-center gap-2">
+          <Receipt className="h-5 w-5" />
+          Customer Bills &amp; Payment Receipts
+        </h2>
 
         <Button
           size="sm"

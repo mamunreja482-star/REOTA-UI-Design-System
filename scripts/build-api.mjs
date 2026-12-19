@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { build } from 'esbuild';
 
@@ -20,9 +21,10 @@ const SHARED_EXTERNALS = [
 ];
 
 async function main() {
+  const apiHandlerOut = path.join(root, 'api', '_serverHandler.cjs');
   await build({
     entryPoints: [path.join(root, 'server', 'vercelHandler.ts')],
-    outfile: path.join(root, 'api', '_serverHandler.cjs'),
+    outfile: apiHandlerOut,
     bundle: true,
     platform: 'node',
     target: 'node22',
@@ -31,6 +33,12 @@ async function main() {
     sourcemap: false,
     logLevel: 'info',
   });
+
+  // Copy handler inside functions/ so Cloud Functions deployment tarball includes it
+  const functionsDir = path.join(root, 'functions');
+  if (fs.existsSync(functionsDir)) {
+    fs.copyFileSync(apiHandlerOut, path.join(functionsDir, '_serverHandler.cjs'));
+  }
 
   await build({
     entryPoints: [path.join(root, 'server.ts')],

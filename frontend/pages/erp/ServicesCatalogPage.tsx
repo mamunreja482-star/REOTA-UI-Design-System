@@ -2684,16 +2684,9 @@ export const ServicesCatalogPage: React.FC<ServicesCatalogPageProps> = ({
               {activeSubTab === 'form' && (
                 <div className="space-y-4 text-xs">
                   <div className="flex flex-wrap items-center justify-between gap-2 bg-[#F4F6FA] dark:bg-[#070D1F] p-3 rounded border border-slate-200 dark:border-slate-800">
-                    <div>
-                      <span className="font-semibold">
-                        Published Version: v{selectedService.currentFormVersion}
-                      </span>
-                      <p className="text-neutral-500 text-[11px] mt-0.5">
-                        {draftFields.length} field(s) in draft. Publishing creates v
-                        {selectedService.currentFormVersion + 1} while preserving existing
-                        applications.
-                      </p>
-                    </div>
+                    <span className="font-semibold">
+                      Published Version: v{selectedService.currentFormVersion}
+                    </span>
                     {canManageServices && (
                       <Button
                         type="button"
@@ -2939,15 +2932,9 @@ export const ServicesCatalogPage: React.FC<ServicesCatalogPageProps> = ({
               {activeSubTab === 'docs' && (
                 <div className="space-y-4 text-xs">
                   <div className="flex flex-wrap items-center justify-between gap-2 bg-[#F4F6FA] dark:bg-[#070D1F] p-3 rounded border border-slate-200 dark:border-slate-800">
-                    <div>
-                      <span className="font-semibold">
-                        Required &amp; Optional Documents Checklist ({draftDocs.length})
-                      </span>
-                      <p className="text-[11px] text-neutral-500 mt-0.5">
-                        Configure mandatory document checklists, allowed MIME formats, and max file
-                        size per service.
-                      </p>
-                    </div>
+                    <span className="font-semibold">
+                      Required &amp; Optional Documents Checklist ({draftDocs.length})
+                    </span>
                     {canManageServices && (
                       <Button
                         type="button"
@@ -3376,15 +3363,9 @@ export const ServicesCatalogPage: React.FC<ServicesCatalogPageProps> = ({
               {activeSubTab === 'automation' && (
                 <div className="space-y-4 text-xs">
                   <div className="flex flex-wrap items-center justify-between gap-2 bg-[#F4F6FA] dark:bg-[#070D1F] p-3 rounded border border-slate-200 dark:border-slate-800">
-                    <div>
-                      <span className="font-semibold">
-                        Service Automation Rules ({draftRules.length})
-                      </span>
-                      <p className="text-[11px] text-neutral-500 mt-0.5">
-                        Configure event-driven triggers, status conditions, and counter/follow-up
-                        actions.
-                      </p>
-                    </div>
+                    <span className="font-semibold">
+                      Service Automation Rules ({draftRules.length})
+                    </span>
                     {canManageServices && (
                       <Button
                         type="button"

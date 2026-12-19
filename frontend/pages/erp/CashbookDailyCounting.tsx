@@ -625,15 +625,10 @@ export const CashbookDailyCounting: React.FC<{
       {/* 1. TOP SUMMARY BAR: Unified IST Date & Daily Counting Grand Summary */}
       <div className="bg-white dark:bg-[#0B132B]/90 border border-slate-200 dark:border-slate-800 rounded-xl p-4.5 space-y-4 shadow-xs">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-3.5">
-          <div>
-            <h3 className="text-base font-bold text-[#0B132B] dark:text-white flex items-center gap-2">
-              <Store className="h-4 w-4 text-neutral-700 dark:text-neutral-300" />
-              <span>Daily Cash Counting (Shop Cash &amp; Kiosk Banking)</span>
-            </h3>
-            <p className="text-xs text-neutral-500 mt-0.5">
-              Dual-Register Reconciliation · Group A: Shop Cash (Counter-2) &amp; Group B: Kiosk Banking (Counter-1).
-            </p>
-          </div>
+          <h3 className="text-base font-bold text-[#0B132B] dark:text-white flex items-center gap-2">
+            <Store className="h-4 w-4 text-neutral-700 dark:text-neutral-300" />
+            <span>Daily Cash Counting (Shop Cash &amp; Kiosk Banking)</span>
+          </h3>
           <div className="flex flex-wrap items-center gap-2.5 text-xs">
             <span className="font-semibold text-neutral-600 dark:text-neutral-300">Unified IST Date:</span>
             <input
@@ -1099,14 +1094,9 @@ export const CashbookDailyCounting: React.FC<{
             {activeMeta.entryType === 'CLOSING' && (
               <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-[#F4F6FA] dark:bg-[#070D1F] space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-2">
-                  <div>
-                    <h5 className="text-xs font-bold text-[#0B132B] dark:text-white">
-                      Kiosk Daily Check (Closing Total − Opening Total · {formatDateIST(kioskClosingDate)})
-                    </h5>
-                    <p className="text-[11px] text-neutral-500">
-                      Total Comparison Base: Closing Total must match Opening Total.
-                    </p>
-                  </div>
+                  <h5 className="text-xs font-bold text-[#0B132B] dark:text-white">
+                    Kiosk Daily Check (Closing Total − Opening Total · {formatDateIST(kioskClosingDate)})
+                  </h5>
                   <div>
                     {kioskDailyCheckDiff === 0 ? (
                       <span className="inline-flex items-center px-2.5 py-1 rounded-md border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-300 font-semibold text-xs">

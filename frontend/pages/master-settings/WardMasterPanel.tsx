@@ -368,17 +368,10 @@ export const WardMasterPanel: React.FC<WardMasterPanelProps> = ({
       {/* Main Card */}
       <div className="bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 rounded-lg p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-          <div>
-            <h2 className="text-base font-semibold text-[#0B132B] dark:text-white flex items-center gap-2">
-              <MapPin className="h-4 w-4 text-[#0D2A6C] dark:text-blue-400" aria-hidden="true" />
-              Ward Master
-            </h2>
-            <p className="mt-1 text-slate-500 dark:text-slate-400">
-              Manage municipal wards per municipality. Admin enters ward numbers, names, and
-              activation status — active wards populate the Customer Registration &amp; Edit Ward
-              dropdown filtered by municipality.
-            </p>
-          </div>
+          <h2 className="text-base font-semibold text-[#0B132B] dark:text-white flex items-center gap-2">
+            <MapPin className="h-4 w-4 text-[#0D2A6C] dark:text-blue-400" aria-hidden="true" />
+            Ward Master
+          </h2>
           <div className="flex items-center gap-2 shrink-0">
             <Button
               type="button"

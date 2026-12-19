@@ -17,7 +17,7 @@ export function setCsrfToken(token: string | null) {
 }
 
 export function getCsrfToken(): string | null {
-  return inMemoryCsrfToken || readCsrfFromCookie();
+  return readCsrfFromCookie() || inMemoryCsrfToken;
 }
 
 export function setAuthToken(token: string | null) {
@@ -31,7 +31,12 @@ export function getAuthToken(): string | null {
 export function readCsrfFromCookie(): string | null {
   if (typeof document === 'undefined') return null;
   const match = document.cookie.match(/(?:^|;\s*)mun_csrf=([^;]+)/);
-  return match ? decodeURIComponent(match[1]) : null;
+  if (!match) return null;
+  try {
+    return decodeURIComponent(match[1]);
+  } catch {
+    return match[1];
+  }
 }
 
 export function emitCrossTabAuthEvent(type: 'LOGIN' | 'LOGOUT'): void {

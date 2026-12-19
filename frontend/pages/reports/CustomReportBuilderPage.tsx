@@ -268,14 +268,9 @@ export const CustomReportBuilderPage: React.FC<CustomReportBuilderPageProps> = (
   return (
     <div className="space-y-5">
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-bold text-[#0B132B] dark:text-white tracking-tight">
-            Custom Report Builder &amp; Saved Templates
-          </h1>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            Combine allowlisted fields, AND/OR conditions, safe calculated formula columns (e.g. <code className="font-mono">[serviceCharge] - [serviceCost]</code>), grouping &amp; totals.
-          </p>
-        </div>
+        <h1 className="text-xl font-bold text-[#0B132B] dark:text-white tracking-tight">
+          Custom Report Builder &amp; Saved Templates
+        </h1>
 
         <div className="flex flex-wrap items-center gap-2">
           <Button variant="outline" size="sm" loading={saving} onClick={handleSaveTemplate} icon={<Save className="h-3.5 w-3.5" />}>

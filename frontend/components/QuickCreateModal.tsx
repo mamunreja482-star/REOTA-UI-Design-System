@@ -234,7 +234,6 @@ export const QuickCreateModal: React.FC<QuickCreateModalProps> = ({
       isOpen={isOpen}
       onClose={handleClose}
       title={mode === 'customer' ? 'Register New Customer' : 'New Service Application'}
-      subtitle="Saves directly to live Cloud Firestore database."
       size="md"
       footer={
         <>

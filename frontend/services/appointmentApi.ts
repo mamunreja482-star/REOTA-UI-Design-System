@@ -100,6 +100,7 @@ export interface PublicAppointmentServiceItem {
 }
 
 export interface PublicAppointmentConfig {
+  appUrl?: string;
   publicBookingEnabled: boolean;
   confirmationMode: 'AUTOMATIC' | 'MANUAL';
   otpRequired: boolean;

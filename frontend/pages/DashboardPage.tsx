@@ -945,9 +945,6 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             <h2 className="text-lg sm:text-xl font-bold tracking-tight text-white truncate">
               {greeting}, <span className="text-[#FF4D5A]">{firstName}</span>
             </h2>
-            <p className="text-xs text-blue-100/80 mt-0.5 truncate">
-              Welcome to MUN COMPUTER ERP — Your Business Management Workspace · {role}
-            </p>
           </div>
         </div>
 
@@ -1875,14 +1872,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           className="bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4 shadow-sm"
         >
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-4">
-            <div>
-              <h3 className="text-sm font-bold text-[#0B132B] dark:text-white">
-                CSC Digital Service Center · 24 Live Operational KPIs
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
-                Live operational metrics across {liveCatalogSummary} ({liveActiveServicesCount} Active · {liveInactiveServicesCount} Inactive), PVC Printing, Grievances, PM-JAY, MMSBY &amp; e-KYC
-              </p>
-            </div>
+            <h3 className="text-sm font-bold text-[#0B132B] dark:text-white">
+              CSC Digital Service Center · 24 Live Operational KPIs
+            </h3>
             <div className="flex flex-wrap items-center gap-2">
               <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300">
                 <span>From</span>
@@ -2073,14 +2065,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         {/* Recent Applications Table (8 cols) */}
         <section className="lg:col-span-8 bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-sm">
           <div className="px-4 sm:px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
-              <h3 className="text-sm font-bold text-[#0B132B] dark:text-white">
-                Recent Applications
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                Click any row to inspect details or update status
-              </p>
-            </div>
+            <h3 className="text-sm font-bold text-[#0B132B] dark:text-white">
+              Recent Applications
+            </h3>
 
             <div className="relative w-full sm:w-56">
               <Search className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -2293,14 +2280,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       {isWidgetVisible('Recent Activities') && (
         <section className="bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-sm">
           <div className="px-4 sm:px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4">
-            <div>
-              <h3 className="text-sm font-bold text-[#0B132B] dark:text-white">
-                Recent Transactions
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                Latest payment collections across service counters
-              </p>
-            </div>
+            <h3 className="text-sm font-bold text-[#0B132B] dark:text-white">
+              Recent Transactions
+            </h3>
             <Button
               variant="outline"
               size="sm"

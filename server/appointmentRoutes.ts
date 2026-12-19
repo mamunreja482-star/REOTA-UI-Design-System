@@ -56,6 +56,10 @@ import {
 } from './rateLimiter.js';
 import { assertValidPdfBuffer } from './reports/pdfExportService.js';
 import {
+  buildAppointmentQrUrl,
+  resolveConfiguredAppBaseUrl,
+} from '../shared/appointmentQr.js';
+import {
   AppointmentHolidayRecord,
   DEFAULT_LUNCH_END_TIME,
   DEFAULT_LUNCH_START_TIME,
@@ -365,7 +369,10 @@ function buildConfirmationSlip(
     remarks: record.remarks || '',
     assignedCounterCode: record.assignedCounterCode || 'Counter Allocation at Desk',
     assignedStaffName: record.assignedStaffName || 'Assigned at Check-In',
-    qrPayload: record.qrPayload || `?trackAppointment=${encodeURIComponent(record.appointmentId)}`,
+    qrPayload: buildAppointmentQrUrl({
+      appUrl: resolveConfiguredAppBaseUrl(),
+      appointmentId: record.appointmentId,
+    }),
     bookedAt: record.createdAt,
     company: {
       companyName: cp.companyName,
@@ -416,7 +423,10 @@ function buildPublicConfirmationSlip(
     mobileMasked: maskMobile(record.mobile),
     assignedCounterCode: full.assignedCounterCode,
     assignedStaffName: full.assignedStaffName,
-    qrPayload: `?trackAppointment=${encodeURIComponent(record.appointmentId)}`,
+    qrPayload: buildAppointmentQrUrl({
+      appUrl: resolveConfiguredAppBaseUrl(),
+      appointmentId: record.appointmentId,
+    }),
     bookedAt: full.bookedAt,
     trackingTokenExpiresAt: record.trackingTokenExpiresAt || null,
     company: full.company,
@@ -773,14 +783,19 @@ function getNextAvailableDates(
 async function generateAppointmentSlipPdfBuffer(
   record: AppointmentRecord,
   p3: Phase03Store,
-  options?: { publicMasked?: boolean }
+  options?: { publicMasked?: boolean; trackingToken?: string | null }
 ): Promise<Buffer> {
   const { default: PDFDocument } = await import('pdfkit');
   const isPublicMasked = Boolean(options?.publicMasked);
   const slip = isPublicMasked
     ? buildPublicConfirmationSlip(record, p3)
     : buildConfirmationSlip(record, p3);
-  const qrBuffer = await QRCode.toBuffer(slip.qrPayload, {
+  const qrContent = buildAppointmentQrUrl({
+    appUrl: resolveConfiguredAppBaseUrl(),
+    appointmentId: record.appointmentId,
+    trackingToken: options?.trackingToken || null,
+  });
+  const qrBuffer = await QRCode.toBuffer(qrContent, {
     width: 140,
     margin: 1,
     errorCorrectionLevel: 'M',
@@ -1303,6 +1318,7 @@ export function registerAppointmentRoutes(
       });
 
     return ok(res, {
+      appUrl: resolveConfiguredAppBaseUrl(),
       publicBookingEnabled: settings.publicBookingEnabled,
       confirmationMode: settings.confirmationMode,
       otpRequired: settings.otpRequired,
@@ -2128,8 +2144,16 @@ export function registerAppointmentRoutes(
         referenceNumber || (matchedCustomer ? getCustomerReferenceNo(matchedCustomer) : undefined);
 
       const trackingTokenExpiresAt = computeTrackingTokenExpiry(appointmentDate);
-      const qrPayloadPersisted = `?trackAppointment=${encodeURIComponent(formattedAppointmentId)}`;
-      const qrPayloadEphemeral = `?trackAppointment=${encodeURIComponent(formattedAppointmentId)}&token=${encodeURIComponent(trackingToken)}`;
+      const appUrl = resolveConfiguredAppBaseUrl();
+      const qrPayloadPersisted = buildAppointmentQrUrl({
+        appUrl,
+        appointmentId: formattedAppointmentId,
+      });
+      const qrPayloadEphemeral = buildAppointmentQrUrl({
+        appUrl,
+        appointmentId: formattedAppointmentId,
+        trackingToken,
+      });
 
       const record: AppointmentRecord = {
         id: erp.nextNumericId('appointment'),
@@ -2565,7 +2589,10 @@ export function registerAppointmentRoutes(
     }
 
     try {
-      const pdfBuf = await generateAppointmentSlipPdfBuffer(record, p3, { publicMasked: true });
+      const pdfBuf = await generateAppointmentSlipPdfBuffer(record, p3, {
+        publicMasked: true,
+        trackingToken,
+      });
       res.setHeader('Content-Type', 'application/pdf');
       res.setHeader(
         'Content-Disposition',
@@ -3598,8 +3625,16 @@ export function registerAppointmentRoutes(
       const trackingToken = generateToken(18);
       const trackingTokenHash = sha256(trackingToken);
       const trackingTokenExpiresAt = computeTrackingTokenExpiry(appointmentDate);
-      const qrPayloadPersisted = `?trackAppointment=${encodeURIComponent(formattedAppointmentId)}`;
-      const qrPayloadEphemeral = `?trackAppointment=${encodeURIComponent(formattedAppointmentId)}&token=${encodeURIComponent(trackingToken)}`;
+      const appUrl = resolveConfiguredAppBaseUrl();
+      const qrPayloadPersisted = buildAppointmentQrUrl({
+        appUrl,
+        appointmentId: formattedAppointmentId,
+      });
+      const qrPayloadEphemeral = buildAppointmentQrUrl({
+        appUrl,
+        appointmentId: formattedAppointmentId,
+        trackingToken,
+      });
       const nowIso = new Date().toISOString();
 
       const matchedCustomer = resolveLinkedCustomer(erp, {
@@ -5246,8 +5281,16 @@ export function registerAppointmentRoutes(
       const trackingToken = generateToken(18);
       const trackingTokenHash = sha256(trackingToken);
       const trackingTokenExpiresAt = computeTrackingTokenExpiry(appointmentDate);
-      const qrPayloadPersisted = `?trackAppointment=${encodeURIComponent(formattedAppointmentId)}`;
-      const qrPayloadEphemeral = `?trackAppointment=${encodeURIComponent(formattedAppointmentId)}&token=${encodeURIComponent(trackingToken)}`;
+      const appUrl = resolveConfiguredAppBaseUrl();
+      const qrPayloadPersisted = buildAppointmentQrUrl({
+        appUrl,
+        appointmentId: formattedAppointmentId,
+      });
+      const qrPayloadEphemeral = buildAppointmentQrUrl({
+        appUrl,
+        appointmentId: formattedAppointmentId,
+        trackingToken,
+      });
       const nowIso = new Date().toISOString();
 
       const record: AppointmentRecord = {

@@ -1494,15 +1494,10 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
     <div className="space-y-5">
       {/* Page Header */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-xl font-bold tracking-tight text-[#0B132B] dark:text-white flex items-center gap-2">
-            <CalendarClock className="h-5 w-5 text-[#0D2A6C] dark:text-blue-400" />
-            Appointments &amp; Daily Queue Desk
-          </h1>
-          <p className="text-xs text-neutral-600 dark:text-neutral-400 mt-0.5">
-            Automatic confirmation · Shared capacity {summary?.dailyCapacity ?? 30} units/day · Public online OTP bookings &amp; Admin multi-service bookings
-          </p>
-        </div>
+        <h1 className="text-xl font-bold tracking-tight text-[#0B132B] dark:text-white flex items-center gap-2">
+          <CalendarClock className="h-5 w-5 text-[#0D2A6C] dark:text-blue-400" />
+          Appointments &amp; Daily Queue Desk
+        </h1>
         <div className="flex items-center gap-2 flex-wrap shrink-0">
           <Button
             variant="outline"
@@ -2539,9 +2534,6 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
         size="md"
       >
         <div className="space-y-4 text-xs text-center">
-          <p className="text-neutral-600 dark:text-neutral-300">
-            Print this QR poster at the shop counter or share the direct link on WhatsApp so citizens can book verified appointments online.
-          </p>
           <div className="p-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#070D1F] inline-block">
             {publicQrUrl ? (
               <img src={publicQrUrl} alt="Public Booking QR" className="h-52 w-52 mx-auto" />
@@ -2988,10 +2980,7 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
         size="lg"
       >
         <div className="space-y-3 text-xs">
-          <div className="flex items-center justify-between">
-            <p className="text-neutral-500">
-              Tracks OTP rate limits, max verification attempts, session mismatches, and invalid/expired tracking token probes (masked identifiers only).
-            </p>
+          <div className="flex items-center justify-end">
             <Button
               variant="outline"
               size="sm"

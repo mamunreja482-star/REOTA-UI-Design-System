@@ -1738,16 +1738,10 @@ export const PvcPrintingPage: React.FC<PvcPrintingPageProps> = ({
     <div className="space-y-5">
       {/* Header */}
       <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
-        <div>
-          <h2 className={`${embedded ? 'text-lg' : 'text-xl'} font-bold tracking-tight text-[#0B132B] dark:text-white flex items-center gap-2`}>
-            <CreditCard className="h-5 w-5 text-[#0D2A6C] dark:text-blue-400 shrink-0" />
-            <span>PVC Card Printing Workspace (Individual &amp; Wholesale)</span>
-          </h2>
-          <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-1">
-            {cardTypes.length} Card Types · Individual Slabs: 1 PC ₹80 · 2–4 PC ₹77.50 · 5–6 PC ₹75 · 7–10 PC ₹72.50 · 11–13 PC ₹70 · Wholesale Slabs:{' '}
-            {wholesaleSlabs.length === 0 ? 'Custom / Admin-Configured' : `${wholesaleSlabs.length} active`}
-          </p>
-        </div>
+        <h2 className={`${embedded ? 'text-lg' : 'text-xl'} font-bold tracking-tight text-[#0B132B] dark:text-white flex items-center gap-2`}>
+          <CreditCard className="h-5 w-5 text-[#0D2A6C] dark:text-blue-400 shrink-0" />
+          <span>PVC Card Printing Workspace (Individual &amp; Wholesale)</span>
+        </h2>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           <div className="inline-flex flex-wrap rounded-md border border-slate-200 dark:border-neutral-700 overflow-hidden bg-[#F4F6FA] dark:bg-[#0B132B]/90">
@@ -2009,9 +2003,6 @@ export const PvcPrintingPage: React.FC<PvcPrintingPageProps> = ({
                 </button>
               )}
             </div>
-            <p className="text-neutral-500">
-              All edits validate non-overlapping ranges and automatically write to PVC Rate History.
-            </p>
             {canEditSlabs ? (
               <form onSubmit={handleSaveSlab} className="space-y-3">
                 <div>
@@ -2213,15 +2204,10 @@ export const PvcPrintingPage: React.FC<PvcPrintingPageProps> = ({
           {/* Per-Shop Custom Rate & Approval Control */}
           <div className="bg-white dark:bg-[#0B132B]/90 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
             <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-              <div>
-                <h3 className="text-sm font-semibold flex items-center gap-2">
-                  <IndianRupee className="h-4 w-4 text-[#0D2A6C] dark:text-blue-400" />
-                  Wholesale Partner Rate &amp; Approval Control
-                </h3>
-                <p className="text-[11px] text-neutral-500 mt-0.5">
-                  Leave Custom Rate blank to automatically apply Wholesale Rate Slabs. All changes are recorded permanently in the audit log below.
-                </p>
-              </div>
+              <h3 className="text-sm font-semibold flex items-center gap-2">
+                <IndianRupee className="h-4 w-4 text-[#0D2A6C] dark:text-blue-400" />
+                Wholesale Partner Rate &amp; Approval Control
+              </h3>
               <Button size="sm" variant="outline" onClick={() => setTab('slabs')}>
                 Edit Wholesale Slabs ({wholesaleSlabs.length})
               </Button>
@@ -2490,15 +2476,10 @@ export const PvcPrintingPage: React.FC<PvcPrintingPageProps> = ({
       {tab === 'profiles' && (
         <div className="bg-white dark:bg-[#0B132B]/90 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
           <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-            <div>
-              <h3 className="text-sm font-semibold flex items-center gap-2">
-                <Users className="h-4 w-4" />
-                Individual &amp; Wholesale Customer Ledger ({filteredProfiles.length})
-              </h3>
-              <p className="text-[11px] text-neutral-500 mt-0.5">
-                Unified billing, printed card volume &amp; pending due directory across all PVC customers and wholesale shops
-              </p>
-            </div>
+            <h3 className="text-sm font-semibold flex items-center gap-2">
+              <Users className="h-4 w-4" />
+              Individual &amp; Wholesale Customer Ledger ({filteredProfiles.length})
+            </h3>
             <div className="flex flex-wrap items-center gap-2">
               <div className="relative">
                 <Search className="h-3.5 w-3.5 text-neutral-400 absolute left-2.5 top-1/2 -translate-y-1/2" />

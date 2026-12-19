@@ -11,6 +11,7 @@ import {
   redactSensitiveErrorText,
   sanitizeText,
   sha256,
+  verifyCsrfTokenPair,
   verifyPassword,
   verifyTimingSafeHex,
 } from './crypto.js';
@@ -119,6 +120,12 @@ export interface AuthRoutesDeps {
     mod: ModuleKey,
     perm: PermissionType
   ) => (req: AuthedRequest, res: Response, next: NextFunction) => void;
+  evaluateMutationOrigin?: (req: Request) => {
+    allowed: boolean;
+    code?: string;
+    rejectionReason?: string;
+    reason?: string;
+  };
   validateMutationOrigin?: (req: Request) => string | null;
   setSessionCookies: (res: Response, rawToken: string, csrfToken: string, maxAgeMs: number) => void;
   clearSessionCookies: (res: Response) => void;
@@ -202,6 +209,7 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
     requireAuth,
     resolveSessionFromRequest,
     requirePermission,
+    evaluateMutationOrigin,
     validateMutationOrigin,
     setSessionCookies,
     clearSessionCookies,
@@ -2808,7 +2816,7 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
       }
 
       session.lastActiveAt = new Date().toISOString();
-      let csrfToken = cookies['mun_csrf'] ? decodeURIComponent(cookies['mun_csrf']) : null;
+      let csrfToken = cookies['mun_csrf'] ? cookies['mun_csrf'].trim() || null : null;
       if (resolved.source === 'cookie' && !csrfToken) {
         csrfToken = generateToken(24);
         const remainingMs = Math.max(60_000, session.expiresAt - Date.now());
@@ -2862,28 +2870,57 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
         if (resolved.hasCookieToken) {
           clearSessionCookies(res);
         }
+        if (resolved.status === 401) {
+          return apiError(res, resolved.message, resolved.status, {
+            code: ['SESSION_INVALID'],
+            rejectionReason: ['SESSION_INVALID'],
+          });
+        }
         return apiError(res, resolved.message, resolved.status);
       }
 
       const { user, session, rawToken, source, cookies } = resolved;
       if (source === 'cookie') {
-        const originErr = validateMutationOrigin?.(req);
-        if (originErr) {
-          const code = /malformed/i.test(originErr) ? 'ORIGIN_MALFORMED' : 'ORIGIN_NOT_ALLOWED';
-          return apiError(res, originErr, 403, { code: [code] });
+        if (evaluateMutationOrigin) {
+          const originCheck = evaluateMutationOrigin(req);
+          if (!originCheck.allowed) {
+            const code = originCheck.code || 'ORIGIN_NOT_ALLOWED';
+            const rejectionReason = originCheck.rejectionReason || 'ORIGIN_MISMATCH';
+            return apiError(
+              res,
+              originCheck.reason || 'Cross-origin state mutation blocked by Origin policy.',
+              403,
+              { code: [code], rejectionReason: [rejectionReason] }
+            );
+          }
+        } else {
+          const originErr = validateMutationOrigin?.(req);
+          if (originErr) {
+            const isMalformed = /malformed/i.test(originErr);
+            const isNull = /opaque "null"/i.test(originErr);
+            const code = isMalformed ? 'ORIGIN_MALFORMED' : 'ORIGIN_NOT_ALLOWED';
+            const rejectionReason = isMalformed
+              ? 'ORIGIN_MALFORMED'
+              : isNull
+                ? 'ORIGIN_OPAQUE_NULL'
+                : 'ORIGIN_MISMATCH';
+            return apiError(res, originErr, 403, {
+              code: [code],
+              rejectionReason: [rejectionReason],
+            });
+          }
         }
-        const csrfCookie = cookies['mun_csrf'];
-        const csrfHeader = typeof req.headers['x-csrf-token'] === 'string' ? req.headers['x-csrf-token'] : '';
-        const csrfCookieBuf = Buffer.from(csrfCookie || '', 'utf8');
-        const csrfHeaderBuf = Buffer.from(csrfHeader, 'utf8');
-        const csrfValid =
-          csrfCookieBuf.length > 0 &&
-          csrfCookieBuf.length === csrfHeaderBuf.length &&
-          crypto.timingSafeEqual(csrfCookieBuf, csrfHeaderBuf);
-        if (!csrfValid) {
-          return apiError(res, 'Invalid or missing CSRF token for session refresh.', 403, {
-            code: ['CSRF_TOKEN_INVALID'],
-          });
+        const csrfCheck = verifyCsrfTokenPair(cookies['mun_csrf'], req.headers['x-csrf-token']);
+        if (!csrfCheck.valid) {
+          return apiError(
+            res,
+            `Invalid or missing CSRF token for session refresh: ${csrfCheck.message}`,
+            403,
+            {
+              code: ['CSRF_TOKEN_INVALID'],
+              rejectionReason: [csrfCheck.rejectionReason],
+            }
+          );
         }
       }
 
@@ -3022,8 +3059,7 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
         );
       }
       const remainingMs = Math.max(1000, nextExpiresAt - nowMs);
-      const nextCsrf =
-        (cookies['mun_csrf'] ? decodeURIComponent(cookies['mun_csrf']) : '') || generateToken(24);
+      const nextCsrf = (cookies['mun_csrf'] ? cookies['mun_csrf'].trim() : '') || generateToken(24);
       setSessionCookies(res, rawToken, nextCsrf, remainingMs);
       if (session.deviceId) {
         appendDeviceBindingCookie(req, res, session.deviceId);
@@ -3078,7 +3114,14 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
     const session = req.authSession!;
     const cookieHeader = req.headers.cookie || '';
     const csrfMatch = cookieHeader.match(/(?:^|;\s*)mun_csrf=([^;]+)/);
-    const csrfToken = csrfMatch ? decodeURIComponent(csrfMatch[1]) : null;
+    let csrfToken: string | null = null;
+    if (csrfMatch) {
+      try {
+        csrfToken = decodeURIComponent(csrfMatch[1]);
+      } catch {
+        csrfToken = csrfMatch[1];
+      }
+    }
     return apiSuccess(res, {
       user: store.sanitizePublicUser(user, true),
       permissions: store.getEffectivePermissions(user),

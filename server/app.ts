@@ -15,6 +15,7 @@ import {
   TOTP_CIPHER_VERSION,
   TOTP_KEY_PRECEDENCE_POLICY,
   validateEncryptionConfiguration,
+  verifyCsrfTokenPair,
   verifyPassword,
 } from './crypto.js';
 import { getClientIp } from './clientIp.js';
@@ -255,15 +256,74 @@ function apiError(
     Array.isArray(errors?.code) && typeof errors.code[0] === 'string' && errors.code[0].trim()
       ? errors.code[0].trim()
       : undefined;
+  const explicitReason =
+    Array.isArray(errors?.rejectionReason) &&
+    typeof errors.rejectionReason[0] === 'string' &&
+    errors.rejectionReason[0].trim()
+      ? errors.rejectionReason[0].trim()
+      : undefined;
   return res.status(status).json({
     success: false,
-    ...(explicitCode ? { code: explicitCode, error: { code: explicitCode, message } } : {}),
+    ...(explicitCode
+      ? {
+          code: explicitCode,
+          ...(explicitReason ? { rejectionReason: explicitReason } : {}),
+          error: {
+            code: explicitCode,
+            ...(explicitReason ? { reason: explicitReason } : {}),
+            message,
+          },
+        }
+      : explicitReason
+        ? { rejectionReason: explicitReason }
+        : {}),
     message,
     data: null,
     meta: {
       timestamp: new Date().toISOString(),
     },
     ...(errors ? { errors } : {}),
+  });
+}
+
+function logAuthPolicyRejection(
+  req: Request,
+  details: {
+    stage: 'cors_preflight' | 'origin_middleware' | 'require_auth_session' | 'require_auth_origin' | 'require_auth_csrf';
+    code: string;
+    rejectionReason: string;
+    authSource?: 'bearer' | 'cookie' | 'none';
+    hasSessionCookie?: boolean;
+    hasCsrfCookie?: boolean;
+    hasCsrfHeader?: boolean;
+  }
+): void {
+  const safePath = String(req.originalUrl || req.path || '').split('?')[0].slice(0, 160);
+  const safeOrigin = typeof req.headers.origin === 'string' ? req.headers.origin.trim().slice(0, 160) : null;
+  const safeHost = typeof req.headers.host === 'string' ? req.headers.host.trim().slice(0, 160) : null;
+  const safeFetchSite =
+    typeof req.headers['sec-fetch-site'] === 'string'
+      ? req.headers['sec-fetch-site'].trim().slice(0, 40)
+      : null;
+  console.warn('[AuthPolicyRejection]', {
+    stage: details.stage,
+    code: details.code,
+    rejectionReason: details.rejectionReason,
+    method: (req.method || 'GET').toUpperCase(),
+    path: safePath,
+    origin: safeOrigin,
+    host: safeHost,
+    secFetchSite: safeFetchSite,
+    ...(details.authSource ? { authSource: details.authSource } : {}),
+    ...(typeof details.hasSessionCookie === 'boolean'
+      ? { hasSessionCookie: details.hasSessionCookie }
+      : {}),
+    ...(typeof details.hasCsrfCookie === 'boolean'
+      ? { hasCsrfCookie: details.hasCsrfCookie }
+      : {}),
+    ...(typeof details.hasCsrfHeader === 'boolean'
+      ? { hasCsrfHeader: details.hasCsrfHeader }
+      : {}),
   });
 }
 
@@ -633,11 +693,18 @@ export function createApp(
 
     if (methodUpper === 'OPTIONS') {
       if (!originCheck.allowed) {
+        const code = originCheck.code || 'ORIGIN_NOT_ALLOWED';
+        const rejectionReason = originCheck.rejectionReason || 'ORIGIN_MISMATCH';
+        logAuthPolicyRejection(req, {
+          stage: 'cors_preflight',
+          code,
+          rejectionReason,
+        });
         return apiError(
           res,
           originCheck.reason || 'Cross-origin preflight blocked by Origin policy.',
           403,
-          { code: [originCheck.code || 'ORIGIN_NOT_ALLOWED'] }
+          { code: [code], rejectionReason: [rejectionReason] }
         );
       }
       const preflightHeaders = buildCorsHeaders({
@@ -667,13 +734,20 @@ export function createApp(
       !originCheck.allowed &&
       ['POST', 'PUT', 'PATCH', 'DELETE'].includes(methodUpper)
     ) {
+      const code = originCheck.code || 'ORIGIN_NOT_ALLOWED';
+      const rejectionReason = originCheck.rejectionReason || 'ORIGIN_MISMATCH';
+      logAuthPolicyRejection(req, {
+        stage: 'origin_middleware',
+        code,
+        rejectionReason,
+      });
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
       return apiError(
         res,
         originCheck.reason || 'Cross-origin state mutation blocked by Origin policy.',
         403,
-        { code: [originCheck.code || 'ORIGIN_NOT_ALLOWED'] }
+        { code: [code], rejectionReason: [rejectionReason] }
       );
     }
 
@@ -1887,6 +1961,19 @@ export function createApp(
 
     const resolved = resolveSessionFromRequest(req);
     if (!resolved.ok) {
+      if (resolved.status === 401) {
+        logAuthPolicyRejection(req, {
+          stage: 'require_auth_session',
+          code: 'SESSION_INVALID',
+          rejectionReason: 'SESSION_INVALID',
+          authSource: resolved.hasBearerToken ? 'bearer' : resolved.hasCookieToken ? 'cookie' : 'none',
+          hasSessionCookie: resolved.hasCookieToken,
+        });
+        return apiError(res, resolved.message, resolved.status, {
+          code: ['SESSION_INVALID'],
+          rejectionReason: ['SESSION_INVALID'],
+        });
+      }
       return apiError(res, resolved.message, resolved.status);
     }
 
@@ -1912,7 +1999,10 @@ export function createApp(
               session.status = 'REVOKED';
               store.revokedTokenHashes.add(session.tokenHash);
               store.revokedTokenHashes.add(sha256(rawToken));
-              return apiError(res, remote.reason || 'Session has been invalidated.', 401);
+              return apiError(res, remote.reason || 'Session has been invalidated.', 401, {
+                code: ['SESSION_INVALID'],
+                rejectionReason: ['SESSION_INVALID'],
+              });
             }
             if (remote.remoteRole && !store.isProtectedCoreUser(user)) {
               user.role = remote.remoteRole;
@@ -2016,24 +2106,40 @@ export function createApp(
     ) {
       const originCheck = evaluateMutationOrigin(req);
       if (!originCheck.allowed) {
+        const code = originCheck.code || 'ORIGIN_NOT_ALLOWED';
+        const rejectionReason = originCheck.rejectionReason || 'ORIGIN_MISMATCH';
+        logAuthPolicyRejection(req, {
+          stage: 'require_auth_origin',
+          code,
+          rejectionReason,
+          authSource: source,
+          hasSessionCookie: Boolean(cookies[SESSION_COOKIE]),
+          hasCsrfCookie: Boolean(cookies[CSRF_COOKIE]),
+          hasCsrfHeader:
+            typeof req.headers['x-csrf-token'] === 'string' &&
+            req.headers['x-csrf-token'].trim().length > 0,
+        });
         return apiError(
           res,
           originCheck.reason || 'Cross-origin state mutation blocked by Origin policy.',
           403,
-          { code: [originCheck.code || 'ORIGIN_NOT_ALLOWED'] }
+          { code: [code], rejectionReason: [rejectionReason] }
         );
       }
-      const csrfCookie = cookies[CSRF_COOKIE];
-      const csrfHeader = typeof req.headers['x-csrf-token'] === 'string' ? req.headers['x-csrf-token'] : '';
-      const csrfBufA = Buffer.from(String(csrfCookie || ''), 'utf8');
-      const csrfBufB = Buffer.from(csrfHeader, 'utf8');
-      const csrfValid =
-        csrfBufA.length > 0 &&
-        csrfBufA.length === csrfBufB.length &&
-        crypto.timingSafeEqual(csrfBufA, csrfBufB);
-      if (!csrfValid) {
-        return apiError(res, 'Invalid or missing CSRF token.', 403, {
+      const csrfCheck = verifyCsrfTokenPair(cookies[CSRF_COOKIE], req.headers['x-csrf-token']);
+      if (!csrfCheck.valid) {
+        logAuthPolicyRejection(req, {
+          stage: 'require_auth_csrf',
+          code: 'CSRF_TOKEN_INVALID',
+          rejectionReason: csrfCheck.rejectionReason,
+          authSource: source,
+          hasSessionCookie: Boolean(cookies[SESSION_COOKIE]),
+          hasCsrfCookie: csrfCheck.hasCsrfCookie,
+          hasCsrfHeader: csrfCheck.hasCsrfHeader,
+        });
+        return apiError(res, `Invalid or missing CSRF token: ${csrfCheck.message}`, 403, {
           code: ['CSRF_TOKEN_INVALID'],
+          rejectionReason: [csrfCheck.rejectionReason],
         });
       }
     }
@@ -2598,6 +2704,7 @@ export function createApp(
     requireAuth,
     resolveSessionFromRequest,
     requirePermission,
+    evaluateMutationOrigin,
     validateMutationOrigin,
     setSessionCookies,
     clearSessionCookies,

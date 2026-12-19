@@ -86,12 +86,7 @@ export const CustomersPage: React.FC<CustomersPageProps> = ({
   return (
     <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-xl font-bold text-[#0B132B] dark:text-white">Customers Directory</h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            Client directory with duplicate Mobile/Aadhaar protection controlled via Master Settings
-          </p>
-        </div>
+        <h2 className="text-xl font-bold text-[#0B132B] dark:text-white">Customers Directory</h2>
         <Button
           variant="primary"
           size="sm"
@@ -212,12 +207,7 @@ export const ApplicationsPage: React.FC<ApplicationsPageProps> = ({
   return (
     <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-xl font-bold text-[#0B132B] dark:text-white">Applications Queue</h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            Click any application row to inspect details or update operational status
-          </p>
-        </div>
+        <h2 className="text-xl font-bold text-[#0B132B] dark:text-white">Applications Queue</h2>
         <Button
           variant="primary"
           size="sm"
@@ -316,12 +306,7 @@ export const TransactionsPage: React.FC<{ transactions: TransactionRecord[] }> =
 
   return (
     <div className="space-y-5">
-      <div>
-        <h2 className="text-xl font-bold text-[#0B132B] dark:text-white">Transactions Ledger</h2>
-        <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-          Counter settlements in INR (₹) · Sequential FY receipt numbering managed in Master Settings
-        </p>
-      </div>
+      <h2 className="text-xl font-bold text-[#0B132B] dark:text-white">Transactions Ledger</h2>
 
       <div className="bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
         <DataTable
@@ -414,14 +399,9 @@ export const NotificationsPage: React.FC<{
   return (
     <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-xl font-bold text-[#0B132B] dark:text-white">
-            Notifications &amp; Consent-Gated Dispatches
-          </h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            Real-time Cloud Firestore dashboard alerts &amp; SMS/WhatsApp/Email logs ({unreadCount} unread)
-          </p>
-        </div>
+        <h2 className="text-xl font-bold text-[#0B132B] dark:text-white">
+          Notifications &amp; Consent-Gated Dispatches
+        </h2>
         <div className="flex flex-wrap items-center gap-2">
           <div className="inline-flex rounded-md border border-slate-200 dark:border-slate-800 overflow-hidden text-xs">
             <button

@@ -746,9 +746,6 @@ export const MasterSettingsHub: React.FC<MasterSettingsHubProps> = ({
             <h3 className="text-sm font-semibold text-[#0B132B] dark:text-white">
               Role-Based &amp; Individual Permission Matrix
             </h3>
-            <p className="text-xs text-slate-600 dark:text-slate-300">
-              Manage 21 Phase 01–03 operational, financial, and governance modules across ADMIN, MANAGER, and STAFF with per-user overrides.
-            </p>
             <Button variant="primary" size="sm" onClick={() => onNavigate('permissions')} icon={<KeyRound className="h-3.5 w-3.5" />}>
               Open Full Permission Matrix
             </Button>
@@ -812,14 +809,9 @@ export const MasterSettingsHub: React.FC<MasterSettingsHubProps> = ({
     <div className="space-y-5">
       {/* Header + Search + Category Filter */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-[#0B132B] dark:text-white">
-            {t.masterSettingsTitle}
-          </h2>
-          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            {t.masterSettingsSubtitle}
-          </p>
-        </div>
+        <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-[#0B132B] dark:text-white">
+          {t.masterSettingsTitle}
+        </h2>
 
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative w-full sm:w-64">

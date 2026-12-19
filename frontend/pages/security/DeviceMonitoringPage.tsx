@@ -342,14 +342,9 @@ export const DeviceMonitoringPage: React.FC<DeviceMonitoringPageProps> = ({
   return (
     <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-xl font-bold text-[#0B132B] dark:text-white">
-            Device Monitoring &amp; Global 3-Device Policy
-          </h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            Maximum 3 approved physical devices across Admin, Manager &amp; Staff · Master Admin approval, revocation &amp; recovery trail
-          </p>
-        </div>
+        <h2 className="text-xl font-bold text-[#0B132B] dark:text-white">
+          Device Monitoring &amp; Global 3-Device Policy
+        </h2>
         <Button variant="outline" size="sm" onClick={loadAll} icon={<RefreshCw className="h-3.5 w-3.5" />}>
           Refresh
         </Button>

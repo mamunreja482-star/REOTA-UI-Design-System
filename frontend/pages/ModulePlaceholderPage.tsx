@@ -40,9 +40,6 @@ export const ModulePlaceholderPage: React.FC<ModulePlaceholderPageProps> = ({
         <h3 className="text-sm font-semibold text-[#0B132B] dark:text-white">
           Module Blueprint Notice
         </h3>
-        <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-          Per the system architecture blueprint, operational and ledger tables below are mapped for PHP/MySQL integration while Master Settings, Security, and User Access Control run on the live Express API.
-        </p>
 
         <div className="mt-6 grid grid-cols-1 md:grid-cols-2 gap-4">
           <div className="bg-white dark:bg-[#070D1F] border border-slate-200 dark:border-slate-800 rounded-md p-4">

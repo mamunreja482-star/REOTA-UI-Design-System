@@ -471,14 +471,9 @@ export const ApplicationsWorkspacePage: React.FC<ApplicationsWorkspacePageProps>
   return (
     <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-xl font-bold text-[#0B132B] dark:text-white">
-            Applications Management Hub
-          </h2>
-          <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-1">
-            Dual creation workflows, 12-status tracking, document verification, dynamic reference numbers &amp; handover
-          </p>
-        </div>
+        <h2 className="text-xl font-bold text-[#0B132B] dark:text-white">
+          Applications Management Hub
+        </h2>
 
         <Button
           size="sm"

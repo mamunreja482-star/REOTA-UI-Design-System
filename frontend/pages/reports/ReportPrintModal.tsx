@@ -183,14 +183,9 @@ export const ReportPrintModal: React.FC<ReportPrintModalProps> = ({
       <div className="mun-print-modal-card bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 rounded-lg w-full max-w-6xl max-h-[92vh] flex flex-col overflow-hidden">
         {/* Top Bar (no-print) */}
         <div className="no-print px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4 shrink-0">
-          <div>
-            <h3 className="text-sm font-bold text-[#0B132B] dark:text-white">
-              Enterprise Print &amp; PDF Studio — {dataset.title}
-            </h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Configure paper dimensions, columns, language, watermark, and security before printing or PDF export.
-            </p>
-          </div>
+          <h3 className="text-sm font-bold text-[#0B132B] dark:text-white">
+            Enterprise Print &amp; PDF Studio — {dataset.title}
+          </h3>
           <button
             type="button"
             onClick={onClose}

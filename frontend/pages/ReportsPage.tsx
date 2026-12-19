@@ -1001,14 +1001,9 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
   return (
     <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 no-print">
-        <div>
-          <h2 className="text-xl font-bold text-[#0B132B] dark:text-white">
-            {t.reportsTitle}
-          </h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 tabular-nums">
-            {availableReportTypes.length} live Enterprise MIS reports · {formatCatalogCountSummary(unifiedStats)} ({unifiedStats.activeServices} Active) · {getCurrentFyLabelIST()} (INR ₹ &amp; DD/MM/YYYY IST) · Every export is audit-logged
-          </p>
-        </div>
+        <h2 className="text-xl font-bold text-[#0B132B] dark:text-white">
+          {t.reportsTitle}
+        </h2>
 
         <div className="flex flex-wrap items-center gap-2">
           <Button

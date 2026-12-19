@@ -191,14 +191,9 @@ export const ScheduledReportsPage: React.FC<ScheduledReportsPageProps> = ({ onSh
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-xl font-bold text-[#0B132B] dark:text-white tracking-tight">
-          Automated Scheduled Reports &amp; Delivery Logs
-        </h1>
-        <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-          Configure Daily, Weekly, Monthly, Quarterly, and Financial Year report jobs stored directly into the private encrypted archive. External Email/WhatsApp delivery reports exact integration status without mocking.
-        </p>
-      </div>
+      <h1 className="text-xl font-bold text-[#0B132B] dark:text-white tracking-tight">
+        Automated Scheduled Reports &amp; Delivery Logs
+      </h1>
 
       {/* Create Schedule Form */}
       <form

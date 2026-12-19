@@ -203,14 +203,9 @@ export const BusinessAnalyticsPage: React.FC<BusinessAnalyticsPageProps> = ({ on
   return (
     <div className="space-y-6">
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-xl font-bold text-[#0B132B] dark:text-white tracking-tight">
-            Business Intelligence &amp; Interactive Analytics
-          </h1>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            13 analytical views computed directly from posted GL vouchers, confirmed receipts, CRM records, and SLA filings.
-          </p>
-        </div>
+        <h1 className="text-xl font-bold text-[#0B132B] dark:text-white tracking-tight">
+          Business Intelligence &amp; Interactive Analytics
+        </h1>
 
         <div className="flex flex-wrap items-center gap-2 text-xs">
           {(['daily', 'monthly', 'quarterly', 'yearly'] as const).map((g) => (

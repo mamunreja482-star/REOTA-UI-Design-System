@@ -25,6 +25,7 @@
     "firebase": "12.19.0",
     "firebase-admin": "14.5.1",
     "google-auth-library": "11.3.4",
+    "html5-qrcode": "^2.3.9",
     "jose": "6.3.0",
     "jspdf": "4.2.1",
     "jspdf-autotable": "5.0.9",

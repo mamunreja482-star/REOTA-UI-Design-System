@@ -47,7 +47,7 @@ function buildAllowedOrigins(env) {
       if (norm) allowed.add(norm);
     }
   }
-  for (const rawSingle of [env?.FRONTEND_URL, env?.STAGING_URL, env?.VERCEL_URL]) {
+  for (const rawSingle of [env?.APP_URL, env?.FRONTEND_URL, env?.STAGING_URL, env?.VERCEL_URL]) {
     const norm = normalizeOriginValue(rawSingle);
     if (norm) allowed.add(norm);
   }
@@ -64,6 +64,7 @@ function evaluateRequestOrigin(request, incomingUrl, env) {
       allowed: false,
       normalizedOrigin: null,
       code: 'ORIGIN_NOT_ALLOWED',
+      rejectionReason: 'ORIGIN_OPAQUE_NULL',
       message: 'Cross-origin request blocked: opaque "null" Origin is not allowed.',
     };
   }
@@ -73,6 +74,7 @@ function evaluateRequestOrigin(request, incomingUrl, env) {
       allowed: false,
       normalizedOrigin: null,
       code: 'ORIGIN_MALFORMED',
+      rejectionReason: 'ORIGIN_MALFORMED',
       message: 'Malformed Origin header.',
     };
   }
@@ -87,6 +89,7 @@ function evaluateRequestOrigin(request, incomingUrl, env) {
     allowed: false,
     normalizedOrigin,
     code: 'ORIGIN_NOT_ALLOWED',
+    rejectionReason: 'ORIGIN_MISMATCH',
     message: `Cross-origin request blocked by Origin policy (${normalizedOrigin}).`,
   };
 }
@@ -130,6 +133,7 @@ function jsonError(status, code, message, extra = {}, originCheck = null) {
     Pragma: 'no-cache',
     'X-Content-Type-Options': 'nosniff',
     'X-Frame-Options': 'SAMEORIGIN',
+    'X-MUN-Edge-Proxy': 'cloudflare-worker',
   });
   if (originCheck) {
     applyCorsHeaders(headers, originCheck, false);
@@ -174,13 +178,14 @@ export default {
           403,
           originCheck.code || 'ORIGIN_NOT_ALLOWED',
           originCheck.message || 'Cross-origin preflight blocked by Origin policy.',
-          {},
+          { rejectionReason: originCheck.rejectionReason || 'ORIGIN_MISMATCH' },
           originCheck
         );
       }
       const preflightHeaders = new Headers({
         'X-Content-Type-Options': 'nosniff',
         'Cache-Control': 'no-store',
+        'X-MUN-Edge-Proxy': 'cloudflare-worker',
       });
       applyCorsHeaders(preflightHeaders, originCheck, true);
       return new Response(null, { status: 204, headers: preflightHeaders });
@@ -192,7 +197,7 @@ export default {
         403,
         originCheck.code || 'ORIGIN_NOT_ALLOWED',
         originCheck.message || 'Cross-origin state mutation blocked by Origin policy.',
-        {},
+        { rejectionReason: originCheck.rejectionReason || 'ORIGIN_MISMATCH' },
         originCheck
       );
     }
@@ -347,6 +352,7 @@ export default {
     responseHeaders.set('Pragma', 'no-cache');
     responseHeaders.set('X-Content-Type-Options', 'nosniff');
     responseHeaders.set('X-Frame-Options', 'SAMEORIGIN');
+    responseHeaders.set('X-MUN-Edge-Proxy', 'cloudflare-worker');
     applyCorsHeaders(responseHeaders, originCheck, false);
 
     return new Response(upstreamRes.body, {

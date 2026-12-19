@@ -239,15 +239,10 @@ export const WbsedclBillingPage: React.FC<WbsedclBillingPageProps> = ({
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-bold text-[#0B132B] dark:text-white flex items-center gap-2">
-            <Zap className="h-5 w-5 text-amber-500" />
-            WBSEDCL Bill Payment
-          </h1>
-          <p className="text-xs text-neutral-600 dark:text-neutral-400 mt-1">
-            Collect WBSEDCL electricity bill payments with slab-based service charge and ₹{WBSEDCL_RECEIPT_CHARGE} receipt fee.
-          </p>
-        </div>
+        <h1 className="text-xl font-bold text-[#0B132B] dark:text-white flex items-center gap-2">
+          <Zap className="h-5 w-5 text-amber-500" />
+          WBSEDCL Bill Payment
+        </h1>
 
         <Button
           variant="outline"
@@ -258,24 +253,6 @@ export const WbsedclBillingPage: React.FC<WbsedclBillingPageProps> = ({
         >
           Refresh Slabs
         </Button>
-      </div>
-
-      {/* Explicit Backend Capability Boundary Banner */}
-      <div
-        role="note"
-        className="rounded-lg border border-amber-300 bg-amber-50 dark:bg-amber-950/30 dark:border-amber-800 px-4 py-3 text-xs text-amber-950 dark:text-amber-200 flex items-start gap-2.5"
-      >
-        <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-        <div className="space-y-1">
-          <div className="font-semibold">Backend Scope Notice (Receipt &amp; General Ledger Pending Backend Support)</div>
-          <p className="text-amber-900 dark:text-amber-300 leading-relaxed">
-            This page is connected directly to <span className="font-mono">/api/wbsedcl/slabs</span> and{' '}
-            <span className="font-mono">/api/wbsedcl/pay</span>. Persistent WBSEDCL transaction history/re-printable receipts (
-            <span className="font-mono">GET /api/wbsedcl/transactions</span>, <span className="font-mono">docSequence</span>, snapshot/Firestore persistence) and Double-Entry GL Ledger posting (
-            <span className="font-mono">financeStore.syncErpPaymentToGl</span> / income voucher) are not yet wired in{' '}
-            <span className="font-mono">server/wbsedclRoutes.ts</span>, so standalone receipts and GL ledger entries are intentionally omitted until backend support is added.
-          </p>
-        </div>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">

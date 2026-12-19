@@ -234,14 +234,9 @@ export const BugAndRegressionPage: React.FC<BugAndRegressionPageProps> = ({
     <div className="space-y-6">
       {/* Header */}
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-4">
-        <div>
-          <h1 className="text-xl font-semibold text-[#0B132B] dark:text-white tracking-tight">
-            Bug Tracking, OWASP Security, Performance & Regression
-          </h1>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            Full defect workflow (New → Assigned → Fixed → Retest → Verified → Closed), OWASP penetration scans & SLA load benchmarks.
-          </p>
-        </div>
+        <h1 className="text-xl font-semibold text-[#0B132B] dark:text-white tracking-tight">
+          Bug Tracking, OWASP Security, Performance & Regression
+        </h1>
 
         <div className="flex flex-wrap items-center gap-2">
           <Button variant="primary" size="sm" onClick={() => setBugModalOpen(true)} icon={<Plus className="h-3.5 w-3.5" />}>
@@ -762,9 +757,6 @@ export const BugAndRegressionPage: React.FC<BugAndRegressionPageProps> = ({
               className="w-full h-9 px-2.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#070D1F]"
             />
           </div>
-          <p className="text-slate-500">
-            Executes all automated Unit, Integration, System, Security, Financial, and Backup DR tests inside the isolated {envKey} sandbox.
-          </p>
           <div className="flex justify-end gap-2 pt-2">
             <Button variant="secondary" type="button" onClick={() => setRegModalOpen(false)}>
               Cancel

@@ -215,14 +215,9 @@ export const GoogleAuthenticatorModal: React.FC<GoogleAuthenticatorModalProps> =
             <div className="p-2 bg-blue-100 dark:bg-blue-950/60 text-[#0D2A6C] dark:text-blue-400 rounded-lg">
               <ShieldCheck className="h-5 w-5" />
             </div>
-            <div>
-              <h2 className="text-base font-semibold text-[#0B132B] dark:text-white">
-                Google Authenticator (TOTP)
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Server-encrypted TOTP setup &amp; recovery codes
-              </p>
-            </div>
+            <h2 className="text-base font-semibold text-[#0B132B] dark:text-white">
+              Google Authenticator (TOTP)
+            </h2>
           </div>
           <button
             type="button"
@@ -285,9 +280,6 @@ export const GoogleAuthenticatorModal: React.FC<GoogleAuthenticatorModalProps> =
             </div>
           ) : needsReauth ? (
             <form onSubmit={handleStepUpSubmit} className="space-y-4">
-              <p className="text-xs text-slate-600 dark:text-slate-400">
-                Verify your current password before generating or changing your Google Authenticator secret.
-              </p>
               <div>
                 <label className="block text-xs font-medium text-slate-800 dark:text-slate-200 mb-1.5">
                   Current Password

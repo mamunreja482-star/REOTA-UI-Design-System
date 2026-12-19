@@ -5,6 +5,7 @@ import {
   ArrowLeft,
   ArrowRight,
   Calendar,
+  Camera,
   Check,
   CheckCircle2,
   ClipboardCheck,
@@ -48,6 +49,14 @@ import {
 } from '../services/formatters';
 import { useServicesStore } from '../services/servicesStore';
 import { API_SYNC_TOPICS } from '../services/realtimeApiSync';
+import { parseTrackingLocationHash } from '../../shared/appointmentQr';
+import type { AppointmentQrScanResult } from '../components/AppointmentQrScannerModal';
+
+const AppointmentQrScannerModal = React.lazy(() =>
+  import('../components/AppointmentQrScannerModal').then((m) => ({
+    default: m.AppointmentQrScannerModal,
+  }))
+);
 
 interface PublicAppointmentBookingPageProps {
   initialMode?: 'book' | 'track';
@@ -141,9 +150,13 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
   // Track Appointment state
   const [trackAppId, setTrackAppId] = useState(initialTrackAppointmentId || '');
   const [trackMobile, setTrackMobile] = useState('');
-  const [trackToken, setTrackToken] = useState(initialTrackToken || '');
+  const [trackToken, setTrackToken] = useState('');
   const [trackLoading, setTrackLoading] = useState(false);
   const [trackError, setTrackError] = useState<string | null>(null);
+  const [trackNotice, setTrackNotice] = useState<string | null>(null);
+  const [qrScannerOpen, setQrScannerOpen] = useState(false);
+  const trackTokenInputRef = useRef<HTMLInputElement | null>(null);
+  const initialLocationHandledRef = useRef(false);
 
   const {
     services: unifiedServices,
@@ -416,26 +429,118 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
     }
   }, [canLoadSlots, selectedDate, selectedServiceIds, loadSlotsForDate]);
 
-  // Auto-track when opened via confirmation QR code
-  useEffect(() => {
-    if (initialTrackAppointmentId && initialTrackToken) {
-      setTab('track');
+  const expectedAppUrl = useMemo(() => {
+    const configured = String(config?.appUrl || '').trim();
+    if (configured) return configured;
+    return typeof window !== 'undefined' ? window.location.origin : '';
+  }, [config?.appUrl]);
+
+  const executeTrackLookup = useCallback(
+    async (appointmentId: string, trackingToken: string, mobileOpt?: string) => {
+      const cleanedAppId = appointmentId.trim().toUpperCase();
+      const cleanedToken = trackingToken.trim();
+      const cleanedMobile = String(mobileOpt || '').trim();
+      setTrackError(null);
+      setTrackNotice(null);
+      if (!cleanedAppId) {
+        setTrackError('Enter your Appointment ID (e.g. MAP-2026-27-000001).');
+        return;
+      }
+      if (!cleanedToken) {
+        setTrackError(
+          'Enter your Tracking Token from the confirmation slip. Mobile-only tracking is disabled for privacy protection.'
+        );
+        return;
+      }
+      if (cleanedMobile && !/^[6-9]\d{9}$/.test(cleanedMobile)) {
+        setTrackError('Optional mobile verification must be a valid 10-digit Indian mobile number.');
+        return;
+      }
       setTrackLoading(true);
-      appointmentApi
-        .trackPublicAppointment({
-          appointmentId: initialTrackAppointmentId,
-          trackingToken: initialTrackToken,
-        })
-        .then((res) => {
-          setConfirmedSlip(res.slip);
-          setConfirmedTrackingToken(initialTrackToken);
-        })
-        .catch((err) => {
-          setTrackError(err instanceof Error ? err.message : 'Unable to verify appointment link.');
-        })
-        .finally(() => setTrackLoading(false));
+      try {
+        const res = await appointmentApi.trackPublicAppointment({
+          appointmentId: cleanedAppId,
+          trackingToken: cleanedToken,
+          mobile: cleanedMobile || undefined,
+        });
+        setConfirmedSlip(res.slip);
+        setConfirmedTrackingToken(cleanedToken);
+        setTrackingTokenCopied(false);
+      } catch (err) {
+        setTrackError(err instanceof Error ? err.message : 'Unable to locate appointment.');
+      } finally {
+        setTrackLoading(false);
+      }
+    },
+    []
+  );
+
+  // Auto-track when opened via confirmation QR code (?trackAppointment=<id>#token=<token>)
+  useEffect(() => {
+    if (initialLocationHandledRef.current) return;
+    if (typeof window === 'undefined') return;
+
+    const searchParams = new URLSearchParams(window.location.search);
+    const queryAppId = (initialTrackAppointmentId || searchParams.get('trackAppointment') || '')
+      .trim()
+      .toUpperCase();
+    const hashToken = parseTrackingLocationHash(window.location.hash);
+    const hasQueryToken =
+      searchParams.has('token') || searchParams.has('trackingToken');
+
+    if (!queryAppId) return;
+    initialLocationHandledRef.current = true;
+
+    setTab('track');
+    setTrackAppId(queryAppId);
+
+    if (hashToken) {
+      // Clear the fragment immediately so the raw token does not remain in address bar or history.
+      window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
+      setTrackToken(hashToken);
+      void executeTrackLookup(queryAppId, hashToken);
+      return;
     }
-  }, [initialTrackAppointmentId, initialTrackToken]);
+
+    if (hasQueryToken) {
+      setTrackToken('');
+      setTrackError(
+        'Tracking tokens in the URL query are not accepted for security. Enter your Tracking Token manually or scan the latest appointment QR code.'
+      );
+      window.setTimeout(() => trackTokenInputRef.current?.focus(), 0);
+      return;
+    }
+
+    // Legacy QR without token: pre-fill Appointment ID and focus the Tracking Token field.
+    setTrackToken('');
+    setTrackNotice(
+      `Appointment ID ${queryAppId} pre-filled. Please enter your Tracking Token to view the slip.`
+    );
+    window.setTimeout(() => trackTokenInputRef.current?.focus(), 0);
+  }, [initialTrackAppointmentId, executeTrackLookup]);
+
+  const handleQrScanSuccess = useCallback(
+    (result: AppointmentQrScanResult) => {
+      setQrScannerOpen(false);
+      setTrackError(null);
+      setTrackNotice(null);
+      const cleanedAppId = result.appointmentId.trim().toUpperCase();
+      setTrackAppId(cleanedAppId);
+      if (result.trackingToken) {
+        const cleanedToken = result.trackingToken.trim();
+        setTrackToken(cleanedToken);
+        void executeTrackLookup(cleanedAppId, cleanedToken, trackMobile);
+        return;
+      }
+      // Legacy QR without token: fill Appointment ID only and focus Tracking Token field.
+      setTrackToken('');
+      setTrackNotice(
+        `Appointment ID ${cleanedAppId} filled from QR code. Please enter your Tracking Token to continue.`
+      );
+      window.setTimeout(() => trackTokenInputRef.current?.focus(), 0);
+    },
+    [executeTrackLookup, trackMobile]
+  );
 
   // Generate QR preview for confirmation slip
   useEffect(() => {
@@ -443,15 +548,17 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
       setSlipQrDataUrl('');
       return;
     }
-    const baseUrl =
-      typeof window !== 'undefined' ? `${window.location.origin}${window.location.pathname}` : '';
-    const qrTarget = confirmedSlip.qrPayload.startsWith('http')
-      ? confirmedSlip.qrPayload
-      : `${baseUrl}${confirmedSlip.qrPayload}`;
+    const baseOrigin =
+      expectedAppUrl ||
+      (typeof window !== 'undefined' ? window.location.origin : '');
+    const rawPayload = String(confirmedSlip.qrPayload || '');
+    const qrTarget = /^https?:\/\//i.test(rawPayload)
+      ? rawPayload
+      : `${baseOrigin.replace(/\/+$/, '')}${rawPayload.startsWith('/') ? rawPayload : `/${rawPayload}`}`;
     void QRCode.toDataURL(qrTarget, { width: 180, margin: 1 })
       .then((url) => setSlipQrDataUrl(url))
       .catch(() => setSlipQrDataUrl(''));
-  }, [confirmedSlip]);
+  }, [confirmedSlip, expectedAppUrl]);
 
   const handleMobileChange = (val: string) => {
     const digits = val.replace(/\D/g, '').slice(0, 10);
@@ -646,39 +753,7 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
 
   const handleTrackLookup = async (e: React.FormEvent) => {
     e.preventDefault();
-    setTrackError(null);
-    const cleanedAppId = trackAppId.trim().toUpperCase();
-    const cleanedToken = trackToken.trim();
-    const cleanedMobile = trackMobile.trim();
-    if (!cleanedAppId) {
-      setTrackError('Enter your Appointment ID (e.g. MAP-2026-27-000001).');
-      return;
-    }
-    if (!cleanedToken) {
-      setTrackError(
-        'Enter your Tracking Token from the confirmation slip. Mobile-only tracking is disabled for privacy protection.'
-      );
-      return;
-    }
-    if (cleanedMobile && !/^[6-9]\d{9}$/.test(cleanedMobile)) {
-      setTrackError('Optional mobile verification must be a valid 10-digit Indian mobile number.');
-      return;
-    }
-    setTrackLoading(true);
-    try {
-      const res = await appointmentApi.trackPublicAppointment({
-        appointmentId: cleanedAppId,
-        trackingToken: cleanedToken,
-        mobile: cleanedMobile || undefined,
-      });
-      setConfirmedSlip(res.slip);
-      setConfirmedTrackingToken(cleanedToken);
-      setTrackingTokenCopied(false);
-    } catch (err) {
-      setTrackError(err instanceof Error ? err.message : 'Unable to locate appointment.');
-    } finally {
-      setTrackLoading(false);
-    }
+    await executeTrackLookup(trackAppId, trackToken, trackMobile);
   };
 
   const handleDownloadPdf = async () => {
@@ -882,12 +957,7 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
 
             {confirmedTrackingToken && (
               <div className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-amber-950 print:hidden">
-                <div className="space-y-0.5 min-w-0">
-                  <div className="font-bold">Save Your Private Tracking Token</div>
-                  <div className="text-amber-800">
-                    Use this token with your Appointment ID (<span className="font-mono">{confirmedSlip.appointmentId}</span>) to track or re-download your slip anytime.
-                  </div>
-                </div>
+                <div className="font-bold min-w-0">Save Your Private Tracking Token</div>
                 <div className="flex items-center gap-2 shrink-0">
                   <code className="px-2.5 py-1 rounded bg-white border border-amber-300 font-mono text-[11px] font-bold select-all">
                     {confirmedTrackingToken}
@@ -1115,16 +1185,9 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
         ) : tab === 'track' ? (
           /* PUBLIC TRACK & DOWNLOAD SLIP */
           <div className="max-w-lg mx-auto bg-white border border-slate-200 rounded-xl p-6 shadow-sm space-y-5">
-            <div className="space-y-1">
-              <h2 className="text-base font-bold text-[#0B132B]">
-                Track Appointment &amp; Download Slip
-              </h2>
-              <p className="text-xs text-slate-600">
-                Enter your Appointment ID and private Tracking Token from your confirmation slip
-                (or QR link) to view your schedule and download the PDF slip. Mobile-only lookup is
-                disabled for privacy.
-              </p>
-            </div>
+            <h2 className="text-base font-bold text-[#0B132B]">
+              Track Appointment &amp; Download Slip
+            </h2>
 
             {trackError && (
               <div className="p-3 rounded-lg bg-[#E61C24]/5 border border-[#E61C24]/25 text-xs text-[#E61C24] flex items-start gap-2">
@@ -1133,7 +1196,29 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
               </div>
             )}
 
+            {trackNotice && !trackError && (
+              <div className="p-3 rounded-lg bg-blue-50 border border-blue-200 text-xs text-[#0D2A6C] flex items-start gap-2">
+                <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                <span>{trackNotice}</span>
+              </div>
+            )}
+
             <form onSubmit={handleTrackLookup} className="space-y-4">
+              <div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="w-full justify-center"
+                  onClick={() => {
+                    setTrackError(null);
+                    setTrackNotice(null);
+                    setQrScannerOpen(true);
+                  }}
+                  icon={<Camera className="h-4 w-4" />}
+                >
+                  Scan QR
+                </Button>
+              </div>
               <div>
                 <label className="block text-xs font-semibold text-slate-800 mb-1">
                   Appointment ID
@@ -1141,6 +1226,8 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                 <input
                   type="text"
                   required
+                  autoComplete="off"
+                  spellCheck={false}
                   value={trackAppId}
                   onChange={(e) => setTrackAppId(e.target.value.toUpperCase())}
                   placeholder="e.g. MAP-2026-27-000001"
@@ -1152,8 +1239,11 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                   Tracking Token <span className="text-[#E61C24]">*</span>
                 </label>
                 <input
+                  ref={trackTokenInputRef}
                   type="text"
                   required
+                  autoComplete="off"
+                  spellCheck={false}
                   value={trackToken}
                   onChange={(e) => setTrackToken(e.target.value.trim())}
                   placeholder="Enter tracking token from your slip"
@@ -1162,11 +1252,12 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
               </div>
               <div>
                 <label className="block text-xs font-semibold text-slate-800 mb-1">
-                  Registered Mobile Number <span className="text-slate-400 font-normal">(optional extra check)</span>
+                  Registered Mobile Number
                 </label>
                 <input
                   type="tel"
                   inputMode="numeric"
+                  autoComplete="off"
                   value={trackMobile}
                   onChange={(e) => setTrackMobile(e.target.value.replace(/\D/g, '').slice(0, 10))}
                   placeholder="10-digit mobile number"
@@ -1183,6 +1274,26 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                 View Appointment Slip
               </Button>
             </form>
+
+            {qrScannerOpen && (
+              <React.Suspense
+                fallback={
+                  <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4">
+                    <div className="rounded-xl bg-white px-5 py-4 text-xs font-medium text-slate-700 shadow-lg flex items-center gap-2">
+                      <RefreshCw className="h-4 w-4 animate-spin text-[#0D2A6C]" />
+                      <span>Loading QR scanner...</span>
+                    </div>
+                  </div>
+                }
+              >
+                <AppointmentQrScannerModal
+                  open={qrScannerOpen}
+                  expectedAppUrl={expectedAppUrl}
+                  onClose={() => setQrScannerOpen(false)}
+                  onScanSuccess={handleQrScanSuccess}
+                />
+              </React.Suspense>
+            )}
           </div>
         ) : !config?.publicBookingEnabled ? (
           <div className="max-w-xl mx-auto bg-white border border-amber-200 rounded-xl p-6 text-center space-y-3">
@@ -1250,15 +1361,9 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
             {currentStep === 1 && (
               <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                  <div>
-                    <h2 className="text-sm font-bold text-[#0B132B]">
-                      1. Select Services (Up to {maxServicesAllowed})
-                    </h2>
-                    <p className="text-[11px] text-slate-500 mt-0.5">
-                      Choose one or more services for your visit. Fees and durations are combined
-                      automatically into one queue token.
-                    </p>
-                  </div>
+                  <h2 className="text-sm font-bold text-[#0B132B]">
+                    1. Select Services (Up to {maxServicesAllowed})
+                  </h2>
                   <div className="relative w-full sm:w-72">
                     <Search className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                     <input
@@ -1391,17 +1496,10 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
             {/* STEP 2: APPLICANT DETAILS + MOBILE OTP */}
             {currentStep === 2 && (
               <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-                <div>
-                  <h2 className="text-sm font-bold text-[#0B132B] flex items-center gap-2">
-                    <User className="h-4 w-4 text-[#0D2A6C]" />
-                    2. Applicant Details &amp; Mobile OTP Verification
-                  </h2>
-                  <p className="text-[11px] text-slate-500 mt-0.5">
-                    {otpNeededInStep2
-                      ? 'Verify your 10-digit mobile number via Fast2SMS OTP before checking live slots and confirming your booking.'
-                      : 'Enter applicant contact details to proceed to date and slot selection.'}
-                  </p>
-                </div>
+                <h2 className="text-sm font-bold text-[#0B132B] flex items-center gap-2">
+                  <User className="h-4 w-4 text-[#0D2A6C]" />
+                  2. Applicant Details &amp; Mobile OTP Verification
+                </h2>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
@@ -1639,15 +1737,9 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                   </div>
                 ) : slotsRequireOtp && !hasValidSlotSession ? (
                   <div className="p-4 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-950 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div className="flex items-start gap-2.5">
-                      <Lock className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" />
-                      <div>
-                        <div className="font-bold">Verify your mobile number first</div>
-                        <div className="text-amber-800 mt-0.5">
-                          Live slot availability is protected. Complete SMS OTP verification in Step
-                          2 to unlock date and slot selection.
-                        </div>
-                      </div>
+                    <div className="flex items-center gap-2.5">
+                      <Lock className="h-4 w-4 text-amber-700 shrink-0" />
+                      <div className="font-bold">Verify your mobile number first</div>
                     </div>
                     <Button
                       type="button"
@@ -1850,16 +1942,10 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
             {/* STEP 4: REVIEW */}
             {currentStep === 4 && (
               <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-                <div>
-                  <h2 className="text-sm font-bold text-[#0B132B] flex items-center gap-2">
-                    <ClipboardCheck className="h-4 w-4 text-[#0D2A6C]" />
-                    4. Review Appointment Details
-                  </h2>
-                  <p className="text-[11px] text-slate-500 mt-0.5">
-                    Verify every selected service, estimated fee, total duration, and scheduled IST
-                    time slot before confirming.
-                  </p>
-                </div>
+                <h2 className="text-sm font-bold text-[#0B132B] flex items-center gap-2">
+                  <ClipboardCheck className="h-4 w-4 text-[#0D2A6C]" />
+                  4. Review Appointment Details
+                </h2>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                   <div className="p-3 rounded-lg bg-[#F4F6FA] border border-slate-200">
@@ -1965,16 +2051,10 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
             {/* STEP 5: FINAL CONFIRMATION */}
             {currentStep === 5 && (
               <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-                <div>
-                  <h2 className="text-sm font-bold text-[#0B132B] flex items-center gap-2">
-                    <CheckCircle2 className="h-4 w-4 text-emerald-700" />
-                    5. Confirm Appointment
-                  </h2>
-                  <p className="text-[11px] text-slate-500 mt-0.5">
-                    Click Confirm Appointment below to lock your slot and generate your official
-                    appointment ID, queue token, and downloadable slip.
-                  </p>
-                </div>
+                <h2 className="text-sm font-bold text-[#0B132B] flex items-center gap-2">
+                  <CheckCircle2 className="h-4 w-4 text-emerald-700" />
+                  5. Confirm Appointment
+                </h2>
 
                 <div className="p-4 rounded-lg bg-[#F4F6FA] border border-slate-200 space-y-2 text-xs">
                   <div className="flex flex-wrap items-center justify-between gap-2">

@@ -139,16 +139,11 @@ export const ProductsInventoryPage: React.FC<ProductsInventoryPageProps> = ({
   return (
     <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-xl font-bold text-[#0B132B] dark:text-white">
-            {mode === 'products'
-              ? 'Products Catalog & POS Billing (Module 65)'
-              : 'FIFO / WAC Inventory Valuation & COGS (Module 78)'}
-          </h2>
-          <p className="text-xs text-neutral-500 mt-1">
-            Automated stock layer tracking, GST output calculation &amp; real-time COGS double-entry GL posting
-          </p>
-        </div>
+        <h2 className="text-xl font-bold text-[#0B132B] dark:text-white">
+          {mode === 'products'
+            ? 'Products Catalog & POS Billing (Module 65)'
+            : 'FIFO / WAC Inventory Valuation & COGS (Module 78)'}
+        </h2>
 
         <div className="flex flex-wrap items-center gap-2">
           {canSell && (

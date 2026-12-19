@@ -322,14 +322,9 @@ export const CustomerPhotoCapture: React.FC<CustomerPhotoCaptureProps> = ({
   return (
     <div className="border border-slate-200 dark:border-slate-800 rounded-lg p-3.5 bg-neutral-50/70 dark:bg-neutral-950/60 space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <div className="text-xs font-semibold text-[#0B132B] dark:text-white flex items-center gap-1.5">
-            <Camera className="h-3.5 w-3.5 text-[#0D2A6C] dark:text-blue-400" />
-            Customer Photograph (Camera or Upload)
-          </div>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-            Supports JPG, JPEG, PNG, WEBP up to 5 MB. Saved permanently to Firebase Storage.
-          </p>
+        <div className="text-xs font-semibold text-[#0B132B] dark:text-white flex items-center gap-1.5">
+          <Camera className="h-3.5 w-3.5 text-[#0D2A6C] dark:text-blue-400" />
+          Customer Photograph (Camera or Upload)
         </div>
 
         <input

@@ -335,9 +335,6 @@ export const FirebaseCloudBackupPanel: React.FC<FirebaseCloudBackupPanelProps> =
           <Lock className="h-4 w-4 text-amber-600 dark:text-amber-400" />
           Administrator Access Required
         </div>
-        <p className="text-xs text-slate-600 dark:text-slate-300">
-          Firebase Managed Backup, Cloud Run Scheduler telemetry, authorized GCS manifests, retention policies, and disaster recovery restore controls are strictly restricted to ERP Administrator accounts. Automated daily backups run independently via Google Cloud Scheduler &amp; Cloud Run without requiring user login.
-        </p>
       </div>
     );
   }
@@ -346,14 +343,9 @@ export const FirebaseCloudBackupPanel: React.FC<FirebaseCloudBackupPanelProps> =
     <div className="space-y-6">
       {/* Header & Admin Primary Backup Controls */}
       <div className="bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 rounded-lg p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div className="space-y-1">
-          <div className="flex items-center gap-2 text-base font-bold text-[#0B132B] dark:text-white">
-            <Cloud className="h-4 w-4 text-[#0D2A6C] dark:text-blue-400 shrink-0" />
-            <span>Automatic Firebase Backup &amp; Verified Recovery</span>
-          </div>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            Session-independent Cloud Run &amp; Cloud Scheduler (Asia/Kolkata) · Native Firestore Managed Export · Firebase Storage Delta Copy · Private GCS Vault
-          </p>
+        <div className="flex items-center gap-2 text-base font-bold text-[#0B132B] dark:text-white">
+          <Cloud className="h-4 w-4 text-[#0D2A6C] dark:text-blue-400 shrink-0" />
+          <span>Automatic Firebase Backup &amp; Verified Recovery</span>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -529,14 +521,9 @@ export const FirebaseCloudBackupPanel: React.FC<FirebaseCloudBackupPanelProps> =
       {telemetry && (
         <section className="bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 rounded-lg p-5">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
-            <div>
-              <h3 className="text-sm font-semibold text-[#0B132B] dark:text-white">
-                Backup Retention, Soft Delete Protection &amp; Destination Bucket Policy
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Daily default: 30 days · Most recent &amp; sole remaining successful backups are strictly protected from deletion · Failed logs preserved
-              </p>
-            </div>
+            <h3 className="text-sm font-semibold text-[#0B132B] dark:text-white">
+              Backup Retention, Soft Delete Protection &amp; Destination Bucket Policy
+            </h3>
             <Button
               variant="outline"
               size="sm"
@@ -620,15 +607,10 @@ export const FirebaseCloudBackupPanel: React.FC<FirebaseCloudBackupPanelProps> =
       {/* 8 & 9. Backup History & Failed Backup History */}
       <section className="bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
-            <h3 className="text-sm font-semibold text-[#0B132B] dark:text-white flex items-center gap-2">
-              <History className="h-4 w-4 text-slate-600 dark:text-slate-300" />
-              Firebase Backup History ({displayedHistory.length})
-            </h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Immutable timestamped GCS folders · Every run must pass verification before reporting SUCCESS
-            </p>
-          </div>
+          <h3 className="text-sm font-semibold text-[#0B132B] dark:text-white flex items-center gap-2">
+            <History className="h-4 w-4 text-slate-600 dark:text-slate-300" />
+            Firebase Backup History ({displayedHistory.length})
+          </h3>
           <div className="inline-flex border border-slate-200 dark:border-slate-700 rounded-md overflow-hidden">
             <button
               type="button"

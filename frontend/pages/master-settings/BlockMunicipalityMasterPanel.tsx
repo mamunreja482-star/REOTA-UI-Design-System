@@ -382,16 +382,11 @@ export const BlockMunicipalityMasterPanel: React.FC<BlockMunicipalityMasterPanel
       {/* Main Master Card */}
       <div className="bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 rounded-lg p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
-            <div className="flex items-center gap-2">
-              <MapPin className="h-4 w-4 text-slate-700 dark:text-slate-300" />
-              <h3 className="text-base font-semibold text-[#0B132B] dark:text-white">
-                Block / Municipality Master
-              </h3>
-            </div>
-            <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-              Admin-only ID-linked location master for Rural Blocks and Urban Municipalities. Renaming automatically updates all linked customers, cases, ID cards, verification pages, and reports.
-            </p>
+          <div className="flex items-center gap-2">
+            <MapPin className="h-4 w-4 text-slate-700 dark:text-slate-300" />
+            <h3 className="text-base font-semibold text-[#0B132B] dark:text-white">
+              Block / Municipality Master
+            </h3>
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <Button

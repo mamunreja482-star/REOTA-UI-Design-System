@@ -1664,14 +1664,9 @@ export const ApplicationCreateWizard: React.FC<ApplicationCreateWizardProps> = (
           >
             Back to Queue
           </Button>
-          <div>
-            <h2 className="text-lg font-bold text-[#0B132B] dark:text-white">
-              Create New Service Application
-            </h2>
-            <p className="text-xs text-neutral-500">
-              Atomic server-side MCA numbering, multi-service batching &amp; dynamic versioned form validation
-            </p>
-          </div>
+          <h2 className="text-lg font-bold text-[#0B132B] dark:text-white">
+            Create New Service Application
+          </h2>
         </div>
 
         <div className="inline-flex border border-slate-300 dark:border-neutral-700 rounded overflow-hidden text-xs">

@@ -206,14 +206,9 @@ export const ReportArchiveAuditPage: React.FC<ReportArchiveAuditPageProps> = ({
   return (
     <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-bold text-[#0B132B] dark:text-white tracking-tight">
-            Encrypted Report Archive, Versioning &amp; Immutable Audit Logs
-          </h1>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            Private AES-256-GCM encrypted report snapshots with SHA-256 integrity verification, 8-year statutory retention, and Admin-approved deletion governance.
-          </p>
-        </div>
+        <h1 className="text-xl font-bold text-[#0B132B] dark:text-white tracking-tight">
+          Encrypted Report Archive, Versioning &amp; Immutable Audit Logs
+        </h1>
 
         <div className="flex items-center gap-2">
           <button

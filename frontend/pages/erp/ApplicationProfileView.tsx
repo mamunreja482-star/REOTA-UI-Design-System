@@ -1898,9 +1898,6 @@ export const ApplicationProfileView: React.FC<ApplicationProfileViewProps> = ({
             {/* Separate Internal Notes vs Customer-Facing Remarks */}
             <div className="border border-slate-200 dark:border-slate-800 rounded p-4 space-y-3">
               <div className="font-semibold text-sm">Internal Notes vs Customer Remarks</div>
-              <p className="text-[11px] text-neutral-500">
-                Internal Staff/Manager notes are strictly hidden from customer receipts and printouts.
-              </p>
               <div className="flex gap-2">
                 <select
                   value={noteType}

@@ -1464,14 +1464,9 @@ export const AnnapurnaYojanaPage: React.FC<AnnapurnaYojanaPageProps> = ({
     <div className="space-y-5">
       {/* Header */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div>
-          <h2 className="text-xl font-bold tracking-tight text-[#0B132B] dark:text-white">
-            Annapurna Yojana Case Management
-          </h2>
-          <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-1">
-            Integrated ERP Case Lifecycle ({getCurrentFyLabelIST()}) · Linked Existing Customers · Department References &amp; Re-appeals · IST Working Calendar &amp; Internal Follow-ups.
-          </p>
-        </div>
+        <h2 className="text-xl font-bold tracking-tight text-[#0B132B] dark:text-white">
+          Annapurna Yojana Case Management
+        </h2>
         <div className="flex flex-wrap items-center gap-2">
           <Button
             variant="outline"
@@ -2656,9 +2651,6 @@ export const AnnapurnaYojanaPage: React.FC<AnnapurnaYojanaPageProps> = ({
                 <span>+ Add Another Portal / Reference</span>
               </button>
             </div>
-            <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
-              Dropdown list comes from Admin Settings departments. Same scope + ref no cannot repeat.
-            </p>
           </div>
 
           {/* SECTION 5: Application Status and Follow-up */}
@@ -2813,9 +2805,6 @@ export const AnnapurnaYojanaPage: React.FC<AnnapurnaYojanaPageProps> = ({
                     )}
                   </div>
                 )}
-                <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
-                  Date follows calendar rules: Sunday or holiday moves to the next working day, with the reason shown.
-                </p>
 
                 {nextFollowUpDate && !followUpPreviewError && (
                   <div className="p-2.5 rounded-md bg-white dark:bg-[#0B132B]/90 border border-slate-200 dark:border-neutral-700 space-y-2">

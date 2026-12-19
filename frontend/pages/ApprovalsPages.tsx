@@ -212,14 +212,9 @@ export const ApprovalsManagementPage: React.FC<ApprovalsPageProps> = ({
 
   return (
     <div className="space-y-6">
-      <div>
-        <h2 className="text-xl font-bold text-[#0B132B] dark:text-white">
-          {mode === 'approvals' ? 'Approval Management' : 'Onboarding Requests'}
-        </h2>
-        <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-          Staff onboarding &amp; Manager → Staff service permission approvals (Admin final authority; self-approval blocked)
-        </p>
-      </div>
+      <h2 className="text-xl font-bold text-[#0B132B] dark:text-white">
+        {mode === 'approvals' ? 'Approval Management' : 'Onboarding Requests'}
+      </h2>
 
       <div className="bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
         <DataTable
@@ -234,14 +229,9 @@ export const ApprovalsManagementPage: React.FC<ApprovalsPageProps> = ({
         <section className="bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 rounded-lg p-5 space-y-4">
           <div className="flex items-center gap-2">
             <Layers className="h-4 w-4 text-[#0D2A6C] dark:text-blue-400" />
-            <div>
-              <h3 className="text-sm font-semibold text-[#0B132B] dark:text-white">
-                Manager → Staff Service Permission Requests ({svcOverview.staffRequests.length})
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Only ADMIN may approve or reject Staff service access requested by Managers.
-              </p>
-            </div>
+            <h3 className="text-sm font-semibold text-[#0B132B] dark:text-white">
+              Manager → Staff Service Permission Requests ({svcOverview.staffRequests.length})
+            </h3>
           </div>
 
           <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
@@ -316,7 +306,6 @@ export const ApprovalsManagementPage: React.FC<ApprovalsPageProps> = ({
         isOpen={Boolean(selected)}
         onClose={() => setSelected(null)}
         title={selected ? `${selected.requestId} — ${selected.applicantName}` : ''}
-        subtitle="Review applicant details and record approval decision"
         size="md"
         footer={
           selected &&

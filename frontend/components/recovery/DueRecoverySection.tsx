@@ -138,14 +138,9 @@ export const DueRecoverySection: React.FC<DueRecoverySectionProps> = ({
   return (
     <section aria-label="Customer Due and Payment Recovery" className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h2 className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200">
-            Customer Due &amp; Payment Recovery
-          </h2>
-          <p className="text-[11px] text-slate-500">
-            Live Firestore-reconciled balances as of {summary.asOfDateKolkata} (Asia/Kolkata) · Click any card for filtered report
-          </p>
-        </div>
+        <h2 className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200">
+          Customer Due &amp; Payment Recovery
+        </h2>
         <button
           type="button"
           onClick={() => setReportBucket('all')}

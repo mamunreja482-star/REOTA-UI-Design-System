@@ -9,7 +9,12 @@ let cachedHandler = null;
 
 function resolveServerHandler() {
   if (cachedHandler) return cachedHandler;
-  const loaded = require('../api/_serverHandler.cjs');
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const localBundle = path.join(__dirname, '_serverHandler.cjs');
+  const loaded = fs.existsSync(localBundle)
+    ? require('./_serverHandler.cjs')
+    : require('../api/_serverHandler.cjs');
   cachedHandler = typeof loaded === 'function' ? loaded : loaded.default || loaded;
   if (typeof cachedHandler !== 'function') {
     throw new Error('Express server handler export is not callable.');

@@ -43,6 +43,10 @@ import {
   parseTimeToMinutes,
 } from '../shared/appointmentHelpers.js';
 import {
+  buildAppointmentQrUrl,
+  resolveConfiguredAppBaseUrl,
+} from '../shared/appointmentQr.js';
+import {
   normalizeBlockAreaType,
   resolveBlockMunicipalityDisplay,
   resolveBlockMunicipalityRecord,
@@ -749,7 +753,10 @@ export function registerAnnapurnaRoutes(
       assignedStaffName: actor.fullName,
       assignedCounterCode: null,
       trackingTokenHash: sha256(trackingToken),
-      qrPayload: `?trackAppointment=${encodeURIComponent(formattedAppointmentId)}&token=${encodeURIComponent(trackingToken)}`,
+      qrPayload: buildAppointmentQrUrl({
+        appUrl: resolveConfiguredAppBaseUrl(),
+        appointmentId: formattedAppointmentId,
+      }),
       auditHistory,
       createdBy: actor.userId,
       createdAt: nowIso,

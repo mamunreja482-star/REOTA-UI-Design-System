@@ -15,11 +15,13 @@ export const CORS_EXPOSE_HEADERS =
 export const CORS_MAX_AGE_SECONDS = '86400';
 
 export type OriginErrorCode = 'ORIGIN_NOT_ALLOWED' | 'ORIGIN_MALFORMED';
+export type OriginRejectionReason = 'ORIGIN_MISMATCH' | 'ORIGIN_OPAQUE_NULL' | 'ORIGIN_MALFORMED';
 
 export interface OriginEvaluationResult {
   allowed: boolean;
   normalizedOrigin: string | null;
   code?: OriginErrorCode;
+  rejectionReason?: OriginRejectionReason;
   reason?: string;
 }
 
@@ -60,7 +62,7 @@ export function normalizeOriginHeader(raw?: string | null): string | null {
 
 /**
  * Build the merged, normalized origin allowlist from canonical production domains
- * plus optional environment variables (`ALLOWED_ORIGINS`, `CORS_ALLOWED_ORIGINS`,
+ * plus optional environment variables (`APP_URL`, `ALLOWED_ORIGINS`, `CORS_ALLOWED_ORIGINS`,
  * `FRONTEND_URL`, `STAGING_URL`, `VERCEL_URL`).
  */
 export function buildAllowedOrigins(
@@ -81,7 +83,7 @@ export function buildAllowedOrigins(
     }
   }
 
-  const singleVars = [env.FRONTEND_URL, env.STAGING_URL, env.VERCEL_URL];
+  const singleVars = [env.APP_URL, env.FRONTEND_URL, env.STAGING_URL, env.VERCEL_URL];
   for (const rawUrl of singleVars) {
     const norm = normalizeOrigin(rawUrl);
     if (norm) allowed.add(norm);
@@ -112,6 +114,7 @@ export function evaluateOriginAllowed(params: {
       allowed: false,
       normalizedOrigin: null,
       code: 'ORIGIN_NOT_ALLOWED',
+      rejectionReason: 'ORIGIN_OPAQUE_NULL',
       reason: 'Cross-origin state mutation blocked: opaque "null" Origin is not allowed.',
     };
   }
@@ -122,6 +125,7 @@ export function evaluateOriginAllowed(params: {
       allowed: false,
       normalizedOrigin: null,
       code: 'ORIGIN_MALFORMED',
+      rejectionReason: 'ORIGIN_MALFORMED',
       reason: 'Malformed Origin header.',
     };
   }
@@ -148,6 +152,7 @@ export function evaluateOriginAllowed(params: {
     allowed: false,
     normalizedOrigin,
     code: 'ORIGIN_NOT_ALLOWED',
+    rejectionReason: 'ORIGIN_MISMATCH',
     reason: `Cross-origin request blocked by Origin policy (${normalizedOrigin}).`,
   };
 }

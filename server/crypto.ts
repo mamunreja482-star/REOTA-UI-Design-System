@@ -368,6 +368,65 @@ export function parseCookies(cookieHeader?: string): Record<string, string> {
   return out;
 }
 
+export type CsrfRejectionReason =
+  | 'CSRF_COOKIE_MISSING'
+  | 'CSRF_HEADER_MISSING'
+  | 'CSRF_MISMATCH';
+
+export function verifyCsrfTokenPair(
+  csrfCookieRaw: string | undefined,
+  csrfHeaderRaw: string | string[] | undefined
+):
+  | { valid: true; hasCsrfCookie: true; hasCsrfHeader: true }
+  | {
+      valid: false;
+      rejectionReason: CsrfRejectionReason;
+      message: string;
+      hasCsrfCookie: boolean;
+      hasCsrfHeader: boolean;
+    } {
+  const cookieToken = typeof csrfCookieRaw === 'string' ? csrfCookieRaw.trim() : '';
+  const headerToken = typeof csrfHeaderRaw === 'string' ? csrfHeaderRaw.trim() : '';
+  const hasCsrfCookie = cookieToken.length > 0;
+  const hasCsrfHeader = headerToken.length > 0;
+
+  if (!hasCsrfCookie) {
+    return {
+      valid: false,
+      rejectionReason: 'CSRF_COOKIE_MISSING',
+      message: 'Missing CSRF cookie.',
+      hasCsrfCookie,
+      hasCsrfHeader,
+    };
+  }
+  if (!hasCsrfHeader) {
+    return {
+      valid: false,
+      rejectionReason: 'CSRF_HEADER_MISSING',
+      message: 'Missing CSRF header token.',
+      hasCsrfCookie,
+      hasCsrfHeader,
+    };
+  }
+
+  const cookieBuf = Buffer.from(cookieToken, 'utf8');
+  const headerBuf = Buffer.from(headerToken, 'utf8');
+  const matches =
+    cookieBuf.length === headerBuf.length && crypto.timingSafeEqual(cookieBuf, headerBuf);
+
+  if (!matches) {
+    return {
+      valid: false,
+      rejectionReason: 'CSRF_MISMATCH',
+      message: 'CSRF token mismatch.',
+      hasCsrfCookie,
+      hasCsrfHeader,
+    };
+  }
+
+  return { valid: true, hasCsrfCookie: true, hasCsrfHeader: true };
+}
+
 export function sanitizeText(value: string): string {
   return value.replace(/[<>]/g, '').trim();
 }

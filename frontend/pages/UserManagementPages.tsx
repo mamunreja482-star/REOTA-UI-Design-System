@@ -220,12 +220,7 @@ export const UsersPage: React.FC<UsersPageProps> = ({
   return (
     <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-xl font-bold text-[#0B132B] dark:text-white">User Management</h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            Three-level identity directory · Immutable atomic User IDs (MCYYFFMMSSSS) &amp; Protected Master Admin
-          </p>
-        </div>
+        <h2 className="text-xl font-bold text-[#0B132B] dark:text-white">User Management</h2>
         <Button
           variant="primary"
           size="sm"
@@ -406,12 +401,7 @@ export const AddUserPage: React.FC<AddUserPageProps> = ({
 
   return (
     <div className="max-w-2xl space-y-5">
-      <div>
-        <h2 className="text-xl font-bold text-[#0B132B] dark:text-white">Add New User</h2>
-        <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-          Writes directly to Cloud Firestore with atomic sequential User IDs (MCYYFFMMSSSS) &amp; real-time sync.
-        </p>
-      </div>
+      <h2 className="text-xl font-bold text-[#0B132B] dark:text-white">Add New User</h2>
 
       <form
         onSubmit={handleSubmit}
@@ -1131,14 +1121,9 @@ export const UserProfilePage: React.FC<UserProfilePageProps> = ({
           >
             <div className="flex items-center gap-2">
               <Lock className="h-4 w-4 text-[#0D2A6C] dark:text-blue-400" />
-              <div>
-                <h3 className="text-sm font-semibold text-[#0B132B] dark:text-white">
-                  Admin Set / Reset Password
-                </h3>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Sets a new bcrypt-12 password for {targetUser.userId} and revokes active sessions.
-                </p>
-              </div>
+              <h3 className="text-sm font-semibold text-[#0B132B] dark:text-white">
+                Admin Set / Reset Password
+              </h3>
             </div>
 
             {adminPasswordFeedback && (

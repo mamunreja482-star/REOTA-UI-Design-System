@@ -70,14 +70,9 @@ export const NotificationSettingsPanel: React.FC<{
   return (
     <div className={cardCls}>
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3">
-        <div>
-          <h3 className="text-sm font-semibold text-[#0B132B] dark:text-white">
-            Notification Channels &amp; 7 Event Templates
-          </h3>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            Internal dashboard alerts run locally. External SMS/Email/WhatsApp require valid credentials in API Integrations.
-          </p>
-        </div>
+        <h3 className="text-sm font-semibold text-[#0B132B] dark:text-white">
+          Notification Channels &amp; 7 Event Templates
+        </h3>
         {isAdmin && (
           <Button variant="primary" size="sm" loading={saving} onClick={handleSave} icon={<Save className="h-3.5 w-3.5" />}>
             Save Templates
@@ -258,14 +253,9 @@ export const PrintAndTemplatesPanel: React.FC<{
       {mode === 'print' && (
         <div className={cardCls}>
           <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
-            <div>
-              <h3 className="text-sm font-semibold text-[#0B132B] dark:text-white">
-                Print Settings (A4 · Print Preview then Print)
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Configure headers, digital signature, company stamp, and default copy count.
-              </p>
-            </div>
+            <h3 className="text-sm font-semibold text-[#0B132B] dark:text-white">
+              Print Settings (A4 · Print Preview then Print)
+            </h3>
             {isAdmin && (
               <Button variant="primary" size="sm" loading={savingPrint} disabled={savingPrint} onClick={handleSavePrint} icon={<Save className="h-3.5 w-3.5" />}>
                 Save Print Settings
@@ -500,14 +490,9 @@ export const PaymentQrPanel: React.FC<{
   return (
     <div className={cardCls}>
       <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
-        <div>
-          <h3 className="text-sm font-semibold text-[#0B132B] dark:text-white">
-            Payment &amp; UPI QR Settings
-          </h3>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            Acknowledgement / bill print QR code only renders when enabled and configured here.
-          </p>
-        </div>
+        <h3 className="text-sm font-semibold text-[#0B132B] dark:text-white">
+          Payment &amp; UPI QR Settings
+        </h3>
         {isAdmin && (
           <Button variant="primary" size="sm" loading={saving} disabled={saving} onClick={handleSave} icon={<Save className="h-3.5 w-3.5" />}>
             Save Payment Settings
@@ -718,14 +703,9 @@ export const CustomerPrivacyPanel: React.FC<{
   return (
     <div className={cardCls}>
       <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
-        <div>
-          <h3 className="text-sm font-semibold text-[#0B132B] dark:text-white">
-            Customer Settings &amp; Data Protection
-          </h3>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            Duplicate Mobile/Aadhaar guards, mandatory consent, Aadhaar masking, and Admin-only export controls.
-          </p>
-        </div>
+        <h3 className="text-sm font-semibold text-[#0B132B] dark:text-white">
+          Customer Settings &amp; Data Protection
+        </h3>
         {isAdmin && (
           <Button variant="primary" size="sm" loading={saving} disabled={saving} onClick={handleSave} icon={<Save className="h-3.5 w-3.5" />}>
             Save Privacy Policy
@@ -891,7 +871,6 @@ export const DashboardAndReportsConfigPanel: React.FC<{
               <span className="inline-flex items-center gap-2"><Sun className="h-4 w-4" /> Light Mode (Pure White)</span>
               {theme === 'light' && <CheckCircle2 className="h-4 w-4 text-emerald-600" />}
             </div>
-            <p className="text-[11px] mt-1 opacity-80">Crisp white canvas with black typography.</p>
           </button>
 
           <button
@@ -907,7 +886,6 @@ export const DashboardAndReportsConfigPanel: React.FC<{
               <span className="inline-flex items-center gap-2"><Moon className="h-4 w-4" /> Dark Mode (Monochrome)</span>
               {theme === 'dark' && <CheckCircle2 className="h-4 w-4 text-emerald-400" />}
             </div>
-            <p className="text-[11px] mt-1 opacity-80">Deep charcoal surface with high-contrast white typography.</p>
           </button>
         </div>
 
@@ -922,14 +900,9 @@ export const DashboardAndReportsConfigPanel: React.FC<{
     return (
       <div className={cardCls}>
         <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
-          <div>
-            <h3 className="text-sm font-semibold text-[#0B132B] dark:text-white">
-              Reports &amp; Export Configuration
-            </h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              11 standardized report modules supporting Print/PDF, Excel (.xls), and CSV exports.
-            </p>
-          </div>
+          <h3 className="text-sm font-semibold text-[#0B132B] dark:text-white">
+            Reports &amp; Export Configuration
+          </h3>
           <div className="flex items-center gap-2">
             <Button variant="outline" size="sm" onClick={() => onNavigate('reports')} icon={<BarChart3 className="h-3.5 w-3.5" />}>
               Open Reports Center
@@ -983,14 +956,9 @@ export const DashboardAndReportsConfigPanel: React.FC<{
   return (
     <div className={cardCls}>
       <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
-        <div>
-          <h3 className="text-sm font-semibold text-[#0B132B] dark:text-white">
-            Dashboard Role Widget &amp; Period Configuration
-          </h3>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            Configure default widgets and default time period (Today / This Week / This Month) per role.
-          </p>
-        </div>
+        <h3 className="text-sm font-semibold text-[#0B132B] dark:text-white">
+          Dashboard Role Widget &amp; Period Configuration
+        </h3>
         {isAdmin && (
           <Button variant="primary" size="sm" loading={saving} disabled={saving} onClick={handleSaveDashboard} icon={<Save className="h-3.5 w-3.5" />}>
             Save Widget Layout

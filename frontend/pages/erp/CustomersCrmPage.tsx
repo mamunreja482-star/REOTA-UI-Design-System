@@ -2844,7 +2844,6 @@ export const CustomersCrmPage: React.FC<CustomersCrmPageProps> = ({
           setCreateOpen(false);
         }}
         title="Register New Customer (CRM)"
-        description="Generates sequential Customer ID & Reference Number, persists customer data safely, and uploads verified photograph via authenticated backend storage."
         maxWidthClass="max-w-3xl"
       >
         {registrationSuccess ? (
@@ -3792,7 +3791,6 @@ export const CustomersCrmPage: React.FC<CustomersCrmPageProps> = ({
         isOpen={Boolean(profileData) || profileLoading}
         onClose={() => setProfileData(null)}
         title={profileData ? `${profileData.customer.fullName} · ${profileData.customer.customerId}` : 'Loading Customer...'}
-        description="Complete 12-section Customer CRM Profile, OTP Verification, Consent Proof, Applications & ID Card"
         maxWidthClass="max-w-5xl"
       >
         {profileData && (() => {
@@ -4732,7 +4730,6 @@ export const CustomersCrmPage: React.FC<CustomersCrmPageProps> = ({
         isOpen={bulkOpen}
         onClose={() => setBulkOpen(false)}
         title="Bulk Customer CSV Import"
-        description="Validate rows before committing sequential MCC Customer IDs."
         maxWidthClass="max-w-2xl"
       >
         <div className="space-y-3 text-xs">
@@ -4773,7 +4770,6 @@ export const CustomersCrmPage: React.FC<CustomersCrmPageProps> = ({
           setMergeOpen(false);
         }}
         title="Merge Duplicate Customers"
-        description="Pick a surviving Primary record, select one or more Duplicate records, choose field values to keep, and re-link all applications, PVC orders, CSC orders, receipts, and ledger records."
         maxWidthClass="max-w-3xl"
       >
         {(() => {
@@ -5017,7 +5013,6 @@ export const CustomersCrmPage: React.FC<CustomersCrmPageProps> = ({
         isOpen={editOpen}
         onClose={() => setEditOpen(false)}
         title={`Edit Customer · ${editForm.customerId}`}
-        description="Updates profile fields and photograph across backend, Cloud Firestore, and CR80 PVC ID Card."
         maxWidthClass="max-w-2xl"
       >
         <form onSubmit={handleSaveEdit} className="space-y-3 text-xs">

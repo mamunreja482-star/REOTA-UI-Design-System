@@ -179,14 +179,9 @@ export const ReleaseUatPage: React.FC<ReleaseUatPageProps> = ({
     <div className="space-y-6">
       {/* Header */}
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-4">
-        <div>
-          <h1 className="text-xl font-semibold text-[#0B132B] dark:text-white tracking-tight">
-            Financial Reconciliation, Backup DR Drills, Multi-Role UAT & Release Gate
-          </h1>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            Final release verification controls: double-entry TB/BS validation, isolated AES-256-GCM restore drills, Admin/Manager/Staff UAT & Admin Sign-Off.
-          </p>
-        </div>
+        <h1 className="text-xl font-semibold text-[#0B132B] dark:text-white tracking-tight">
+          Financial Reconciliation, Backup DR Drills, Multi-Role UAT & Release Gate
+        </h1>
         <Button variant="ghost" size="sm" onClick={loadAll} icon={<RefreshCw className="h-3.5 w-3.5" />}>
           Refresh Status
         </Button>

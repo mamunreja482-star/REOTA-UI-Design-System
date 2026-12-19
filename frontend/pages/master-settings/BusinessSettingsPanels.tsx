@@ -85,14 +85,9 @@ export const CompanyProfilePanel: React.FC<{
   return (
     <div className={cardCls}>
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3">
-        <div>
-          <h3 className="text-sm font-semibold text-[#0B132B] dark:text-white">
-            Company Profile (MUN COMPUTER)
-          </h3>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            Default Murshidabad address, tax registration, UPI/bank details, logo, signature, and stamp.
-          </p>
-        </div>
+        <h3 className="text-sm font-semibold text-[#0B132B] dark:text-white">
+          Company Profile (MUN COMPUTER)
+        </h3>
         {isAdmin && (
           <Button
             variant="primary"
@@ -420,14 +415,9 @@ export const ServiceRatesPanel: React.FC<{
     <div className="space-y-5">
       <form onSubmit={handleSaveOrPropose} className={cardCls}>
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3">
-          <div>
-            <h3 className="text-sm font-semibold text-[#0B132B] dark:text-white">
-              {isAdmin ? 'Create / Revise Service Rate' : 'Propose Service Rate Change (Requires Admin Approval)'}
-            </h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Formula: <span className="font-mono font-semibold">Profit = Customer Charge − Service Cost</span>. Completed historical transactions retain their locked rate snapshot.
-            </p>
-          </div>
+          <h3 className="text-sm font-semibold text-[#0B132B] dark:text-white">
+            {isAdmin ? 'Create / Revise Service Rate' : 'Propose Service Rate Change (Requires Admin Approval)'}
+          </h3>
           <Button type="submit" variant="primary" size="sm" loading={submitting} icon={<Calculator className="h-3.5 w-3.5" />}>
             {isAdmin ? 'Save Versioned Rate' : 'Submit Rate Proposal'}
           </Button>
@@ -718,14 +708,9 @@ export const GlobalLocalizationPanel: React.FC<{
 
       <div className={cardCls}>
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3">
-          <div>
-            <h3 className="text-sm font-semibold text-[#0B132B] dark:text-white">
-              Financial Year &amp; Sequential Document Numbering
-            </h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              FY {cfg.financialYearLabel} (April 1 – March 31) · Atomic row-locked prefix counters
-            </p>
-          </div>
+          <h3 className="text-sm font-semibold text-[#0B132B] dark:text-white">
+            Financial Year &amp; Sequential Document Numbering
+          </h3>
           {isAdmin && (
             <Button variant="primary" size="sm" onClick={() => onSaveGlobal(cfg)} icon={<Save className="h-3.5 w-3.5" />}>
               Save Global Config
@@ -835,14 +820,9 @@ export const GlobalLocalizationPanel: React.FC<{
       {mode === 'global' && (
         <div className={cardCls}>
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3">
-            <div>
-              <h3 className="text-sm font-semibold text-[#0B132B] dark:text-white">
-                Appointment Booking Settings
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Shared online &amp; counter slot capacity, Fast2SMS OTP policy, and IST schedule ({aptSettings?.timezone || 'Asia/Kolkata'}).
-              </p>
-            </div>
+            <h3 className="text-sm font-semibold text-[#0B132B] dark:text-white">
+              Appointment Booking Settings
+            </h3>
             {isAdmin && aptSettings && (
               <Button
                 variant="primary"
@@ -1212,14 +1192,9 @@ export const BranchCountersPanel: React.FC<{
     <div className="space-y-5">
       <div className={cardCls}>
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h3 className="text-sm font-semibold text-[#0B132B] dark:text-white">
-              Branch Management ({branches.length})
-            </h3>
-            <p className="text-[11px] text-slate-500 mt-0.5">
-              Configure operational branches synced directly to Cloud Firestore.
-            </p>
-          </div>
+          <h3 className="text-sm font-semibold text-[#0B132B] dark:text-white">
+            Branch Management ({branches.length})
+          </h3>
           {!isAdmin && (
             <span className="text-[11px] text-amber-700 dark:text-amber-400 font-medium">
               Admin Only (Read-Only View)
@@ -1443,16 +1418,9 @@ export const DailyCashPanel: React.FC<{
     <div className="space-y-5">
       <div className={cardCls}>
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
-            <h3 className="text-sm font-semibold text-[#0B132B] dark:text-white">
-              Daily Cash Counting Moved to Finance &rarr; Cashbook
-            </h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-              Denomination-wise Opening &amp; Closing Cash Counting for{' '}
-              <span className="font-mono font-semibold">COUNTER-2 (Shop)</span> and{' '}
-              <span className="font-mono font-semibold">COUNTER-1 (Kiosk Banking)</span> is now managed directly in Finance &rarr; Cashbook.
-            </p>
-          </div>
+          <h3 className="text-sm font-semibold text-[#0B132B] dark:text-white">
+            Daily Cash Counting Moved to Finance &rarr; Cashbook
+          </h3>
           {onNavigate && (
             <Button type="button" variant="primary" size="sm" onClick={() => onNavigate('cashbook')}>
               Open Cashbook Daily Cash Counting

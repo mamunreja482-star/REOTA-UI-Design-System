@@ -296,15 +296,10 @@ export const AnnapurnaSettingsAdminTab: React.FC<AnnapurnaSettingsAdminTabProps>
       {/* Department, Contact Method, Other Options & Default Follow-up Interval */}
       <div className="bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 rounded-lg p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h3 className="font-semibold text-sm text-[#0B132B] dark:text-white flex items-center gap-2">
-              <Building2 className="h-4 w-4 text-[#0D2A6C]" />
-              <span>Departments, Contact Methods &amp; Follow-up Intervals</span>
-            </h3>
-            <p className="text-[11px] text-slate-500">
-              Defaults for Reference creation &ldquo;Starting Date + Interval (Calendar Days)&rdquo;. &ldquo;Other&rdquo; uses Admin-defined sub-options only (no free text).
-            </p>
-          </div>
+          <h3 className="font-semibold text-sm text-[#0B132B] dark:text-white flex items-center gap-2">
+            <Building2 className="h-4 w-4 text-[#0D2A6C]" />
+            <span>Departments, Contact Methods &amp; Follow-up Intervals</span>
+          </h3>
           <Button variant="primary" size="sm" loading={savingDepts} onClick={() => void handleSaveDepartments()}>
             Save Departments
           </Button>
@@ -477,15 +472,10 @@ export const AnnapurnaSettingsAdminTab: React.FC<AnnapurnaSettingsAdminTabProps>
       {/* Application Statuses (Add / Edit / Archive / Activate / Reorder) */}
       <div className="bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 rounded-lg p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h3 className="font-semibold text-sm text-[#0B132B] dark:text-white flex items-center gap-2">
-              <ListChecks className="h-4 w-4 text-[#0D2A6C]" />
-              <span>Application Workflow Statuses</span>
-            </h3>
-            <p className="text-[11px] text-slate-500">
-              Archived statuses are hidden from dropdowns on new transitions while staying preserved on historical cases.
-            </p>
-          </div>
+          <h3 className="font-semibold text-sm text-[#0B132B] dark:text-white flex items-center gap-2">
+            <ListChecks className="h-4 w-4 text-[#0D2A6C]" />
+            <span>Application Workflow Statuses</span>
+          </h3>
           <Button variant="primary" size="sm" loading={savingStatuses} onClick={() => void handleSaveStatuses()}>
             Save Status List
           </Button>

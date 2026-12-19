@@ -229,14 +229,9 @@ export const SecurityLogsPage: React.FC<SecurityLogsPageProps> = ({
   return (
     <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-xl font-bold text-[#0B132B] dark:text-white">
-            {mode === 'login-history' ? 'Login & Session History' : 'Security & Tamper-Evident Audit Logs'}
-          </h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            Immutable records · Before/After SHA-256 hash chain · Passwords, OTPs &amp; Aadhaar secrets are never logged
-          </p>
-        </div>
+        <h2 className="text-xl font-bold text-[#0B132B] dark:text-white">
+          {mode === 'login-history' ? 'Login & Session History' : 'Security & Tamper-Evident Audit Logs'}
+        </h2>
 
         <div className="flex flex-wrap gap-2">
           {mode === 'security-logs' && (
@@ -498,12 +493,7 @@ export const SessionsPage: React.FC<SessionsPageProps> = ({
   return (
     <div className="space-y-5">
       <div className="flex items-center justify-between gap-4">
-        <div>
-          <h2 className="text-xl font-bold text-[#0B132B] dark:text-white">Session Management</h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            HttpOnly cookie sessions · 60-minute inactivity timeout · Revoking immediately blocks API access
-          </p>
-        </div>
+        <h2 className="text-xl font-bold text-[#0B132B] dark:text-white">Session Management</h2>
         <Button
           variant="outline"
           size="sm"

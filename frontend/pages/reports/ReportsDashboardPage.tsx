@@ -118,14 +118,9 @@ export const ReportsDashboardPage: React.FC<ReportsDashboardPageProps> = ({
     <div className="space-y-6">
       {/* Header & Quick Navigation */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-xl font-bold text-[#0B132B] dark:text-white tracking-tight">
-            Reporting &amp; Business Intelligence Dashboard
-          </h1>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            Live database figures across CRM, Applications, Service Margins &amp; Posted GL Vouchers · Scope: {currentUser.role}
-          </p>
-        </div>
+        <h1 className="text-xl font-bold text-[#0B132B] dark:text-white tracking-tight">
+          Reporting &amp; Business Intelligence Dashboard
+        </h1>
         <div className="flex flex-wrap items-center gap-2">
           <Button variant="outline" size="sm" onClick={() => onNavigate('reports-catalog')} icon={<FileSpreadsheet className="h-3.5 w-3.5" />}>
             All 45+ Reports

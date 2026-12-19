@@ -892,14 +892,9 @@ export const CscOrdersPage: React.FC<CscOrdersPageProps> = ({
     <div className="space-y-5">
       {/* Header */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div>
-          <h2 className="text-xl font-bold tracking-tight text-[#0B132B] dark:text-white">
-            CSC Orders, 17-Status Workflow &amp; Private Document Vault
-          </h2>
-          <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-1">
-            Multi-service orders with immutable rate snapshots, partial/due collection, refunds, A4 receipts, and private document verification.
-          </p>
-        </div>
+        <h2 className="text-xl font-bold tracking-tight text-[#0B132B] dark:text-white">
+          CSC Orders, 17-Status Workflow &amp; Private Document Vault
+        </h2>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           <Button
             type="button"

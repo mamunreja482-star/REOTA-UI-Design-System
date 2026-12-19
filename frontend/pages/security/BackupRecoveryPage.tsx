@@ -222,14 +222,9 @@ export const BackupRecoveryPage: React.FC<BackupRecoveryPageProps> = ({
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-4">
-        <div>
-          <h2 className="text-xl font-bold text-[#0B132B] dark:text-white">
-            Backup, Encryption &amp; Disaster Recovery
-          </h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            Automated Cloud Run Firestore + Firebase Storage GCS Backups &amp; Encrypted ERP Snapshots
-          </p>
-        </div>
+        <h2 className="text-xl font-bold text-[#0B132B] dark:text-white">
+          Backup, Encryption &amp; Disaster Recovery
+        </h2>
 
         <div className="inline-flex border border-slate-200 dark:border-slate-700 rounded-md overflow-hidden self-start sm:self-auto">
           <button
@@ -263,10 +258,7 @@ export const BackupRecoveryPage: React.FC<BackupRecoveryPageProps> = ({
         <FirebaseCloudBackupPanel currentUser={currentUser} onShowToast={onShowToast} />
       ) : (
         <>
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Daily + Weekly + Monthly + FY Backups · 3-Tier Storage (DB + Cloud + Secondary) · AES-256-GCM + Key Rotation · Permanent Retention · Admin-Only Verified Restore
-            </p>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-end gap-4">
 
             <div className="flex flex-wrap gap-2">
               {currentUser.role === 'ADMIN' && (
@@ -372,12 +364,9 @@ export const BackupRecoveryPage: React.FC<BackupRecoveryPageProps> = ({
       {/* Permanent Version History & Integrity Verification */}
       <section className="bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <div>
-            <h3 className="text-sm font-semibold text-[#0B132B] dark:text-white">
-              Permanent Backup Version History ({backups.length})
-            </h3>
-            <p className="text-xs text-slate-500">Historical versions are never auto-deleted under Permanent Retention policy.</p>
-          </div>
+          <h3 className="text-sm font-semibold text-[#0B132B] dark:text-white">
+            Permanent Backup Version History ({backups.length})
+          </h3>
           {backups.length >= 2 && (
             <div className="flex items-center gap-2">
               <select

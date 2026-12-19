@@ -182,14 +182,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
   return (
     <div className="space-y-6 max-w-5xl">
-      <div>
-        <h2 className="text-xl font-bold text-[#0B132B] dark:text-white">
-          System Architecture &amp; Schema Blueprint
-        </h2>
-        <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-          Company branding, PHP/MySQL API configuration, and Phase 01–03 schema verification
-        </p>
-      </div>
+      <h2 className="text-xl font-bold text-[#0B132B] dark:text-white">
+        System Architecture &amp; Schema Blueprint
+      </h2>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Company & Branding */}
@@ -299,14 +294,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
       {/* Notification Diagnostics */}
       <section className="bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 rounded-lg p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h3 className="text-sm font-semibold text-[#0B132B] dark:text-white">
-            Notification &amp; Alert Diagnostics
-          </h3>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            Verify toast alert delivery and interface state transitions.
-          </p>
-        </div>
+        <h3 className="text-sm font-semibold text-[#0B132B] dark:text-white">
+          Notification &amp; Alert Diagnostics
+        </h3>
 
         <div className="flex flex-wrap items-center gap-2">
           <Button
@@ -333,14 +323,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       {currentUser?.role === 'ADMIN' && (
         <section className="bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 rounded-lg p-5 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-100 dark:border-slate-800">
-            <div>
-              <h3 className="text-sm font-semibold text-[#0B132B] dark:text-white">
-                Safe Cloud Firestore Migration (Additive Only)
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                Syncs any local or server customers, applications, transactions, CSC orders, and rewards missing from Cloud Firestore without overwriting or deleting existing records.
-              </p>
-            </div>
+            <h3 className="text-sm font-semibold text-[#0B132B] dark:text-white">
+              Safe Cloud Firestore Migration (Additive Only)
+            </h3>
             <Button
               variant="outline"
               size="sm"
@@ -352,14 +337,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             </Button>
           </div>
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div>
-              <h3 className="text-sm font-semibold text-[#0B132B] dark:text-white">
-                Demo &amp; Sample Data Cleanup
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                Safely remove seeded demo/sample customers, applications, receipts, and mock records while keeping real user-created records and Admin/Manager setup intact.
-              </p>
-            </div>
+            <h3 className="text-sm font-semibold text-[#0B132B] dark:text-white">
+              Demo &amp; Sample Data Cleanup
+            </h3>
             <Button
               variant="outline"
               size="sm"
