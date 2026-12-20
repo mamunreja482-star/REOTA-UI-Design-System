@@ -330,6 +330,9 @@ export const appointmentApi = {
       verified: boolean;
       bookingToken: string;
       slotSessionToken?: string;
+      verifiedAt?: string;
+      expiresAtMs?: number;
+      slotSessionExpiresAtMs?: number;
       slotSessionExpiresInSeconds?: number;
       expiresInSeconds: number;
       mobile: string;
@@ -341,7 +344,12 @@ export const appointmentApi = {
   getPublicSlots: (
     date: string,
     serviceIdOrIds?: string | string[],
-    opts?: { mobile?: string; slotSessionToken?: string }
+    opts?: {
+      mobile?: string;
+      slotSessionToken?: string;
+      bookingToken?: string;
+      bookingSessionId?: string;
+    }
   ) => {
     const q = new URLSearchParams({ date });
     if (Array.isArray(serviceIdOrIds)) {
@@ -351,11 +359,18 @@ export const appointmentApi = {
       q.set('serviceId', serviceIdOrIds.trim());
     }
     if (opts?.mobile && opts.mobile.trim()) {
-      q.set('mobile', opts.mobile.trim());
+      const digits = opts.mobile.replace(/\D/g, '');
+      q.set('mobile', digits.length > 10 ? digits.slice(-10) : digits);
     }
     const headers: Record<string, string> = {};
     if (opts?.slotSessionToken && opts.slotSessionToken.trim()) {
       headers['X-Slot-Session-Token'] = opts.slotSessionToken.trim();
+    }
+    if (opts?.bookingToken && opts.bookingToken.trim()) {
+      headers['X-Booking-Token'] = opts.bookingToken.trim();
+    }
+    if (opts?.bookingSessionId && opts.bookingSessionId.trim()) {
+      headers['X-Booking-Session-Id'] = opts.bookingSessionId.trim();
     }
     return parsePublicJson<AppointmentSlotsResponse>(
       `/api/public/appointments/slots?${q.toString()}`,

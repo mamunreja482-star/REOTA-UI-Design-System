@@ -79398,6 +79398,12 @@ function registerRewardsRoutes(app, securityStore, p3, erp, requireAuth, onPersi
   });
 }
 
+// shared/appointmentOtpState.ts
+function normalizeIndianMobile10(value) {
+  const digits = String(value ?? "").replace(/\D/g, "");
+  return digits.length > 10 ? digits.slice(-10) : digits;
+}
+
 // server/appointmentRoutes.ts
 var import_node_crypto15 = __toESM(require("node:crypto"), 1);
 var import_qrcode = __toESM(require_lib3(), 1);
@@ -87343,9 +87349,12 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
             verified: true,
             bookingToken: txResult.bookingToken,
             slotSessionToken: slotSessionToken2,
+            verifiedAt: new Date(now).toISOString(),
+            expiresAtMs: now + BOOKING_TOKEN_TTL_MS,
+            slotSessionExpiresAtMs: now + DEFAULT_SLOT_SESSION_TTL_MS,
             slotSessionExpiresInSeconds: Math.round(DEFAULT_SLOT_SESSION_TTL_MS / 1e3),
             expiresInSeconds: Math.round(BOOKING_TOKEN_TTL_MS / 1e3),
-            mobile: txResult.mobile
+            mobile: normalizeIndianMobile10(txResult.mobile)
           },
           "Mobile number verified. Select an available slot to confirm your appointment."
         );
@@ -87438,9 +87447,12 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
         verified: true,
         bookingToken,
         slotSessionToken,
+        verifiedAt: new Date(now).toISOString(),
+        expiresAtMs: now + BOOKING_TOKEN_TTL_MS,
+        slotSessionExpiresAtMs: now + DEFAULT_SLOT_SESSION_TTL_MS,
         slotSessionExpiresInSeconds: Math.round(DEFAULT_SLOT_SESSION_TTL_MS / 1e3),
         expiresInSeconds: Math.round(BOOKING_TOKEN_TTL_MS / 1e3),
-        mobile: ch.mobile
+        mobile: normalizeIndianMobile10(ch.mobile)
       },
       "Mobile number verified. Select an available slot to confirm your appointment."
     );
@@ -87455,12 +87467,38 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
       const slotSessionToken = String(
         req.header("X-Slot-Session-Token") || req.query.slotSessionToken || ""
       ).trim();
-      const queryMobile = typeof req.query.mobile === "string" && req.query.mobile.trim() ? req.query.mobile.trim() : void 0;
-      const validSession = await phase1Store.verifySlotSession(
-        getPhase1Firestore(),
-        slotSessionToken,
-        queryMobile
-      );
+      const bookingToken = String(
+        req.header("X-Booking-Token") || req.query.bookingToken || ""
+      ).trim();
+      const headerSessionId = String(
+        req.header("X-Booking-Session-Id") || req.query.bookingSessionId || ""
+      ).trim();
+      const queryMobile = typeof req.query.mobile === "string" && req.query.mobile.trim() ? normalizeIndianMobile10(req.query.mobile) : void 0;
+      let validSession = false;
+      if (slotSessionToken) {
+        validSession = await phase1Store.verifySlotSession(
+          getPhase1Firestore(),
+          slotSessionToken,
+          queryMobile
+        );
+      }
+      if (!validSession && bookingToken && bookingToken.length >= 16) {
+        const tokenHash = sha256(bookingToken);
+        const nowMs = Date.now();
+        let tokRec = null;
+        const otpDb = getAppointmentOtpFirestore();
+        if (otpDb) {
+          const snap = await otpDb.collection(APPOINTMENT_BOOKING_TOKENS_COL).doc(tokenHash).get().catch(() => null);
+          if (snap && snap.exists) {
+            tokRec = snap.data();
+          }
+        } else {
+          tokRec = verifiedBookingTokens.get(tokenHash) ?? null;
+        }
+        if (tokRec && !tokRec.consumed && nowMs <= Number(tokRec.expiresAtMs || 0) && (!queryMobile || normalizeIndianMobile10(tokRec.mobile) === queryMobile) && (!headerSessionId || tokRec.bookingSessionId === headerSessionId)) {
+          validSession = true;
+        }
+      }
       if (!validSession) {
         return fail4(
           res,

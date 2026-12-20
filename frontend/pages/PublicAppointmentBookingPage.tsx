@@ -50,6 +50,20 @@ import {
 import { useServicesStore } from '../services/servicesStore';
 import { API_SYNC_TOPICS } from '../services/realtimeApiSync';
 import { parseTrackingLocationHash } from '../../shared/appointmentQr';
+import {
+  clearPublicBookingDraft,
+  clearPublicOtpProof,
+  evaluatePublicOtpGate,
+  isValidIndianMobile10,
+  loadOrCreatePublicBookingSessionId,
+  loadPublicBookingDraft,
+  loadPublicOtpProof,
+  normalizeIndianMobile10,
+  PublicOtpProof,
+  resetPublicBookingSessionId,
+  savePublicBookingDraft,
+  savePublicOtpProof,
+} from '../../shared/appointmentOtpState';
 import type { AppointmentQrScanResult } from '../components/AppointmentQrScannerModal';
 
 const AppointmentQrScannerModal = React.lazy(() =>
@@ -82,12 +96,6 @@ function addIsoDays(isoDate: string, days: number): string {
   return d.toISOString().slice(0, 10);
 }
 
-function createBookingSessionId(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return `pub_${crypto.randomUUID()}`;
-  }
-  return `pub_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
-}
 
 export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPageProps> = ({
   initialMode = 'book',
@@ -102,32 +110,51 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
   const [loadingConfig, setLoadingConfig] = useState(true);
   const [configError, setConfigError] = useState<string | null>(null);
 
-  // 5-Step Wizard state
-  const [currentStep, setCurrentStep] = useState<BookingWizardStep>(1);
-  const [bookingSessionId] = useState<string>(() => createBookingSessionId());
+  // 5-Step Wizard state (session-scoped persistence across reloads/query changes)
+  const [bookingSessionId, setBookingSessionId] = useState<string>(() =>
+    loadOrCreatePublicBookingSessionId()
+  );
+  const initialDraftRef = useRef(loadPublicBookingDraft(bookingSessionId));
+  const initialProofStateRef = useRef(loadPublicOtpProof(bookingSessionId));
+
+  const [currentStep, setCurrentStep] = useState<BookingWizardStep>(
+    initialDraftRef.current?.currentStep ?? 1
+  );
   const [serviceSearch, setServiceSearch] = useState('');
-  const [selectedServiceIds, setSelectedServiceIds] = useState<string[]>([]);
+  const [selectedServiceIds, setSelectedServiceIds] = useState<string[]>(
+    initialDraftRef.current?.selectedServiceIds ?? []
+  );
   const [serviceLimitError, setServiceLimitError] = useState<string | null>(null);
 
   const [customerName, setCustomerName] = useState('');
   const [fatherOrHusbandName, setFatherOrHusbandName] = useState('');
-  const [mobile, setMobile] = useState('');
+  const [mobile, setMobile] = useState<string>(
+    initialDraftRef.current?.mobile || initialProofStateRef.current.proof?.verifiedPhone || ''
+  );
   const [existingCustomerId, setExistingCustomerId] = useState('');
   const [referenceNumber, setReferenceNumber] = useState('');
   const [remarks, setRemarks] = useState('');
 
-  // Mandatory OTP & Slot Session state
+  // Mandatory OTP & Slot Session state (SINGLE source of truth: otpProof)
   const [challengeId, setChallengeId] = useState<string | null>(null);
   const [maskedMobile, setMaskedMobile] = useState<string>('');
   const [otpInput, setOtpInput] = useState('');
   const [otpSending, setOtpSending] = useState(false);
   const [otpVerifying, setOtpVerifying] = useState(false);
   const [otpError, setOtpError] = useState<string | null>(null);
-  const [otpSuccessMsg, setOtpSuccessMsg] = useState<string | null>(null);
+  const [otpSuccessMsg, setOtpSuccessMsg] = useState<string | null>(
+    initialProofStateRef.current.proof
+      ? 'Mobile number verified. You may now continue to Step 3 to view and select available time slots.'
+      : null
+  );
   const [resendCountdown, setResendCountdown] = useState(0);
-  const [bookingToken, setBookingToken] = useState<string | null>(null);
-  const [slotSessionToken, setSlotSessionToken] = useState<string | null>(null);
-  const [verifiedMobile, setVerifiedMobile] = useState<string | null>(null);
+  const [otpProof, setOtpProof] = useState<PublicOtpProof | null>(
+    initialProofStateRef.current.proof
+  );
+  const [otpInvalidationReason, setOtpInvalidationReason] = useState<'PHONE_CHANGED' | 'EXPIRED' | null>(
+    initialProofStateRef.current.expired ? 'EXPIRED' : null
+  );
+  const [otpClockMs, setOtpClockMs] = useState<number>(() => Date.now());
 
   // Date & slot state
   const [selectedDate, setSelectedDate] = useState('');
@@ -251,21 +278,87 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
 
   const otpNeededInStep2 = Boolean(config?.otpRequired || slotsRequireOtp);
 
-  const cleanMobile10 = mobile.replace(/\D/g, '').slice(-10);
-  const isOtpVerifiedForCurrentMobile = Boolean(
-    bookingToken && verifiedMobile && verifiedMobile === cleanMobile10
+  const cleanMobile10 = normalizeIndianMobile10(mobile);
+  const otpGate = useMemo(
+    () =>
+      evaluatePublicOtpGate({
+        otpRequired: Boolean(config?.otpRequired),
+        slotsRequireOtp,
+        currentMobile: cleanMobile10,
+        bookingSessionId,
+        proof: otpProof,
+        lastInvalidationReason: otpInvalidationReason,
+        nowMs: otpClockMs,
+      }),
+    [config?.otpRequired, slotsRequireOtp, cleanMobile10, bookingSessionId, otpProof, otpInvalidationReason, otpClockMs]
   );
-  const hasValidSlotSession = Boolean(
-    slotSessionToken && verifiedMobile && verifiedMobile === cleanMobile10
-  );
+  const isOtpVerifiedForCurrentMobile = otpGate.unlocked;
+  const bookingToken = otpGate.hasBookingToken ? otpProof?.bookingToken ?? null : null;
+  const slotSessionToken = otpGate.hasSlotSessionToken ? otpProof?.slotSessionToken ?? null : null;
   const canLoadSlots = Boolean(
     config &&
       selectedServiceIds.length > 0 &&
-      (!slotsRequireOtp || hasValidSlotSession)
+      otpGate.unlocked
   );
   const canConfirmBooking = Boolean(
-    config && (!config.otpRequired || isOtpVerifiedForCurrentMobile)
+    config && (!config.otpRequired || (otpGate.unlocked && Boolean(bookingToken)))
   );
+
+  // Re-check OTP TTL on tab switches, window focus, and periodic tick
+  useEffect(() => {
+    if (!otpProof) return;
+    const refreshClock = () => setOtpClockMs(Date.now());
+    const timer = window.setInterval(refreshClock, 15_000);
+    window.addEventListener('focus', refreshClock);
+    document.addEventListener('visibilitychange', refreshClock);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', refreshClock);
+      document.removeEventListener('visibilitychange', refreshClock);
+    };
+  }, [otpProof]);
+
+  // Clear expired proof atomically across Step 2 & Step 3
+  useEffect(() => {
+    if (otpProof && otpGate.proofExpired) {
+      clearPublicOtpProof(bookingSessionId);
+      setOtpProof(null);
+      setOtpSuccessMsg(null);
+      setSlotsData(null);
+      setSelectedSlotStart('');
+      setOtpInvalidationReason('EXPIRED');
+    }
+  }, [otpProof, otpGate.proofExpired, bookingSessionId]);
+
+  // Persist lightweight draft (NO OTP digits) so reloads / ?public=booking query updates keep Step 2->3 state
+  useEffect(() => {
+    if (confirmedSlip) return;
+    savePublicBookingDraft(bookingSessionId, {
+      mobile: cleanMobile10,
+      selectedServiceIds,
+      selectedDate,
+      currentStep,
+      savedAtMs: Date.now(),
+    });
+  }, [bookingSessionId, cleanMobile10, selectedServiceIds, selectedDate, currentStep, confirmedSlip]);
+
+  // Dev diagnostic explaining why Step 3 lock gate blocked
+  useEffect(() => {
+    if (currentStep === 3 && otpNeededInStep2 && !otpGate.unlocked && import.meta.env.DEV) {
+      console.debug('[PublicBookingOtpGate] Step 3 locked:', {
+        reason: otpGate.reason,
+        hasBookingToken: otpGate.hasBookingToken,
+        hasSlotSessionToken: otpGate.hasSlotSessionToken,
+        mobileMatches: Boolean(
+          otpGate.normalizedVerifiedPhone &&
+            otpGate.normalizedMobile &&
+            otpGate.normalizedVerifiedPhone === otpGate.normalizedMobile
+        ),
+        proofExpired: otpGate.proofExpired,
+        phoneMismatch: otpGate.phoneMismatch,
+      });
+    }
+  }, [currentStep, otpNeededInStep2, otpGate]);
 
   const mergedConfigServices = useMemo<PublicAppointmentServiceItem[]>(() => {
     const base = config?.services ?? [];
@@ -385,7 +478,10 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
   const loadSlotsForDate = useCallback(
     async (dateVal: string, serviceIds: string[]) => {
       if (!dateVal || !/^\d{4}-\d{2}-\d{2}$/.test(dateVal) || serviceIds.length === 0) return;
-      if (slotsRequireOtp && !hasValidSlotSession) {
+      if (slotsRequireOtp && !otpGate.unlocked) {
+        if (import.meta.env.DEV) {
+          console.debug('[PublicBookingOtpGate] Blocked /slots fetch:', otpGate.reason);
+        }
         return;
       }
       setLoadingSlots(true);
@@ -394,6 +490,8 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
         const data = await appointmentApi.getPublicSlots(dateVal, serviceIds, {
           mobile: slotsRequireOtp ? cleanMobile10 : undefined,
           slotSessionToken: slotsRequireOtp ? slotSessionToken || undefined : undefined,
+          bookingToken: slotsRequireOtp ? bookingToken || undefined : undefined,
+          bookingSessionId: slotsRequireOtp ? bookingSessionId : undefined,
         });
         setSlotsData(data);
         setSelectedSlotStart((prevSlot) => {
@@ -406,16 +504,23 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
       } catch (err) {
         const status = (err as Error & { status?: number })?.status;
         if (status === 401) {
-          setSlotSessionToken(null);
+          // Clear ENTIRE proof atomically so Step 2 and Step 3 can never disagree.
+          clearPublicOtpProof(bookingSessionId);
+          setOtpProof(null);
+          setOtpSuccessMsg(null);
+          setOtpInvalidationReason('EXPIRED');
           setSlotsData(null);
           setSelectedSlotStart('');
+          if (import.meta.env.DEV) {
+            console.debug('[PublicBookingOtpGate] Server returned 401 on /slots — proof cleared for re-verification.');
+          }
         }
         setSlotsError(err instanceof Error ? err.message : 'Unable to load available time slots.');
       } finally {
         setLoadingSlots(false);
       }
     },
-    [slotsRequireOtp, hasValidSlotSession, cleanMobile10, slotSessionToken]
+    [slotsRequireOtp, otpGate.unlocked, otpGate.reason, cleanMobile10, slotSessionToken, bookingToken, bookingSessionId]
   );
 
   useEffect(() => {
@@ -561,12 +666,12 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
   }, [confirmedSlip, expectedAppUrl]);
 
   const handleMobileChange = (val: string) => {
-    const digits = val.replace(/\D/g, '').slice(0, 10);
+    const digits = normalizeIndianMobile10(val).slice(0, 10);
     setMobile(digits);
-    if (verifiedMobile && verifiedMobile !== digits) {
-      setBookingToken(null);
-      setSlotSessionToken(null);
-      setVerifiedMobile(null);
+    if (otpProof && otpProof.verifiedPhone !== digits) {
+      clearPublicOtpProof(bookingSessionId);
+      setOtpProof(null);
+      setOtpInvalidationReason('PHONE_CHANGED');
       setChallengeId(null);
       setOtpInput('');
       setOtpSuccessMsg(null);
@@ -623,9 +728,43 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
         otp: otpInput.trim(),
         bookingSessionId,
       });
-      setBookingToken(res.bookingToken);
-      setSlotSessionToken(res.slotSessionToken || null);
-      setVerifiedMobile(res.mobile);
+      const verifiedPhone = normalizeIndianMobile10(res.mobile || cleanMobile10);
+      const hasAnyProof = Boolean(res.bookingToken || res.slotSessionToken);
+      if (res.verified === false || !hasAnyProof || !isValidIndianMobile10(verifiedPhone)) {
+        throw new Error('Server did not return a valid mobile verification proof. Please try again.');
+      }
+      const nowMs = Date.now();
+      const parsedVerifiedAt = res.verifiedAt ? Date.parse(res.verifiedAt) : NaN;
+      const verifiedAtMs = Number.isFinite(parsedVerifiedAt) ? parsedVerifiedAt : nowMs;
+      const bookingTtlMs = Math.max(60_000, Number(res.expiresInSeconds || 900) * 1000);
+      const slotTtlMs = Math.max(
+        60_000,
+        Number(res.slotSessionExpiresInSeconds || 1800) * 1000
+      );
+      const expiresAtMs =
+        typeof res.expiresAtMs === 'number' && Number.isFinite(res.expiresAtMs)
+          ? res.expiresAtMs
+          : nowMs + bookingTtlMs;
+      const slotSessionExpiresAtMs = res.slotSessionToken
+        ? typeof res.slotSessionExpiresAtMs === 'number' && Number.isFinite(res.slotSessionExpiresAtMs)
+          ? res.slotSessionExpiresAtMs
+          : nowMs + slotTtlMs
+        : null;
+      const nextProof: PublicOtpProof = {
+        bookingSessionId,
+        mobileVerified: true,
+        verifiedPhone,
+        bookingToken: res.bookingToken || null,
+        slotSessionToken: res.slotSessionToken || null,
+        verifiedAtMs,
+        expiresAtMs,
+        slotSessionExpiresAtMs,
+      };
+      savePublicOtpProof(nextProof);
+      setOtpProof(nextProof);
+      setOtpClockMs(nowMs);
+      setOtpInvalidationReason(null);
+      setSlotsError(null);
       setOtpSuccessMsg(
         'Mobile number verified. You may now continue to Step 3 to view and select available time slots.'
       );
@@ -784,9 +923,12 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
     setServiceLimitError(null);
     setSelectedSlotStart('');
     setSlotsData(null);
-    setBookingToken(null);
-    setSlotSessionToken(null);
-    setVerifiedMobile(null);
+    clearPublicOtpProof(bookingSessionId);
+    clearPublicBookingDraft(bookingSessionId);
+    const nextSessionId = resetPublicBookingSessionId();
+    setBookingSessionId(nextSessionId);
+    setOtpProof(null);
+    setOtpInvalidationReason(null);
     setChallengeId(null);
     setOtpInput('');
     setOtpSuccessMsg(null);
@@ -824,9 +966,9 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
   const step1Done = selectedServiceIds.length > 0;
   const step2Done =
     customerName.trim().length >= 2 &&
-    /^[6-9]\d{9}$/.test(cleanMobile10) &&
-    (!otpNeededInStep2 || isOtpVerifiedForCurrentMobile || hasValidSlotSession);
-  const step3Done = Boolean(selectedDate && selectedSlotStart && (!slotsRequireOtp || hasValidSlotSession));
+    isValidIndianMobile10(cleanMobile10) &&
+    otpGate.unlocked;
+  const step3Done = Boolean(selectedDate && selectedSlotStart && otpGate.unlocked);
 
   return (
     <div className="min-h-screen bg-[#F4F6FA] text-[#0B132B] flex flex-col">
@@ -1735,11 +1877,24 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                       Go to Step 1
                     </Button>
                   </div>
-                ) : slotsRequireOtp && !hasValidSlotSession ? (
+                ) : slotsRequireOtp && !otpGate.unlocked ? (
                   <div className="p-4 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-950 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div className="flex items-center gap-2.5">
                       <Lock className="h-4 w-4 text-amber-700 shrink-0" />
-                      <div className="font-bold">Verify your mobile number first</div>
+                      <div>
+                        <div className="font-bold">
+                          {otpGate.reason === 'EXPIRED' || otpGate.reason === 'PHONE_CHANGED'
+                            ? 'Verification expired or phone changed — re-verify in Step 2'
+                            : 'Not verified yet — verify your mobile number first'}
+                        </div>
+                        <div className="text-[11px] text-amber-900/80 mt-0.5">
+                          {otpGate.reason === 'EXPIRED'
+                            ? 'Your OTP verification session has expired. Please request a fresh OTP to view live slots.'
+                            : otpGate.reason === 'PHONE_CHANGED'
+                              ? 'The mobile number changed after verification. Please verify the new number in Step 2.'
+                              : 'Complete 6-digit SMS OTP verification in Step 2 to unlock live 15-minute IST slots.'}
+                        </div>
+                      </div>
                     </div>
                     <Button
                       type="button"
@@ -1762,7 +1917,7 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                     {!loadingSlots && slotsError && (
                       <div className="p-3 rounded-lg bg-[#E61C24]/5 border border-[#E61C24]/25 text-xs text-[#E61C24] flex items-center justify-between gap-2">
                         <span>{slotsError}</span>
-                        {slotsRequireOtp && !hasValidSlotSession && (
+                        {slotsRequireOtp && !otpGate.unlocked && (
                           <Button
                             type="button"
                             variant="outline"

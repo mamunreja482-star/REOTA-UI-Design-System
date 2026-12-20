@@ -1,3 +1,4 @@
+import { normalizeIndianMobile10 } from '../shared/appointmentOtpState.js';
 import { deriveCustomerReferenceNo } from '../shared/referenceRegistry.js';
 import crypto from 'node:crypto';
 import { Express, Request, Response } from 'express';
@@ -1736,9 +1737,12 @@ export function registerAppointmentRoutes(
             verified: true,
             bookingToken: txResult.bookingToken,
             slotSessionToken,
+            verifiedAt: new Date(now).toISOString(),
+            expiresAtMs: now + BOOKING_TOKEN_TTL_MS,
+            slotSessionExpiresAtMs: now + DEFAULT_SLOT_SESSION_TTL_MS,
             slotSessionExpiresInSeconds: Math.round(DEFAULT_SLOT_SESSION_TTL_MS / 1000),
             expiresInSeconds: Math.round(BOOKING_TOKEN_TTL_MS / 1000),
-            mobile: txResult.mobile,
+            mobile: normalizeIndianMobile10(txResult.mobile),
           },
           'Mobile number verified. Select an available slot to confirm your appointment.'
         );
@@ -1837,9 +1841,12 @@ export function registerAppointmentRoutes(
         verified: true,
         bookingToken,
         slotSessionToken,
+        verifiedAt: new Date(now).toISOString(),
+        expiresAtMs: now + BOOKING_TOKEN_TTL_MS,
+        slotSessionExpiresAtMs: now + DEFAULT_SLOT_SESSION_TTL_MS,
         slotSessionExpiresInSeconds: Math.round(DEFAULT_SLOT_SESSION_TTL_MS / 1000),
         expiresInSeconds: Math.round(BOOKING_TOKEN_TTL_MS / 1000),
-        mobile: ch.mobile,
+        mobile: normalizeIndianMobile10(ch.mobile),
       },
       'Mobile number verified. Select an available slot to confirm your appointment.'
     );
@@ -1863,15 +1870,56 @@ export function registerAppointmentRoutes(
       const slotSessionToken = String(
         req.header('X-Slot-Session-Token') || req.query.slotSessionToken || ''
       ).trim();
+      const bookingToken = String(
+        req.header('X-Booking-Token') || req.query.bookingToken || ''
+      ).trim();
+      const headerSessionId = String(
+        req.header('X-Booking-Session-Id') || req.query.bookingSessionId || ''
+      ).trim();
       const queryMobile =
         typeof req.query.mobile === 'string' && req.query.mobile.trim()
-          ? req.query.mobile.trim()
+          ? normalizeIndianMobile10(req.query.mobile)
           : undefined;
-      const validSession = await phase1Store.verifySlotSession(
-        getPhase1Firestore(),
-        slotSessionToken,
-        queryMobile
-      );
+
+      let validSession = false;
+      if (slotSessionToken) {
+        validSession = await phase1Store.verifySlotSession(
+          getPhase1Firestore(),
+          slotSessionToken,
+          queryMobile
+        );
+      }
+
+      // Fallback proof: accept the server-issued unconsumed bookingToken from otp/verify
+      // when slot session storage is cold or expired before bookingToken TTL.
+      if (!validSession && bookingToken && bookingToken.length >= 16) {
+        const tokenHash = sha256(bookingToken);
+        const nowMs = Date.now();
+        let tokRec: VerifiedBookingTokenRecord | null = null;
+        const otpDb = getAppointmentOtpFirestore();
+        if (otpDb) {
+          const snap = await otpDb
+            .collection(APPOINTMENT_BOOKING_TOKENS_COL)
+            .doc(tokenHash)
+            .get()
+            .catch(() => null);
+          if (snap && snap.exists) {
+            tokRec = snap.data() as VerifiedBookingTokenRecord;
+          }
+        } else {
+          tokRec = verifiedBookingTokens.get(tokenHash) ?? null;
+        }
+        if (
+          tokRec &&
+          !tokRec.consumed &&
+          nowMs <= Number(tokRec.expiresAtMs || 0) &&
+          (!queryMobile || normalizeIndianMobile10(tokRec.mobile) === queryMobile) &&
+          (!headerSessionId || tokRec.bookingSessionId === headerSessionId)
+        ) {
+          validSession = true;
+        }
+      }
+
       if (!validSession) {
         return fail(
           res,
