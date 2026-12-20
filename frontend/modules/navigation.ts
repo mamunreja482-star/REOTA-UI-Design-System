@@ -7,6 +7,7 @@ export interface NavItemConfig {
     | 'Overview'
     | 'Citizen Portal'
     | 'Operations'
+    | 'IndianOil LPG Management'
     | 'Finance'
     | 'Catalog & Team'
     | 'Reports & BI'
@@ -116,6 +117,31 @@ export const SIDEBAR_NAV_ITEMS: NavItemConfig[] = [
     mysqlTables: ['transactions'],
     apiEndpoints: ['GET /api/wbsedcl/slabs', 'POST /api/wbsedcl/slabs', 'PUT /api/wbsedcl/slabs/:slabId', 'PATCH /api/wbsedcl/slabs/:slabId/disable', 'POST /api/wbsedcl/pay'],
     requiredPermission: 'transactions.VIEW',
+  },
+  {
+    id: 'indianoil-lpg',
+    label: 'IndianOil LPG Management',
+    group: 'IndianOil LPG Management',
+    description: 'Standalone IndianOil LPG workspace reusing existing Customer CRM master with 19 sub-tabs including AI Assistant.',
+    phaseStatus: 'Phase 03 Active',
+    mysqlTables: [
+      'lpg_connections',
+      'lpg_bookings',
+      'lpg_booking_events',
+      'lpg_reminder_rules',
+      'lpg_deliveries',
+      'lpg_product_history',
+      'lpg_payment_transactions',
+      'lpg_cash_register',
+      'lpg_audit_logs',
+    ],
+    apiEndpoints: [
+      'GET /api/v1/lpg/overview',
+      'GET /api/v1/lpg/consumers',
+      'POST /api/v1/lpg/connections',
+      'POST /api/v1/lpg/bookings',
+      'POST /api/v1/lpg/ai-assistant',
+    ],
   },
   {
     id: 'transactions',

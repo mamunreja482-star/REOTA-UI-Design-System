@@ -392,15 +392,15 @@ export function reconcileUnifiedCatalog(
           : sCharge + gFee
       );
       const nextNumId = erpStore.nextNumericId('service');
-      const fyMatch = erpStore.services[0]?.serviceId?.match(/^MCS-(\d{4}-\d{2})-/);
-      const fy = fyMatch?.[1] || '2026-27';
+      const fy = erpStore.phase03Store.docSequence.getCurrentFinancialYear();
+      const fyCompact = erpStore.getIndianFinancialYearCode();
       let serviceId = `MCS-${fy}-${String(nextNumId).padStart(6, '0')}`;
       while (erpById.has(serviceId)) {
         serviceId = `MCS-${fy}-${String(erpStore.nextNumericId('service')).padStart(6, '0')}`;
       }
-      let serviceCode = cscSvc.code || `MC2627SRV-${String(nextNumId).padStart(3, '0')}`;
+      let serviceCode = cscSvc.code || `MC${fyCompact}SRV-${String(nextNumId).padStart(3, '0')}`;
       while (erpByCode.has(serviceCode.toUpperCase())) {
-        serviceCode = `MC2627SRV-${String(erpStore.nextNumericId('service')).padStart(3, '0')}`;
+        serviceCode = `MC${fyCompact}SRV-${String(erpStore.nextNumericId('service')).padStart(3, '0')}`;
       }
 
       const createdErp: ErpService = {

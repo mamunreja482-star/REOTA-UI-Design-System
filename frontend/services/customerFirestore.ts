@@ -1,3 +1,4 @@
+import { deriveCustomerReferenceNo } from '../../shared/referenceRegistry';
 import { CustomerSegment } from '../modules/types';
 import { erpApi, ErpCustomerItem } from './erpApi';
 import {
@@ -87,9 +88,7 @@ export function mapFirestoreCustomerDoc(
     id: typeof data.id === 'number' ? data.id : Math.abs(hashStringToPositiveInt(docId)),
     customerId: resolvedId,
     referenceNo:
-      typeof data.referenceNo === 'string' && data.referenceNo.trim().length > 0
-        ? data.referenceNo.trim()
-        : `MCR-${resolvedId.replace(/^MCC-/, '')}`,
+      deriveCustomerReferenceNo(resolvedId, typeof data.referenceNo === 'string' ? data.referenceNo : undefined),
     fullName,
     name: fullName,
     fatherOrHusbandName: String(data.fatherOrHusbandName || data.careOf || ''),
@@ -193,7 +192,7 @@ export async function ensureFirestoreUniqueCustomerAllocation(params: {
   if (cleanId) {
     return {
       customerId: cleanId,
-      referenceNo: params.referenceNo || `MCR-${cleanId.replace(/^MCC-/, '')}`,
+      referenceNo: deriveCustomerReferenceNo(cleanId, params.referenceNo),
       maxExistingSequence: 0,
     };
   }

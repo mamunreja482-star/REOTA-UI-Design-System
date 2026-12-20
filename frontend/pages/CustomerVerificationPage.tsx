@@ -1,3 +1,4 @@
+import { deriveCustomerReferenceNo } from '../../shared/referenceRegistry';
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   ArrowLeft,
@@ -158,7 +159,7 @@ export const CustomerVerificationPage: React.FC<CustomerVerificationPageProps> =
             setRecord({
               customerId: cached.customerId,
               referenceNo:
-                cached.referenceNo || `MCR-${cached.customerId.replace(/^MCC-/, '')}`,
+                deriveCustomerReferenceNo(cached.customerId, cached.referenceNo),
               fullName: cached.fullName || cached.name || 'Customer',
               fatherOrHusbandName: cached.fatherOrHusbandName || '',
               maskedMobile: maskMobileClient(cached.mobile),

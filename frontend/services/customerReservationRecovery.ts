@@ -1,3 +1,4 @@
+import { deriveCustomerReferenceNo } from '../../shared/referenceRegistry';
 import type { ErpCustomerItem } from '../modules/types';
 import { extractFriendlyErrorMessage } from './firebase';
 import { SecurityApiError } from './securityApi';
@@ -151,7 +152,7 @@ export async function recoverCustomerReservationAfterUncertainError(params: {
       return {
         outcome: 'COMMITTED_RECOVERED',
         customerId: data.customerId,
-        referenceNo: data.referenceNo || `MCR-${data.customerId.replace(/^MCC-/, '')}`,
+        referenceNo: deriveCustomerReferenceNo(data.customerId, data.referenceNo),
         customer: data.committedCustomer ?? null,
         message: `Server already completed customer registration ${data.customerId}. Recovered saved record without creating a duplicate.`,
       };
@@ -159,7 +160,7 @@ export async function recoverCustomerReservationAfterUncertainError(params: {
     return {
       outcome: 'RESERVED_RECOVERED',
       customerId: data.customerId,
-      referenceNo: data.referenceNo || `MCR-${data.customerId.replace(/^MCC-/, '')}`,
+      referenceNo: deriveCustomerReferenceNo(data.customerId, data.referenceNo),
       message: `Verified reserved Customer ID ${data.customerId} on server after connection delay. Click "Complete Registration" to save without allocating another ID.`,
     };
   } catch (verifyErr) {

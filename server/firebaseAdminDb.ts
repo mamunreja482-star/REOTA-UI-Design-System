@@ -1,3 +1,4 @@
+import { deriveCustomerReferenceNo } from '../shared/referenceRegistry.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
@@ -3609,7 +3610,7 @@ export function buildAdminCustomerRecord(c: ErpCustomer): Record<string, unknown
   return {
     id: c.id,
     customerId: c.customerId,
-    referenceNo: c.referenceNo || `MCR-${c.customerId.replace(/^MCC-/, '')}`,
+    referenceNo: deriveCustomerReferenceNo(c.customerId, c.referenceNo),
     fullName: c.fullName,
     name: c.fullName,
     fatherOrHusbandName: c.fatherOrHusbandName || '',
@@ -3912,7 +3913,7 @@ export async function hydrateErpCustomersFromFirebase(target: {
           const baseHydratedCustomer: ErpCustomer = {
             id: Number(rec.id || target.customers.length + 1),
             customerId: cid,
-            referenceNo: String(rec.referenceNo || `MCR-${cid.replace(/^MCC-/, '')}`),
+            referenceNo: deriveCustomerReferenceNo(cid, rec.referenceNo ? String(rec.referenceNo) : undefined),
             fullName,
             fatherOrHusbandName: String(rec.fatherOrHusbandName || ''),
             dob: String(rec.dob || ''),

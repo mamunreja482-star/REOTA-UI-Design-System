@@ -1,3 +1,4 @@
+import { deriveCustomerReferenceNo } from '../../../shared/referenceRegistry';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import {
@@ -87,8 +88,7 @@ function resolveCustomerMobile10(c: ErpCustomerItem): string {
 
 function resolveCustomerRefNo(c: ErpCustomerItem): string {
   return (
-    c.referenceNo?.trim() ||
-    (c.customerId ? `MCR-${c.customerId.replace(/^MCC-/, '')}` : '')
+    deriveCustomerReferenceNo(c.customerId, c.referenceNo)
   );
 }
 

@@ -461,7 +461,8 @@ export class UnifiedServicesStore {
     if (!erpSvc && targetErpCat) {
       const nextId = this.erp.nextNumericId('service');
       const serviceCode = `MC-${String(nextId).padStart(4, '0')}`;
-      const serviceId = `MC2627SRV${String(nextId).padStart(4, '0')}`;
+      const fyCompact = this.erp.getIndianFinancialYearCode();
+      const serviceId = `MC${fyCompact}SRV${String(nextId).padStart(4, '0')}`;
       erpSvc = {
         id: nextId,
         serviceId,

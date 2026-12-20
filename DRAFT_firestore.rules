@@ -599,5 +599,31 @@ service cloud.firestore {
     match /firestore_operation_journals/{docId} { allow read, write: if false; }
     match /firestore_operation_journal_chunks/{docId} { allow read, write: if false; }
     match /auth_captcha_nonces/{docId} { allow read, write: if false; }
+    // IndianOil LPG Management (server-side Admin SDK only — direct client access denied)
+    match /lpg_distributors/{docId} { allow read, write: if false; }
+    match /lpg_connections/{docId} { allow read, write: if false; }
+    match /lpg_bookings/{docId} { allow read, write: if false; }
+    match /lpg_booking_events/{docId} { allow read, write: if false; }
+    match /lpg_reminder_rules/{docId} { allow read, write: if false; }
+    match /lpg_followups/{docId} { allow read, write: if false; }
+    match /lpg_deliveries/{docId} { allow read, write: if false; }
+    match /lpg_services/{docId} { allow read, write: if false; }
+    match /lpg_products/{docId} { allow read, write: if false; }
+    match /lpg_product_history/{docId} { allow read, write: if false; }
+    match /lpg_collections/{docId} { allow read, write: if false; }
+    match /lpg_payment_transactions/{docId} { allow read, write: if false; }
+    match /lpg_cash_register/{docId} { allow read, write: if false; }
+    match /lpg_cash_closings/{docId} { allow read, write: if false; }
+    match /lpg_expenses/{docId} { allow read, write: if false; }
+    match /lpg_notifications/{docId} { allow read, write: if false; }
+    match /lpg_complaints/{docId} { allow read, write: if false; }
+    match /lpg_ai_audit_logs/{docId} { allow read, write: if false; }
+    match /lpg_audit_logs/{docId} { allow read, write: if false; }
+    match /lpg_settings/{docId} { allow read, write: if false; }
+    // Universal Reference System (server-side Admin SDK only — direct client access denied)
+    match /ref_prefix_registry/{docId} { allow read, write: if false; }
+    match /ref_counters/{docId} { allow read, write: if false; }
+    match /ref_idempotency_keys/{docId} { allow read, write: if false; }
+
   }
 }

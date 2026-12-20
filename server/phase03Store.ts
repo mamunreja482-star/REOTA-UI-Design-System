@@ -38,6 +38,12 @@ import {
   resolveBlockMunicipalityDisplay,
 } from '../shared/blockMunicipalityMaster.js';
 import { decryptSensitiveField, encryptSensitiveField, sha256 } from './crypto.js';
+import {
+  AllocatedUniversalRef,
+  UniversalRefAllocationOptions,
+  UniversalReferenceEngine,
+  UniversalRefSnapshot,
+} from './referenceEngine.js';
 import { cleanFast2SmsApiKey } from './fast2smsService.js';
 import {
   cleanFast2SmsTemplateId,
@@ -52,6 +58,7 @@ export class DocumentSequenceGenerator {
   private counters = new Map<string, number>();
   private issued = new Set<string>();
   private lock: Promise<void> = Promise.resolve();
+  public readonly universal = new UniversalReferenceEngine();
 
   public getCurrentFinancialYear(date = new Date()): string {
     // Convert to Asia/Kolkata (UTC+5:30)
@@ -78,6 +85,11 @@ export class DocumentSequenceGenerator {
     prefix: string,
     date = new Date()
   ): string {
+    if (this.universal.isNewReferenceEnabled(docType)) {
+      const ref = this.universal.allocateSync(docType, { date });
+      this.issued.add(ref.referenceNo);
+      return ref.referenceNo;
+    }
     const fy = this.getCurrentFinancialYear(date);
     const key = `${docType}:${fy}`;
     let next = (this.counters.get(key) ?? 0) + 1;
@@ -110,6 +122,45 @@ export class DocumentSequenceGenerator {
     }
   }
 
+  public async allocateUniversal(
+    prefixOrType: string,
+    opts: UniversalRefAllocationOptions = {}
+  ): Promise<AllocatedUniversalRef> {
+    let release!: () => void;
+    const wait = this.lock;
+    this.lock = new Promise((r) => {
+      release = r;
+    });
+    await wait;
+    try {
+      const ref = await this.universal.allocate(prefixOrType, opts);
+      this.issued.add(ref.referenceNo);
+      return ref;
+    } finally {
+      release();
+    }
+  }
+
+  public allocateAtomicTransactionIdSync(date = new Date()): string {
+    const txnId = this.universal.allocateAtomicTransactionIdSync(date);
+    this.issued.add(txnId);
+    return txnId;
+  }
+
+  public async allocateAtomicTransactionId(date = new Date()): Promise<string> {
+    let release!: () => void;
+    const wait = this.lock;
+    this.lock = new Promise((r) => {
+      release = r;
+    });
+    await wait;
+    try {
+      return this.allocateAtomicTransactionIdSync(date);
+    } finally {
+      release();
+    }
+  }
+
   public getCountersSnapshot(prefixes: GlobalConfiguration['prefixes']) {
     const fy = this.getCurrentFinancialYear();
     return (['RECEIPT', 'INVOICE', 'APPLICATION', 'APPOINTMENT'] as const).map((docType) => {
@@ -125,14 +176,30 @@ export class DocumentSequenceGenerator {
     });
   }
 
-  public exportState(): { counters: Record<string, number>; issued: string[] } {
-    return {
+  public exportState(): {
+    counters: Record<string, number>;
+    issued: string[];
+    universal?: UniversalRefSnapshot;
+  } {
+    const base: {
+      counters: Record<string, number>;
+      issued: string[];
+      universal?: UniversalRefSnapshot;
+    } = {
       counters: Object.fromEntries(this.counters.entries()),
       issued: Array.from(this.issued.values()),
     };
+    if (this.universal.hasData()) {
+      base.universal = this.universal.exportState();
+    }
+    return base;
   }
 
-  public hydrateState(state?: { counters?: Record<string, number>; issued?: string[] }): void {
+  public hydrateState(state?: {
+    counters?: Record<string, number>;
+    issued?: string[];
+    universal?: Partial<UniversalRefSnapshot>;
+  }): void {
     if (!state) return;
     if (state.counters && typeof state.counters === 'object') {
       for (const [k, v] of Object.entries(state.counters)) {
@@ -147,9 +214,16 @@ export class DocumentSequenceGenerator {
         if (typeof code === 'string' && code) this.issued.add(code);
       }
     }
+    if (state.universal) {
+      this.universal.hydrateState(state.universal);
+    }
   }
 
-  public restoreState(state?: { counters?: Record<string, number>; issued?: string[] }): void {
+  public restoreState(state?: {
+    counters?: Record<string, number>;
+    issued?: string[];
+    universal?: Partial<UniversalRefSnapshot>;
+  }): void {
     if (!state) return;
     this.counters.clear();
     if (state.counters && typeof state.counters === 'object') {
@@ -165,6 +239,7 @@ export class DocumentSequenceGenerator {
         if (typeof code === 'string' && code) this.issued.add(code);
       }
     }
+    this.universal.restoreState(state.universal);
   }
 }
 

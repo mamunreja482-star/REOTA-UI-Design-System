@@ -1,3 +1,4 @@
+import { deriveCustomerReferenceNo } from '../shared/referenceRegistry.js';
 import { Express, Request, Response } from 'express';
 import crypto from 'node:crypto';
 import { SecurityStore } from './securityStore.js';
@@ -997,7 +998,7 @@ export function registerErpRoutes(
       {
         customerId,
         referenceNo: String(
-          matched.referenceNo || `MCR-${customerId.replace(/^MCC-/, '')}`
+          deriveCustomerReferenceNo(customerId, typeof matched.referenceNo === 'string' ? matched.referenceNo : undefined)
         ).trim(),
         fullName: String(matched.fullName || matched.name || 'Customer').trim(),
         fatherOrHusbandName: String(matched.fatherOrHusbandName || '').trim(),
@@ -1557,7 +1558,7 @@ export function registerErpRoutes(
               }
               const existingCid = String(existing.customerId || '');
               const existingRefNo =
-                String(existing.referenceNo || '') || `MCR-${existingCid.replace(/^MCC-/, '')}`;
+                deriveCustomerReferenceNo(existingCid, String(existing.referenceNo || ''));
               const [custCheckSnap, resCheckSnap] = await Promise.all([
                 tx.get(firestore.collection('erp_customers').doc(existingCid)),
                 tx.get(firestore.collection(CUSTOMER_RESERVATIONS_COLLECTION).doc(existingCid)),
@@ -1647,7 +1648,7 @@ export function registerErpRoutes(
               );
             }
 
-            const referenceNo = `MCR-${candidateId.replace(/^MCC-/, '')}`;
+            const referenceNo = deriveCustomerReferenceNo(candidateId);
             const nowIso = new Date().toISOString();
             const nextCounters = {
               ...prevCounters,
@@ -1803,7 +1804,7 @@ export function registerErpRoutes(
 
     const customerId = await p3.docSequence.allocateNext('CUSTOMER', 'MCC');
     reservedCustomerIds.add(customerId);
-    const referenceNo = `MCR-${customerId.replace(/^MCC-/, '')}`;
+    const referenceNo = deriveCustomerReferenceNo(customerId);
     if (idemKey) {
       customerReservationIdempotencyMap.set(idemKey, {
         customerId,
@@ -1883,7 +1884,7 @@ export function registerErpRoutes(
 
         const customerId = String(doc.customerId || '').trim();
         const referenceNo =
-          String(doc.referenceNo || '').trim() || `MCR-${customerId.replace(/^MCC-/, '')}`;
+          deriveCustomerReferenceNo(customerId, String(doc.referenceNo || ''));
         const [custSnap, resSnap] = await Promise.all([
           firestore.collection('erp_customers').doc(customerId).get(),
           firestore.collection(CUSTOMER_RESERVATIONS_COLLECTION).doc(customerId).get(),
@@ -2314,7 +2315,7 @@ export function registerErpRoutes(
           allocatedCustomerId = customerId;
 
           const referenceNo = sanitizeText(
-            String(b.referenceNo || `MCR-${customerId.replace(/^MCC-/, '')}`)
+            deriveCustomerReferenceNo(customerId, b.referenceNo ? String(b.referenceNo) : undefined)
           ).slice(0, 64);
 
           const now = new Date().toISOString();
@@ -3561,7 +3562,7 @@ export function registerErpRoutes(
       });
 
       const referenceNo = sanitizeText(
-        String(raw.referenceNo || `MCR-${customerId.replace(/^MCC-/, '')}`)
+        deriveCustomerReferenceNo(customerId, raw.referenceNo ? String(raw.referenceNo) : undefined)
       ).slice(0, 64);
 
       if (!existing) {
@@ -3868,7 +3869,7 @@ export function registerErpRoutes(
       const restored: ErpCustomer = {
         id: erp.nextNumericId('customer'),
         customerId: appItem.customerId,
-        referenceNo: `MCR-${appItem.customerId.replace(/^MCC-/, '')}`,
+        referenceNo: deriveCustomerReferenceNo(appItem.customerId),
         fullName: sanitizeText(snap.fullName).slice(0, 120),
         fatherOrHusbandName: sanitizeText(snap.fatherOrHusbandName || '').slice(0, 120),
         dob: sanitizeText(snap.dob || '').slice(0, 32),
@@ -4326,7 +4327,7 @@ export function registerErpRoutes(
 
             if (commit === true && rowErrors.length === 0) {
               const customerId = await p3.docSequence.allocateNext('CUSTOMER', 'MCC');
-              const referenceNo = `MCR-${customerId.replace(/^MCC-/, '')}`;
+              const referenceNo = deriveCustomerReferenceNo(customerId);
               const now = new Date().toISOString();
               const bulkCustomer: ErpCustomer = {
                 id: erp.nextNumericId('customer'),
@@ -6989,7 +6990,7 @@ export function registerErpRoutes(
                 : undefined;
             const initialPaymentRecord = {
               id: erp.nextNumericId('payment'),
-              transactionId: `TXN-${Date.now().toString().slice(-8)}-${erp.payments.length + 1}`,
+              transactionId: await p3.docSequence.allocateAtomicTransactionId(),
               receiptNo,
               invoiceNo,
               applicationNo,
@@ -7765,7 +7766,7 @@ export function registerErpRoutes(
 
               createdPaymentRecord = {
                 id: erp.nextNumericId('payment'),
-                transactionId: `TXN-${Date.now().toString().slice(-8)}-${erp.payments.length + 1}`,
+                transactionId: await p3.docSequence.allocateAtomicTransactionId(),
                 receiptNo,
                 invoiceNo,
                 applicationNo: application.applicationNo,
@@ -10220,7 +10221,7 @@ export function registerErpRoutes(
           const paymentNumId = erp.nextNumericId('payment');
           const payment = {
             id: paymentNumId,
-            transactionId: `TXN-${Date.now().toString().slice(-6)}-${String(paymentNumId).padStart(4, '0')}`,
+            transactionId: await p3.docSequence.allocateAtomicTransactionId(),
             receiptNo,
             invoiceNo,
             applicationNo: application.applicationNo,
@@ -10744,7 +10745,7 @@ export function registerErpRoutes(
 
     const txnId = decodeURIComponent(req.params.transactionId);
     const payment = erp.payments.find(
-      (p) => p.transactionId === txnId || p.receiptNo === txnId
+      (p) => p.transactionId === txnId || p.receiptNo === txnId || (p as { referenceNo?: string }).referenceNo === txnId
     );
     if (!payment) return fail(res, 'Transaction / Receipt not found.', 404);
     if (payment.isVoided) {

@@ -1,0 +1,560 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { Lock, Plus, Search, ShieldAlert } from 'lucide-react';
+import type { LpgCrmConsumerSnapshot, LpgOverviewPayload } from '../../services/lpgApi';
+import { lpgApi } from '../../services/lpgApi';
+import type { PageKey } from '../../modules/types';
+import type {
+  LpgBookingStatus,
+  LpgCategory,
+  LpgConnectionType,
+  LpgReminderBasis,
+  LpgReminderScope,
+} from '../../../shared/lpgTypes';
+
+export type LpgTabKey =
+  | 'overview'
+  | 'consumers'
+  | 'connections'
+  | 'bookings'
+  | 'booking-ref'
+  | 'deliveries'
+  | 'reminders'
+  | 'followups'
+  | 'services-products'
+  | 'replacements'
+  | 'payments'
+  | 'cash-register'
+  | 'passbook'
+  | 'distributors'
+  | 'complaints'
+  | 'ai-assistant'
+  | 'reports'
+  | 'settings'
+  | 'audit-logs';
+
+interface PanelsAProps {
+  tab: LpgTabKey;
+  data: LpgOverviewPayload;
+  consumers: LpgCrmConsumerSnapshot[];
+  canOperate: boolean;
+  canManage: boolean;
+  onRefresh: (msg?: string) => Promise<void>;
+  onError: (msg: string) => void;
+  onNavigateTab: (tab: LpgTabKey) => void;
+  onNavigateErp: (page: PageKey) => void;
+  onSearchConsumers: (q: string) => Promise<void>;
+}
+
+export const LpgSubPanelsA: React.FC<PanelsAProps> = ({
+  tab,
+  data,
+  consumers,
+  canOperate,
+  canManage,
+  onRefresh,
+  onError,
+  onNavigateTab,
+  onNavigateErp,
+  onSearchConsumers,
+}) => {
+  const [consumerQ, setConsumerQ] = useState('');
+  const [selectedCustId, setSelectedCustId] = useState('');
+  const [refDrafts, setRefDrafts] = useState<Record<string, string>>({});
+
+  // Connection form
+  const [connCustId, setConnCustId] = useState('');
+  const [connNo, setConnNo] = useState('');
+  const [connLpgId, setConnLpgId] = useState('');
+  const [connType, setConnType] = useState<LpgConnectionType>('Domestic 14.2 kg');
+  const [connCat, setConnCat] = useState<LpgCategory>('General');
+  const [connDistId, setConnDistId] = useState('');
+  const [connSv, setConnSv] = useState('');
+  const [connAppStatus, setConnAppStatus] = useState<'Registered' | 'Assisted Setup Pending' | 'Not Using App'>('Not Using App');
+
+  // Booking form
+  const [bkConnId, setBkConnId] = useState('');
+  const [bkOfficialRef, setBkOfficialRef] = useState('');
+  const [bkStatus, setBkStatus] = useState<LpgBookingStatus>('Pending Verification');
+  const [bkCylAmt, setBkCylAmt] = useState('0');
+  const [bkFeeAmt, setBkFeeAmt] = useState('0');
+  const [bkPayMode, setBkPayMode] = useState<'Cash' | 'UPI' | 'Bank Transfer' | 'Due'>('Due');
+  const [bkNotes, setBkNotes] = useState('');
+
+  // Reminder rule form
+  const activeRule = data.reminderRules[0];
+  const [rBasis, setRBasis] = useState<LpgReminderBasis>(activeRule?.basis ?? 'Delivery Date');
+  const [rInterval, setRInterval] = useState(String(activeRule?.intervalDays ?? 25));
+  const [rAdvance, setRAdvance] = useState(String(activeRule?.advanceDays ?? 3));
+  const [rScope, setRScope] = useState<LpgReminderScope>(activeRule?.scope ?? 'All Domestic');
+  const [rEffective, setREffective] = useState(new Date().toISOString().slice(0, 10));
+  const [rReason, setRReason] = useState('');
+  useEffect(() => {
+    if (!activeRule) return;
+    setRBasis(activeRule.basis);
+    setRInterval(String(activeRule.intervalDays));
+    setRAdvance(String(activeRule.advanceDays));
+    setRScope(activeRule.scope);
+  }, [activeRule?.version]);
+
+  // Delivery form
+  const [dlBkId, setDlBkId] = useState('');
+  const [dlSerialOut, setDlSerialOut] = useState('');
+  const [dlSerialIn, setDlSerialIn] = useState('');
+  const [dlStaff, setDlStaff] = useState('');
+
+  const customerMap = useMemo(() => new Map(consumers.map((c) => [c.customerId, c])), [consumers]);
+  const activeCust = customerMap.get(selectedCustId) ?? consumers[0];
+  const pendingRefCount = data.bookings.filter((b) => b.refVerificationStatus === 'Pending Verification').length;
+  const dueSoonCount = data.reminders.filter((r) => r.status !== 'Upcoming').length;
+
+  const submitConnection = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      const custId = connCustId || consumers[0]?.customerId || '';
+      await lpgApi.createConnection({
+        customerId: custId,
+        consumerNumber: connNo,
+        lpgId: connLpgId,
+        connectionType: connType,
+        category: connCat,
+        distributorId: connDistId || data.distributors[0]?.distributorId || '',
+        svNumber: connSv,
+        connectionDate: new Date().toISOString().slice(0, 10),
+        kycStatus: 'Pending',
+        appRegistrationStatus: connAppStatus,
+        appRegistrationNote: 'Credentials intentionally never collected.',
+      });
+      setConnNo('');
+      setConnLpgId('');
+      setConnSv('');
+      await onRefresh('LPG connection saved to database.');
+    } catch (err) {
+      onError((err as Error).message);
+    }
+  };
+
+  const submitBooking = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      const conn = data.connections.find((c) => c.connectionId === (bkConnId || data.connections[0]?.connectionId));
+      if (!conn) throw new Error('Create at least one LPG connection first.');
+      await lpgApi.createBooking({
+        connectionId: conn.connectionId,
+        customerId: conn.customerId,
+        cylinderType:
+          conn.connectionType === 'Commercial 19 kg'
+            ? '19 kg Commercial'
+            : conn.connectionType === 'Domestic 5 kg'
+            ? '5 kg Domestic'
+            : '14.2 kg Domestic',
+        bookingDate: new Date().toISOString().slice(0, 10),
+        status: bkStatus,
+        officialBookingRef: bkOfficialRef,
+        cylinderAmount: Number(bkCylAmt) || 0,
+        serviceFee: Number(bkFeeAmt) || 0,
+        paymentMode: bkPayMode,
+        notes: bkNotes,
+      });
+      setBkOfficialRef('');
+      setBkNotes('');
+      await onRefresh('LPG booking created with separate Internal ERP Ref.');
+    } catch (err) {
+      onError((err as Error).message);
+    }
+  };
+
+  const submitReminderRule = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await lpgApi.saveReminderRule({
+        basis: rBasis,
+        intervalDays: Number(rInterval) || 25,
+        advanceDays: Number(rAdvance) || 3,
+        scope: rScope,
+        effectiveDate: rEffective,
+        reason: rReason,
+      });
+      setRReason('');
+      await onRefresh('Saved new Reminder Rule version.');
+    } catch (err) {
+      onError((err as Error).message);
+    }
+  };
+
+  const submitDelivery = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      const booking = data.bookings.find((b) => b.bookingId === (dlBkId || data.bookings[0]?.bookingId));
+      if (!booking) throw new Error('Select a valid booking first.');
+      await lpgApi.saveDelivery({
+        bookingId: booking.bookingId,
+        connectionId: booking.connectionId,
+        deliveryDate: new Date().toISOString().slice(0, 10),
+        cylinderSerialOut: dlSerialOut,
+        cylinderSerialIn: dlSerialIn,
+        deliveryStaff: dlStaff,
+        status: 'Delivered',
+        receiverNote: 'Recorded from Delivery Management.',
+      });
+      setDlSerialOut('');
+      setDlSerialIn('');
+      setDlStaff('');
+      await onRefresh('Delivery record saved.');
+    } catch (err) {
+      onError((err as Error).message);
+    }
+  };
+
+  return (
+    <>
+      {tab === 'overview' && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-4">
+              <p className="text-xs text-slate-500 dark:text-slate-400">LPG Connections</p>
+              <p className="mt-1 text-2xl font-bold tabular-nums text-slate-900 dark:text-white">{data.connections.length}</p>
+              <p className="mt-1 text-xs text-slate-500">Linked to Existing Customer CRM</p>
+            </div>
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-4">
+              <p className="text-xs text-slate-500 dark:text-slate-400">Total Bookings</p>
+              <p className="mt-1 text-2xl font-bold tabular-nums text-slate-900 dark:text-white">{data.bookings.length}</p>
+              <p className="mt-1 text-xs text-slate-500">{pendingRefCount} pending official ref verification</p>
+            </div>
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-4">
+              <p className="text-xs text-slate-500 dark:text-slate-400">Refill Reminders Due / Overdue</p>
+              <p className="mt-1 text-2xl font-bold tabular-nums text-[#DC2626] dark:text-red-400">{dueSoonCount}</p>
+              <p className="mt-1 text-xs text-slate-500">
+                Rule v{activeRule?.version ?? 1} · {activeRule?.basis ?? 'Delivery Date'} +{activeRule?.intervalDays ?? 25}d
+              </p>
+            </div>
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-4">
+              <p className="text-xs text-slate-500 dark:text-slate-400">Expected Closing Cash</p>
+              <p className="mt-1 text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
+                ₹{data.cashRegister.expectedClosingCash.toLocaleString('en-IN')}
+              </p>
+              <p className="mt-1 text-xs text-slate-500">Live from Daily Cash Register</p>
+            </div>
+          </div>
+
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-5 space-y-3 text-xs">
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Quick Workspace Navigation</h2>
+            <div className="flex flex-wrap gap-2">
+              {(['consumers', 'connections', 'bookings', 'booking-ref', 'reminders', 'cash-register', 'ai-assistant'] as LpgTabKey[]).map((t) => (
+                <button
+                  key={t}
+                  type="button"
+                  onClick={() => onNavigateTab(t)}
+                  className="px-3 py-2 rounded-md border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 font-semibold text-slate-800 dark:text-slate-200 cursor-pointer"
+                >
+                  Open {t.replace('-', ' ')}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {tab === 'consumers' && (
+        <div className="space-y-4">
+          <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60 rounded-lg px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-amber-900 dark:text-amber-200">
+            <span className="flex items-center gap-2">
+              <Lock className="h-4 w-4 shrink-0" />
+              Single Customer Master: Search existing CRM customers only. Registration and profile edits happen in Existing Customer CRM.
+            </span>
+            <button
+              type="button"
+              onClick={() => onNavigateErp('customers')}
+              className="px-3 py-1.5 rounded bg-amber-900 text-white dark:bg-amber-600 font-semibold cursor-pointer whitespace-nowrap"
+            >
+              Open Existing Customer CRM
+            </button>
+          </div>
+          <div className="flex gap-2">
+            <div className="relative flex-1 max-w-md">
+              <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={consumerQ}
+                onChange={(e) => setConsumerQ(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && void onSearchConsumers(consumerQ)}
+                placeholder="Search Customer ID, ERP Ref, Name, Mobile, Village..."
+                className="w-full pl-9 pr-3 py-2 text-xs rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() => void onSearchConsumers(consumerQ)}
+              className="px-4 py-2 rounded bg-[#0D2A6C] text-white text-xs font-semibold cursor-pointer"
+            >
+              Search CRM
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg divide-y divide-slate-100 dark:divide-slate-800">
+              {consumers.length === 0 ? (
+                <p className="p-6 text-xs text-slate-500 text-center">No customers found in Existing Customer CRM yet. Register customers in Existing Customer CRM first.</p>
+              ) : (
+                consumers.map((c) => (
+                  <button
+                    key={c.customerId}
+                    type="button"
+                    onClick={() => setSelectedCustId(c.customerId)}
+                    className={`w-full text-left px-4 py-3 text-xs cursor-pointer ${activeCust?.customerId === c.customerId ? 'bg-[#F4F7FC] dark:bg-blue-950/30' : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'}`}
+                  >
+                    <p className="font-semibold text-slate-900 dark:text-white">{c.fullName}</p>
+                    <p className="font-mono text-slate-500">{c.customerId} · {c.mobile} · {c.village}</p>
+                  </button>
+                ))
+              )}
+            </div>
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-4 text-xs space-y-2">
+              {activeCust ? (
+                <>
+                  <p className="text-slate-500">Read-Only CRM Snapshot</p>
+                  <h3 className="text-base font-bold text-slate-900 dark:text-white">{activeCust.fullName}</h3>
+                  <p className="font-mono">Customer ID: {activeCust.customerId} · Ref: {activeCust.erpRefNo}</p>
+                  <p>Mobile: {activeCust.mobile} · Address: {activeCust.address}, {activeCust.district} {activeCust.pinCode}</p>
+                  <p>SMS Consent: <strong>{activeCust.smsConsent ? 'Granted' : 'Missing'}</strong> · WhatsApp Consent: <strong>{activeCust.whatsappConsent ? 'Granted' : 'Missing'}</strong></p>
+                </>
+              ) : (
+                <p className="text-slate-500">Select a CRM customer to view read-only snapshot.</p>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {tab === 'connections' && (
+        <div className="space-y-4">
+          {canOperate && (
+            <form onSubmit={submitConnection} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-4 space-y-3 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Link LPG Connection to Existing CRM Customer</h2>
+                <span className="text-slate-500 flex items-center gap-1"><ShieldAlert className="h-3.5 w-3.5" /> No password/OTP/MPIN/PIN stored</span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                <select value={connCustId || consumers[0]?.customerId || ''} onChange={(e) => setConnCustId(e.target.value)} className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950">
+                  <option value="">Select CRM customer...</option>
+                  {consumers.map((c) => <option key={c.customerId} value={c.customerId}>{c.fullName} ({c.customerId})</option>)}
+                </select>
+                <input value={connNo} onChange={(e) => setConnNo(e.target.value)} placeholder="Consumer Number *" className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono" />
+                <input value={connLpgId} onChange={(e) => setConnLpgId(e.target.value)} placeholder="17-digit LPG ID (optional)" className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono" />
+                <input value={connSv} onChange={(e) => setConnSv(e.target.value)} placeholder="SV Number" className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono" />
+                <select value={connType} onChange={(e) => setConnType(e.target.value as LpgConnectionType)} className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950">
+                  <option>Domestic 14.2 kg</option><option>Domestic 5 kg</option><option>Commercial 19 kg</option>
+                </select>
+                <select value={connCat} onChange={(e) => setConnCat(e.target.value as LpgCategory)} className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950">
+                  <option>General</option><option>Ujjwala</option><option>Commercial</option>
+                </select>
+                <select value={connAppStatus} onChange={(e) => setConnAppStatus(e.target.value as typeof connAppStatus)} className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950">
+                  <option>Not Using App</option><option>Assisted Setup Pending</option><option>Registered</option>
+                </select>
+                <select value={connDistId} onChange={(e) => setConnDistId(e.target.value)} className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950">
+                  <option value="">Distributor (optional)</option>
+                  {data.distributors.map((d) => <option key={d.distributorId} value={d.distributorId}>{d.name}</option>)}
+                </select>
+              </div>
+              <button type="submit" className="px-4 py-2 rounded bg-[#0D2A6C] text-white font-semibold cursor-pointer inline-flex items-center gap-1.5">
+                <Plus className="h-3.5 w-3.5" /> Save Connection
+              </button>
+            </form>
+          )}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800">
+                <tr><th className="px-4 py-2.5">Consumer No.</th><th className="px-4 py-2.5">CRM Customer ID</th><th className="px-4 py-2.5">Type / Category</th><th className="px-4 py-2.5">App Status</th><th className="px-4 py-2.5">Last Delivered</th></tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {data.connections.length === 0 ? (
+                  <tr><td colSpan={5} className="px-4 py-8 text-center text-slate-500">No LPG connections recorded yet.</td></tr>
+                ) : data.connections.map((cn) => (
+                  <tr key={cn.connectionId}>
+                    <td className="px-4 py-2.5 font-mono font-semibold">{cn.consumerNumber}</td>
+                    <td className="px-4 py-2.5 font-mono">{cn.customerId}</td>
+                    <td className="px-4 py-2.5">{cn.connectionType} · {cn.category}</td>
+                    <td className="px-4 py-2.5">{cn.appRegistrationStatus}</td>
+                    <td className="px-4 py-2.5 font-mono tabular-nums">{cn.lastDeliveredDate ?? '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {tab === 'bookings' && (
+        <div className="space-y-4">
+          {canOperate && (
+            <form onSubmit={submitBooking} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-4 space-y-3 text-xs">
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Create LPG Booking (Separate Internal ERP Ref &amp; Official Ref)</h2>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                <select value={bkConnId || data.connections[0]?.connectionId || ''} onChange={(e) => setBkConnId(e.target.value)} className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950">
+                  <option value="">Select LPG Connection...</option>
+                  {data.connections.map((c) => <option key={c.connectionId} value={c.connectionId}>{c.consumerNumber} ({c.connectionType})</option>)}
+                </select>
+                <input value={bkOfficialRef} onChange={(e) => setBkOfficialRef(e.target.value)} placeholder="Official IndianOil Ref (optional)" className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono" />
+                <select value={bkStatus} onChange={(e) => setBkStatus(e.target.value as LpgBookingStatus)} className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950">
+                  <option>Pending Verification</option><option>Draft</option><option>Booked</option><option>Delivered</option>
+                </select>
+                <input type="number" min={0} value={bkCylAmt} onChange={(e) => setBkCylAmt(e.target.value)} placeholder="Cylinder Amount (₹)" className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono tabular-nums" />
+                <input type="number" min={0} value={bkFeeAmt} onChange={(e) => setBkFeeAmt(e.target.value)} placeholder="Local Shop Fee (₹)" className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono tabular-nums" />
+                <select value={bkPayMode} onChange={(e) => setBkPayMode(e.target.value as typeof bkPayMode)} className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950">
+                  <option>Due</option><option>Cash</option><option>UPI</option><option>Bank Transfer</option>
+                </select>
+                <input value={bkNotes} onChange={(e) => setBkNotes(e.target.value)} placeholder="Notes" className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 sm:col-span-2" />
+              </div>
+              <button type="submit" className="px-4 py-2 rounded bg-[#0D2A6C] text-white font-semibold cursor-pointer">Create Booking</button>
+            </form>
+          )}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800">
+                <tr><th className="px-4 py-2.5">Internal ERP Ref</th><th className="px-4 py-2.5">Official Ref</th><th className="px-4 py-2.5">Dates</th><th className="px-4 py-2.5">Status</th><th className="px-4 py-2.5 text-right">Amount</th><th className="px-4 py-2.5 text-right">Action</th></tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {data.bookings.length === 0 ? (
+                  <tr><td colSpan={6} className="px-4 py-8 text-center text-slate-500">No LPG bookings yet.</td></tr>
+                ) : data.bookings.map((b) => (
+                  <tr key={b.bookingId}>
+                    <td className="px-4 py-2.5 font-mono font-semibold">{b.internalErpRef}</td>
+                    <td className="px-4 py-2.5 font-mono">{b.officialBookingRef || 'Pending Verification'}<div className="text-[11px] text-amber-700 dark:text-amber-400">{b.refVerificationStatus}</div></td>
+                    <td className="px-4 py-2.5 font-mono tabular-nums">B: {b.bookingDate}<div className="text-[11px] text-slate-500">D: {b.deliveryDate ?? '—'}</div></td>
+                    <td className="px-4 py-2.5 font-semibold">{b.status}</td>
+                    <td className="px-4 py-2.5 text-right font-mono tabular-nums">₹{b.cylinderAmount} + ₹{b.serviceFee}</td>
+                    <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                      {canOperate && b.status !== 'Delivered' && b.status !== 'Cancelled' ? (
+                        <div className="inline-flex gap-1">
+                          <button type="button" onClick={() => void lpgApi.updateBookingStatus(b.bookingId, { status: 'Delivered' }).then(() => onRefresh('Marked Delivered.')).catch((err) => onError((err as Error).message))} className="px-2 py-1 rounded bg-emerald-700 text-white text-[11px] font-semibold cursor-pointer">Deliver</button>
+                          <button type="button" onClick={() => void lpgApi.updateBookingStatus(b.bookingId, { status: 'Cancelled' }).then(() => onRefresh('Booking Cancelled.')).catch((err) => onError((err as Error).message))} className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 text-[11px] font-semibold cursor-pointer">Cancel</button>
+                        </div>
+                      ) : <span className="text-slate-400">—</span>}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {tab === 'booking-ref' && (
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800">
+              <tr><th className="px-4 py-2.5">Internal ERP Ref</th><th className="px-4 py-2.5">Official IndianOil Booking Ref</th><th className="px-4 py-2.5">Verification</th><th className="px-4 py-2.5 text-right">Action</th></tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+              {data.bookings.length === 0 ? (
+                <tr><td colSpan={4} className="px-4 py-8 text-center text-slate-500">No bookings to verify.</td></tr>
+              ) : data.bookings.map((b) => {
+                const draft = refDrafts[b.bookingId] ?? b.officialBookingRef;
+                return (
+                  <tr key={b.bookingId}>
+                    <td className="px-4 py-2.5 font-mono font-semibold">{b.internalErpRef}</td>
+                    <td className="px-4 py-2.5">
+                      <input disabled={!canOperate} value={draft} onChange={(e) => setRefDrafts((p) => ({ ...p, [b.bookingId]: e.target.value }))} placeholder="Official ref..." className="w-48 px-2.5 py-1.5 font-mono rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950" />
+                    </td>
+                    <td className="px-4 py-2.5 font-semibold">{b.refVerificationStatus}</td>
+                    <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                      {canOperate && (
+                        <div className="inline-flex gap-1.5">
+                          <button type="button" onClick={() => void lpgApi.updateBookingRef(b.bookingId, { officialBookingRef: draft, refVerificationStatus: 'Verified' }).then(() => onRefresh('Reference verified.')).catch((err) => onError((err as Error).message))} className="px-2.5 py-1 rounded bg-[#0D2A6C] text-white text-[11px] font-semibold cursor-pointer">Verify</button>
+                          <button type="button" onClick={() => void lpgApi.updateBookingRef(b.bookingId, { officialBookingRef: draft, refVerificationStatus: 'Mismatch' }).then(() => onRefresh('Marked mismatch.')).catch((err) => onError((err as Error).message))} className="px-2.5 py-1 rounded border border-red-300 text-red-700 dark:text-red-400 text-[11px] font-semibold cursor-pointer">Mismatch</button>
+                        </div>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {tab === 'deliveries' && (
+        <div className="space-y-4">
+          {canOperate && (
+            <form onSubmit={submitDelivery} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-4 grid grid-cols-1 md:grid-cols-5 gap-2 text-xs">
+              <select value={dlBkId || data.bookings[0]?.bookingId || ''} onChange={(e) => setDlBkId(e.target.value)} className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950">
+                <option value="">Select Booking...</option>
+                {data.bookings.map((b) => <option key={b.bookingId} value={b.bookingId}>{b.internalErpRef}</option>)}
+              </select>
+              <input value={dlSerialOut} onChange={(e) => setDlSerialOut(e.target.value)} placeholder="Filled serial out" className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono" />
+              <input value={dlSerialIn} onChange={(e) => setDlSerialIn(e.target.value)} placeholder="Empty serial in" className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono" />
+              <input value={dlStaff} onChange={(e) => setDlStaff(e.target.value)} placeholder="Delivery staff" className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950" />
+              <button type="submit" className="px-4 py-2 rounded bg-[#0D2A6C] text-white font-semibold cursor-pointer">Log Delivery</button>
+            </form>
+          )}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800">
+                <tr><th className="px-4 py-2.5">Delivery ID</th><th className="px-4 py-2.5">Consumer</th><th className="px-4 py-2.5">Serial Out / In</th><th className="px-4 py-2.5">Staff</th><th className="px-4 py-2.5">Status</th></tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {data.deliveries.length === 0 ? (
+                  <tr><td colSpan={5} className="px-4 py-8 text-center text-slate-500">No deliveries logged yet.</td></tr>
+                ) : data.deliveries.map((d) => (
+                  <tr key={d.deliveryId}>
+                    <td className="px-4 py-2.5 font-mono font-semibold">{d.deliveryId}</td>
+                    <td className="px-4 py-2.5">{d.customerName} · <span className="font-mono">{d.consumerNumber}</span></td>
+                    <td className="px-4 py-2.5 font-mono">{d.cylinderSerialOut} / {d.cylinderSerialIn}</td>
+                    <td className="px-4 py-2.5">{d.deliveryStaff}</td>
+                    <td className="px-4 py-2.5 font-semibold">{d.status}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {tab === 'reminders' && (
+        <div className="space-y-4">
+          {canManage && (
+            <form onSubmit={submitReminderRule} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-4 space-y-3 text-xs">
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Reminder Engine Rule Configuration (Admin / Manager)</h2>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+                <select value={rBasis} onChange={(e) => setRBasis(e.target.value as LpgReminderBasis)} className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950">
+                  <option value="Delivery Date">Basis B: Delivery Date</option>
+                  <option value="Booking Date">Basis A: Booking Date</option>
+                </select>
+                <input type="number" min={1} max={365} value={rInterval} onChange={(e) => setRInterval(e.target.value)} placeholder="Interval days (25/45/custom)" className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono tabular-nums" />
+                <input type="number" min={0} max={90} value={rAdvance} onChange={(e) => setRAdvance(e.target.value)} placeholder="Advance days (3/7/10)" className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono tabular-nums" />
+                <select value={rScope} onChange={(e) => setRScope(e.target.value as LpgReminderScope)} className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950">
+                  <option>All Domestic</option><option>All Connections</option><option>Ujjwala Only</option><option>Commercial Only</option>
+                </select>
+                <input type="date" value={rEffective} onChange={(e) => setREffective(e.target.value)} className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono" />
+              </div>
+              <div className="flex gap-2">
+                <input value={rReason} onChange={(e) => setRReason(e.target.value)} placeholder="Reason for rule change (required for version history)..." className="flex-1 px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950" />
+                <button type="submit" className="px-4 py-2 rounded bg-[#0D2A6C] text-white font-semibold cursor-pointer whitespace-nowrap">Save New Version</button>
+              </div>
+            </form>
+          )}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800">
+                <tr><th className="px-4 py-2.5">Consumer</th><th className="px-4 py-2.5">Basis Date</th><th className="px-4 py-2.5">Remind On</th><th className="px-4 py-2.5">Due Date</th><th className="px-4 py-2.5">Status</th><th className="px-4 py-2.5">Ignored Draft/Cancel</th></tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {data.reminders.length === 0 ? (
+                  <tr><td colSpan={6} className="px-4 py-8 text-center text-slate-500">No reminders computed yet.</td></tr>
+                ) : data.reminders.map((r) => (
+                  <tr key={r.connectionId}>
+                    <td className="px-4 py-2.5">{r.customerName} · <span className="font-mono">{r.consumerNumber}</span></td>
+                    <td className="px-4 py-2.5 font-mono tabular-nums">{r.basisDate}</td>
+                    <td className="px-4 py-2.5 font-mono tabular-nums">{r.remindOnDate}</td>
+                    <td className="px-4 py-2.5 font-mono tabular-nums font-semibold">{r.dueDate}</td>
+                    <td className="px-4 py-2.5 font-semibold">{r.status}</td>
+                    <td className="px-4 py-2.5 tabular-nums">{r.ignoredDraftCancelledCount}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+    </>
+  );
+};

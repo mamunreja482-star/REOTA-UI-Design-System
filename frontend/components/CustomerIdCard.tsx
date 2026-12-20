@@ -1,3 +1,4 @@
+import { deriveCustomerReferenceNo } from '../../shared/referenceRegistry';
 import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import QRCode from 'qrcode';
@@ -195,9 +196,7 @@ export function buildCustomerCardData(
 ): CustomerCardData {
   const mccId = String(overrides?.customerId || customer.customerId || '').trim();
   const refNo = String(
-    overrides?.referenceNo ||
-      customer.referenceNo ||
-      (mccId ? `MCR-${mccId.replace(/^MCC-/, '')}` : '')
+    deriveCustomerReferenceNo(mccId, overrides?.referenceNo || customer.referenceNo)
   ).trim();
   const resolvedPhotoUrl = resolveCustomerPhotoCandidate(customer, overrides?.photoUrl);
   const safeFallbackDataUrl =

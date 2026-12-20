@@ -1,0 +1,467 @@
+import {
+  DOCUMENT_TYPE_TO_REF_PREFIX,
+  formatUniversalRef,
+  getAsiaKolkataTimestampParts,
+  isCutoverReached,
+  isLegacyPrefix,
+  isReservedPrefix,
+  parseUniversalRef,
+  REF_PREFIX_REGISTRY,
+  REF_REGISTRY_BY_PREFIX,
+  REF_REGISTRY_BY_TYPE,
+  RefPrefixEntry,
+  UNIVERSAL_REF_PREFIX_REGEX,
+  VOUCHER_TYPE_TO_REF_PREFIX,
+} from '../shared/referenceRegistry.js';
+
+export interface AllocatedUniversalRef {
+  readonly referenceNo: string;
+  readonly prefix: string;
+  readonly recordType: string;
+  readonly serial: string;
+  readonly fy: string;
+  readonly createdAtIst: string;
+  readonly gapless: boolean;
+  readonly idempotencyKey?: string;
+  readonly idempotentReplay: boolean;
+}
+
+export interface UniversalRefAllocationOptions {
+  readonly idempotencyKey?: string;
+  readonly date?: Date;
+  readonly actorUserId?: string;
+  /** Internal flag set by createRecord() when incrementing inside the same transaction. */
+  readonly insideTransaction?: boolean;
+}
+
+export interface UniversalRefSnapshot {
+  counters: Record<string, string>;
+  issued: string[];
+  idempotency: Record<string, AllocatedUniversalRef>;
+  switches: Record<string, boolean>;
+  cancelledRefs: string[];
+  txnCounter: string;
+}
+
+export interface FirestoreRefStoreAdapter {
+  /**
+   * Optional transactional allocator invoked when live Firestore Admin is active.
+   * Must atomically read/increment ref_counters/{prefix} and record ref_idempotency_keys/{key}.
+   */
+  allocateInTransaction(
+    entry: RefPrefixEntry,
+    opts: Required<Pick<UniversalRefAllocationOptions, 'date'>> &
+      Pick<UniversalRefAllocationOptions, 'idempotencyKey'>
+  ): Promise<AllocatedUniversalRef>;
+}
+
+export const UNIVERSAL_REF_ROLLOUT_ORDER = [
+  ['FD', 'GR'],
+  ['AT'],
+  ['AP'],
+  ['CU'],
+  ['RC', 'RF', 'PC', 'TX'],
+  ['RV', 'PV', 'JV', 'CV', 'SV', 'PU', 'EV', 'PR', 'DP', 'FX', 'CL', 'RX', 'OP', 'IN', 'CM', 'DN'],
+] as const;
+
+/**
+ * Resolves a prefix, recordType, DocumentType, or VoucherType string to its committed RefPrefixEntry.
+ * Strictly blocks RESERVED ('MC'), LEGACY (MCC, MCA, FB, etc.), unknown, or inactive entries.
+ */
+export function resolveAllocatablePrefix(prefixOrType: string): RefPrefixEntry {
+  const raw = String(prefixOrType || '').trim();
+  const key = raw.toUpperCase();
+  if (!key) {
+    throw new Error('Reference engine: prefix or recordType is required.');
+  }
+  if (isReservedPrefix(key)) {
+    throw new Error(`Reference engine: prefix "${key}" is RESERVED forever and cannot be allocated.`);
+  }
+  if (isLegacyPrefix(key)) {
+    throw new Error(`Reference engine: prefix "${key}" is LEGACY (frozen) and cannot be allocated.`);
+  }
+  const byPrefix = REF_REGISTRY_BY_PREFIX.get(key);
+  const byType = REF_REGISTRY_BY_TYPE.get(key);
+  const mappedDocPrefix = DOCUMENT_TYPE_TO_REF_PREFIX[key];
+  const mappedVoucherPrefix = VOUCHER_TYPE_TO_REF_PREFIX[raw] ?? VOUCHER_TYPE_TO_REF_PREFIX[key];
+  const entry =
+    byPrefix ??
+    byType ??
+    (mappedDocPrefix ? REF_REGISTRY_BY_PREFIX.get(mappedDocPrefix) : undefined) ??
+    (mappedVoucherPrefix ? REF_REGISTRY_BY_PREFIX.get(mappedVoucherPrefix) : undefined);
+
+  if (!entry) {
+    throw new Error(`Reference engine: unknown record type or prefix "${key}". Register it in shared/referenceRegistry.ts first.`);
+  }
+  if (entry.status !== 'active') {
+    throw new Error(`Reference engine: prefix "${entry.prefix}" has status "${entry.status}" and cannot be allocated.`);
+  }
+  if (entry.generatorType !== 'universal_sequence') {
+    throw new Error(`Reference engine: prefix "${entry.prefix}" uses "${entry.generatorType}", not universal_sequence.`);
+  }
+  if (!UNIVERSAL_REF_PREFIX_REGEX.test(entry.prefix)) {
+    throw new Error(`Reference engine: invalid prefix format "${entry.prefix}".`);
+  }
+  return entry;
+}
+
+/**
+ * Central Universal Reference Number Engine (FINAL v2).
+ * Built directly inside/alongside DocumentSequenceGenerator (reusing its lock & FY helpers).
+ * Supports gapless financial-document transactions, cutover dates, idempotency replay,
+ * immutable cancellation status, and zero access to auth tables/passwords/secrets.
+ */
+export class UniversalReferenceEngine {
+  /** Counter key = PREFIX ONLY (BigInt to auto-expand beyond 9 digits without overflow/wrap). */
+  private counters = new Map<string, bigint>();
+  private issued = new Set<string>();
+  private idempotency = new Map<string, AllocatedUniversalRef>();
+  private switches = new Map<string, boolean>();
+  private cancelledRefs = new Set<string>();
+  private txnCounter = 0n;
+  private lock: Promise<void> = Promise.resolve();
+  private firestoreAdapter: FirestoreRefStoreAdapter | null = null;
+
+  constructor() {
+    for (const entry of REF_PREFIX_REGISTRY) {
+      this.switches.set(entry.prefix, entry.useNewReference);
+    }
+  }
+
+  public setFirestoreAdapter(adapter: FirestoreRefStoreAdapter | null): void {
+    this.firestoreAdapter = adapter;
+  }
+
+  public getRegistry(): readonly RefPrefixEntry[] {
+    return REF_PREFIX_REGISTRY;
+  }
+
+  public isGapless(prefixOrType: string): boolean {
+    const entry = resolveAllocatablePrefix(prefixOrType);
+    return entry.gapless;
+  }
+
+  public getCutoverDate(prefixOrType: string): string | null {
+    const entry = resolveAllocatablePrefix(prefixOrType);
+    return entry.cutoverDate;
+  }
+
+  public isCutoverActive(prefixOrType: string, date: Date = new Date()): boolean {
+    const entry = resolveAllocatablePrefix(prefixOrType);
+    return isCutoverReached(entry, date);
+  }
+
+  public isNewReferenceEnabled(prefixOrType: string): boolean {
+    const raw = String(prefixOrType || '').trim();
+    const key = raw.toUpperCase();
+    const mapped =
+      DOCUMENT_TYPE_TO_REF_PREFIX[key] ??
+      VOUCHER_TYPE_TO_REF_PREFIX[raw] ??
+      VOUCHER_TYPE_TO_REF_PREFIX[key] ??
+      key;
+    const entry = REF_REGISTRY_BY_PREFIX.get(mapped) ?? REF_REGISTRY_BY_TYPE.get(mapped);
+    if (!entry || entry.status !== 'active') return false;
+    return this.switches.get(entry.prefix) ?? entry.useNewReference;
+  }
+
+  /**
+   * Runtime per-type rollout / rollback switch.
+   * Turning a type off immediately restores its legacy generator.
+   */
+  public setPrefixSwitch(prefixOrType: string, enabled: boolean): RefPrefixEntry {
+    const entry = resolveAllocatablePrefix(prefixOrType);
+    this.switches.set(entry.prefix, Boolean(enabled));
+    return entry;
+  }
+
+  /**
+   * Seeds a counter floor (monotonically increasing only — never rewinds or resets).
+   */
+  public seedCounter(prefixOrType: string, lastSerial: number | bigint): void {
+    const entry = resolveAllocatablePrefix(prefixOrType);
+    const big = typeof lastSerial === 'bigint' ? lastSerial : BigInt(Math.max(0, Math.trunc(lastSerial)));
+    const prev = this.counters.get(entry.prefix) ?? 0n;
+    if (big > prev) {
+      this.counters.set(entry.prefix, big);
+    }
+    if (big > 0n) {
+      this.issued.add(formatUniversalRef(entry.prefix, big));
+    }
+  }
+
+  public getLastSerial(prefixOrType: string): bigint {
+    const entry = resolveAllocatablePrefix(prefixOrType);
+    return this.counters.get(entry.prefix) ?? 0n;
+  }
+
+  public markCancelled(referenceNo: string): void {
+    const parsed = parseUniversalRef(referenceNo);
+    if (!parsed) {
+      throw new Error(`Reference engine: cannot mark invalid reference "${referenceNo}" as cancelled.`);
+    }
+    // Immutable: never remove from issued, never decrement counter, never reuse number.
+    this.cancelledRefs.add(parsed.raw);
+  }
+
+  public isCancelled(referenceNo: string): boolean {
+    return this.cancelledRefs.has(String(referenceNo || '').trim());
+  }
+
+  public hasData(): boolean {
+    if (
+      this.counters.size > 0 ||
+      this.issued.size > 0 ||
+      this.idempotency.size > 0 ||
+      this.cancelledRefs.size > 0 ||
+      this.txnCounter > 0n
+    ) {
+      return true;
+    }
+    for (const entry of REF_PREFIX_REGISTRY) {
+      if ((this.switches.get(entry.prefix) ?? entry.useNewReference) !== entry.useNewReference) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  public allocateSync(
+    prefixOrType: string,
+    opts: UniversalRefAllocationOptions = {}
+  ): AllocatedUniversalRef {
+    const entry = resolveAllocatablePrefix(prefixOrType);
+    const cleanKey = typeof opts.idempotencyKey === 'string' ? opts.idempotencyKey.trim() : '';
+
+    // Idempotency: ALWAYS look up the key first and return the existing document number.
+    if (cleanKey) {
+      const scopedKey = `${entry.prefix}::${cleanKey}`;
+      const existing = this.idempotency.get(scopedKey);
+      if (existing) {
+        return {
+          ...existing,
+          idempotentReplay: true,
+        };
+      }
+    }
+
+    const parts = getAsiaKolkataTimestampParts(opts.date ?? new Date());
+    let next = (this.counters.get(entry.prefix) ?? 0n) + 1n;
+    let referenceNo = formatUniversalRef(entry.prefix, next);
+
+    while (this.issued.has(referenceNo)) {
+      next += 1n;
+      referenceNo = formatUniversalRef(entry.prefix, next);
+    }
+
+    const parsed = parseUniversalRef(referenceNo);
+    if (!parsed) {
+      throw new Error(`Reference engine: generated invalid universal ref "${referenceNo}".`);
+    }
+
+    this.counters.set(entry.prefix, next);
+    this.issued.add(referenceNo);
+
+    const record: AllocatedUniversalRef = {
+      referenceNo,
+      prefix: entry.prefix,
+      recordType: entry.recordType,
+      serial: parsed.serial,
+      fy: parts.fy,
+      createdAtIst: parts.isoIst,
+      gapless: entry.gapless,
+      ...(cleanKey ? { idempotencyKey: cleanKey } : {}),
+      idempotentReplay: false,
+    };
+
+    if (cleanKey) {
+      this.idempotency.set(`${entry.prefix}::${cleanKey}`, record);
+    }
+
+    return record;
+  }
+
+  public async allocate(
+    prefixOrType: string,
+    opts: UniversalRefAllocationOptions = {}
+  ): Promise<AllocatedUniversalRef> {
+    const entry = resolveAllocatablePrefix(prefixOrType);
+    return this.withLock(async () => {
+      if (this.firestoreAdapter) {
+        const res = await this.firestoreAdapter.allocateInTransaction(entry, {
+          date: opts.date ?? new Date(),
+          ...(opts.idempotencyKey ? { idempotencyKey: opts.idempotencyKey } : {}),
+        });
+        const parsed = parseUniversalRef(res.referenceNo);
+        if (!parsed) {
+          throw new Error(`Reference engine: Firestore adapter returned invalid ref "${res.referenceNo}".`);
+        }
+        const prev = this.counters.get(entry.prefix) ?? 0n;
+        if (parsed.serialNumber > prev) {
+          this.counters.set(entry.prefix, parsed.serialNumber);
+        }
+        this.issued.add(res.referenceNo);
+        if (opts.idempotencyKey) {
+          this.idempotency.set(`${entry.prefix}::${opts.idempotencyKey.trim()}`, res);
+        }
+        return res;
+      }
+      return this.allocateSync(entry.prefix, opts);
+    });
+  }
+
+  /**
+   * Atomic payment transaction ID generator replacing Date.now() IDs.
+   * When TX switch is ON -> MC-TX-000000001.
+   * When TX switch is OFF -> TXN-000000001 (still atomic, never Date.now()).
+   */
+  public allocateAtomicTransactionIdSync(date: Date = new Date()): string {
+    if (this.isNewReferenceEnabled('TX')) {
+      return this.allocateSync('TX', { date }).referenceNo;
+    }
+    this.txnCounter += 1n;
+    const candidate = `TXN-${this.txnCounter.toString().padStart(9, '0')}`;
+    this.issued.add(candidate);
+    return candidate;
+  }
+
+  public async allocateAtomicTransactionId(date: Date = new Date()): Promise<string> {
+    return this.withLock(async () => this.allocateAtomicTransactionIdSync(date));
+  }
+
+  /**
+   * Atomic createRecord() contract (MANDATORY for gapless financial documents):
+   * 1. Acquires mutex / transaction row lock.
+   * 2. Looks up idempotencyKey FIRST (if already persisted, returns existing number without incrementing).
+   * 3. Increments counter inside the SAME transaction as persistFn.
+   * 4. If persistFn throws, rolls back counter, issued set, and idempotency entry -> ZERO gaps.
+   */
+  public async createRecord<TData extends Record<string, unknown>, TResult>(
+    prefixOrType: string,
+    data: TData,
+    persistFn: (
+      payload: TData & {
+        referenceNo: string;
+        refFy: string;
+        refCreatedAtIst: string;
+      },
+      ref: AllocatedUniversalRef
+    ) => Promise<TResult> | TResult,
+    opts: UniversalRefAllocationOptions = {}
+  ): Promise<{ ref: AllocatedUniversalRef; record: TResult }> {
+    return this.withLock(async () => {
+      const snapshot = this.exportState();
+      const ref = this.allocateSync(prefixOrType, { ...opts, insideTransaction: true });
+      try {
+        const record = await persistFn(
+          {
+            ...data,
+            referenceNo: ref.referenceNo,
+            refFy: ref.fy,
+            refCreatedAtIst: ref.createdAtIst,
+          },
+          ref
+        );
+        return { ref, record };
+      } catch (err) {
+        this.restoreState(snapshot);
+        throw err;
+      }
+    });
+  }
+
+  public exportState(): UniversalRefSnapshot {
+    const counters: Record<string, string> = {};
+    for (const [k, v] of this.counters.entries()) {
+      counters[k] = v.toString();
+    }
+    const idempotency: Record<string, AllocatedUniversalRef> = {};
+    for (const [k, v] of this.idempotency.entries()) {
+      idempotency[k] = { ...v };
+    }
+    const switches: Record<string, boolean> = {};
+    for (const [k, v] of this.switches.entries()) {
+      switches[k] = v;
+    }
+    return {
+      counters,
+      issued: Array.from(this.issued.values()),
+      idempotency,
+      switches,
+      cancelledRefs: Array.from(this.cancelledRefs.values()),
+      txnCounter: this.txnCounter.toString(),
+    };
+  }
+
+  public hydrateState(state?: Partial<UniversalRefSnapshot>): void {
+    if (!state || typeof state !== 'object') return;
+    if (state.counters && typeof state.counters === 'object') {
+      for (const [k, v] of Object.entries(state.counters)) {
+        try {
+          const big = BigInt(v);
+          const prev = this.counters.get(k) ?? 0n;
+          if (big > prev) this.counters.set(k, big);
+        } catch {
+          // Ignore malformed persisted counter string
+        }
+      }
+    }
+    if (Array.isArray(state.issued)) {
+      for (const refNo of state.issued) {
+        if (typeof refNo === 'string' && refNo) this.issued.add(refNo);
+      }
+    }
+    if (Array.isArray(state.cancelledRefs)) {
+      for (const refNo of state.cancelledRefs) {
+        if (typeof refNo === 'string' && refNo) this.cancelledRefs.add(refNo);
+      }
+    }
+    if (state.idempotency && typeof state.idempotency === 'object') {
+      for (const [k, v] of Object.entries(state.idempotency)) {
+        if (v && typeof v === 'object' && typeof v.referenceNo === 'string') {
+          this.idempotency.set(k, { ...v });
+        }
+      }
+    }
+    if (state.switches && typeof state.switches === 'object') {
+      for (const [k, v] of Object.entries(state.switches)) {
+        if (typeof v === 'boolean' && REF_REGISTRY_BY_PREFIX.has(k)) {
+          this.switches.set(k, v);
+        }
+      }
+    }
+    if (typeof state.txnCounter === 'string') {
+      try {
+        const big = BigInt(state.txnCounter);
+        if (big > this.txnCounter) this.txnCounter = big;
+      } catch {
+        // Ignore malformed counter
+      }
+    }
+  }
+
+  public restoreState(state?: Partial<UniversalRefSnapshot>): void {
+    this.counters.clear();
+    this.issued.clear();
+    this.idempotency.clear();
+    this.cancelledRefs.clear();
+    this.txnCounter = 0n;
+    for (const entry of REF_PREFIX_REGISTRY) {
+      this.switches.set(entry.prefix, entry.useNewReference);
+    }
+    this.hydrateState(state);
+  }
+
+  private async withLock<T>(fn: () => Promise<T>): Promise<T> {
+    let release!: () => void;
+    const wait = this.lock;
+    this.lock = new Promise<void>((r) => {
+      release = r;
+    });
+    await wait;
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
+  }
+}

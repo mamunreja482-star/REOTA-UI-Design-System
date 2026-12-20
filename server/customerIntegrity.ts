@@ -1,3 +1,4 @@
+import { isAnyCustomerId, parseUniversalRef } from '../shared/referenceRegistry.js';
 export type CustomerCollectionSource = 'erp_customers' | 'customers';
 
 export interface CustomerTimestampMeta {
@@ -150,6 +151,10 @@ function cleanStr(val: unknown): string {
 function extractCanonicalCustomerIdFromRef(ref: string): string {
   const s = ref.trim();
   if (!s) return '';
+  const parsedUniversal = parseUniversalRef(s);
+  if (parsedUniversal && parsedUniversal.prefix === 'CU') {
+    return parsedUniversal.raw;
+  }
   if (s.startsWith('MCR-')) {
     const suffix = s.slice(4).trim();
     if (/^\d{4}-\d{2}-\d+$/.test(suffix)) {
@@ -390,7 +395,7 @@ export function classifyAndNormalizeCustomerDoc(
   // 2) Legacy `customers` collection doc keyed by MCC-* / CUST-* (not starting with CSC-) with no CSC signals, OR
   // 3) `erp_customers` doc keyed by canonical MCC-* ID with valid fullName + mobile and no CSC signals.
   const hasCanonicalErpPrefix =
-    candidateId.startsWith('MCC-') ||
+    isAnyCustomerId(candidateId) ||
     (sourceCol === 'customers' && /^[A-Z]{2,8}-/.test(candidateId));
 
   if ((hasPureErpSignals && !hasNonPrefixCscSignals) || (hasCanonicalErpPrefix && !hasNonPrefixCscSignals)) {

@@ -1,0 +1,865 @@
+/**
+ * MUN COMPUTER ERP — Universal Reference System Registry (FINAL v2 — Committed Source of Truth)
+ *
+ * Permanent, year-independent reference format:
+ *   MC-<PREFIX>-<NNNNNNNNN>   (e.g. MC-AP-000000001)
+ *
+ * - PREFIX: 2 uppercase letters (3 only if the 2-letter space is exhausted). Total length <= 16.
+ * - Serial: 9 digits minimum, starts at 1, auto-expands beyond 9 digits, never wraps, never resets.
+ * - Counter key = PREFIX only (NO year/FY/date inside the reference number).
+ * - created_at (Asia/Kolkata) and fy are stored in separate metadata columns.
+ * - SINGLE canonical parser regex: ^MC-([A-Z]{2,3})-(\d{9,})$
+ *   Old references such as "MC-RV-2026-00001" MUST NOT match.
+ * - Never split references on '-'.
+ * - Prefixes are committed here and in database/migrations/012_universal_reference_system.sql
+ *   so dev, staging, and production are identical. Never derive prefixes dynamically at runtime.
+ */
+
+export const UNIVERSAL_REF_REGEX = /^MC-([A-Z]{2,3})-(\d{9,})$/;
+export const UNIVERSAL_REF_PREFIX_REGEX = /^[A-Z]{2,3}$/;
+export const UNIVERSAL_REF_MIN_DIGITS = 9;
+export const UNIVERSAL_REF_MAX_STANDARD_LENGTH = 16;
+export const DEFAULT_FINANCIAL_CUTOVER_DATE = '2027-04-01'; // FY 2027-28 start (Asia/Kolkata)
+
+export type RefPrefixStatus = 'active' | 'inactive' | 'reserved' | 'legacy';
+
+export type RefGeneratorType =
+  | 'universal_sequence'
+  | 'legacy_fy_sequence'
+  | 'legacy_master_code'
+  | 'external_frozen';
+
+export interface RefPrefixEntry {
+  readonly prefix: string;
+  readonly recordType: string;
+  readonly entity: string;
+  readonly table: string;
+  readonly module: string;
+  readonly generatorType: RefGeneratorType;
+  readonly status: RefPrefixStatus;
+  /** Per-type rollout / rollback switch. Default false until verified & promoted. */
+  readonly useNewReference: boolean;
+  /** True for financial documents requiring transactional gapless numbering (no pre-allocation). */
+  readonly gapless: boolean;
+  /** Optional ISO date (YYYY-MM-DD, Asia/Kolkata) for cutover (e.g. '2027-04-01' for vouchers/GST). */
+  readonly cutoverDate: string | null;
+  /** Legacy prefix documented for dual-format lookup & rollback restoration. */
+  readonly legacyPrefix?: string;
+  readonly notes?: string;
+}
+
+export interface ParsedUniversalRef {
+  readonly raw: string;
+  readonly prefix: string;
+  readonly serial: string;
+  readonly serialNumber: bigint;
+}
+
+export interface AsiaKolkataDateParts {
+  readonly isoIst: string;
+  readonly dateIst: string;
+  readonly fy: string;
+  readonly fyCompact: string;
+  readonly calendarYear: number;
+  readonly month: number;
+  readonly day: number;
+}
+
+/**
+ * Computes Asia/Kolkata (UTC+5:30) timestamp components and Indian Financial Year (Apr–Mar).
+ */
+export function getAsiaKolkataTimestampParts(date: Date = new Date()): AsiaKolkataDateParts {
+  const istOffsetMs = 330 * 60_000;
+  const ist = new Date(date.getTime() + istOffsetMs);
+  const year = ist.getUTCFullYear();
+  const month = ist.getUTCMonth() + 1;
+  const day = ist.getUTCDate();
+  const hours = ist.getUTCHours();
+  const minutes = ist.getUTCMinutes();
+  const seconds = ist.getUTCSeconds();
+  const ms = ist.getUTCMilliseconds();
+
+  const pad2 = (n: number) => String(n).padStart(2, '0');
+  const pad3 = (n: number) => String(n).padStart(3, '0');
+  const dateIst = `${year}-${pad2(month)}-${pad2(day)}`;
+  const isoIst = `${dateIst}T${pad2(hours)}:${pad2(minutes)}:${pad2(seconds)}.${pad3(ms)}+05:30`;
+
+  const startYear = month >= 4 ? year : year - 1;
+  const endShort = String(startYear + 1).slice(-2);
+  const fy = `${startYear}-${endShort}`;
+  const fyCompact = `${String(startYear).slice(-2)}${endShort}`;
+
+  return {
+    isoIst,
+    dateIst,
+    fy,
+    fyCompact,
+    calendarYear: year,
+    month,
+    day,
+  };
+}
+
+/**
+ * Returns true if the Asia/Kolkata date has reached or passed the entry's cutoverDate.
+ * Entries without a cutoverDate return true.
+ */
+export function isCutoverReached(
+  entry: Pick<RefPrefixEntry, 'cutoverDate'>,
+  date: Date = new Date()
+): boolean {
+  if (!entry.cutoverDate) return true;
+  return getAsiaKolkataTimestampParts(date).dateIst >= entry.cutoverDate;
+}
+
+/**
+ * RESERVED FOREVER — root namespace identifier.
+ * Never assignable via ref.allocate() or defineRecordType().
+ */
+export const RESERVED_PREFIXES = ['MC'] as const;
+
+/**
+ * LEGACY (documented, untouched, frozen forever).
+ * Never reused by new modules or allocated via ref.allocate().
+ */
+export const LEGACY_PREFIXES = [
+  'MCC',
+  'MCA',
+  'MCR',
+  'MCI',
+  'MAP',
+  'MCRF',
+  'MCPC',
+  'MCD',
+  'MCS',
+  'ANN',
+  'CSC',
+  'CSCRCP',
+  'CSCDOC',
+  'PVC',
+  'EXP',
+  'INC',
+  'TXN',
+  'CAT',
+  'SUB',
+  'WSHP',
+  'GRV',
+  'SRV',
+  'FB',
+  'BKP',
+  'SLAB',
+  'PAUD',
+  'DADJ',
+  'PRM',
+  'PFU',
+  'FHE',
+  'REM',
+  'AUD',
+  'ANNAUD',
+  'CERT',
+  'REF',
+] as const;
+
+export const RESERVED_PREFIX_SET: ReadonlySet<string> = new Set(RESERVED_PREFIXES);
+export const LEGACY_PREFIX_SET: ReadonlySet<string> = new Set(LEGACY_PREFIXES);
+
+export function isReservedPrefix(prefix: string): boolean {
+  return RESERVED_PREFIX_SET.has(String(prefix || '').trim().toUpperCase());
+}
+
+export function isLegacyPrefix(prefix: string): boolean {
+  return LEGACY_PREFIX_SET.has(String(prefix || '').trim().toUpperCase());
+}
+
+export function isLegacyOrReservedPrefix(prefix: string): boolean {
+  const clean = String(prefix || '').trim().toUpperCase();
+  return RESERVED_PREFIX_SET.has(clean) || LEGACY_PREFIX_SET.has(clean);
+}
+
+/**
+ * THE ONE AND ONLY canonical parser for Universal Reference Numbers.
+ * Never split reference numbers on '-'.
+ * Legacy strings like "MC-RV-2026-00001" return null.
+ */
+export function parseUniversalRef(value: unknown): ParsedUniversalRef | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  const match = UNIVERSAL_REF_REGEX.exec(trimmed);
+  if (!match) return null;
+  const [, prefix, serial] = match;
+  if (RESERVED_PREFIX_SET.has(prefix) || LEGACY_PREFIX_SET.has(prefix)) {
+    return null;
+  }
+  const serialNumber = BigInt(serial);
+  if (serialNumber < 1n) return null;
+  return {
+    raw: trimmed,
+    prefix,
+    serial,
+    serialNumber,
+  };
+}
+
+/**
+ * Format a valid non-reserved, non-legacy prefix + positive integer serial into MC-<PREFIX>-<NNNNNNNNN>.
+ * Auto-expands beyond 9 digits without wrapping or resetting.
+ */
+export function formatUniversalRef(prefix: string, serial: number | bigint): string {
+  const cleanPrefix = String(prefix || '').trim().toUpperCase();
+  if (!UNIVERSAL_REF_PREFIX_REGEX.test(cleanPrefix)) {
+    throw new Error(`Invalid universal reference prefix "${cleanPrefix}". Expected 2-3 uppercase letters.`);
+  }
+  if (RESERVED_PREFIX_SET.has(cleanPrefix)) {
+    throw new Error(`Prefix "${cleanPrefix}" is RESERVED forever and cannot be used by the universal reference engine.`);
+  }
+  if (LEGACY_PREFIX_SET.has(cleanPrefix)) {
+    throw new Error(`Prefix "${cleanPrefix}" is LEGACY (frozen) and cannot be allocated by the universal reference engine.`);
+  }
+  const big = typeof serial === 'bigint' ? serial : BigInt(Math.trunc(serial));
+  if (big < 1n) {
+    throw new Error(`Universal reference serial must be >= 1 (received ${serial}).`);
+  }
+  const serialStr = big.toString().padStart(UNIVERSAL_REF_MIN_DIGITS, '0');
+  return `MC-${cleanPrefix}-${serialStr}`;
+}
+
+export function isUniversalRef(value: unknown): boolean {
+  return parseUniversalRef(value) !== null;
+}
+
+/**
+ * ONE canonical helper for Customer Reference No (supports BOTH old MCC- and new MC-CU-).
+ * - If explicitReferenceNo is already stored, preserve it verbatim.
+ * - New customers (MC-CU-000000001): Customer Reference = the customer's reference_no (MC-CU-000000001).
+ * - Legacy customers (MCC-2026-27-000001): MCR-2026-27-000001 (unchanged).
+ */
+export function deriveCustomerReferenceNo(
+  customerId: string | null | undefined,
+  explicitReferenceNo?: string | null
+): string {
+  const explicit = String(explicitReferenceNo || '').trim();
+  if (explicit) return explicit;
+  const cleanId = String(customerId || '').trim();
+  if (!cleanId) return '';
+  const parsed = parseUniversalRef(cleanId);
+  if (parsed && parsed.prefix === 'CU') {
+    return parsed.raw;
+  }
+  if (/^MCC-/i.test(cleanId)) {
+    return `MCR-${cleanId.slice(4)}`;
+  }
+  return cleanId;
+}
+
+/**
+ * ONE canonical helper for Customer Referral Code (supports BOTH old MCC- and new MC-CU-).
+ * - New customers (MC-CU-000000001): REF-000000001 (REF-<9-digit serial>).
+ * - Legacy customers (MCC-2026-27-000001): REF-2026-27-000001 (unchanged).
+ */
+export function deriveCustomerReferralCode(
+  customerId: string | null | undefined,
+  fallback?: string
+): string {
+  const clean = String(customerId || '').trim().toUpperCase();
+  if (!clean) return fallback ? String(fallback).trim().toUpperCase() : '';
+  const parsed = parseUniversalRef(clean);
+  if (parsed && parsed.prefix === 'CU') {
+    return `REF-${parsed.serial}`;
+  }
+  if (clean.startsWith('MCC-')) {
+    return `REF-${clean.slice(4)}`;
+  }
+  const sanitized = clean.replace(/[^A-Z0-9-]/g, '');
+  return `REF-${sanitized || fallback || ''}`;
+}
+
+/**
+ * Returns true if the given string is either a legacy MCC- customer ID
+ * or a new universal MC-CU-NNNNNNNNN customer ID.
+ */
+export function isAnyCustomerId(value: unknown): boolean {
+  if (typeof value !== 'string') return false;
+  const s = value.trim().toUpperCase();
+  if (s.startsWith('MCC-')) return true;
+  const parsed = parseUniversalRef(s);
+  return Boolean(parsed && parsed.prefix === 'CU');
+}
+
+/**
+ * Committed Universal Reference Prefix Registry (FINAL v2).
+ * Prefix = RECORD TYPE, NEVER service. All 600+ services share AP; service_id stores the service.
+ * Line items (tranches, order lines, installments) use parent reference + sequence, NOT a new prefix.
+ *
+ * Rollout order:
+ *   1. Feedback (FD) / Grievance (GR)
+ *   2. Appointments (AT)
+ *   3. Applications (AP)
+ *   4. Customers (CU)
+ *   5. Receipts (RC) / Refunds (RF) / Payment Corrections (PC) / Transactions (TX)
+ *   6. Accounting Vouchers (RV..OP), GST Invoices (IN), Credit/Debit Notes (CM/DN) at 2027-04-01 cutover
+ */
+export const REF_PREFIX_REGISTRY: readonly RefPrefixEntry[] = [
+  // Core business records
+  {
+    prefix: 'CU',
+    recordType: 'CUSTOMER',
+    entity: 'Customer',
+    table: 'customers',
+    module: 'erp',
+    generatorType: 'universal_sequence',
+    status: 'active',
+    useNewReference: false,
+    gapless: false,
+    cutoverDate: null,
+    legacyPrefix: 'MCC',
+    notes: 'New customers get MC-CU-NNNNNNNNN; Referral Code = REF-<serial>. Old MCC- stays valid forever.',
+  },
+  {
+    prefix: 'AP',
+    recordType: 'APPLICATION',
+    entity: 'Application',
+    table: 'erp_applications',
+    module: 'erp',
+    generatorType: 'universal_sequence',
+    status: 'active',
+    useNewReference: false,
+    gapless: false,
+    cutoverDate: null,
+    legacyPrefix: 'MCA',
+    notes: 'All 600+ customer service applications share AP; service stored in service_id.',
+  },
+  {
+    prefix: 'RC',
+    recordType: 'RECEIPT',
+    entity: 'Receipt',
+    table: 'transactions',
+    module: 'erp',
+    generatorType: 'universal_sequence',
+    status: 'active',
+    useNewReference: false,
+    gapless: true,
+    cutoverDate: null,
+    legacyPrefix: 'MCR',
+    notes: 'Gapless payment receipts across ERP counters.',
+  },
+  {
+    prefix: 'IN',
+    recordType: 'INVOICE',
+    entity: 'Invoice / GST Tax Invoice',
+    table: 'transactions',
+    module: 'erp',
+    generatorType: 'universal_sequence',
+    status: 'active',
+    useNewReference: false,
+    gapless: true,
+    cutoverDate: DEFAULT_FINANCIAL_CUTOVER_DATE,
+    legacyPrefix: 'MCI',
+    notes: 'Gapless GST tax invoice series (max 16 chars; MC-IN-000000001 = 15). Accountant approval required before cutover.',
+  },
+  {
+    prefix: 'CM',
+    recordType: 'GST_CREDIT_NOTE',
+    entity: 'GST Credit Note',
+    table: 'transactions',
+    module: 'finance',
+    generatorType: 'universal_sequence',
+    status: 'active',
+    useNewReference: false,
+    gapless: true,
+    cutoverDate: DEFAULT_FINANCIAL_CUTOVER_DATE,
+    notes: 'Separate gapless GST Credit Note series (CN is used by Cancellation Request).',
+  },
+  {
+    prefix: 'DN',
+    recordType: 'GST_DEBIT_NOTE',
+    entity: 'GST Debit Note',
+    table: 'transactions',
+    module: 'finance',
+    generatorType: 'universal_sequence',
+    status: 'active',
+    useNewReference: false,
+    gapless: true,
+    cutoverDate: DEFAULT_FINANCIAL_CUTOVER_DATE,
+    notes: 'Separate gapless GST Debit Note series.',
+  },
+  {
+    prefix: 'RF',
+    recordType: 'REFUND',
+    entity: 'Refund',
+    table: 'erp_refunds',
+    module: 'erp',
+    generatorType: 'universal_sequence',
+    status: 'active',
+    useNewReference: false,
+    gapless: true,
+    cutoverDate: null,
+    legacyPrefix: 'MCRF',
+    notes: 'Gapless cancellation refunds linked to original payment/application.',
+  },
+  {
+    prefix: 'PC',
+    recordType: 'PAYMENT_CORRECTION',
+    entity: 'Payment Correction',
+    table: 'transactions',
+    module: 'erp',
+    generatorType: 'universal_sequence',
+    status: 'active',
+    useNewReference: false,
+    gapless: false,
+    cutoverDate: null,
+    legacyPrefix: 'MCPC',
+    notes: 'Void, adjustment, and reversal correction records.',
+  },
+  {
+    prefix: 'TX',
+    recordType: 'PAYMENT_TRANSACTION',
+    entity: 'Payment Transaction',
+    table: 'transactions',
+    module: 'erp',
+    generatorType: 'universal_sequence',
+    status: 'active',
+    useNewReference: false,
+    gapless: false,
+    cutoverDate: null,
+    legacyPrefix: 'TXN',
+    notes: 'Atomic payment transaction identifier replacing Date.now() IDs.',
+  },
+  {
+    prefix: 'AT',
+    recordType: 'APPOINTMENT',
+    entity: 'Appointment',
+    table: 'appointments',
+    module: 'appointments',
+    generatorType: 'universal_sequence',
+    status: 'active',
+    useNewReference: false,
+    gapless: false,
+    cutoverDate: null,
+    legacyPrefix: 'MAP',
+    notes: 'Customer appointment bookings. Daily queue tokens T-001 remain frozen.',
+  },
+  {
+    prefix: 'GR',
+    recordType: 'GRIEVANCE',
+    entity: 'Grievance',
+    table: 'csc_grievances',
+    module: 'csc',
+    generatorType: 'universal_sequence',
+    status: 'active',
+    useNewReference: false,
+    gapless: false,
+    cutoverDate: null,
+    legacyPrefix: 'GRV',
+    notes: 'Customer and CSC grievance tracking records.',
+  },
+  {
+    prefix: 'FD',
+    recordType: 'FEEDBACK',
+    entity: 'Feedback',
+    table: 'feedbacks',
+    module: 'erp',
+    generatorType: 'universal_sequence',
+    status: 'active',
+    useNewReference: false,
+    gapless: false,
+    cutoverDate: null,
+    legacyPrefix: 'FB',
+    notes: 'Uses FD (FB is legacy and never reused).',
+  },
+  {
+    prefix: 'RA',
+    recordType: 'REASSIGNMENT_REQUEST',
+    entity: 'Reassignment Request',
+    table: 'reassignment_requests',
+    module: 'erp',
+    generatorType: 'universal_sequence',
+    status: 'active',
+    useNewReference: false,
+    gapless: false,
+    cutoverDate: null,
+    notes: 'Staff/application reassignment workflow requests.',
+  },
+  {
+    prefix: 'CN',
+    recordType: 'CANCELLATION_REQUEST',
+    entity: 'Cancellation Request',
+    table: 'cancellation_requests',
+    module: 'erp',
+    generatorType: 'universal_sequence',
+    status: 'active',
+    useNewReference: false,
+    gapless: false,
+    cutoverDate: null,
+    notes: 'Application cancellation workflow requests.',
+  },
+  {
+    prefix: 'AN',
+    recordType: 'ANNAPURNA_CASE',
+    entity: 'Annapurna Case',
+    table: 'annapurna_cases',
+    module: 'annapurna',
+    generatorType: 'universal_sequence',
+    status: 'active',
+    useNewReference: false,
+    gapless: false,
+    cutoverDate: null,
+    legacyPrefix: 'ANN',
+    notes: 'Annapurna Yatra case records.',
+  },
+  {
+    prefix: 'CO',
+    recordType: 'CSC_ORDER',
+    entity: 'CSC Order',
+    table: 'csc_orders',
+    module: 'csc',
+    generatorType: 'universal_sequence',
+    status: 'active',
+    useNewReference: false,
+    gapless: false,
+    cutoverDate: null,
+    legacyPrefix: 'CSC',
+    notes: 'CSC service order records. Order lines use parent reference + sequence.',
+  },
+  {
+    prefix: 'PO',
+    recordType: 'PVC_ORDER',
+    entity: 'PVC Order',
+    table: 'pvc_orders',
+    module: 'csc',
+    generatorType: 'universal_sequence',
+    status: 'active',
+    useNewReference: false,
+    gapless: false,
+    cutoverDate: null,
+    legacyPrefix: 'PVC',
+    notes: 'PVC card printing order records.',
+  },
+  {
+    prefix: 'CR',
+    recordType: 'CSC_RECEIPT',
+    entity: 'CSC Receipt',
+    table: 'csc_receipts',
+    module: 'csc',
+    generatorType: 'universal_sequence',
+    status: 'active',
+    useNewReference: false,
+    gapless: true,
+    cutoverDate: null,
+    legacyPrefix: 'CSCRCP',
+    notes: 'Gapless CSC order/PVC payment receipts.',
+  },
+
+  // Accounting Vouchers (gapless = true, cutoverDate = 2027-04-01 / start of FY 2027-28)
+  {
+    prefix: 'RV',
+    recordType: 'VOUCHER_RECEIPT',
+    entity: 'Receipt Voucher',
+    table: 'fin_journal_vouchers',
+    module: 'finance',
+    generatorType: 'universal_sequence',
+    status: 'active',
+    useNewReference: false,
+    gapless: true,
+    cutoverDate: DEFAULT_FINANCIAL_CUTOVER_DATE,
+    notes: 'Gapless Receipt Voucher. Legacy MC-RV-YYYY-NNNNN until cutover.',
+  },
+  {
+    prefix: 'PV',
+    recordType: 'VOUCHER_PAYMENT',
+    entity: 'Payment Voucher',
+    table: 'fin_journal_vouchers',
+    module: 'finance',
+    generatorType: 'universal_sequence',
+    status: 'active',
+    useNewReference: false,
+    gapless: true,
+    cutoverDate: DEFAULT_FINANCIAL_CUTOVER_DATE,
+    notes: 'Gapless Payment Voucher. Legacy MC-PV-YYYY-NNNNN until cutover.',
+  },
+  {
+    prefix: 'JV',
+    recordType: 'VOUCHER_JOURNAL',
+    entity: 'Journal Voucher',
+    table: 'fin_journal_vouchers',
+    module: 'finance',
+    generatorType: 'universal_sequence',
+    status: 'active',
+    useNewReference: false,
+    gapless: true,
+    cutoverDate: DEFAULT_FINANCIAL_CUTOVER_DATE,
+    notes: 'Gapless Journal Voucher. Legacy MC-JV-YYYY-NNNNN until cutover.',
+  },
+  {
+    prefix: 'CV',
+    recordType: 'VOUCHER_CONTRA',
+    entity: 'Contra Voucher',
+    table: 'fin_journal_vouchers',
+    module: 'finance',
+    generatorType: 'universal_sequence',
+    status: 'active',
+    useNewReference: false,
+    gapless: true,
+    cutoverDate: DEFAULT_FINANCIAL_CUTOVER_DATE,
+    notes: 'Gapless Contra Voucher. Legacy MC-CV-YYYY-NNNNN until cutover.',
+  },
+  {
+    prefix: 'SV',
+    recordType: 'VOUCHER_SALES',
+    entity: 'Sales Voucher',
+    table: 'fin_journal_vouchers',
+    module: 'finance',
+    generatorType: 'universal_sequence',
+    status: 'active',
+    useNewReference: false,
+    gapless: true,
+    cutoverDate: DEFAULT_FINANCIAL_CUTOVER_DATE,
+    notes: 'Gapless Sales Voucher. Legacy MC-SV-YYYY-NNNNN until cutover.',
+  },
+  {
+    prefix: 'PU',
+    recordType: 'VOUCHER_PURCHASE',
+    entity: 'Purchase Voucher',
+    table: 'fin_journal_vouchers',
+    module: 'finance',
+    generatorType: 'universal_sequence',
+    status: 'active',
+    useNewReference: false,
+    gapless: true,
+    cutoverDate: DEFAULT_FINANCIAL_CUTOVER_DATE,
+    notes: 'Gapless Purchase Voucher. Legacy MC-PU-YYYY-NNNNN until cutover.',
+  },
+  {
+    prefix: 'EV',
+    recordType: 'VOUCHER_EXPENSE',
+    entity: 'Expense Voucher',
+    table: 'fin_journal_vouchers',
+    module: 'finance',
+    generatorType: 'universal_sequence',
+    status: 'active',
+    useNewReference: false,
+    gapless: true,
+    cutoverDate: DEFAULT_FINANCIAL_CUTOVER_DATE,
+    notes: 'Gapless Expense Voucher. Legacy MC-EV-YYYY-NNNNN until cutover.',
+  },
+  {
+    prefix: 'PR',
+    recordType: 'VOUCHER_PAYROLL',
+    entity: 'Payroll Voucher',
+    table: 'fin_journal_vouchers',
+    module: 'finance',
+    generatorType: 'universal_sequence',
+    status: 'active',
+    useNewReference: false,
+    gapless: true,
+    cutoverDate: DEFAULT_FINANCIAL_CUTOVER_DATE,
+    notes: 'Gapless Payroll Voucher. Legacy MC-PR-YYYY-NNNNN until cutover.',
+  },
+  {
+    prefix: 'DP',
+    recordType: 'VOUCHER_DEPRECIATION',
+    entity: 'Depreciation Voucher',
+    table: 'fin_journal_vouchers',
+    module: 'finance',
+    generatorType: 'universal_sequence',
+    status: 'active',
+    useNewReference: false,
+    gapless: true,
+    cutoverDate: DEFAULT_FINANCIAL_CUTOVER_DATE,
+    notes: 'Gapless Depreciation Voucher. Legacy MC-DP-YYYY-NNNNN until cutover.',
+  },
+  {
+    prefix: 'FX',
+    recordType: 'VOUCHER_FX_REVALUATION',
+    entity: 'FX Revaluation Voucher',
+    table: 'fin_journal_vouchers',
+    module: 'finance',
+    generatorType: 'universal_sequence',
+    status: 'active',
+    useNewReference: false,
+    gapless: true,
+    cutoverDate: DEFAULT_FINANCIAL_CUTOVER_DATE,
+    notes: 'Gapless FX Revaluation Voucher. Legacy MC-FX-YYYY-NNNNN until cutover.',
+  },
+  {
+    prefix: 'CL',
+    recordType: 'VOUCHER_CLOSING',
+    entity: 'Closing Voucher',
+    table: 'fin_journal_vouchers',
+    module: 'finance',
+    generatorType: 'universal_sequence',
+    status: 'active',
+    useNewReference: false,
+    gapless: true,
+    cutoverDate: DEFAULT_FINANCIAL_CUTOVER_DATE,
+    notes: 'Gapless Closing Voucher. Legacy MC-CL-YYYY-NNNNN until cutover.',
+  },
+  {
+    prefix: 'RX',
+    recordType: 'VOUCHER_REVERSAL',
+    entity: 'Reversal Voucher',
+    table: 'fin_journal_vouchers',
+    module: 'finance',
+    generatorType: 'universal_sequence',
+    status: 'active',
+    useNewReference: false,
+    gapless: true,
+    cutoverDate: DEFAULT_FINANCIAL_CUTOVER_DATE,
+    notes: 'Gapless Reversal Voucher. Legacy MC-RX-YYYY-NNNNN until cutover.',
+  },
+  {
+    prefix: 'OP',
+    recordType: 'VOUCHER_OPENING',
+    entity: 'Opening Voucher',
+    table: 'fin_journal_vouchers',
+    module: 'finance',
+    generatorType: 'universal_sequence',
+    status: 'active',
+    useNewReference: false,
+    gapless: true,
+    cutoverDate: DEFAULT_FINANCIAL_CUTOVER_DATE,
+    notes: 'Gapless Opening Voucher. Legacy MC-OP-YYYY-NNNNN until cutover.',
+  },
+] as const;
+
+export const REF_REGISTRY_BY_PREFIX: ReadonlyMap<string, RefPrefixEntry> = new Map(
+  REF_PREFIX_REGISTRY.map((entry) => [entry.prefix, entry])
+);
+
+export const REF_REGISTRY_BY_TYPE: ReadonlyMap<string, RefPrefixEntry> = new Map(
+  REF_PREFIX_REGISTRY.map((entry) => [entry.recordType, entry])
+);
+
+export const DOCUMENT_TYPE_TO_REF_PREFIX: Readonly<Record<string, string>> = {
+  CUSTOMER: 'CU',
+  APPLICATION: 'AP',
+  RECEIPT: 'RC',
+  INVOICE: 'IN',
+  REFUND: 'RF',
+  PAYMENT_CORRECTION: 'PC',
+  APPOINTMENT: 'AT',
+};
+
+export const VOUCHER_TYPE_TO_REF_PREFIX: Readonly<Record<string, string>> = {
+  Receipt: 'RV',
+  Payment: 'PV',
+  Journal: 'JV',
+  Contra: 'CV',
+  Sales: 'SV',
+  Purchase: 'PU',
+  Expense: 'EV',
+  Payroll: 'PR',
+  Depreciation: 'DP',
+  FX_Revaluation: 'FX',
+  Closing: 'CL',
+  Reversal: 'RX',
+  Opening: 'OP',
+};
+
+export interface DefineRecordTypeInput {
+  readonly prefix: string;
+  readonly recordType: string;
+  readonly module: string;
+  readonly entity: string;
+  readonly table: string;
+  readonly gapless?: boolean;
+  readonly cutoverDate?: string | null;
+  readonly legacyPrefix?: string;
+  readonly notes?: string;
+}
+
+/**
+ * Helper for future modules to declare a new business-record type before committing it
+ * to REF_PREFIX_REGISTRY and a SQL migration file. Validates format and blocks collisions.
+ */
+export function defineRecordType(
+  input: DefineRecordTypeInput,
+  existing: readonly RefPrefixEntry[] = REF_PREFIX_REGISTRY
+): RefPrefixEntry {
+  const prefix = String(input.prefix || '').trim().toUpperCase();
+  const recordType = String(input.recordType || '').trim().toUpperCase();
+  if (!UNIVERSAL_REF_PREFIX_REGEX.test(prefix)) {
+    throw new Error(`defineRecordType: prefix "${prefix}" must match ^[A-Z]{2,3}$.`);
+  }
+  if (!recordType || !/^[A-Z0-9_]+$/.test(recordType)) {
+    throw new Error(`defineRecordType: invalid recordType "${recordType}".`);
+  }
+  if (isReservedPrefix(prefix)) {
+    throw new Error(`defineRecordType: prefix "${prefix}" is RESERVED forever.`);
+  }
+  if (isLegacyPrefix(prefix)) {
+    throw new Error(`defineRecordType: prefix "${prefix}" is LEGACY (frozen).`);
+  }
+  const taken = existing.find((e) => e.prefix === prefix || e.recordType === recordType);
+  if (taken) {
+    throw new Error(
+      `defineRecordType: collision with existing entry ${taken.prefix} (${taken.recordType}).`
+    );
+  }
+  return {
+    prefix,
+    recordType,
+    module: String(input.module || '').trim(),
+    entity: String(input.entity || '').trim(),
+    table: String(input.table || '').trim(),
+    generatorType: 'universal_sequence',
+    status: 'active',
+    useNewReference: false,
+    gapless: Boolean(input.gapless),
+    cutoverDate: input.cutoverDate ?? null,
+    ...(input.legacyPrefix ? { legacyPrefix: String(input.legacyPrefix).trim().toUpperCase() } : {}),
+    ...(input.notes ? { notes: input.notes } : {}),
+  };
+}
+
+/**
+ * Dual-format lookup matcher: matches either legacy ID fields OR the new universal referenceNo.
+ */
+export function matchesAnyReference(
+  record: {
+    referenceNo?: string | null;
+    customerId?: string | null;
+    referralCode?: string | null;
+    applicationNo?: string | null;
+    receiptNo?: string | null;
+    invoiceNo?: string | null;
+    voucherNo?: string | null;
+    refundId?: string | null;
+    correctionId?: string | null;
+    transactionId?: string | null;
+    appointmentId?: string | null;
+    caseId?: string | null;
+    orderId?: string | null;
+    trackingId?: string | null;
+    id?: string | number | null;
+  },
+  query: string,
+  mode: 'exact' | 'includes' = 'exact'
+): boolean {
+  const q = String(query || '').trim().toUpperCase();
+  if (!q) return false;
+  const candidates = [
+    record.referenceNo,
+    record.customerId,
+    record.referralCode,
+    record.applicationNo,
+    record.receiptNo,
+    record.invoiceNo,
+    record.voucherNo,
+    record.refundId,
+    record.correctionId,
+    record.transactionId,
+    record.appointmentId,
+    record.caseId,
+    record.orderId,
+    record.trackingId,
+    record.id !== undefined && record.id !== null ? String(record.id) : null,
+  ];
+  for (const raw of candidates) {
+    if (!raw) continue;
+    const upper = String(raw).trim().toUpperCase();
+    if (mode === 'exact' ? upper === q : upper.includes(q)) {
+      return true;
+    }
+  }
+  return false;
+}

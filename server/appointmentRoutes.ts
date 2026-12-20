@@ -1,3 +1,4 @@
+import { deriveCustomerReferenceNo } from '../shared/referenceRegistry.js';
 import crypto from 'node:crypto';
 import { Express, Request, Response } from 'express';
 import QRCode from 'qrcode';
@@ -273,7 +274,7 @@ function formatDateDdMmYyyy(isoDate: string): string {
 function getCustomerReferenceNo(customer: { customerId: string; referenceNo?: string }): string {
   return (
     customer.referenceNo?.trim() ||
-    (customer.customerId ? `MCR-${customer.customerId.replace(/^MCC-/, '')}` : '')
+    deriveCustomerReferenceNo(customer.customerId)
   );
 }
 

@@ -36,6 +36,7 @@ export type PageKey =
   | 'appointments'
   | 'bills-receipts'
   | 'wbsedcl-billing'
+  | 'indianoil-lpg'
   | 'transactions'
   | 'cashbook'
   | 'expenses'

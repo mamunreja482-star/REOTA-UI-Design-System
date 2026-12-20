@@ -48,6 +48,7 @@ import {
   CreditCard,
   ClipboardCheck,
   MessageSquareWarning,
+  Flame,
   UserCog,
   UserSquare2,
   FolderTree,
@@ -125,12 +126,14 @@ const ICON_MAP: Record<PageKey, React.ComponentType<{ className?: string }>> = {
   'annapurna-yojana': ClipboardCheck,
   'customer-portal': UserSquare2,
   feedback: Star,
+  'indianoil-lpg': Flame,
 };
 
 const GROUPS: Array<
   | 'Overview'
   | 'Citizen Portal'
   | 'Operations'
+  | 'IndianOil LPG Management'
   | 'Finance'
   | 'Catalog & Team'
   | 'Reports & BI'
@@ -141,6 +144,7 @@ const GROUPS: Array<
   'Overview',
   'Citizen Portal',
   'Operations',
+  'IndianOil LPG Management',
   'Finance',
   'Catalog & Team',
   'Reports & BI',

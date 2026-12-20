@@ -1,3 +1,4 @@
+import { getAsiaKolkataTimestampParts } from '../../shared/referenceRegistry.js';
 import crypto from 'node:crypto';
 import { SecurityStore } from '../securityStore.js';
 import { Phase03Store } from '../phase03Store.js';
@@ -196,7 +197,7 @@ export class FinanceStore {
     return `${prefix}-${String(this.seqCounters[prefix]).padStart(4, '0')}`;
   }
 
-  public nextVoucherNo(voucherType: VoucherType): string {
+  public nextVoucherNo(voucherType: VoucherType, date: Date = new Date()): string {
     const codeMap: Record<VoucherType, string> = {
       Receipt: 'RV',
       Payment: 'PV',
@@ -213,8 +214,12 @@ export class FinanceStore {
       Opening: 'OP',
     };
     const p = codeMap[voucherType] || 'JV';
+    if (this.phase03Store?.docSequence?.universal?.isNewReferenceEnabled(p)) {
+      return this.phase03Store.docSequence.universal.allocateSync(p, { date }).referenceNo;
+    }
     const num = this.voucherCounter++;
-    return `MC-${p}-2026-${String(num).padStart(5, '0')}`;
+    const year = getAsiaKolkataTimestampParts(date).calendarYear;
+    return `MC-${p}-${year}-${String(num).padStart(5, '0')}`;
   }
 
   public getAccountBalance(accountCode: string, entityCode = 'ENT-MAIN'): number {
@@ -1186,7 +1191,7 @@ export class FinanceStore {
     const smtpConfigured = Boolean(process.env.SMTP_HOST && process.env.SMTP_USER);
 
     const cert: FinanceAuditCertificate = {
-      certificateNo: `MC-CERT-${new Date().getFullYear()}-${String(Math.floor(1000 + Math.random() * 9000))}`,
+      certificateNo: `MC-CERT-${getAsiaKolkataTimestampParts().calendarYear}-${String(Math.floor(1000 + Math.random() * 9000))}`,
       generatedAt: new Date().toISOString(),
       generatedBy: actorUserId,
       overallVerdict: checksPassed === checks.length ? 'VERIFIED_PASS' : 'ATTENTION_REQUIRED',

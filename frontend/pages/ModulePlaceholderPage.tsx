@@ -3,6 +3,7 @@ import { ArrowLeft, Database, Server } from 'lucide-react';
 import { NavItemConfig } from '../modules/navigation';
 import { PageKey } from '../modules/types';
 import { Button } from '../components/Button';
+import { IndianOilLpgPage } from './lpg/IndianOilLpgPage';
 
 interface ModulePlaceholderPageProps {
   moduleConfig: NavItemConfig;
@@ -13,6 +14,10 @@ export const ModulePlaceholderPage: React.FC<ModulePlaceholderPageProps> = ({
   moduleConfig,
   onNavigate,
 }) => {
+  if (moduleConfig.id === 'indianoil-lpg') {
+    return <IndianOilLpgPage onNavigate={onNavigate} />;
+  }
+
   return (
     <div className="space-y-6 max-w-4xl">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">

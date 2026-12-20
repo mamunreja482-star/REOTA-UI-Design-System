@@ -1,3 +1,4 @@
+import { deriveCustomerReferenceNo } from '../../../shared/referenceRegistry';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -1135,9 +1136,7 @@ export const CustomersCrmPage: React.FC<CustomersCrmPageProps> = ({
     }
 
     const finalRefNo =
-      savedCustomer.referenceNo ||
-      fallbackRefNo ||
-      `MCR-${savedCustomer.customerId.replace(/^MCC-/, '')}`;
+      deriveCustomerReferenceNo(savedCustomer.customerId, savedCustomer.referenceNo || fallbackRefNo);
 
     if (pendingPhoto) {
       try {
@@ -4013,8 +4012,7 @@ export const CustomersCrmPage: React.FC<CustomersCrmPageProps> = ({
                       </div>
                       <div className="font-mono text-[11px] text-neutral-500">
                         ID: {profileData.customer.customerId} · Ref:{' '}
-                        {profileData.customer.referenceNo ||
-                          `MCR-${profileData.customer.customerId.replace(/^MCC-/, '')}`}
+                        {deriveCustomerReferenceNo(profileData.customer.customerId, profileData.customer.referenceNo)}
                       </div>
                       {profileData.customer.photoNicVerifiedAt && (
                         <div className="text-[11px] text-emerald-700 dark:text-emerald-400">

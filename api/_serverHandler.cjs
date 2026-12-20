@@ -112,8 +112,8 @@ var require_package = __commonJS({
 // node_modules/dotenv/lib/main.js
 var require_main = __commonJS({
   "node_modules/dotenv/lib/main.js"(exports2, module2) {
-    var fs9 = require("fs");
-    var path9 = require("path");
+    var fs10 = require("fs");
+    var path10 = require("path");
     var os2 = require("os");
     var crypto21 = require("crypto");
     var packageJson = require_package();
@@ -254,7 +254,7 @@ var require_main = __commonJS({
       if (options && options.path && options.path.length > 0) {
         if (Array.isArray(options.path)) {
           for (const filepath of options.path) {
-            if (fs9.existsSync(filepath)) {
+            if (fs10.existsSync(filepath)) {
               possibleVaultPath = filepath.endsWith(".vault") ? filepath : `${filepath}.vault`;
             }
           }
@@ -262,15 +262,15 @@ var require_main = __commonJS({
           possibleVaultPath = options.path.endsWith(".vault") ? options.path : `${options.path}.vault`;
         }
       } else {
-        possibleVaultPath = path9.resolve(process.cwd(), ".env.vault");
+        possibleVaultPath = path10.resolve(process.cwd(), ".env.vault");
       }
-      if (fs9.existsSync(possibleVaultPath)) {
+      if (fs10.existsSync(possibleVaultPath)) {
         return possibleVaultPath;
       }
       return null;
     }
     function _resolveHome(envPath) {
-      return envPath[0] === "~" ? path9.join(os2.homedir(), envPath.slice(1)) : envPath;
+      return envPath[0] === "~" ? path10.join(os2.homedir(), envPath.slice(1)) : envPath;
     }
     function _configVault(options) {
       const debug = parseBoolean(process.env.DOTENV_CONFIG_DEBUG || options && options.debug);
@@ -287,7 +287,7 @@ var require_main = __commonJS({
       return { parsed };
     }
     function configDotenv(options) {
-      const dotenvPath = path9.resolve(process.cwd(), ".env");
+      const dotenvPath = path10.resolve(process.cwd(), ".env");
       let encoding = "utf8";
       let processEnv = process.env;
       if (options && options.processEnv != null) {
@@ -315,13 +315,13 @@ var require_main = __commonJS({
       }
       let lastError;
       const parsedAll = {};
-      for (const path10 of optionPaths) {
+      for (const path11 of optionPaths) {
         try {
-          const parsed = DotenvModule.parse(fs9.readFileSync(path10, { encoding }));
+          const parsed = DotenvModule.parse(fs10.readFileSync(path11, { encoding }));
           DotenvModule.populate(parsedAll, parsed, options);
         } catch (e) {
           if (debug) {
-            _debug(`Failed to load ${path10} ${e.message}`);
+            _debug(`Failed to load ${path11} ${e.message}`);
           }
           lastError = e;
         }
@@ -334,7 +334,7 @@ var require_main = __commonJS({
         const shortPaths = [];
         for (const filePath of optionPaths) {
           try {
-            const relative = path9.relative(process.cwd(), filePath);
+            const relative = path10.relative(process.cwd(), filePath);
             shortPaths.push(relative);
           } catch (e) {
             if (debug) {
@@ -1744,8 +1744,8 @@ var require_node = __commonJS({
           }
           break;
         case "FILE":
-          var fs9 = require("fs");
-          stream2 = new fs9.SyncWriteStream(fd2, { autoClose: false });
+          var fs10 = require("fs");
+          stream2 = new fs10.SyncWriteStream(fd2, { autoClose: false });
           stream2._type = "fs";
           break;
         case "PIPE":
@@ -14547,11 +14547,11 @@ var require_mime_types = __commonJS({
       }
       return exts[0];
     }
-    function lookup(path9) {
-      if (!path9 || typeof path9 !== "string") {
+    function lookup(path10) {
+      if (!path10 || typeof path10 !== "string") {
         return false;
       }
-      var extension2 = extname("x." + path9).toLowerCase().substr(1);
+      var extension2 = extname("x." + path10).toLowerCase().substr(1);
       if (!extension2) {
         return false;
       }
@@ -18991,8 +18991,8 @@ var require_node2 = __commonJS({
           }
           break;
         case "FILE":
-          var fs9 = require("fs");
-          stream2 = new fs9.SyncWriteStream(fd2, { autoClose: false });
+          var fs10 = require("fs");
+          stream2 = new fs10.SyncWriteStream(fd2, { autoClose: false });
           stream2._type = "fs";
           break;
         case "PIPE":
@@ -19711,8 +19711,8 @@ var require_node3 = __commonJS({
           }
           break;
         case "FILE":
-          var fs9 = require("fs");
-          stream2 = new fs9.SyncWriteStream(fd2, { autoClose: false });
+          var fs10 = require("fs");
+          stream2 = new fs10.SyncWriteStream(fd2, { autoClose: false });
           stream2._type = "fs";
           break;
         case "PIPE":
@@ -19800,7 +19800,7 @@ var require_path_to_regexp = __commonJS({
   "node_modules/path-to-regexp/index.js"(exports2, module2) {
     module2.exports = pathToRegexp;
     var MATCHING_GROUP_REGEXP = /\\.|\((?:\?<(.*?)>)?(?!\?)/g;
-    function pathToRegexp(path9, keys, options) {
+    function pathToRegexp(path10, keys, options) {
       options = options || {};
       keys = keys || [];
       var strict = options.strict;
@@ -19814,8 +19814,8 @@ var require_path_to_regexp = __commonJS({
       var pos = 0;
       var backtrack = "";
       var m;
-      if (path9 instanceof RegExp) {
-        while (m = MATCHING_GROUP_REGEXP.exec(path9.source)) {
+      if (path10 instanceof RegExp) {
+        while (m = MATCHING_GROUP_REGEXP.exec(path10.source)) {
           if (m[0][0] === "\\") continue;
           keys.push({
             name: m[1] || name++,
@@ -19823,18 +19823,18 @@ var require_path_to_regexp = __commonJS({
             offset: m.index
           });
         }
-        return path9;
+        return path10;
       }
-      if (Array.isArray(path9)) {
-        path9 = path9.map(function(value) {
+      if (Array.isArray(path10)) {
+        path10 = path10.map(function(value) {
           return pathToRegexp(value, keys, options).source;
         });
-        return new RegExp(path9.join("|"), flags);
+        return new RegExp(path10.join("|"), flags);
       }
-      if (typeof path9 !== "string") {
+      if (typeof path10 !== "string") {
         throw new TypeError("path must be a string, array of strings, or regular expression");
       }
-      path9 = path9.replace(
+      path10 = path10.replace(
         /\\.|(\/)?(\.)?:(\w+)(\(.*?\))?(\*)?(\?)?|[.*]|\/\(/g,
         function(match, slash, format, key, capture, star, optional, offset) {
           if (match[0] === "\\") {
@@ -19851,7 +19851,7 @@ var require_path_to_regexp = __commonJS({
           if (slash || format) {
             backtrack = "";
           } else {
-            backtrack += path9.slice(pos, offset);
+            backtrack += path10.slice(pos, offset);
           }
           pos = offset + match.length;
           if (match === "*") {
@@ -19881,7 +19881,7 @@ var require_path_to_regexp = __commonJS({
           return result;
         }
       );
-      while (m = MATCHING_GROUP_REGEXP.exec(path9)) {
+      while (m = MATCHING_GROUP_REGEXP.exec(path10)) {
         if (m[0][0] === "\\") continue;
         if (keysOffset + i === keys.length || keys[keysOffset + i].offset > m.index) {
           keys.splice(keysOffset + i, 0, {
@@ -19893,13 +19893,13 @@ var require_path_to_regexp = __commonJS({
         }
         i++;
       }
-      path9 += strict ? "" : path9[path9.length - 1] === "/" ? "?" : "/?";
+      path10 += strict ? "" : path10[path10.length - 1] === "/" ? "?" : "/?";
       if (end) {
-        path9 += "$";
-      } else if (path9[path9.length - 1] !== "/") {
-        path9 += lookahead ? "(?=/|$)" : "(?:/|$)";
+        path10 += "$";
+      } else if (path10[path10.length - 1] !== "/") {
+        path10 += lookahead ? "(?=/|$)" : "(?:/|$)";
       }
-      return new RegExp("^" + path9, flags);
+      return new RegExp("^" + path10, flags);
     }
   }
 });
@@ -19912,19 +19912,19 @@ var require_layer = __commonJS({
     var debug = require_src3()("express:router:layer");
     var hasOwnProperty = Object.prototype.hasOwnProperty;
     module2.exports = Layer;
-    function Layer(path9, options, fn) {
+    function Layer(path10, options, fn) {
       if (!(this instanceof Layer)) {
-        return new Layer(path9, options, fn);
+        return new Layer(path10, options, fn);
       }
-      debug("new %o", path9);
+      debug("new %o", path10);
       var opts = options || {};
       this.handle = fn;
       this.name = fn.name || "<anonymous>";
       this.params = void 0;
       this.path = void 0;
-      this.regexp = pathRegexp(path9, this.keys = [], opts);
-      this.regexp.fast_star = path9 === "*";
-      this.regexp.fast_slash = path9 === "/" && opts.end === false;
+      this.regexp = pathRegexp(path10, this.keys = [], opts);
+      this.regexp.fast_star = path10 === "*";
+      this.regexp.fast_slash = path10 === "/" && opts.end === false;
     }
     Layer.prototype.handle_error = function handle_error(error, req, res, next) {
       var fn = this.handle;
@@ -19948,20 +19948,20 @@ var require_layer = __commonJS({
         next(err);
       }
     };
-    Layer.prototype.match = function match(path9) {
+    Layer.prototype.match = function match(path10) {
       var match2;
-      if (path9 != null) {
+      if (path10 != null) {
         if (this.regexp.fast_slash) {
           this.params = {};
           this.path = "";
           return true;
         }
         if (this.regexp.fast_star) {
-          this.params = { "0": decode_param(path9) };
-          this.path = path9;
+          this.params = { "0": decode_param(path10) };
+          this.path = path10;
           return true;
         }
-        match2 = this.regexp.exec(path9);
+        match2 = this.regexp.exec(path10);
       }
       if (!match2) {
         this.params = void 0;
@@ -20054,10 +20054,10 @@ var require_route = __commonJS({
     var slice = Array.prototype.slice;
     var toString = Object.prototype.toString;
     module2.exports = Route;
-    function Route(path9) {
-      this.path = path9;
+    function Route(path10) {
+      this.path = path10;
       this.stack = [];
-      debug("new %o", path9);
+      debug("new %o", path10);
       this.methods = {};
     }
     Route.prototype._handles_method = function _handles_method(method) {
@@ -20269,8 +20269,8 @@ var require_router = __commonJS({
         if (++sync > 100) {
           return setImmediate(next, err);
         }
-        var path9 = getPathname(req);
-        if (path9 == null) {
+        var path10 = getPathname(req);
+        if (path10 == null) {
           return done(layerError);
         }
         var layer;
@@ -20278,7 +20278,7 @@ var require_router = __commonJS({
         var route;
         while (match !== true && idx < stack.length) {
           layer = stack[idx++];
-          match = matchLayer(layer, path9);
+          match = matchLayer(layer, path10);
           route = layer.route;
           if (typeof match !== "boolean") {
             layerError = layerError || match;
@@ -20316,18 +20316,18 @@ var require_router = __commonJS({
           } else if (route) {
             layer.handle_request(req, res, next);
           } else {
-            trim_prefix(layer, layerError, layerPath, path9);
+            trim_prefix(layer, layerError, layerPath, path10);
           }
           sync = 0;
         });
       }
-      function trim_prefix(layer, layerError, layerPath, path9) {
+      function trim_prefix(layer, layerError, layerPath, path10) {
         if (layerPath.length !== 0) {
-          if (layerPath !== path9.slice(0, layerPath.length)) {
+          if (layerPath !== path10.slice(0, layerPath.length)) {
             next(layerError);
             return;
           }
-          var c = path9[layerPath.length];
+          var c = path10[layerPath.length];
           if (c && c !== "/" && c !== ".") return next(layerError);
           debug("trim prefix (%s) from url %s", layerPath, req.url);
           removed = layerPath;
@@ -20405,7 +20405,7 @@ var require_router = __commonJS({
     };
     proto.use = function use(fn) {
       var offset = 0;
-      var path9 = "/";
+      var path10 = "/";
       if (typeof fn !== "function") {
         var arg = fn;
         while (Array.isArray(arg) && arg.length !== 0) {
@@ -20413,7 +20413,7 @@ var require_router = __commonJS({
         }
         if (typeof arg !== "function") {
           offset = 1;
-          path9 = fn;
+          path10 = fn;
         }
       }
       var callbacks = flatten(slice.call(arguments, offset));
@@ -20425,8 +20425,8 @@ var require_router = __commonJS({
         if (typeof fn !== "function") {
           throw new TypeError("Router.use() requires a middleware function but got a " + gettype(fn));
         }
-        debug("use %o %s", path9, fn.name || "<anonymous>");
-        var layer = new Layer(path9, {
+        debug("use %o %s", path10, fn.name || "<anonymous>");
+        var layer = new Layer(path10, {
           sensitive: this.caseSensitive,
           strict: false,
           end: false
@@ -20436,9 +20436,9 @@ var require_router = __commonJS({
       }
       return this;
     };
-    proto.route = function route(path9) {
-      var route2 = new Route(path9);
-      var layer = new Layer(path9, {
+    proto.route = function route(path10) {
+      var route2 = new Route(path10);
+      var layer = new Layer(path10, {
         sensitive: this.caseSensitive,
         strict: this.strict,
         end: true
@@ -20448,8 +20448,8 @@ var require_router = __commonJS({
       return route2;
     };
     methods.concat("all").forEach(function(method) {
-      proto[method] = function(path9) {
-        var route = this.route(path9);
+      proto[method] = function(path10) {
+        var route = this.route(path10);
         route[method].apply(route, slice.call(arguments, 1));
         return this;
       };
@@ -20485,9 +20485,9 @@ var require_router = __commonJS({
       }
       return toString.call(obj).replace(objectRegExp, "$1");
     }
-    function matchLayer(layer, path9) {
+    function matchLayer(layer, path10) {
       try {
-        return layer.match(path9);
+        return layer.match(path10);
       } catch (err) {
         return err;
       }
@@ -20605,13 +20605,13 @@ var require_view = __commonJS({
   "node_modules/express/lib/view.js"(exports2, module2) {
     "use strict";
     var debug = require_src3()("express:view");
-    var path9 = require("path");
-    var fs9 = require("fs");
-    var dirname = path9.dirname;
-    var basename = path9.basename;
-    var extname = path9.extname;
-    var join = path9.join;
-    var resolve = path9.resolve;
+    var path10 = require("path");
+    var fs10 = require("fs");
+    var dirname = path10.dirname;
+    var basename = path10.basename;
+    var extname = path10.extname;
+    var join = path10.join;
+    var resolve = path10.resolve;
     module2.exports = View;
     function View(name, options) {
       var opts = options || {};
@@ -20640,17 +20640,17 @@ var require_view = __commonJS({
       this.path = this.lookup(fileName);
     }
     View.prototype.lookup = function lookup(name) {
-      var path10;
+      var path11;
       var roots = [].concat(this.root);
       debug('lookup "%s"', name);
-      for (var i = 0; i < roots.length && !path10; i++) {
+      for (var i = 0; i < roots.length && !path11; i++) {
         var root = roots[i];
         var loc = resolve(root, name);
         var dir = dirname(loc);
         var file = basename(loc);
-        path10 = this.resolve(dir, file);
+        path11 = this.resolve(dir, file);
       }
-      return path10;
+      return path11;
     };
     View.prototype.render = function render(options, callback) {
       debug('render "%s"', this.path);
@@ -20658,21 +20658,21 @@ var require_view = __commonJS({
     };
     View.prototype.resolve = function resolve2(dir, file) {
       var ext = this.ext;
-      var path10 = join(dir, file);
-      var stat = tryStat(path10);
+      var path11 = join(dir, file);
+      var stat = tryStat(path11);
       if (stat && stat.isFile()) {
-        return path10;
+        return path11;
       }
-      path10 = join(dir, basename(file, ext), "index" + ext);
-      stat = tryStat(path10);
+      path11 = join(dir, basename(file, ext), "index" + ext);
+      stat = tryStat(path11);
       if (stat && stat.isFile()) {
-        return path10;
+        return path11;
       }
     };
-    function tryStat(path10) {
-      debug('stat "%s"', path10);
+    function tryStat(path11) {
+      debug('stat "%s"', path11);
       try {
-        return fs9.statSync(path10);
+        return fs10.statSync(path11);
       } catch (e) {
         return void 0;
       }
@@ -21277,8 +21277,8 @@ var require_node4 = __commonJS({
           }
           break;
         case "FILE":
-          var fs9 = require("fs");
-          stream2 = new fs9.SyncWriteStream(fd2, { autoClose: false });
+          var fs10 = require("fs");
+          stream2 = new fs10.SyncWriteStream(fd2, { autoClose: false });
           stream2._type = "fs";
           break;
         case "PIPE":
@@ -21450,8 +21450,8 @@ var require_types = __commonJS({
 // node_modules/mime/mime.js
 var require_mime = __commonJS({
   "node_modules/mime/mime.js"(exports2, module2) {
-    var path9 = require("path");
-    var fs9 = require("fs");
+    var path10 = require("path");
+    var fs10 = require("fs");
     function Mime() {
       this.types = /* @__PURE__ */ Object.create(null);
       this.extensions = /* @__PURE__ */ Object.create(null);
@@ -21472,7 +21472,7 @@ var require_mime = __commonJS({
     };
     Mime.prototype.load = function(file) {
       this._loading = file;
-      var map = {}, content = fs9.readFileSync(file, "ascii"), lines = content.split(/[\r\n]+/);
+      var map = {}, content = fs10.readFileSync(file, "ascii"), lines = content.split(/[\r\n]+/);
       lines.forEach(function(line) {
         var fields = line.replace(/\s*#.*|^\s*|\s*$/g, "").split(/\s+/);
         map[fields.shift()] = fields;
@@ -21480,8 +21480,8 @@ var require_mime = __commonJS({
       this.define(map);
       this._loading = null;
     };
-    Mime.prototype.lookup = function(path10, fallback) {
-      var ext = path10.replace(/^.*[\.\/\\]/, "").toLowerCase();
+    Mime.prototype.lookup = function(path11, fallback) {
+      var ext = path11.replace(/^.*[\.\/\\]/, "").toLowerCase();
       return this.types[ext] || fallback || this.default_type;
     };
     Mime.prototype.extension = function(mimeType) {
@@ -21710,33 +21710,33 @@ var require_send = __commonJS({
     var escapeHtml = require_escape_html();
     var etag = require_etag();
     var fresh = require_fresh();
-    var fs9 = require("fs");
+    var fs10 = require("fs");
     var mime = require_mime();
     var ms = require_ms5();
     var onFinished = require_on_finished();
     var parseRange = require_range_parser();
-    var path9 = require("path");
+    var path10 = require("path");
     var statuses = require_statuses();
     var Stream = require("stream");
     var util = require("util");
-    var extname = path9.extname;
-    var join = path9.join;
-    var normalize = path9.normalize;
-    var resolve = path9.resolve;
-    var sep = path9.sep;
+    var extname = path10.extname;
+    var join = path10.join;
+    var normalize = path10.normalize;
+    var resolve = path10.resolve;
+    var sep = path10.sep;
     var BYTES_RANGE_REGEXP = /^ *bytes=/;
     var MAX_MAXAGE = 60 * 60 * 24 * 365 * 1e3;
     var UP_PATH_REGEXP = /(?:^|[\\/])\.\.(?:[\\/]|$)/;
     module2.exports = send;
     module2.exports.mime = mime;
-    function send(req, path10, options) {
-      return new SendStream(req, path10, options);
+    function send(req, path11, options) {
+      return new SendStream(req, path11, options);
     }
-    function SendStream(req, path10, options) {
+    function SendStream(req, path11, options) {
       Stream.call(this);
       var opts = options || {};
       this.options = opts;
-      this.path = path10;
+      this.path = path11;
       this.req = req;
       this._acceptRanges = opts.acceptRanges !== void 0 ? Boolean(opts.acceptRanges) : true;
       this._cacheControl = opts.cacheControl !== void 0 ? Boolean(opts.cacheControl) : true;
@@ -21782,8 +21782,8 @@ var require_send = __commonJS({
       this._index = index2;
       return this;
     }, "send.index: pass index as option");
-    SendStream.prototype.root = function root(path10) {
-      this._root = resolve(String(path10));
+    SendStream.prototype.root = function root(path11) {
+      this._root = resolve(String(path11));
       debug("root %s", this._root);
       return this;
     };
@@ -21896,10 +21896,10 @@ var require_send = __commonJS({
       var lastModified = this.res.getHeader("Last-Modified");
       return parseHttpDate(lastModified) <= parseHttpDate(ifRange);
     };
-    SendStream.prototype.redirect = function redirect(path10) {
+    SendStream.prototype.redirect = function redirect(path11) {
       var res = this.res;
       if (hasListeners(this, "directory")) {
-        this.emit("directory", res, path10);
+        this.emit("directory", res, path11);
         return;
       }
       if (this.hasTrailingSlash()) {
@@ -21919,42 +21919,42 @@ var require_send = __commonJS({
     SendStream.prototype.pipe = function pipe(res) {
       var root = this._root;
       this.res = res;
-      var path10 = decode2(this.path);
-      if (path10 === -1) {
+      var path11 = decode2(this.path);
+      if (path11 === -1) {
         this.error(400);
         return res;
       }
-      if (~path10.indexOf("\0")) {
+      if (~path11.indexOf("\0")) {
         this.error(400);
         return res;
       }
       var parts;
       if (root !== null) {
-        if (path10) {
-          path10 = normalize("." + sep + path10);
+        if (path11) {
+          path11 = normalize("." + sep + path11);
         }
-        if (UP_PATH_REGEXP.test(path10)) {
-          debug('malicious path "%s"', path10);
+        if (UP_PATH_REGEXP.test(path11)) {
+          debug('malicious path "%s"', path11);
           this.error(403);
           return res;
         }
-        parts = path10.split(sep);
-        path10 = normalize(join(root, path10));
+        parts = path11.split(sep);
+        path11 = normalize(join(root, path11));
       } else {
-        if (UP_PATH_REGEXP.test(path10)) {
-          debug('malicious path "%s"', path10);
+        if (UP_PATH_REGEXP.test(path11)) {
+          debug('malicious path "%s"', path11);
           this.error(403);
           return res;
         }
-        parts = normalize(path10).split(sep);
-        path10 = resolve(path10);
+        parts = normalize(path11).split(sep);
+        path11 = resolve(path11);
       }
       if (containsDotFile(parts)) {
         var access = this._dotfiles;
         if (access === void 0) {
           access = parts[parts.length - 1][0] === "." ? this._hidden ? "allow" : "ignore" : "allow";
         }
-        debug('%s dotfile "%s"', access, path10);
+        debug('%s dotfile "%s"', access, path11);
         switch (access) {
           case "allow":
             break;
@@ -21968,13 +21968,13 @@ var require_send = __commonJS({
         }
       }
       if (this._index.length && this.hasTrailingSlash()) {
-        this.sendIndex(path10);
+        this.sendIndex(path11);
         return res;
       }
-      this.sendFile(path10);
+      this.sendFile(path11);
       return res;
     };
-    SendStream.prototype.send = function send2(path10, stat) {
+    SendStream.prototype.send = function send2(path11, stat) {
       var len = stat.size;
       var options = this.options;
       var opts = {};
@@ -21986,9 +21986,9 @@ var require_send = __commonJS({
         this.headersAlreadySent();
         return;
       }
-      debug('pipe "%s"', path10);
-      this.setHeader(path10, stat);
-      this.type(path10);
+      debug('pipe "%s"', path11);
+      this.setHeader(path11, stat);
+      this.type(path11);
       if (this.isConditionalGET()) {
         if (this.isPreconditionFailure()) {
           this.error(412);
@@ -22037,28 +22037,28 @@ var require_send = __commonJS({
         res.end();
         return;
       }
-      this.stream(path10, opts);
+      this.stream(path11, opts);
     };
-    SendStream.prototype.sendFile = function sendFile(path10) {
+    SendStream.prototype.sendFile = function sendFile(path11) {
       var i = 0;
       var self = this;
-      debug('stat "%s"', path10);
-      fs9.stat(path10, function onstat(err, stat) {
-        if (err && err.code === "ENOENT" && !extname(path10) && path10[path10.length - 1] !== sep) {
+      debug('stat "%s"', path11);
+      fs10.stat(path11, function onstat(err, stat) {
+        if (err && err.code === "ENOENT" && !extname(path11) && path11[path11.length - 1] !== sep) {
           return next(err);
         }
         if (err) return self.onStatError(err);
-        if (stat.isDirectory()) return self.redirect(path10);
-        self.emit("file", path10, stat);
-        self.send(path10, stat);
+        if (stat.isDirectory()) return self.redirect(path11);
+        self.emit("file", path11, stat);
+        self.send(path11, stat);
       });
       function next(err) {
         if (self._extensions.length <= i) {
           return err ? self.onStatError(err) : self.error(404);
         }
-        var p = path10 + "." + self._extensions[i++];
+        var p = path11 + "." + self._extensions[i++];
         debug('stat "%s"', p);
-        fs9.stat(p, function(err2, stat) {
+        fs10.stat(p, function(err2, stat) {
           if (err2) return next(err2);
           if (stat.isDirectory()) return next();
           self.emit("file", p, stat);
@@ -22066,7 +22066,7 @@ var require_send = __commonJS({
         });
       }
     };
-    SendStream.prototype.sendIndex = function sendIndex(path10) {
+    SendStream.prototype.sendIndex = function sendIndex(path11) {
       var i = -1;
       var self = this;
       function next(err) {
@@ -22074,9 +22074,9 @@ var require_send = __commonJS({
           if (err) return self.onStatError(err);
           return self.error(404);
         }
-        var p = join(path10, self._index[i]);
+        var p = join(path11, self._index[i]);
         debug('stat "%s"', p);
-        fs9.stat(p, function(err2, stat) {
+        fs10.stat(p, function(err2, stat) {
           if (err2) return next(err2);
           if (stat.isDirectory()) return next();
           self.emit("file", p, stat);
@@ -22085,10 +22085,10 @@ var require_send = __commonJS({
       }
       next();
     };
-    SendStream.prototype.stream = function stream(path10, options) {
+    SendStream.prototype.stream = function stream(path11, options) {
       var self = this;
       var res = this.res;
-      var stream2 = fs9.createReadStream(path10, options);
+      var stream2 = fs10.createReadStream(path11, options);
       this.emit("stream", stream2);
       stream2.pipe(res);
       function cleanup() {
@@ -22103,10 +22103,10 @@ var require_send = __commonJS({
         self.emit("end");
       });
     };
-    SendStream.prototype.type = function type(path10) {
+    SendStream.prototype.type = function type(path11) {
       var res = this.res;
       if (res.getHeader("Content-Type")) return;
-      var type2 = mime.lookup(path10);
+      var type2 = mime.lookup(path11);
       if (!type2) {
         debug("no content-type");
         return;
@@ -22115,9 +22115,9 @@ var require_send = __commonJS({
       debug("content-type %s", type2);
       res.setHeader("Content-Type", type2 + (charset ? "; charset=" + charset : ""));
     };
-    SendStream.prototype.setHeader = function setHeader(path10, stat) {
+    SendStream.prototype.setHeader = function setHeader(path11, stat) {
       var res = this.res;
-      this.emit("headers", res, path10, stat);
+      this.emit("headers", res, path11, stat);
       if (this._acceptRanges && !res.getHeader("Accept-Ranges")) {
         debug("accept ranges");
         res.setHeader("Accept-Ranges", "bytes");
@@ -22176,9 +22176,9 @@ var require_send = __commonJS({
       }
       return err instanceof Error ? createError(status, err, { expose: false }) : createError(status, err);
     }
-    function decode2(path10) {
+    function decode2(path11) {
       try {
-        return decodeURIComponent(path10);
+        return decodeURIComponent(path11);
       } catch (err) {
         return -1;
       }
@@ -23103,10 +23103,10 @@ var require_utils2 = __commonJS({
     var querystring = require("querystring");
     exports2.etag = createETagGenerator({ weak: false });
     exports2.wetag = createETagGenerator({ weak: true });
-    exports2.isAbsolute = function(path9) {
-      if ("/" === path9[0]) return true;
-      if (":" === path9[1] && ("\\" === path9[2] || "/" === path9[2])) return true;
-      if ("\\\\" === path9.substring(0, 2)) return true;
+    exports2.isAbsolute = function(path10) {
+      if ("/" === path10[0]) return true;
+      if (":" === path10[1] && ("\\" === path10[2] || "/" === path10[2])) return true;
+      if ("\\\\" === path10.substring(0, 2)) return true;
     };
     exports2.flatten = deprecate.function(
       flatten,
@@ -23318,7 +23318,7 @@ var require_application = __commonJS({
     };
     app.use = function use(fn) {
       var offset = 0;
-      var path9 = "/";
+      var path10 = "/";
       if (typeof fn !== "function") {
         var arg = fn;
         while (Array.isArray(arg) && arg.length !== 0) {
@@ -23326,7 +23326,7 @@ var require_application = __commonJS({
         }
         if (typeof arg !== "function") {
           offset = 1;
-          path9 = fn;
+          path10 = fn;
         }
       }
       var fns = flatten(slice.call(arguments, offset));
@@ -23337,12 +23337,12 @@ var require_application = __commonJS({
       var router = this._router;
       fns.forEach(function(fn2) {
         if (!fn2 || !fn2.handle || !fn2.set) {
-          return router.use(path9, fn2);
+          return router.use(path10, fn2);
         }
-        debug(".use app under %s", path9);
-        fn2.mountpath = path9;
+        debug(".use app under %s", path10);
+        fn2.mountpath = path10;
         fn2.parent = this;
-        router.use(path9, function mounted_app(req, res, next) {
+        router.use(path10, function mounted_app(req, res, next) {
           var orig = req.app;
           fn2.handle(req, res, function(err) {
             setPrototypeOf(req, orig.request);
@@ -23354,9 +23354,9 @@ var require_application = __commonJS({
       }, this);
       return this;
     };
-    app.route = function route(path9) {
+    app.route = function route(path10) {
       this.lazyrouter();
-      return this._router.route(path9);
+      return this._router.route(path10);
     };
     app.engine = function engine(ext, fn) {
       if (typeof fn !== "function") {
@@ -23407,7 +23407,7 @@ var require_application = __commonJS({
       }
       return this;
     };
-    app.path = function path9() {
+    app.path = function path10() {
       return this.parent ? this.parent.path() + this.mountpath : "";
     };
     app.enabled = function enabled(setting) {
@@ -23423,19 +23423,19 @@ var require_application = __commonJS({
       return this.set(setting, false);
     };
     methods.forEach(function(method) {
-      app[method] = function(path9) {
+      app[method] = function(path10) {
         if (method === "get" && arguments.length === 1) {
-          return this.set(path9);
+          return this.set(path10);
         }
         this.lazyrouter();
-        var route = this._router.route(path9);
+        var route = this._router.route(path10);
         route[method].apply(route, slice.call(arguments, 1));
         return this;
       };
     });
-    app.all = function all(path9) {
+    app.all = function all(path10) {
       this.lazyrouter();
-      var route = this._router.route(path9);
+      var route = this._router.route(path10);
       var args = slice.call(arguments, 1);
       for (var i = 0; i < methods.length; i++) {
         route[methods[i]].apply(route, args);
@@ -24203,7 +24203,7 @@ var require_request = __commonJS({
       var subdomains2 = !isIP(hostname) ? hostname.split(".").reverse() : [hostname];
       return subdomains2.slice(offset);
     });
-    defineGetter(req, "path", function path9() {
+    defineGetter(req, "path", function path10() {
       return parse(this).pathname;
     });
     defineGetter(req, "hostname", function hostname() {
@@ -24525,7 +24525,7 @@ var require_response = __commonJS({
     var http = require("http");
     var isAbsolute = require_utils2().isAbsolute;
     var onFinished = require_on_finished();
-    var path9 = require("path");
+    var path10 = require("path");
     var statuses = require_statuses();
     var merge = require_utils_merge();
     var sign = require_cookie_signature().sign;
@@ -24534,9 +24534,9 @@ var require_response = __commonJS({
     var setCharset = require_utils2().setCharset;
     var cookie = require_cookie();
     var send = require_send();
-    var extname = path9.extname;
+    var extname = path10.extname;
     var mime = send.mime;
-    var resolve = path9.resolve;
+    var resolve = path10.resolve;
     var vary = require_vary();
     var res = Object.create(http.ServerResponse.prototype);
     module2.exports = res;
@@ -24713,26 +24713,26 @@ var require_response = __commonJS({
       this.type("txt");
       return this.send(body);
     };
-    res.sendFile = function sendFile(path10, options, callback) {
+    res.sendFile = function sendFile(path11, options, callback) {
       var done = callback;
       var req = this.req;
       var res2 = this;
       var next = req.next;
       var opts = options || {};
-      if (!path10) {
+      if (!path11) {
         throw new TypeError("path argument is required to res.sendFile");
       }
-      if (typeof path10 !== "string") {
+      if (typeof path11 !== "string") {
         throw new TypeError("path must be a string to res.sendFile");
       }
       if (typeof options === "function") {
         done = options;
         opts = {};
       }
-      if (!opts.root && !isAbsolute(path10)) {
+      if (!opts.root && !isAbsolute(path11)) {
         throw new TypeError("path must be absolute or specify root to res.sendFile");
       }
-      var pathname = encodeURI(path10);
+      var pathname = encodeURI(path11);
       var file = send(req, pathname, opts);
       sendfile(res2, file, opts, function(err) {
         if (done) return done(err);
@@ -24742,7 +24742,7 @@ var require_response = __commonJS({
         }
       });
     };
-    res.sendfile = function(path10, options, callback) {
+    res.sendfile = function(path11, options, callback) {
       var done = callback;
       var req = this.req;
       var res2 = this;
@@ -24752,7 +24752,7 @@ var require_response = __commonJS({
         done = options;
         opts = {};
       }
-      var file = send(req, path10, opts);
+      var file = send(req, path11, opts);
       sendfile(res2, file, opts, function(err) {
         if (done) return done(err);
         if (err && err.code === "EISDIR") return next();
@@ -24765,7 +24765,7 @@ var require_response = __commonJS({
       res.sendfile,
       "res.sendfile: Use res.sendFile instead"
     );
-    res.download = function download(path10, filename, options, callback) {
+    res.download = function download(path11, filename, options, callback) {
       var done = callback;
       var name = filename;
       var opts = options || null;
@@ -24782,7 +24782,7 @@ var require_response = __commonJS({
         opts = filename;
       }
       var headers = {
-        "Content-Disposition": contentDisposition(name || path10)
+        "Content-Disposition": contentDisposition(name || path11)
       };
       if (opts && opts.headers) {
         var keys = Object.keys(opts.headers);
@@ -24795,7 +24795,7 @@ var require_response = __commonJS({
       }
       opts = Object.create(opts);
       opts.headers = headers;
-      var fullPath = !opts.root ? resolve(path10) : path10;
+      var fullPath = !opts.root ? resolve(path11) : path11;
       return this.sendFile(fullPath, opts, done);
     };
     res.contentType = res.type = function contentType(type) {
@@ -25096,11 +25096,11 @@ var require_serve_static = __commonJS({
         }
         var forwardError = !fallthrough;
         var originalUrl = parseUrl.original(req);
-        var path9 = parseUrl(req).pathname;
-        if (path9 === "/" && originalUrl.pathname.substr(-1) !== "/") {
-          path9 = "";
+        var path10 = parseUrl(req).pathname;
+        if (path10 === "/" && originalUrl.pathname.substr(-1) !== "/") {
+          path10 = "";
         }
-        var stream = send(req, path9, opts);
+        var stream = send(req, path10, opts);
         stream.on("directory", onDirectory);
         if (setHeaders) {
           stream.on("headers", setHeaders);
@@ -29682,10 +29682,10 @@ var require_segments = __commonJS({
       const segs = getSegmentsFromString(data, Utils.isKanjiModeEnabled());
       const nodes = buildNodes(segs);
       const graph = buildGraph(nodes, version);
-      const path9 = dijkstra.find_path(graph.map, "start", "end");
+      const path10 = dijkstra.find_path(graph.map, "start", "end");
       const optimizedSegs = [];
-      for (let i = 1; i < path9.length - 1; i++) {
-        optimizedSegs.push(graph.table[path9[i]].node);
+      for (let i = 1; i < path10.length - 1; i++) {
+        optimizedSegs.push(graph.table[path10[i]].node);
       }
       return exports2.fromArray(mergeSegments(optimizedSegs));
     };
@@ -32121,7 +32121,7 @@ var require_utils4 = __commonJS({
 // node_modules/qrcode/lib/renderer/png.js
 var require_png2 = __commonJS({
   "node_modules/qrcode/lib/renderer/png.js"(exports2) {
-    var fs9 = require("fs");
+    var fs10 = require("fs");
     var PNG = require_png().PNG;
     var Utils = require_utils4();
     exports2.render = function render(qrData, options) {
@@ -32162,7 +32162,7 @@ var require_png2 = __commonJS({
       });
       png.pack();
     };
-    exports2.renderToFile = function renderToFile(path9, qrData, options, cb) {
+    exports2.renderToFile = function renderToFile(path10, qrData, options, cb) {
       if (typeof cb === "undefined") {
         cb = options;
         options = void 0;
@@ -32173,7 +32173,7 @@ var require_png2 = __commonJS({
         called = true;
         cb.apply(null, args);
       };
-      const stream = fs9.createWriteStream(path9);
+      const stream = fs10.createWriteStream(path10);
       stream.on("error", done);
       stream.on("close", done);
       exports2.renderToFileStream(stream, qrData, options);
@@ -32235,14 +32235,14 @@ var require_utf8 = __commonJS({
       }
       return output;
     };
-    exports2.renderToFile = function renderToFile(path9, qrData, options, cb) {
+    exports2.renderToFile = function renderToFile(path10, qrData, options, cb) {
       if (typeof cb === "undefined") {
         cb = options;
         options = void 0;
       }
-      const fs9 = require("fs");
+      const fs10 = require("fs");
       const utf8 = exports2.render(qrData, options);
-      fs9.writeFile(path9, utf8, cb);
+      fs10.writeFile(path10, utf8, cb);
     };
   }
 });
@@ -32363,7 +32363,7 @@ var require_svg_tag = __commonJS({
       return str;
     }
     function qrToPath(data, size, margin) {
-      let path9 = "";
+      let path10 = "";
       let moveBy = 0;
       let newRow = false;
       let lineLength = 0;
@@ -32374,19 +32374,19 @@ var require_svg_tag = __commonJS({
         if (data[i]) {
           lineLength++;
           if (!(i > 0 && col > 0 && data[i - 1])) {
-            path9 += newRow ? svgCmd("M", col + margin, 0.5 + row + margin) : svgCmd("m", moveBy, 0);
+            path10 += newRow ? svgCmd("M", col + margin, 0.5 + row + margin) : svgCmd("m", moveBy, 0);
             moveBy = 0;
             newRow = false;
           }
           if (!(col + 1 < size && data[i + 1])) {
-            path9 += svgCmd("h", lineLength);
+            path10 += svgCmd("h", lineLength);
             lineLength = 0;
           }
         } else {
           moveBy++;
         }
       }
-      return path9;
+      return path10;
     }
     exports2.render = function render(qrData, options, cb) {
       const opts = Utils.getOptions(options);
@@ -32394,10 +32394,10 @@ var require_svg_tag = __commonJS({
       const data = qrData.modules.data;
       const qrcodesize = size + opts.margin * 2;
       const bg = !opts.color.light.a ? "" : "<path " + getColorAttrib(opts.color.light, "fill") + ' d="M0 0h' + qrcodesize + "v" + qrcodesize + 'H0z"/>';
-      const path9 = "<path " + getColorAttrib(opts.color.dark, "stroke") + ' d="' + qrToPath(data, size, opts.margin) + '"/>';
+      const path10 = "<path " + getColorAttrib(opts.color.dark, "stroke") + ' d="' + qrToPath(data, size, opts.margin) + '"/>';
       const viewBox = 'viewBox="0 0 ' + qrcodesize + " " + qrcodesize + '"';
       const width = !opts.width ? "" : 'width="' + opts.width + '" height="' + opts.width + '" ';
-      const svgTag = '<svg xmlns="http://www.w3.org/2000/svg" ' + width + viewBox + ' shape-rendering="crispEdges">' + bg + path9 + "</svg>\n";
+      const svgTag = '<svg xmlns="http://www.w3.org/2000/svg" ' + width + viewBox + ' shape-rendering="crispEdges">' + bg + path10 + "</svg>\n";
       if (typeof cb === "function") {
         cb(null, svgTag);
       }
@@ -32411,15 +32411,15 @@ var require_svg = __commonJS({
   "node_modules/qrcode/lib/renderer/svg.js"(exports2) {
     var svgTagRenderer = require_svg_tag();
     exports2.render = svgTagRenderer.render;
-    exports2.renderToFile = function renderToFile(path9, qrData, options, cb) {
+    exports2.renderToFile = function renderToFile(path10, qrData, options, cb) {
       if (typeof cb === "undefined") {
         cb = options;
         options = void 0;
       }
-      const fs9 = require("fs");
+      const fs10 = require("fs");
       const svgTag = exports2.render(qrData, options);
       const xmlStr = '<?xml version="1.0" encoding="utf-8"?><!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">' + svgTag;
-      fs9.writeFile(path9, xmlStr, cb);
+      fs10.writeFile(path10, xmlStr, cb);
     };
   }
 });
@@ -32577,8 +32577,8 @@ var require_server = __commonJS({
         cb
       };
     }
-    function getTypeFromFilename(path9) {
-      return path9.slice((path9.lastIndexOf(".") - 1 >>> 0) + 2).toLowerCase();
+    function getTypeFromFilename(path10) {
+      return path10.slice((path10.lastIndexOf(".") - 1 >>> 0) + 2).toLowerCase();
     }
     function getRendererFromType(type) {
       switch (type) {
@@ -32642,17 +32642,17 @@ var require_server = __commonJS({
       const renderer = getRendererFromType(params.opts.type);
       return render(renderer.renderToBuffer, text, params);
     };
-    exports2.toFile = function toFile(path9, text, opts, cb) {
-      if (typeof path9 !== "string" || !(typeof text === "string" || typeof text === "object")) {
+    exports2.toFile = function toFile(path10, text, opts, cb) {
+      if (typeof path10 !== "string" || !(typeof text === "string" || typeof text === "object")) {
         throw new Error("Invalid argument");
       }
       if (arguments.length < 3 && !canPromise()) {
         throw new Error("Too few arguments provided");
       }
       const params = checkParams(text, opts, cb);
-      const type = params.opts.type || getTypeFromFilename(path9);
+      const type = params.opts.type || getTypeFromFilename(path10);
       const renderer = getRendererFromType(type);
-      const renderToFile = renderer.renderToFile.bind(null, path9);
+      const renderToFile = renderer.renderToFile.bind(null, path10);
       return render(renderToFile, text, params);
     };
     exports2.toFileStream = function toFileStream(stream, text, opts) {
@@ -32695,8 +32695,8 @@ module.exports = __toCommonJS(vercelHandler_exports);
 
 // server/app.ts
 var import_node_crypto19 = __toESM(require("node:crypto"), 1);
-var import_node_fs8 = __toESM(require("node:fs"), 1);
-var import_node_path8 = __toESM(require("node:path"), 1);
+var import_node_fs9 = __toESM(require("node:fs"), 1);
+var import_node_path9 = __toESM(require("node:path"), 1);
 var import_express3 = __toESM(require_express2(), 1);
 
 // server/crypto.ts
@@ -35183,6 +35183,611 @@ function getClientIp(req) {
 // server/rateLimiter.ts
 var import_node_crypto4 = __toESM(require("node:crypto"), 1);
 
+// shared/referenceRegistry.ts
+var UNIVERSAL_REF_REGEX = /^MC-([A-Z]{2,3})-(\d{9,})$/;
+var UNIVERSAL_REF_PREFIX_REGEX = /^[A-Z]{2,3}$/;
+var UNIVERSAL_REF_MIN_DIGITS = 9;
+var DEFAULT_FINANCIAL_CUTOVER_DATE = "2027-04-01";
+function getAsiaKolkataTimestampParts(date = /* @__PURE__ */ new Date()) {
+  const istOffsetMs = 330 * 6e4;
+  const ist = new Date(date.getTime() + istOffsetMs);
+  const year = ist.getUTCFullYear();
+  const month = ist.getUTCMonth() + 1;
+  const day = ist.getUTCDate();
+  const hours = ist.getUTCHours();
+  const minutes = ist.getUTCMinutes();
+  const seconds = ist.getUTCSeconds();
+  const ms = ist.getUTCMilliseconds();
+  const pad2 = (n) => String(n).padStart(2, "0");
+  const pad3 = (n) => String(n).padStart(3, "0");
+  const dateIst = `${year}-${pad2(month)}-${pad2(day)}`;
+  const isoIst = `${dateIst}T${pad2(hours)}:${pad2(minutes)}:${pad2(seconds)}.${pad3(ms)}+05:30`;
+  const startYear = month >= 4 ? year : year - 1;
+  const endShort = String(startYear + 1).slice(-2);
+  const fy = `${startYear}-${endShort}`;
+  const fyCompact = `${String(startYear).slice(-2)}${endShort}`;
+  return {
+    isoIst,
+    dateIst,
+    fy,
+    fyCompact,
+    calendarYear: year,
+    month,
+    day
+  };
+}
+function isCutoverReached(entry, date = /* @__PURE__ */ new Date()) {
+  if (!entry.cutoverDate) return true;
+  return getAsiaKolkataTimestampParts(date).dateIst >= entry.cutoverDate;
+}
+var RESERVED_PREFIXES = ["MC"];
+var LEGACY_PREFIXES = [
+  "MCC",
+  "MCA",
+  "MCR",
+  "MCI",
+  "MAP",
+  "MCRF",
+  "MCPC",
+  "MCD",
+  "MCS",
+  "ANN",
+  "CSC",
+  "CSCRCP",
+  "CSCDOC",
+  "PVC",
+  "EXP",
+  "INC",
+  "TXN",
+  "CAT",
+  "SUB",
+  "WSHP",
+  "GRV",
+  "SRV",
+  "FB",
+  "BKP",
+  "SLAB",
+  "PAUD",
+  "DADJ",
+  "PRM",
+  "PFU",
+  "FHE",
+  "REM",
+  "AUD",
+  "ANNAUD",
+  "CERT",
+  "REF"
+];
+var RESERVED_PREFIX_SET = new Set(RESERVED_PREFIXES);
+var LEGACY_PREFIX_SET = new Set(LEGACY_PREFIXES);
+function isReservedPrefix(prefix) {
+  return RESERVED_PREFIX_SET.has(String(prefix || "").trim().toUpperCase());
+}
+function isLegacyPrefix(prefix) {
+  return LEGACY_PREFIX_SET.has(String(prefix || "").trim().toUpperCase());
+}
+function parseUniversalRef(value) {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  const match = UNIVERSAL_REF_REGEX.exec(trimmed);
+  if (!match) return null;
+  const [, prefix, serial] = match;
+  if (RESERVED_PREFIX_SET.has(prefix) || LEGACY_PREFIX_SET.has(prefix)) {
+    return null;
+  }
+  const serialNumber = BigInt(serial);
+  if (serialNumber < 1n) return null;
+  return {
+    raw: trimmed,
+    prefix,
+    serial,
+    serialNumber
+  };
+}
+function formatUniversalRef(prefix, serial) {
+  const cleanPrefix = String(prefix || "").trim().toUpperCase();
+  if (!UNIVERSAL_REF_PREFIX_REGEX.test(cleanPrefix)) {
+    throw new Error(`Invalid universal reference prefix "${cleanPrefix}". Expected 2-3 uppercase letters.`);
+  }
+  if (RESERVED_PREFIX_SET.has(cleanPrefix)) {
+    throw new Error(`Prefix "${cleanPrefix}" is RESERVED forever and cannot be used by the universal reference engine.`);
+  }
+  if (LEGACY_PREFIX_SET.has(cleanPrefix)) {
+    throw new Error(`Prefix "${cleanPrefix}" is LEGACY (frozen) and cannot be allocated by the universal reference engine.`);
+  }
+  const big = typeof serial === "bigint" ? serial : BigInt(Math.trunc(serial));
+  if (big < 1n) {
+    throw new Error(`Universal reference serial must be >= 1 (received ${serial}).`);
+  }
+  const serialStr = big.toString().padStart(UNIVERSAL_REF_MIN_DIGITS, "0");
+  return `MC-${cleanPrefix}-${serialStr}`;
+}
+function deriveCustomerReferenceNo(customerId, explicitReferenceNo) {
+  const explicit = String(explicitReferenceNo || "").trim();
+  if (explicit) return explicit;
+  const cleanId = String(customerId || "").trim();
+  if (!cleanId) return "";
+  const parsed = parseUniversalRef(cleanId);
+  if (parsed && parsed.prefix === "CU") {
+    return parsed.raw;
+  }
+  if (/^MCC-/i.test(cleanId)) {
+    return `MCR-${cleanId.slice(4)}`;
+  }
+  return cleanId;
+}
+function deriveCustomerReferralCode(customerId, fallback) {
+  const clean = String(customerId || "").trim().toUpperCase();
+  if (!clean) return fallback ? String(fallback).trim().toUpperCase() : "";
+  const parsed = parseUniversalRef(clean);
+  if (parsed && parsed.prefix === "CU") {
+    return `REF-${parsed.serial}`;
+  }
+  if (clean.startsWith("MCC-")) {
+    return `REF-${clean.slice(4)}`;
+  }
+  const sanitized = clean.replace(/[^A-Z0-9-]/g, "");
+  return `REF-${sanitized || fallback || ""}`;
+}
+function isAnyCustomerId(value) {
+  if (typeof value !== "string") return false;
+  const s2 = value.trim().toUpperCase();
+  if (s2.startsWith("MCC-")) return true;
+  const parsed = parseUniversalRef(s2);
+  return Boolean(parsed && parsed.prefix === "CU");
+}
+var REF_PREFIX_REGISTRY = [
+  // Core business records
+  {
+    prefix: "CU",
+    recordType: "CUSTOMER",
+    entity: "Customer",
+    table: "customers",
+    module: "erp",
+    generatorType: "universal_sequence",
+    status: "active",
+    useNewReference: false,
+    gapless: false,
+    cutoverDate: null,
+    legacyPrefix: "MCC",
+    notes: "New customers get MC-CU-NNNNNNNNN; Referral Code = REF-<serial>. Old MCC- stays valid forever."
+  },
+  {
+    prefix: "AP",
+    recordType: "APPLICATION",
+    entity: "Application",
+    table: "erp_applications",
+    module: "erp",
+    generatorType: "universal_sequence",
+    status: "active",
+    useNewReference: false,
+    gapless: false,
+    cutoverDate: null,
+    legacyPrefix: "MCA",
+    notes: "All 600+ customer service applications share AP; service stored in service_id."
+  },
+  {
+    prefix: "RC",
+    recordType: "RECEIPT",
+    entity: "Receipt",
+    table: "transactions",
+    module: "erp",
+    generatorType: "universal_sequence",
+    status: "active",
+    useNewReference: false,
+    gapless: true,
+    cutoverDate: null,
+    legacyPrefix: "MCR",
+    notes: "Gapless payment receipts across ERP counters."
+  },
+  {
+    prefix: "IN",
+    recordType: "INVOICE",
+    entity: "Invoice / GST Tax Invoice",
+    table: "transactions",
+    module: "erp",
+    generatorType: "universal_sequence",
+    status: "active",
+    useNewReference: false,
+    gapless: true,
+    cutoverDate: DEFAULT_FINANCIAL_CUTOVER_DATE,
+    legacyPrefix: "MCI",
+    notes: "Gapless GST tax invoice series (max 16 chars; MC-IN-000000001 = 15). Accountant approval required before cutover."
+  },
+  {
+    prefix: "CM",
+    recordType: "GST_CREDIT_NOTE",
+    entity: "GST Credit Note",
+    table: "transactions",
+    module: "finance",
+    generatorType: "universal_sequence",
+    status: "active",
+    useNewReference: false,
+    gapless: true,
+    cutoverDate: DEFAULT_FINANCIAL_CUTOVER_DATE,
+    notes: "Separate gapless GST Credit Note series (CN is used by Cancellation Request)."
+  },
+  {
+    prefix: "DN",
+    recordType: "GST_DEBIT_NOTE",
+    entity: "GST Debit Note",
+    table: "transactions",
+    module: "finance",
+    generatorType: "universal_sequence",
+    status: "active",
+    useNewReference: false,
+    gapless: true,
+    cutoverDate: DEFAULT_FINANCIAL_CUTOVER_DATE,
+    notes: "Separate gapless GST Debit Note series."
+  },
+  {
+    prefix: "RF",
+    recordType: "REFUND",
+    entity: "Refund",
+    table: "erp_refunds",
+    module: "erp",
+    generatorType: "universal_sequence",
+    status: "active",
+    useNewReference: false,
+    gapless: true,
+    cutoverDate: null,
+    legacyPrefix: "MCRF",
+    notes: "Gapless cancellation refunds linked to original payment/application."
+  },
+  {
+    prefix: "PC",
+    recordType: "PAYMENT_CORRECTION",
+    entity: "Payment Correction",
+    table: "transactions",
+    module: "erp",
+    generatorType: "universal_sequence",
+    status: "active",
+    useNewReference: false,
+    gapless: false,
+    cutoverDate: null,
+    legacyPrefix: "MCPC",
+    notes: "Void, adjustment, and reversal correction records."
+  },
+  {
+    prefix: "TX",
+    recordType: "PAYMENT_TRANSACTION",
+    entity: "Payment Transaction",
+    table: "transactions",
+    module: "erp",
+    generatorType: "universal_sequence",
+    status: "active",
+    useNewReference: false,
+    gapless: false,
+    cutoverDate: null,
+    legacyPrefix: "TXN",
+    notes: "Atomic payment transaction identifier replacing Date.now() IDs."
+  },
+  {
+    prefix: "AT",
+    recordType: "APPOINTMENT",
+    entity: "Appointment",
+    table: "appointments",
+    module: "appointments",
+    generatorType: "universal_sequence",
+    status: "active",
+    useNewReference: false,
+    gapless: false,
+    cutoverDate: null,
+    legacyPrefix: "MAP",
+    notes: "Customer appointment bookings. Daily queue tokens T-001 remain frozen."
+  },
+  {
+    prefix: "GR",
+    recordType: "GRIEVANCE",
+    entity: "Grievance",
+    table: "csc_grievances",
+    module: "csc",
+    generatorType: "universal_sequence",
+    status: "active",
+    useNewReference: false,
+    gapless: false,
+    cutoverDate: null,
+    legacyPrefix: "GRV",
+    notes: "Customer and CSC grievance tracking records."
+  },
+  {
+    prefix: "FD",
+    recordType: "FEEDBACK",
+    entity: "Feedback",
+    table: "feedbacks",
+    module: "erp",
+    generatorType: "universal_sequence",
+    status: "active",
+    useNewReference: false,
+    gapless: false,
+    cutoverDate: null,
+    legacyPrefix: "FB",
+    notes: "Uses FD (FB is legacy and never reused)."
+  },
+  {
+    prefix: "RA",
+    recordType: "REASSIGNMENT_REQUEST",
+    entity: "Reassignment Request",
+    table: "reassignment_requests",
+    module: "erp",
+    generatorType: "universal_sequence",
+    status: "active",
+    useNewReference: false,
+    gapless: false,
+    cutoverDate: null,
+    notes: "Staff/application reassignment workflow requests."
+  },
+  {
+    prefix: "CN",
+    recordType: "CANCELLATION_REQUEST",
+    entity: "Cancellation Request",
+    table: "cancellation_requests",
+    module: "erp",
+    generatorType: "universal_sequence",
+    status: "active",
+    useNewReference: false,
+    gapless: false,
+    cutoverDate: null,
+    notes: "Application cancellation workflow requests."
+  },
+  {
+    prefix: "AN",
+    recordType: "ANNAPURNA_CASE",
+    entity: "Annapurna Case",
+    table: "annapurna_cases",
+    module: "annapurna",
+    generatorType: "universal_sequence",
+    status: "active",
+    useNewReference: false,
+    gapless: false,
+    cutoverDate: null,
+    legacyPrefix: "ANN",
+    notes: "Annapurna Yatra case records."
+  },
+  {
+    prefix: "CO",
+    recordType: "CSC_ORDER",
+    entity: "CSC Order",
+    table: "csc_orders",
+    module: "csc",
+    generatorType: "universal_sequence",
+    status: "active",
+    useNewReference: false,
+    gapless: false,
+    cutoverDate: null,
+    legacyPrefix: "CSC",
+    notes: "CSC service order records. Order lines use parent reference + sequence."
+  },
+  {
+    prefix: "PO",
+    recordType: "PVC_ORDER",
+    entity: "PVC Order",
+    table: "pvc_orders",
+    module: "csc",
+    generatorType: "universal_sequence",
+    status: "active",
+    useNewReference: false,
+    gapless: false,
+    cutoverDate: null,
+    legacyPrefix: "PVC",
+    notes: "PVC card printing order records."
+  },
+  {
+    prefix: "CR",
+    recordType: "CSC_RECEIPT",
+    entity: "CSC Receipt",
+    table: "csc_receipts",
+    module: "csc",
+    generatorType: "universal_sequence",
+    status: "active",
+    useNewReference: false,
+    gapless: true,
+    cutoverDate: null,
+    legacyPrefix: "CSCRCP",
+    notes: "Gapless CSC order/PVC payment receipts."
+  },
+  // Accounting Vouchers (gapless = true, cutoverDate = 2027-04-01 / start of FY 2027-28)
+  {
+    prefix: "RV",
+    recordType: "VOUCHER_RECEIPT",
+    entity: "Receipt Voucher",
+    table: "fin_journal_vouchers",
+    module: "finance",
+    generatorType: "universal_sequence",
+    status: "active",
+    useNewReference: false,
+    gapless: true,
+    cutoverDate: DEFAULT_FINANCIAL_CUTOVER_DATE,
+    notes: "Gapless Receipt Voucher. Legacy MC-RV-YYYY-NNNNN until cutover."
+  },
+  {
+    prefix: "PV",
+    recordType: "VOUCHER_PAYMENT",
+    entity: "Payment Voucher",
+    table: "fin_journal_vouchers",
+    module: "finance",
+    generatorType: "universal_sequence",
+    status: "active",
+    useNewReference: false,
+    gapless: true,
+    cutoverDate: DEFAULT_FINANCIAL_CUTOVER_DATE,
+    notes: "Gapless Payment Voucher. Legacy MC-PV-YYYY-NNNNN until cutover."
+  },
+  {
+    prefix: "JV",
+    recordType: "VOUCHER_JOURNAL",
+    entity: "Journal Voucher",
+    table: "fin_journal_vouchers",
+    module: "finance",
+    generatorType: "universal_sequence",
+    status: "active",
+    useNewReference: false,
+    gapless: true,
+    cutoverDate: DEFAULT_FINANCIAL_CUTOVER_DATE,
+    notes: "Gapless Journal Voucher. Legacy MC-JV-YYYY-NNNNN until cutover."
+  },
+  {
+    prefix: "CV",
+    recordType: "VOUCHER_CONTRA",
+    entity: "Contra Voucher",
+    table: "fin_journal_vouchers",
+    module: "finance",
+    generatorType: "universal_sequence",
+    status: "active",
+    useNewReference: false,
+    gapless: true,
+    cutoverDate: DEFAULT_FINANCIAL_CUTOVER_DATE,
+    notes: "Gapless Contra Voucher. Legacy MC-CV-YYYY-NNNNN until cutover."
+  },
+  {
+    prefix: "SV",
+    recordType: "VOUCHER_SALES",
+    entity: "Sales Voucher",
+    table: "fin_journal_vouchers",
+    module: "finance",
+    generatorType: "universal_sequence",
+    status: "active",
+    useNewReference: false,
+    gapless: true,
+    cutoverDate: DEFAULT_FINANCIAL_CUTOVER_DATE,
+    notes: "Gapless Sales Voucher. Legacy MC-SV-YYYY-NNNNN until cutover."
+  },
+  {
+    prefix: "PU",
+    recordType: "VOUCHER_PURCHASE",
+    entity: "Purchase Voucher",
+    table: "fin_journal_vouchers",
+    module: "finance",
+    generatorType: "universal_sequence",
+    status: "active",
+    useNewReference: false,
+    gapless: true,
+    cutoverDate: DEFAULT_FINANCIAL_CUTOVER_DATE,
+    notes: "Gapless Purchase Voucher. Legacy MC-PU-YYYY-NNNNN until cutover."
+  },
+  {
+    prefix: "EV",
+    recordType: "VOUCHER_EXPENSE",
+    entity: "Expense Voucher",
+    table: "fin_journal_vouchers",
+    module: "finance",
+    generatorType: "universal_sequence",
+    status: "active",
+    useNewReference: false,
+    gapless: true,
+    cutoverDate: DEFAULT_FINANCIAL_CUTOVER_DATE,
+    notes: "Gapless Expense Voucher. Legacy MC-EV-YYYY-NNNNN until cutover."
+  },
+  {
+    prefix: "PR",
+    recordType: "VOUCHER_PAYROLL",
+    entity: "Payroll Voucher",
+    table: "fin_journal_vouchers",
+    module: "finance",
+    generatorType: "universal_sequence",
+    status: "active",
+    useNewReference: false,
+    gapless: true,
+    cutoverDate: DEFAULT_FINANCIAL_CUTOVER_DATE,
+    notes: "Gapless Payroll Voucher. Legacy MC-PR-YYYY-NNNNN until cutover."
+  },
+  {
+    prefix: "DP",
+    recordType: "VOUCHER_DEPRECIATION",
+    entity: "Depreciation Voucher",
+    table: "fin_journal_vouchers",
+    module: "finance",
+    generatorType: "universal_sequence",
+    status: "active",
+    useNewReference: false,
+    gapless: true,
+    cutoverDate: DEFAULT_FINANCIAL_CUTOVER_DATE,
+    notes: "Gapless Depreciation Voucher. Legacy MC-DP-YYYY-NNNNN until cutover."
+  },
+  {
+    prefix: "FX",
+    recordType: "VOUCHER_FX_REVALUATION",
+    entity: "FX Revaluation Voucher",
+    table: "fin_journal_vouchers",
+    module: "finance",
+    generatorType: "universal_sequence",
+    status: "active",
+    useNewReference: false,
+    gapless: true,
+    cutoverDate: DEFAULT_FINANCIAL_CUTOVER_DATE,
+    notes: "Gapless FX Revaluation Voucher. Legacy MC-FX-YYYY-NNNNN until cutover."
+  },
+  {
+    prefix: "CL",
+    recordType: "VOUCHER_CLOSING",
+    entity: "Closing Voucher",
+    table: "fin_journal_vouchers",
+    module: "finance",
+    generatorType: "universal_sequence",
+    status: "active",
+    useNewReference: false,
+    gapless: true,
+    cutoverDate: DEFAULT_FINANCIAL_CUTOVER_DATE,
+    notes: "Gapless Closing Voucher. Legacy MC-CL-YYYY-NNNNN until cutover."
+  },
+  {
+    prefix: "RX",
+    recordType: "VOUCHER_REVERSAL",
+    entity: "Reversal Voucher",
+    table: "fin_journal_vouchers",
+    module: "finance",
+    generatorType: "universal_sequence",
+    status: "active",
+    useNewReference: false,
+    gapless: true,
+    cutoverDate: DEFAULT_FINANCIAL_CUTOVER_DATE,
+    notes: "Gapless Reversal Voucher. Legacy MC-RX-YYYY-NNNNN until cutover."
+  },
+  {
+    prefix: "OP",
+    recordType: "VOUCHER_OPENING",
+    entity: "Opening Voucher",
+    table: "fin_journal_vouchers",
+    module: "finance",
+    generatorType: "universal_sequence",
+    status: "active",
+    useNewReference: false,
+    gapless: true,
+    cutoverDate: DEFAULT_FINANCIAL_CUTOVER_DATE,
+    notes: "Gapless Opening Voucher. Legacy MC-OP-YYYY-NNNNN until cutover."
+  }
+];
+var REF_REGISTRY_BY_PREFIX = new Map(
+  REF_PREFIX_REGISTRY.map((entry) => [entry.prefix, entry])
+);
+var REF_REGISTRY_BY_TYPE = new Map(
+  REF_PREFIX_REGISTRY.map((entry) => [entry.recordType, entry])
+);
+var DOCUMENT_TYPE_TO_REF_PREFIX = {
+  CUSTOMER: "CU",
+  APPLICATION: "AP",
+  RECEIPT: "RC",
+  INVOICE: "IN",
+  REFUND: "RF",
+  PAYMENT_CORRECTION: "PC",
+  APPOINTMENT: "AT"
+};
+var VOUCHER_TYPE_TO_REF_PREFIX = {
+  Receipt: "RV",
+  Payment: "PV",
+  Journal: "JV",
+  Contra: "CV",
+  Sales: "SV",
+  Purchase: "PU",
+  Expense: "EV",
+  Payroll: "PR",
+  Depreciation: "DP",
+  FX_Revaluation: "FX",
+  Closing: "CL",
+  Reversal: "RX",
+  Opening: "OP"
+};
+
 // server/firebaseAdminDb.ts
 var import_node_crypto3 = __toESM(require("node:crypto"), 1);
 var import_node_fs = __toESM(require("node:fs"), 1);
@@ -35438,6 +36043,10 @@ function cleanStr(val) {
 function extractCanonicalCustomerIdFromRef(ref) {
   const s2 = ref.trim();
   if (!s2) return "";
+  const parsedUniversal = parseUniversalRef(s2);
+  if (parsedUniversal && parsedUniversal.prefix === "CU") {
+    return parsedUniversal.raw;
+  }
   if (s2.startsWith("MCR-")) {
     const suffix = s2.slice(4).trim();
     if (/^\d{4}-\d{2}-\d+$/.test(suffix)) {
@@ -35599,7 +36208,7 @@ function classifyAndNormalizeCustomerDoc(doc, sourceCol) {
       detectedSignals
     };
   }
-  const hasCanonicalErpPrefix = candidateId.startsWith("MCC-") || sourceCol === "customers" && /^[A-Z]{2,8}-/.test(candidateId);
+  const hasCanonicalErpPrefix = isAnyCustomerId(candidateId) || sourceCol === "customers" && /^[A-Z]{2,8}-/.test(candidateId);
   if (hasPureErpSignals && !hasNonPrefixCscSignals || hasCanonicalErpPrefix && !hasNonPrefixCscSignals) {
     return {
       kind: "ERP",
@@ -39106,17 +39715,21 @@ var ErpStore = class {
       existing.updatedAt = now;
       return { service: existing, created: false };
     }
-    this.serviceCodeSequences["2627"] = Math.max(
-      this.serviceCodeSequences["2627"] ?? 0,
-      MAX_SEEDED_SERVICE_NUM
+    const currentFyCompact = this.getIndianFinancialYearCode();
+    const currentFyLong = this.phase03Store.docSequence.getCurrentFinancialYear();
+    this.serviceCodeSequences[currentFyCompact] = Math.max(
+      this.serviceCodeSequences[currentFyCompact] ?? 0,
+      currentFyCompact === "2627" ? MAX_SEEDED_SERVICE_NUM : 0
     );
-    this.phase03Store.docSequence.seed("SERVICE", "MCS", "2026-27", MAX_SEEDED_SERVICE_NUM);
-    const { serviceCode, seqNumber } = this.allocateNextServiceCodeSync("2627");
+    if (currentFyLong === "2026-27") {
+      this.phase03Store.docSequence.seed("SERVICE", "MCS", "2026-27", MAX_SEEDED_SERVICE_NUM);
+    }
+    const { serviceCode, seqNumber } = this.allocateNextServiceCodeSync(currentFyCompact);
     let nextServiceId = this.phase03Store.docSequence.allocateNextSync("SERVICE", "MCS");
     while (this.deletedServiceIds.has(nextServiceId) || this.services.some((s2) => s2.serviceId === nextServiceId)) {
       nextServiceId = this.phase03Store.docSequence.allocateNextSync("SERVICE", "MCS");
     }
-    const minServiceIdFromSeq = `MCS-2026-27-${String(seqNumber).padStart(6, "0")}`;
+    const minServiceIdFromSeq = `MCS-${currentFyLong}-${String(seqNumber).padStart(6, "0")}`;
     if (nextServiceId < minServiceIdFromSeq && !this.deletedServiceIds.has(minServiceIdFromSeq) && !this.services.some((s2) => s2.serviceId === minServiceIdFromSeq)) {
       nextServiceId = minServiceIdFromSeq;
     }
@@ -39302,8 +39915,8 @@ var ErpStore = class {
       ...resolvedBlock.areaType ? { areaType: resolvedBlock.areaType } : {},
       ...resolvedBlock.blockMunicipalityId ? { blockMunicipalityId: resolvedBlock.blockMunicipalityId } : {},
       ...resolvedBlock.blockMunicipality ? { blockMunicipality: resolvedBlock.blockMunicipality } : {},
-      referenceNo: base.referenceNo || (base.customerId ? `MCR-${base.customerId.replace(/^MCC-/, "")}` : void 0),
-      referralCode: base.referralCode || (base.customerId ? `REF-${base.customerId.replace(/^MCC-/, "")}` : void 0),
+      referenceNo: deriveCustomerReferenceNo(base.customerId, base.referenceNo) || void 0,
+      referralCode: base.referralCode || (base.customerId ? deriveCustomerReferralCode(base.customerId) : void 0),
       referredByCustomerId: base.referredByCustomerId ?? null,
       referralCodeUsed: base.referralCodeUsed ?? null,
       referredAt: base.referredAt ?? null,
@@ -39488,7 +40101,7 @@ var ErpStore = class {
         const normalized = {
           ...c,
           country: String(c.country || "India").trim() || "India",
-          referenceNo: c.referenceNo || (c.customerId ? `MCR-${c.customerId.replace(/^MCC-/, "")}` : void 0),
+          referenceNo: deriveCustomerReferenceNo(c.customerId, c.referenceNo) || void 0,
           isArchived: Boolean(c.isArchived || c.deletedAt)
         };
         return isCustomerOtpConsentLocked(normalized) ? applyPermanentOtpConsentLockToCustomer(normalized) : normalized;
@@ -56745,12 +57358,338 @@ function formatWardLabel(wardNo, wardName) {
   return base || cleanName;
 }
 
+// server/referenceEngine.ts
+function resolveAllocatablePrefix(prefixOrType) {
+  const raw = String(prefixOrType || "").trim();
+  const key = raw.toUpperCase();
+  if (!key) {
+    throw new Error("Reference engine: prefix or recordType is required.");
+  }
+  if (isReservedPrefix(key)) {
+    throw new Error(`Reference engine: prefix "${key}" is RESERVED forever and cannot be allocated.`);
+  }
+  if (isLegacyPrefix(key)) {
+    throw new Error(`Reference engine: prefix "${key}" is LEGACY (frozen) and cannot be allocated.`);
+  }
+  const byPrefix = REF_REGISTRY_BY_PREFIX.get(key);
+  const byType = REF_REGISTRY_BY_TYPE.get(key);
+  const mappedDocPrefix = DOCUMENT_TYPE_TO_REF_PREFIX[key];
+  const mappedVoucherPrefix = VOUCHER_TYPE_TO_REF_PREFIX[raw] ?? VOUCHER_TYPE_TO_REF_PREFIX[key];
+  const entry = byPrefix ?? byType ?? (mappedDocPrefix ? REF_REGISTRY_BY_PREFIX.get(mappedDocPrefix) : void 0) ?? (mappedVoucherPrefix ? REF_REGISTRY_BY_PREFIX.get(mappedVoucherPrefix) : void 0);
+  if (!entry) {
+    throw new Error(`Reference engine: unknown record type or prefix "${key}". Register it in shared/referenceRegistry.ts first.`);
+  }
+  if (entry.status !== "active") {
+    throw new Error(`Reference engine: prefix "${entry.prefix}" has status "${entry.status}" and cannot be allocated.`);
+  }
+  if (entry.generatorType !== "universal_sequence") {
+    throw new Error(`Reference engine: prefix "${entry.prefix}" uses "${entry.generatorType}", not universal_sequence.`);
+  }
+  if (!UNIVERSAL_REF_PREFIX_REGEX.test(entry.prefix)) {
+    throw new Error(`Reference engine: invalid prefix format "${entry.prefix}".`);
+  }
+  return entry;
+}
+var UniversalReferenceEngine = class {
+  constructor() {
+    /** Counter key = PREFIX ONLY (BigInt to auto-expand beyond 9 digits without overflow/wrap). */
+    this.counters = /* @__PURE__ */ new Map();
+    this.issued = /* @__PURE__ */ new Set();
+    this.idempotency = /* @__PURE__ */ new Map();
+    this.switches = /* @__PURE__ */ new Map();
+    this.cancelledRefs = /* @__PURE__ */ new Set();
+    this.txnCounter = 0n;
+    this.lock = Promise.resolve();
+    this.firestoreAdapter = null;
+    for (const entry of REF_PREFIX_REGISTRY) {
+      this.switches.set(entry.prefix, entry.useNewReference);
+    }
+  }
+  setFirestoreAdapter(adapter) {
+    this.firestoreAdapter = adapter;
+  }
+  getRegistry() {
+    return REF_PREFIX_REGISTRY;
+  }
+  isGapless(prefixOrType) {
+    const entry = resolveAllocatablePrefix(prefixOrType);
+    return entry.gapless;
+  }
+  getCutoverDate(prefixOrType) {
+    const entry = resolveAllocatablePrefix(prefixOrType);
+    return entry.cutoverDate;
+  }
+  isCutoverActive(prefixOrType, date = /* @__PURE__ */ new Date()) {
+    const entry = resolveAllocatablePrefix(prefixOrType);
+    return isCutoverReached(entry, date);
+  }
+  isNewReferenceEnabled(prefixOrType) {
+    const raw = String(prefixOrType || "").trim();
+    const key = raw.toUpperCase();
+    const mapped = DOCUMENT_TYPE_TO_REF_PREFIX[key] ?? VOUCHER_TYPE_TO_REF_PREFIX[raw] ?? VOUCHER_TYPE_TO_REF_PREFIX[key] ?? key;
+    const entry = REF_REGISTRY_BY_PREFIX.get(mapped) ?? REF_REGISTRY_BY_TYPE.get(mapped);
+    if (!entry || entry.status !== "active") return false;
+    return this.switches.get(entry.prefix) ?? entry.useNewReference;
+  }
+  /**
+   * Runtime per-type rollout / rollback switch.
+   * Turning a type off immediately restores its legacy generator.
+   */
+  setPrefixSwitch(prefixOrType, enabled) {
+    const entry = resolveAllocatablePrefix(prefixOrType);
+    this.switches.set(entry.prefix, Boolean(enabled));
+    return entry;
+  }
+  /**
+   * Seeds a counter floor (monotonically increasing only — never rewinds or resets).
+   */
+  seedCounter(prefixOrType, lastSerial) {
+    const entry = resolveAllocatablePrefix(prefixOrType);
+    const big = typeof lastSerial === "bigint" ? lastSerial : BigInt(Math.max(0, Math.trunc(lastSerial)));
+    const prev = this.counters.get(entry.prefix) ?? 0n;
+    if (big > prev) {
+      this.counters.set(entry.prefix, big);
+    }
+    if (big > 0n) {
+      this.issued.add(formatUniversalRef(entry.prefix, big));
+    }
+  }
+  getLastSerial(prefixOrType) {
+    const entry = resolveAllocatablePrefix(prefixOrType);
+    return this.counters.get(entry.prefix) ?? 0n;
+  }
+  markCancelled(referenceNo) {
+    const parsed = parseUniversalRef(referenceNo);
+    if (!parsed) {
+      throw new Error(`Reference engine: cannot mark invalid reference "${referenceNo}" as cancelled.`);
+    }
+    this.cancelledRefs.add(parsed.raw);
+  }
+  isCancelled(referenceNo) {
+    return this.cancelledRefs.has(String(referenceNo || "").trim());
+  }
+  hasData() {
+    if (this.counters.size > 0 || this.issued.size > 0 || this.idempotency.size > 0 || this.cancelledRefs.size > 0 || this.txnCounter > 0n) {
+      return true;
+    }
+    for (const entry of REF_PREFIX_REGISTRY) {
+      if ((this.switches.get(entry.prefix) ?? entry.useNewReference) !== entry.useNewReference) {
+        return true;
+      }
+    }
+    return false;
+  }
+  allocateSync(prefixOrType, opts = {}) {
+    const entry = resolveAllocatablePrefix(prefixOrType);
+    const cleanKey = typeof opts.idempotencyKey === "string" ? opts.idempotencyKey.trim() : "";
+    if (cleanKey) {
+      const scopedKey = `${entry.prefix}::${cleanKey}`;
+      const existing = this.idempotency.get(scopedKey);
+      if (existing) {
+        return {
+          ...existing,
+          idempotentReplay: true
+        };
+      }
+    }
+    const parts = getAsiaKolkataTimestampParts(opts.date ?? /* @__PURE__ */ new Date());
+    let next = (this.counters.get(entry.prefix) ?? 0n) + 1n;
+    let referenceNo = formatUniversalRef(entry.prefix, next);
+    while (this.issued.has(referenceNo)) {
+      next += 1n;
+      referenceNo = formatUniversalRef(entry.prefix, next);
+    }
+    const parsed = parseUniversalRef(referenceNo);
+    if (!parsed) {
+      throw new Error(`Reference engine: generated invalid universal ref "${referenceNo}".`);
+    }
+    this.counters.set(entry.prefix, next);
+    this.issued.add(referenceNo);
+    const record = {
+      referenceNo,
+      prefix: entry.prefix,
+      recordType: entry.recordType,
+      serial: parsed.serial,
+      fy: parts.fy,
+      createdAtIst: parts.isoIst,
+      gapless: entry.gapless,
+      ...cleanKey ? { idempotencyKey: cleanKey } : {},
+      idempotentReplay: false
+    };
+    if (cleanKey) {
+      this.idempotency.set(`${entry.prefix}::${cleanKey}`, record);
+    }
+    return record;
+  }
+  async allocate(prefixOrType, opts = {}) {
+    const entry = resolveAllocatablePrefix(prefixOrType);
+    return this.withLock(async () => {
+      if (this.firestoreAdapter) {
+        const res = await this.firestoreAdapter.allocateInTransaction(entry, {
+          date: opts.date ?? /* @__PURE__ */ new Date(),
+          ...opts.idempotencyKey ? { idempotencyKey: opts.idempotencyKey } : {}
+        });
+        const parsed = parseUniversalRef(res.referenceNo);
+        if (!parsed) {
+          throw new Error(`Reference engine: Firestore adapter returned invalid ref "${res.referenceNo}".`);
+        }
+        const prev = this.counters.get(entry.prefix) ?? 0n;
+        if (parsed.serialNumber > prev) {
+          this.counters.set(entry.prefix, parsed.serialNumber);
+        }
+        this.issued.add(res.referenceNo);
+        if (opts.idempotencyKey) {
+          this.idempotency.set(`${entry.prefix}::${opts.idempotencyKey.trim()}`, res);
+        }
+        return res;
+      }
+      return this.allocateSync(entry.prefix, opts);
+    });
+  }
+  /**
+   * Atomic payment transaction ID generator replacing Date.now() IDs.
+   * When TX switch is ON -> MC-TX-000000001.
+   * When TX switch is OFF -> TXN-000000001 (still atomic, never Date.now()).
+   */
+  allocateAtomicTransactionIdSync(date = /* @__PURE__ */ new Date()) {
+    if (this.isNewReferenceEnabled("TX")) {
+      return this.allocateSync("TX", { date }).referenceNo;
+    }
+    this.txnCounter += 1n;
+    const candidate = `TXN-${this.txnCounter.toString().padStart(9, "0")}`;
+    this.issued.add(candidate);
+    return candidate;
+  }
+  async allocateAtomicTransactionId(date = /* @__PURE__ */ new Date()) {
+    return this.withLock(async () => this.allocateAtomicTransactionIdSync(date));
+  }
+  /**
+   * Atomic createRecord() contract (MANDATORY for gapless financial documents):
+   * 1. Acquires mutex / transaction row lock.
+   * 2. Looks up idempotencyKey FIRST (if already persisted, returns existing number without incrementing).
+   * 3. Increments counter inside the SAME transaction as persistFn.
+   * 4. If persistFn throws, rolls back counter, issued set, and idempotency entry -> ZERO gaps.
+   */
+  async createRecord(prefixOrType, data, persistFn, opts = {}) {
+    return this.withLock(async () => {
+      const snapshot = this.exportState();
+      const ref = this.allocateSync(prefixOrType, { ...opts, insideTransaction: true });
+      try {
+        const record = await persistFn(
+          {
+            ...data,
+            referenceNo: ref.referenceNo,
+            refFy: ref.fy,
+            refCreatedAtIst: ref.createdAtIst
+          },
+          ref
+        );
+        return { ref, record };
+      } catch (err) {
+        this.restoreState(snapshot);
+        throw err;
+      }
+    });
+  }
+  exportState() {
+    const counters = {};
+    for (const [k, v] of this.counters.entries()) {
+      counters[k] = v.toString();
+    }
+    const idempotency = {};
+    for (const [k, v] of this.idempotency.entries()) {
+      idempotency[k] = { ...v };
+    }
+    const switches = {};
+    for (const [k, v] of this.switches.entries()) {
+      switches[k] = v;
+    }
+    return {
+      counters,
+      issued: Array.from(this.issued.values()),
+      idempotency,
+      switches,
+      cancelledRefs: Array.from(this.cancelledRefs.values()),
+      txnCounter: this.txnCounter.toString()
+    };
+  }
+  hydrateState(state) {
+    if (!state || typeof state !== "object") return;
+    if (state.counters && typeof state.counters === "object") {
+      for (const [k, v] of Object.entries(state.counters)) {
+        try {
+          const big = BigInt(v);
+          const prev = this.counters.get(k) ?? 0n;
+          if (big > prev) this.counters.set(k, big);
+        } catch {
+        }
+      }
+    }
+    if (Array.isArray(state.issued)) {
+      for (const refNo of state.issued) {
+        if (typeof refNo === "string" && refNo) this.issued.add(refNo);
+      }
+    }
+    if (Array.isArray(state.cancelledRefs)) {
+      for (const refNo of state.cancelledRefs) {
+        if (typeof refNo === "string" && refNo) this.cancelledRefs.add(refNo);
+      }
+    }
+    if (state.idempotency && typeof state.idempotency === "object") {
+      for (const [k, v] of Object.entries(state.idempotency)) {
+        if (v && typeof v === "object" && typeof v.referenceNo === "string") {
+          this.idempotency.set(k, { ...v });
+        }
+      }
+    }
+    if (state.switches && typeof state.switches === "object") {
+      for (const [k, v] of Object.entries(state.switches)) {
+        if (typeof v === "boolean" && REF_REGISTRY_BY_PREFIX.has(k)) {
+          this.switches.set(k, v);
+        }
+      }
+    }
+    if (typeof state.txnCounter === "string") {
+      try {
+        const big = BigInt(state.txnCounter);
+        if (big > this.txnCounter) this.txnCounter = big;
+      } catch {
+      }
+    }
+  }
+  restoreState(state) {
+    this.counters.clear();
+    this.issued.clear();
+    this.idempotency.clear();
+    this.cancelledRefs.clear();
+    this.txnCounter = 0n;
+    for (const entry of REF_PREFIX_REGISTRY) {
+      this.switches.set(entry.prefix, entry.useNewReference);
+    }
+    this.hydrateState(state);
+  }
+  async withLock(fn) {
+    let release;
+    const wait = this.lock;
+    this.lock = new Promise((r) => {
+      release = r;
+    });
+    await wait;
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
+  }
+};
+
 // server/phase03Store.ts
 var DocumentSequenceGenerator = class {
   constructor() {
     this.counters = /* @__PURE__ */ new Map();
     this.issued = /* @__PURE__ */ new Set();
     this.lock = Promise.resolve();
+    this.universal = new UniversalReferenceEngine();
   }
   getCurrentFinancialYear(date = /* @__PURE__ */ new Date()) {
     const istOffsetMs = 330 * 6e4;
@@ -56770,6 +57709,11 @@ var DocumentSequenceGenerator = class {
     }
   }
   allocateNextSync(docType, prefix, date = /* @__PURE__ */ new Date()) {
+    if (this.universal.isNewReferenceEnabled(docType)) {
+      const ref = this.universal.allocateSync(docType, { date });
+      this.issued.add(ref.referenceNo);
+      return ref.referenceNo;
+    }
     const fy = this.getCurrentFinancialYear(date);
     const key = `${docType}:${fy}`;
     let next = (this.counters.get(key) ?? 0) + 1;
@@ -56795,6 +57739,39 @@ var DocumentSequenceGenerator = class {
       release();
     }
   }
+  async allocateUniversal(prefixOrType, opts = {}) {
+    let release;
+    const wait = this.lock;
+    this.lock = new Promise((r) => {
+      release = r;
+    });
+    await wait;
+    try {
+      const ref = await this.universal.allocate(prefixOrType, opts);
+      this.issued.add(ref.referenceNo);
+      return ref;
+    } finally {
+      release();
+    }
+  }
+  allocateAtomicTransactionIdSync(date = /* @__PURE__ */ new Date()) {
+    const txnId = this.universal.allocateAtomicTransactionIdSync(date);
+    this.issued.add(txnId);
+    return txnId;
+  }
+  async allocateAtomicTransactionId(date = /* @__PURE__ */ new Date()) {
+    let release;
+    const wait = this.lock;
+    this.lock = new Promise((r) => {
+      release = r;
+    });
+    await wait;
+    try {
+      return this.allocateAtomicTransactionIdSync(date);
+    } finally {
+      release();
+    }
+  }
   getCountersSnapshot(prefixes) {
     const fy = this.getCurrentFinancialYear();
     return ["RECEIPT", "INVOICE", "APPLICATION", "APPOINTMENT"].map((docType) => {
@@ -56810,10 +57787,14 @@ var DocumentSequenceGenerator = class {
     });
   }
   exportState() {
-    return {
+    const base = {
       counters: Object.fromEntries(this.counters.entries()),
       issued: Array.from(this.issued.values())
     };
+    if (this.universal.hasData()) {
+      base.universal = this.universal.exportState();
+    }
+    return base;
   }
   hydrateState(state) {
     if (!state) return;
@@ -56829,6 +57810,9 @@ var DocumentSequenceGenerator = class {
       for (const code of state.issued) {
         if (typeof code === "string" && code) this.issued.add(code);
       }
+    }
+    if (state.universal) {
+      this.universal.hydrateState(state.universal);
     }
   }
   restoreState(state) {
@@ -56847,6 +57831,7 @@ var DocumentSequenceGenerator = class {
         if (typeof code === "string" && code) this.issued.add(code);
       }
     }
+    this.universal.restoreState(state.universal);
   }
 };
 var Phase03Store = class {
@@ -62242,11 +63227,8 @@ function addDaysToIsoTimestamp(baseIso, days) {
   return dt.toISOString();
 }
 function generateCustomerReferralCode(customerId) {
-  const clean = String(customerId || "").trim().toUpperCase();
-  if (clean.startsWith("MCC-")) {
-    return `REF-${clean.slice(4)}`;
-  }
-  return `REF-${clean.replace(/[^A-Z0-9-]/g, "") || import_node_crypto10.default.randomBytes(4).toString("hex").toUpperCase()}`;
+  const fallback = import_node_crypto10.default.randomBytes(4).toString("hex").toUpperCase();
+  return deriveCustomerReferralCode(customerId, fallback);
 }
 function resolveCustomerByReferralInput(erp, rawCode) {
   const trimmed = String(rawCode || "").trim();
@@ -64636,12 +65618,12 @@ function safeAsyncHandler(handler2) {
     });
   };
 }
-function resolveErpMutationTopics(method, path9) {
+function resolveErpMutationTopics(method, path10) {
   const m = method.toUpperCase();
   if (m !== "POST" && m !== "PUT" && m !== "PATCH" && m !== "DELETE") {
     return [];
   }
-  const cleanPath = path9.split("?")[0];
+  const cleanPath = path10.split("?")[0];
   if (cleanPath === "/customers/reserve-id" || cleanPath === "/customers/verify-reservation" || cleanPath === "/applications/check-duplicate" || cleanPath.startsWith("/storage/")) {
     return [];
   }
@@ -65134,7 +66116,7 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
       {
         customerId,
         referenceNo: String(
-          matched.referenceNo || `MCR-${customerId.replace(/^MCC-/, "")}`
+          deriveCustomerReferenceNo(customerId, typeof matched.referenceNo === "string" ? matched.referenceNo : void 0)
         ).trim(),
         fullName: String(matched.fullName || matched.name || "Customer").trim(),
         fatherOrHusbandName: String(matched.fatherOrHusbandName || "").trim(),
@@ -65584,7 +66566,7 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
                 );
               }
               const existingCid = String(existing.customerId || "");
-              const existingRefNo = String(existing.referenceNo || "") || `MCR-${existingCid.replace(/^MCC-/, "")}`;
+              const existingRefNo = deriveCustomerReferenceNo(existingCid, String(existing.referenceNo || ""));
               const [custCheckSnap, resCheckSnap] = await Promise.all([
                 tx.get(firestore.collection("erp_customers").doc(existingCid)),
                 tx.get(firestore.collection(CUSTOMER_RESERVATIONS_COLLECTION).doc(existingCid))
@@ -65651,7 +66633,7 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
                 "RESERVATION_ALLOCATION_EXHAUSTED"
               );
             }
-            const referenceNo2 = `MCR-${candidateId.replace(/^MCC-/, "")}`;
+            const referenceNo2 = deriveCustomerReferenceNo(candidateId);
             const nowIso = (/* @__PURE__ */ new Date()).toISOString();
             const nextCounters = {
               ...prevCounters,
@@ -65791,7 +66773,7 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
     }
     const customerId = await p3.docSequence.allocateNext("CUSTOMER", "MCC");
     reservedCustomerIds.add(customerId);
-    const referenceNo = `MCR-${customerId.replace(/^MCC-/, "")}`;
+    const referenceNo = deriveCustomerReferenceNo(customerId);
     if (idemKey) {
       customerReservationIdempotencyMap.set(idemKey, {
         customerId,
@@ -65850,7 +66832,7 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
           );
         }
         const customerId = String(doc.customerId || "").trim();
-        const referenceNo = String(doc.referenceNo || "").trim() || `MCR-${customerId.replace(/^MCC-/, "")}`;
+        const referenceNo = deriveCustomerReferenceNo(customerId, String(doc.referenceNo || ""));
         const [custSnap, resSnap] = await Promise.all([
           firestore.collection("erp_customers").doc(customerId).get(),
           firestore.collection(CUSTOMER_RESERVATIONS_COLLECTION).doc(customerId).get()
@@ -66209,7 +67191,7 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
           }
           allocatedCustomerId = customerId;
           const referenceNo = sanitizeText(
-            String(b.referenceNo || `MCR-${customerId.replace(/^MCC-/, "")}`)
+            deriveCustomerReferenceNo(customerId, b.referenceNo ? String(b.referenceNo) : void 0)
           ).slice(0, 64);
           const now = (/* @__PURE__ */ new Date()).toISOString();
           const presentAddress = sanitizeText(String(b.presentAddress ?? `${village}, ${b.district || "Murshidabad"}`));
@@ -67234,7 +68216,7 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
           };
         });
         const referenceNo = sanitizeText(
-          String(raw.referenceNo || `MCR-${customerId.replace(/^MCC-/, "")}`)
+          deriveCustomerReferenceNo(customerId, raw.referenceNo ? String(raw.referenceNo) : void 0)
         ).slice(0, 64);
         if (!existing) {
           const village = sanitizeText(String(raw.village ?? "Local Area")).slice(0, 120) || "Local Area";
@@ -67454,7 +68436,7 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
         const restored = {
           id: erp.nextNumericId("customer"),
           customerId: appItem.customerId,
-          referenceNo: `MCR-${appItem.customerId.replace(/^MCC-/, "")}`,
+          referenceNo: deriveCustomerReferenceNo(appItem.customerId),
           fullName: sanitizeText(snap.fullName).slice(0, 120),
           fatherOrHusbandName: sanitizeText(snap.fatherOrHusbandName || "").slice(0, 120),
           dob: sanitizeText(snap.dob || "").slice(0, 32),
@@ -67863,7 +68845,7 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
             });
             if (commit === true && rowErrors.length === 0) {
               const customerId = await p3.docSequence.allocateNext("CUSTOMER", "MCC");
-              const referenceNo = `MCR-${customerId.replace(/^MCC-/, "")}`;
+              const referenceNo = deriveCustomerReferenceNo(customerId);
               const now = (/* @__PURE__ */ new Date()).toISOString();
               const bulkCustomer = {
                 id: erp.nextNumericId("customer"),
@@ -69995,7 +70977,7 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
             const invoiceNo = validatedInitialPayAmtPaise >= finalNetPayablePaise ? await p3.docSequence.allocateNext("INVOICE", p3.globalConfig.prefixes.INVOICE) : void 0;
             const initialPaymentRecord = {
               id: erp.nextNumericId("payment"),
-              transactionId: `TXN-${Date.now().toString().slice(-8)}-${erp.payments.length + 1}`,
+              transactionId: await p3.docSequence.allocateAtomicTransactionId(),
               receiptNo,
               invoiceNo,
               applicationNo,
@@ -70639,7 +71621,7 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
               const invoiceNo = becomesFull ? await p3.docSequence.allocateNext("INVOICE", p3.globalConfig.prefixes.INVOICE) : void 0;
               createdPaymentRecord = {
                 id: erp.nextNumericId("payment"),
-                transactionId: `TXN-${Date.now().toString().slice(-8)}-${erp.payments.length + 1}`,
+                transactionId: await p3.docSequence.allocateAtomicTransactionId(),
                 receiptNo,
                 invoiceNo,
                 applicationNo: application.applicationNo,
@@ -72739,7 +73721,7 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
           const paymentNumId = erp.nextNumericId("payment");
           const payment = {
             id: paymentNumId,
-            transactionId: `TXN-${Date.now().toString().slice(-6)}-${String(paymentNumId).padStart(4, "0")}`,
+            transactionId: await p3.docSequence.allocateAtomicTransactionId(),
             receiptNo,
             invoiceNo,
             applicationNo: application.applicationNo,
@@ -73188,7 +74170,7 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
     }
     const txnId = decodeURIComponent(req.params.transactionId);
     const payment = erp.payments.find(
-      (p) => p.transactionId === txnId || p.receiptNo === txnId
+      (p) => p.transactionId === txnId || p.receiptNo === txnId || p.referenceNo === txnId
     );
     if (!payment) return fail(res, "Transaction / Receipt not found.", 404);
     if (payment.isVoided) {
@@ -75909,9 +76891,9 @@ function registerWbsedclRoutes(app, erpStore, requireAuth) {
     const receiptCharge = 5;
     const totalAmount = round2(bill + serviceCharge + receiptCharge);
     const now = (/* @__PURE__ */ new Date()).toISOString();
-    const nextNum = erpStore.payments.length + 1;
-    const transactionId = `TXN-WBSEDCL-${Date.now()}-${nextNum}`;
-    const receiptNo = `MCR-2026-27-${String(nextNum).padStart(6, "0")}`;
+    const p3Seq = erpStore.phase03Store.docSequence;
+    const transactionId = p3Seq.allocateAtomicTransactionIdSync();
+    const receiptNo = p3Seq.allocateNextSync("RECEIPT", erpStore.phase03Store.globalConfig.prefixes.RECEIPT);
     const txRecord = {
       transactionId,
       receiptNo,
@@ -78426,10 +79408,10 @@ var import_node_path3 = __toESM(require("node:path"), 1);
 
 // server/cscStore.ts
 var FORBIDDEN_FIELD_REGEX = /^(otp|aadhaar_?otp|upi_?pin|atm_?pin|pin|cvv|card_?cvv|bank_?password|netbanking_?password|mpin)$/i;
-function assertNoForbiddenSensitiveFields(payload, path9 = "body") {
+function assertNoForbiddenSensitiveFields(payload, path10 = "body") {
   if (!payload || typeof payload !== "object") return;
   if (Array.isArray(payload)) {
-    payload.forEach((item, idx) => assertNoForbiddenSensitiveFields(item, `${path9}[${idx}]`));
+    payload.forEach((item, idx) => assertNoForbiddenSensitiveFields(item, `${path10}[${idx}]`));
     return;
   }
   for (const [k, v] of Object.entries(payload)) {
@@ -78439,7 +79421,7 @@ function assertNoForbiddenSensitiveFields(payload, path9 = "body") {
       );
     }
     if (v && typeof v === "object") {
-      assertNoForbiddenSensitiveFields(v, `${path9}.${k}`);
+      assertNoForbiddenSensitiveFields(v, `${path10}.${k}`);
     }
   }
 }
@@ -85254,7 +86236,7 @@ function formatDateDdMmYyyy(isoDate) {
   return m ? `${m[3]}-${m[2]}-${m[1]}` : isoDate;
 }
 function getCustomerReferenceNo(customer) {
-  return customer.referenceNo?.trim() || (customer.customerId ? `MCR-${customer.customerId.replace(/^MCC-/, "")}` : "");
+  return customer.referenceNo?.trim() || deriveCustomerReferenceNo(customer.customerId);
 }
 function resolveLinkedCustomer(erp, params) {
   const cleanCid = String(params.existingCustomerId || "").trim().toUpperCase();
@@ -90043,7 +91025,7 @@ var FinanceStore = class _FinanceStore {
     this.seqCounters[prefix] = (this.seqCounters[prefix] ?? 0) + 1;
     return `${prefix}-${String(this.seqCounters[prefix]).padStart(4, "0")}`;
   }
-  nextVoucherNo(voucherType) {
+  nextVoucherNo(voucherType, date = /* @__PURE__ */ new Date()) {
     const codeMap = {
       Receipt: "RV",
       Payment: "PV",
@@ -90060,8 +91042,12 @@ var FinanceStore = class _FinanceStore {
       Opening: "OP"
     };
     const p = codeMap[voucherType] || "JV";
+    if (this.phase03Store?.docSequence?.universal?.isNewReferenceEnabled(p)) {
+      return this.phase03Store.docSequence.universal.allocateSync(p, { date }).referenceNo;
+    }
     const num = this.voucherCounter++;
-    return `MC-${p}-2026-${String(num).padStart(5, "0")}`;
+    const year = getAsiaKolkataTimestampParts(date).calendarYear;
+    return `MC-${p}-${year}-${String(num).padStart(5, "0")}`;
   }
   getAccountBalance(accountCode, entityCode = "ENT-MAIN") {
     const report = computeFinancialStatements({
@@ -90833,7 +91819,7 @@ var FinanceStore = class _FinanceStore {
     const smsConfigured = Boolean(this.phase03Store.getSmsGatewayConfig().apiKey);
     const smtpConfigured = Boolean(process.env.SMTP_HOST && process.env.SMTP_USER);
     const cert = {
-      certificateNo: `MC-CERT-${(/* @__PURE__ */ new Date()).getFullYear()}-${String(Math.floor(1e3 + Math.random() * 9e3))}`,
+      certificateNo: `MC-CERT-${getAsiaKolkataTimestampParts().calendarYear}-${String(Math.floor(1e3 + Math.random() * 9e3))}`,
       generatedAt: (/* @__PURE__ */ new Date()).toISOString(),
       generatedBy: actorUserId,
       overallVerdict: checksPassed === checks.length ? "VERIFIED_PASS" : "ATTENTION_REQUIRED",
@@ -112992,6 +113978,1767 @@ function registerAnnapurnaRoutes(app, securityStore, annapurnaStore, requireAuth
   });
 }
 
+// server/lpgStore.ts
+var import_node_fs8 = __toESM(require("node:fs"), 1);
+var import_node_path8 = __toESM(require("node:path"), 1);
+
+// shared/lpgTypes.ts
+var FORBIDDEN_CREDENTIAL_KEY_REGEX = /^(?:password|indianoilpassword|apppassword|otp|indianoilotp|mpin|pin|apppin|accesstoken|refreshtoken|bearertoken|sessiontoken|indianoiltoken|apikey|secret|credential)$/i;
+function assertNoIndianOilCredentials(input) {
+  if (!input || typeof input !== "object") return;
+  if (Array.isArray(input)) {
+    for (const item of input) assertNoIndianOilCredentials(item);
+    return;
+  }
+  for (const [key, value] of Object.entries(input)) {
+    const normalized = key.replace(/[_\-\s]/g, "");
+    if (FORBIDDEN_CREDENTIAL_KEY_REGEX.test(normalized)) {
+      const err = new Error(`Forbidden credential field "${key}" rejected: IndianOil passwords, OTPs, MPINs, PINs, and tokens must never be stored.`);
+      err.statusCode = 400;
+      err.code = "FORBIDDEN_CREDENTIAL_FIELD";
+      throw err;
+    }
+    if (value && typeof value === "object") {
+      assertNoIndianOilCredentials(value);
+    }
+  }
+}
+function addIsoDays(dateStr, days) {
+  const dt = /* @__PURE__ */ new Date(`${dateStr}T00:00:00Z`);
+  if (Number.isNaN(dt.getTime())) return "";
+  dt.setUTCDate(dt.getUTCDate() + days);
+  return dt.toISOString().slice(0, 10);
+}
+function diffIsoDays(fromStr, toStr) {
+  const a = (/* @__PURE__ */ new Date(`${fromStr}T00:00:00Z`)).getTime();
+  const b = (/* @__PURE__ */ new Date(`${toStr}T00:00:00Z`)).getTime();
+  if (Number.isNaN(a) || Number.isNaN(b)) return 0;
+  return Math.round((b - a) / 864e5);
+}
+function computeLpgExpectedClosingCash(params) {
+  return Number(params.openingBalance || 0) + Number(params.cashReceived || 0) + Number(params.otherReceipts || 0) - Number(params.expenses || 0) - Number(params.refunds || 0) - Number(params.bankDeposits || 0);
+}
+function calculateLpgReminders(params) {
+  const today = params.todayIso || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+  return params.connections.map((conn) => {
+    const connBookings = params.bookings.filter((b) => b.connectionId === conn.connectionId);
+    const validBookings = connBookings.filter((b) => b.status !== "Draft" && b.status !== "Cancelled").sort((a, b) => (b.deliveryDate ?? b.bookingDate).localeCompare(a.deliveryDate ?? a.bookingDate));
+    const latestValid = validBookings[0];
+    const ignoredDraftCancelledCount = connBookings.filter(
+      (b) => b.status === "Draft" || b.status === "Cancelled"
+    ).length;
+    const basisDate = params.rule.basis === "Delivery Date" ? latestValid?.deliveryDate ?? conn.lastDeliveredDate ?? latestValid?.bookingDate ?? conn.connectionDate : latestValid?.bookingDate ?? conn.lastDeliveredDate ?? conn.connectionDate;
+    const dueDate = addIsoDays(basisDate, params.rule.intervalDays);
+    const remindOnDate = addIsoDays(dueDate, -params.rule.advanceDays);
+    const daysUntilDue = diffIsoDays(today, dueDate);
+    const status = daysUntilDue < 0 ? "Overdue" : daysUntilDue <= params.rule.advanceDays ? "Due Soon" : "Upcoming";
+    return {
+      connectionId: conn.connectionId,
+      customerId: conn.customerId,
+      consumerNumber: conn.consumerNumber,
+      customerName: params.customerNamesById.get(conn.customerId) ?? conn.customerId,
+      basis: params.rule.basis,
+      basisDate,
+      intervalDays: params.rule.intervalDays,
+      advanceDays: params.rule.advanceDays,
+      dueDate,
+      remindOnDate,
+      daysUntilDue,
+      status,
+      ignoredDraftCancelledCount,
+      ruleVersion: params.rule.version
+    };
+  });
+}
+function getFinancialYearLabel(date = /* @__PURE__ */ new Date()) {
+  const year = date.getUTCFullYear();
+  const month = date.getUTCMonth() + 1;
+  const start = month >= 4 ? year : year - 1;
+  return `${start}-${String((start + 1) % 100).padStart(2, "0")}`;
+}
+
+// server/lpgStore.ts
+function createInitialState() {
+  const now = (/* @__PURE__ */ new Date()).toISOString();
+  const today = now.slice(0, 10);
+  return {
+    distributors: [],
+    connections: [],
+    bookings: [],
+    bookingEvents: [],
+    reminderRules: [
+      {
+        ruleId: "RULE-0001",
+        version: 1,
+        basis: "Delivery Date",
+        intervalDays: 25,
+        advanceDays: 3,
+        scope: "All Domestic",
+        effectiveDate: today,
+        reason: "Baseline default reminder rule (Delivery Date + 25 days, 3 days advance).",
+        active: true,
+        updatedBy: "SYSTEM_DEFAULT",
+        updatedAt: now
+      }
+    ],
+    followUps: [],
+    deliveries: [],
+    services: [],
+    products: [],
+    productHistory: [],
+    collections: [],
+    paymentTransactions: [],
+    cashRegisters: [],
+    cashClosings: [],
+    expenses: [],
+    notifications: [],
+    complaints: [],
+    aiAuditLogs: [],
+    auditLogs: [],
+    settings: {
+      moduleEnabled: true,
+      officialChargeDisclaimer: "Local shop assistance fees are configurable and separate from official IndianOil cylinder charges.",
+      smsProviderConfigured: Boolean(process.env.FAST2SMS_API_KEY || process.env.SMS_API_KEY),
+      whatsappProviderConfigured: Boolean(
+        process.env.WHATSAPP_API_KEY && process.env.WHATSAPP_API_KEY !== "MY_WHATSAPP_API_KEY"
+      ),
+      requireRefVerificationBeforeDelivery: true,
+      updatedBy: "SYSTEM_DEFAULT",
+      updatedAt: now
+    },
+    sequences: {
+      connection: 0,
+      booking: 0,
+      event: 0,
+      followUp: 0,
+      delivery: 0,
+      service: 0,
+      product: 0,
+      history: 0,
+      collection: 0,
+      payment: 0,
+      closing: 0,
+      expense: 0,
+      notification: 0,
+      complaint: 0,
+      aiLog: 0,
+      audit: 0,
+      distributor: 0
+    }
+  };
+}
+var LpgStore = class {
+  constructor(options = {}) {
+    this.hydratedFromFirestore = false;
+    const defaultPath = process.env.NODE_ENV === "test" ? null : process.env.MUN_LPG_PERSISTENCE_PATH?.trim() || import_node_path8.default.resolve(process.cwd(), ".runtime", "lpg-store.json");
+    this.persistencePath = options.persistencePath === void 0 ? defaultPath : options.persistencePath;
+    this.enableFirestoreSync = options.enableFirestoreSync ?? !isTestRuntimeWithoutEmulator();
+    this.state = createInitialState();
+    this.loadFromDisk();
+  }
+  loadFromDisk() {
+    if (!this.persistencePath) return;
+    try {
+      if (!import_node_fs8.default.existsSync(this.persistencePath)) return;
+      const raw = JSON.parse(import_node_fs8.default.readFileSync(this.persistencePath, "utf8"));
+      const base = createInitialState();
+      this.state = {
+        ...base,
+        ...raw,
+        settings: { ...base.settings, ...raw.settings ?? {} },
+        sequences: { ...base.sequences, ...raw.sequences ?? {} }
+      };
+    } catch (err) {
+      logSafeFirestoreSyncError("LPG_LOAD_DISK", err);
+    }
+  }
+  saveToDisk() {
+    if (!this.persistencePath) return;
+    try {
+      const dir = import_node_path8.default.dirname(this.persistencePath);
+      import_node_fs8.default.mkdirSync(dir, { recursive: true });
+      const tmp = `${this.persistencePath}.tmp`;
+      import_node_fs8.default.writeFileSync(tmp, JSON.stringify(this.state, null, 2), "utf8");
+      import_node_fs8.default.renameSync(tmp, this.persistencePath);
+    } catch (err) {
+      logSafeFirestoreSyncError("LPG_SAVE_DISK", err);
+    }
+  }
+  syncDoc(collection, docId, data) {
+    if (!this.enableFirestoreSync) return;
+    const db = getFirebaseAdminFirestore();
+    if (!db) return;
+    const payload = stripUndefinedDeep(data);
+    void db.collection(collection).doc(docId).set(payload, { merge: false }).catch((err) => {
+      logSafeFirestoreSyncError(`LPG_SYNC_${collection}:${docId}`, err);
+    });
+  }
+  async hydrateFromFirestoreIfAvailable() {
+    if (this.hydratedFromFirestore || !this.enableFirestoreSync) return;
+    const db = getFirebaseAdminFirestore();
+    if (!db) return;
+    try {
+      const readCol = async (name) => {
+        const snap = await db.collection(name).limit(500).get();
+        return snap.docs.map((d) => d.data());
+      };
+      const [
+        distributors,
+        connections,
+        bookings,
+        bookingEvents,
+        reminderRules,
+        followUps,
+        deliveries,
+        services,
+        products,
+        productHistory,
+        collections,
+        paymentTransactions,
+        cashRegisters,
+        cashClosings,
+        expenses,
+        notifications,
+        complaints,
+        aiAuditLogs,
+        auditLogs
+      ] = await Promise.all([
+        readCol("lpg_distributors"),
+        readCol("lpg_connections"),
+        readCol("lpg_bookings"),
+        readCol("lpg_booking_events"),
+        readCol("lpg_reminder_rules"),
+        readCol("lpg_followups"),
+        readCol("lpg_deliveries"),
+        readCol("lpg_services"),
+        readCol("lpg_products"),
+        readCol("lpg_product_history"),
+        readCol("lpg_collections"),
+        readCol("lpg_payment_transactions"),
+        readCol("lpg_cash_register"),
+        readCol("lpg_cash_closings"),
+        readCol("lpg_expenses"),
+        readCol("lpg_notifications"),
+        readCol("lpg_complaints"),
+        readCol("lpg_ai_audit_logs"),
+        readCol("lpg_audit_logs")
+      ]);
+      const settingsSnap = await db.collection("lpg_settings").doc("default").get();
+      if (connections.length > 0 || bookings.length > 0 || distributors.length > 0) {
+        this.state.distributors = distributors;
+        this.state.connections = connections;
+        this.state.bookings = bookings;
+        this.state.bookingEvents = bookingEvents;
+        if (reminderRules.length > 0) {
+          this.state.reminderRules = reminderRules.sort((a, b) => b.version - a.version);
+        }
+        this.state.followUps = followUps;
+        this.state.deliveries = deliveries;
+        this.state.services = services;
+        this.state.products = products;
+        this.state.productHistory = productHistory;
+        this.state.collections = collections;
+        this.state.paymentTransactions = paymentTransactions;
+        this.state.cashRegisters = cashRegisters;
+        this.state.cashClosings = cashClosings;
+        this.state.expenses = expenses;
+        this.state.notifications = notifications;
+        this.state.complaints = complaints;
+        this.state.aiAuditLogs = aiAuditLogs;
+        this.state.auditLogs = auditLogs;
+        if (settingsSnap.exists) {
+          this.state.settings = { ...this.state.settings, ...settingsSnap.data() };
+        }
+        this.realignSequences();
+      }
+      this.hydratedFromFirestore = true;
+    } catch (err) {
+      logSafeFirestoreSyncError("LPG_HYDRATE", err);
+    }
+  }
+  realignSequences() {
+    const s2 = this.state;
+    s2.sequences.distributor = Math.max(s2.sequences.distributor, s2.distributors.length);
+    s2.sequences.connection = Math.max(s2.sequences.connection, s2.connections.length);
+    s2.sequences.booking = Math.max(s2.sequences.booking, s2.bookings.length);
+    s2.sequences.event = Math.max(s2.sequences.event, s2.bookingEvents.length);
+    s2.sequences.followUp = Math.max(s2.sequences.followUp, s2.followUps.length);
+    s2.sequences.delivery = Math.max(s2.sequences.delivery, s2.deliveries.length);
+    s2.sequences.service = Math.max(s2.sequences.service, s2.services.length);
+    s2.sequences.product = Math.max(s2.sequences.product, s2.products.length);
+    s2.sequences.history = Math.max(s2.sequences.history, s2.productHistory.length);
+    s2.sequences.collection = Math.max(s2.sequences.collection, s2.collections.length);
+    s2.sequences.payment = Math.max(s2.sequences.payment, s2.paymentTransactions.length);
+    s2.sequences.closing = Math.max(s2.sequences.closing, s2.cashClosings.length);
+    s2.sequences.expense = Math.max(s2.sequences.expense, s2.expenses.length);
+    s2.sequences.notification = Math.max(s2.sequences.notification, s2.notifications.length);
+    s2.sequences.complaint = Math.max(s2.sequences.complaint, s2.complaints.length);
+    s2.sequences.aiLog = Math.max(s2.sequences.aiLog, s2.aiAuditLogs.length);
+    s2.sequences.audit = Math.max(s2.sequences.audit, s2.auditLogs.length);
+  }
+  getSnapshot() {
+    return {
+      ...this.state,
+      settings: {
+        ...this.state.settings,
+        smsProviderConfigured: Boolean(process.env.FAST2SMS_API_KEY || process.env.SMS_API_KEY),
+        whatsappProviderConfigured: Boolean(
+          process.env.WHATSAPP_API_KEY && process.env.WHATSAPP_API_KEY !== "MY_WHATSAPP_API_KEY"
+        )
+      }
+    };
+  }
+  appendAudit(actor, role, action, entity, summary) {
+    this.state.sequences.audit += 1;
+    const record = {
+      auditId: `LPGAUD-${String(this.state.sequences.audit).padStart(6, "0")}`,
+      timestamp: (/* @__PURE__ */ new Date()).toISOString(),
+      actor,
+      role,
+      action,
+      entity,
+      summary,
+      immutableLock: true
+    };
+    this.state.auditLogs.unshift(record);
+    this.saveToDisk();
+    this.syncDoc("lpg_audit_logs", record.auditId, record);
+    return record;
+  }
+  appendAiAudit(entry) {
+    this.state.sequences.aiLog += 1;
+    const record = {
+      aiLogId: `LPGAI-${String(this.state.sequences.aiLog).padStart(6, "0")}`,
+      ...entry,
+      createdAt: (/* @__PURE__ */ new Date()).toISOString()
+    };
+    this.state.aiAuditLogs.unshift(record);
+    this.saveToDisk();
+    this.syncDoc("lpg_ai_audit_logs", record.aiLogId, record);
+    return record;
+  }
+  createDistributor(input, actor, role) {
+    this.state.sequences.distributor += 1;
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const record = {
+      ...input,
+      distributorId: `DIST-${String(this.state.sequences.distributor).padStart(4, "0")}`,
+      active: true,
+      createdAt: now,
+      updatedAt: now
+    };
+    this.state.distributors.unshift(record);
+    this.saveToDisk();
+    this.syncDoc("lpg_distributors", record.distributorId, record);
+    this.appendAudit(actor, role, "DISTRIBUTOR_CREATED", record.distributorId, `Added distributor ${record.name}`);
+    return record;
+  }
+  createConnection(input, actor, role) {
+    const consumerUpper = input.consumerNumber.trim().toUpperCase();
+    if (!consumerUpper) {
+      throw this.httpError(400, "CONSUMER_NUMBER_REQUIRED", "Consumer Number is required.");
+    }
+    if (this.state.connections.some((c) => c.consumerNumber.trim().toUpperCase() === consumerUpper)) {
+      throw this.httpError(409, "DUPLICATE_CONSUMER_NUMBER", `Consumer Number "${consumerUpper}" is already registered.`);
+    }
+    const cleanLpgId = input.lpgId.trim();
+    if (cleanLpgId) {
+      if (!/^\d{17}$/.test(cleanLpgId)) {
+        throw this.httpError(400, "INVALID_LPG_ID", "LPG ID must be exactly 17 digits when provided.");
+      }
+      if (this.state.connections.some((c) => c.lpgId === cleanLpgId)) {
+        throw this.httpError(409, "DUPLICATE_LPG_ID", `LPG ID "${cleanLpgId}" is already registered.`);
+      }
+    }
+    this.state.sequences.connection += 1;
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const record = {
+      ...input,
+      connectionId: `LPGC-${String(this.state.sequences.connection).padStart(6, "0")}`,
+      consumerNumber: consumerUpper,
+      lpgId: cleanLpgId,
+      activeStatus: "Active",
+      lastDeliveredDate: null,
+      createdBy: actor,
+      createdAt: now,
+      updatedAt: now
+    };
+    this.state.connections.unshift(record);
+    this.saveToDisk();
+    this.syncDoc("lpg_connections", record.connectionId, record);
+    this.appendAudit(actor, role, "CONNECTION_CREATED", record.connectionId, `Linked ${record.consumerNumber} (${record.connectionType}) to CRM customer ${record.customerId}.`);
+    return record;
+  }
+  getConnectionById(connectionId) {
+    return this.state.connections.find((c) => c.connectionId === connectionId);
+  }
+  getBookingById(bookingId) {
+    return this.state.bookings.find((b) => b.bookingId === bookingId);
+  }
+  appendBookingEvent(booking, eventType, previousValue, newValue, actor, role, note) {
+    this.state.sequences.event += 1;
+    const ev = {
+      eventId: `LPGEV-${String(this.state.sequences.event).padStart(6, "0")}`,
+      bookingId: booking.bookingId,
+      internalErpRef: booking.internalErpRef,
+      eventType,
+      previousValue,
+      newValue,
+      actor,
+      role,
+      note,
+      createdAt: (/* @__PURE__ */ new Date()).toISOString()
+    };
+    this.state.bookingEvents.unshift(ev);
+    this.syncDoc("lpg_booking_events", ev.eventId, ev);
+  }
+  createBooking(input, actor, role) {
+    const conn = this.getConnectionById(input.connectionId);
+    if (!conn) {
+      throw this.httpError(404, "CONNECTION_NOT_FOUND", "LPG connection not found.");
+    }
+    this.state.sequences.booking += 1;
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const fy = getFinancialYearLabel(new Date(now));
+    const internalErpRef = `LPG-${fy}-${String(this.state.sequences.booking).padStart(6, "0")}`;
+    const officialRef = (input.officialBookingRef ?? "").trim();
+    const refVerificationStatus = input.status === "Draft" ? officialRef ? "Pending Verification" : "Not Issued" : "Pending Verification";
+    const cylAmt = Math.max(0, Number(input.cylinderAmount) || 0);
+    const feeAmt = Math.max(0, Number(input.serviceFee) || 0);
+    const booking = {
+      bookingId: `LPGBK-${String(this.state.sequences.booking).padStart(6, "0")}`,
+      internalErpRef,
+      officialBookingRef: officialRef,
+      refVerificationStatus,
+      connectionId: conn.connectionId,
+      customerId: conn.customerId,
+      cylinderType: input.cylinderType,
+      bookingDate: input.bookingDate || now.slice(0, 10),
+      deliveryDate: input.status === "Delivered" ? now.slice(0, 10) : null,
+      status: input.status,
+      cylinderAmount: cylAmt,
+      serviceFee: feeAmt,
+      paidAmount: 0,
+      paymentMode: input.paymentMode,
+      notes: (input.notes ?? "").trim(),
+      createdBy: actor,
+      createdAt: now,
+      updatedAt: now
+    };
+    this.state.bookings.unshift(booking);
+    this.appendBookingEvent(booking, "CREATED", "", `${booking.status} (${refVerificationStatus})`, actor, role, `Created ${internalErpRef}`);
+    if (booking.status !== "Draft" && booking.status !== "Cancelled" && cylAmt + feeAmt > 0) {
+      this.recordCollection(booking.customerId, booking.bookingId, "Cylinder Value", cylAmt);
+      if (feeAmt > 0) {
+        this.recordCollection(booking.customerId, booking.bookingId, "Local Service Fee", feeAmt);
+      }
+    }
+    if (booking.status === "Delivered") {
+      conn.lastDeliveredDate = booking.deliveryDate;
+      conn.updatedAt = now;
+      this.syncDoc("lpg_connections", conn.connectionId, conn);
+    }
+    this.saveToDisk();
+    this.syncDoc("lpg_bookings", booking.bookingId, booking);
+    this.appendAudit(actor, role, "BOOKING_CREATED", booking.internalErpRef, `Status ${booking.status}; Official Ref: ${officialRef || "Pending Verification"}.`);
+    return booking;
+  }
+  updateBookingRef(bookingId, officialBookingRef, verificationStatus, note, actor, role) {
+    const booking = this.getBookingById(bookingId);
+    if (!booking) throw this.httpError(404, "BOOKING_NOT_FOUND", "Booking not found.");
+    const cleanRef = officialBookingRef.trim();
+    if (verificationStatus === "Verified" && !cleanRef) {
+      throw this.httpError(400, "OFFICIAL_REF_REQUIRED", "Official IndianOil Booking Reference is required before marking Verified.");
+    }
+    const prev = `${booking.officialBookingRef || "(empty)"} [${booking.refVerificationStatus}]`;
+    booking.officialBookingRef = cleanRef;
+    booking.refVerificationStatus = verificationStatus;
+    booking.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+    const evType = verificationStatus === "Verified" ? "REF_VERIFIED" : verificationStatus === "Mismatch" ? "REF_MISMATCH" : "OFFICIAL_REF_UPDATED";
+    this.appendBookingEvent(booking, evType, prev, `${cleanRef || "(empty)"} [${verificationStatus}]`, actor, role, note);
+    this.saveToDisk();
+    this.syncDoc("lpg_bookings", booking.bookingId, booking);
+    this.appendAudit(actor, role, evType, booking.internalErpRef, `Official Ref updated to ${cleanRef || "blank"} (${verificationStatus}).`);
+    return booking;
+  }
+  updateBookingStatus(bookingId, status, deliveryDate, actor, role) {
+    const booking = this.getBookingById(bookingId);
+    if (!booking) throw this.httpError(404, "BOOKING_NOT_FOUND", "Booking not found.");
+    const prev = booking.status;
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    if (status === "Delivered" && this.state.settings.requireRefVerificationBeforeDelivery && booking.refVerificationStatus !== "Verified") {
+      throw this.httpError(409, "REF_VERIFICATION_REQUIRED", "Verify Official IndianOil Booking Reference before marking Delivered (or disable policy in Settings).");
+    }
+    booking.status = status;
+    if (deliveryDate !== void 0) {
+      booking.deliveryDate = deliveryDate;
+    } else if (status === "Delivered" && !booking.deliveryDate) {
+      booking.deliveryDate = now.slice(0, 10);
+    }
+    booking.updatedAt = now;
+    if (status === "Delivered" && booking.deliveryDate) {
+      const conn = this.getConnectionById(booking.connectionId);
+      if (conn) {
+        conn.lastDeliveredDate = booking.deliveryDate;
+        conn.updatedAt = now;
+        this.syncDoc("lpg_connections", conn.connectionId, conn);
+      }
+    }
+    this.appendBookingEvent(booking, "STATUS_CHANGED", prev, status, actor, role, `Status updated to ${status}`);
+    this.saveToDisk();
+    this.syncDoc("lpg_bookings", booking.bookingId, booking);
+    this.appendAudit(actor, role, "BOOKING_STATUS_CHANGED", booking.internalErpRef, `${prev} -> ${status}`);
+    return booking;
+  }
+  saveReminderRule(input, actor, role) {
+    if (!input.reason.trim()) {
+      throw this.httpError(400, "REASON_REQUIRED", "A change reason is required for Reminder Rule version history.");
+    }
+    const intervalDays = Math.round(Number(input.intervalDays));
+    const advanceDays = Math.round(Number(input.advanceDays));
+    if (intervalDays < 1 || intervalDays > 365) {
+      throw this.httpError(400, "INVALID_INTERVAL", "Interval days must be between 1 and 365.");
+    }
+    if (advanceDays < 0 || advanceDays > 90) {
+      throw this.httpError(400, "INVALID_ADVANCE", "Advance days must be between 0 and 90.");
+    }
+    const nextVersion = (this.state.reminderRules[0]?.version ?? 0) + 1;
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    for (const r of this.state.reminderRules) {
+      if (r.active) {
+        r.active = false;
+        this.syncDoc("lpg_reminder_rules", r.ruleId, r);
+      }
+    }
+    const rule = {
+      ruleId: `RULE-${String(nextVersion).padStart(4, "0")}`,
+      version: nextVersion,
+      basis: input.basis,
+      intervalDays,
+      advanceDays,
+      scope: input.scope,
+      effectiveDate: input.effectiveDate || now.slice(0, 10),
+      reason: input.reason.trim(),
+      active: true,
+      updatedBy: actor,
+      updatedAt: now
+    };
+    this.state.reminderRules.unshift(rule);
+    this.saveToDisk();
+    this.syncDoc("lpg_reminder_rules", rule.ruleId, rule);
+    this.appendAudit(actor, role, "REMINDER_RULE_CREATED", rule.ruleId, `v${rule.version}: ${rule.basis} +${rule.intervalDays}d, advance ${rule.advanceDays}d (${rule.reason})`);
+    return rule;
+  }
+  getActiveReminderRule() {
+    return this.state.reminderRules.find((r) => r.active) ?? this.state.reminderRules[0];
+  }
+  createFollowUp(input, actor, role) {
+    this.state.sequences.followUp += 1;
+    const rec = {
+      ...input,
+      followUpId: `LPGFU-${String(this.state.sequences.followUp).padStart(6, "0")}`,
+      createdBy: actor,
+      createdAt: (/* @__PURE__ */ new Date()).toISOString()
+    };
+    this.state.followUps.unshift(rec);
+    this.saveToDisk();
+    this.syncDoc("lpg_followups", rec.followUpId, rec);
+    this.appendAudit(actor, role, "FOLLOWUP_CREATED", rec.followUpId, `${rec.channel} \xB7 ${rec.outcome}`);
+    return rec;
+  }
+  createOrUpdateDelivery(input, actor, role) {
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const existing = input.deliveryId ? this.state.deliveries.find((d) => d.deliveryId === input.deliveryId) : void 0;
+    if (existing) {
+      existing.deliveryDate = input.deliveryDate || existing.deliveryDate;
+      existing.cylinderSerialOut = input.cylinderSerialOut;
+      existing.cylinderSerialIn = input.cylinderSerialIn;
+      existing.deliveryStaff = input.deliveryStaff;
+      existing.status = input.status;
+      existing.receiverNote = input.receiverNote;
+      existing.updatedBy = actor;
+      existing.updatedAt = now;
+      this.saveToDisk();
+      this.syncDoc("lpg_deliveries", existing.deliveryId, existing);
+      this.appendAudit(actor, role, "DELIVERY_UPDATED", existing.deliveryId, `Status ${existing.status}`);
+      return existing;
+    }
+    this.state.sequences.delivery += 1;
+    const rec = {
+      deliveryId: `LPGDL-${String(this.state.sequences.delivery).padStart(6, "0")}`,
+      bookingId: input.bookingId,
+      connectionId: input.connectionId,
+      customerId: input.customerId,
+      customerName: input.customerName,
+      consumerNumber: input.consumerNumber,
+      deliveryDate: input.deliveryDate || now.slice(0, 10),
+      cylinderSerialOut: input.cylinderSerialOut,
+      cylinderSerialIn: input.cylinderSerialIn,
+      deliveryStaff: input.deliveryStaff,
+      status: input.status,
+      receiverNote: input.receiverNote,
+      updatedBy: actor,
+      updatedAt: now
+    };
+    this.state.deliveries.unshift(rec);
+    this.saveToDisk();
+    this.syncDoc("lpg_deliveries", rec.deliveryId, rec);
+    this.appendAudit(actor, role, "DELIVERY_CREATED", rec.deliveryId, `Status ${rec.status} for ${rec.consumerNumber}`);
+    return rec;
+  }
+  createService(input, actor, role) {
+    this.state.sequences.service += 1;
+    const rec = {
+      serviceId: `LPGSVC-${String(this.state.sequences.service).padStart(4, "0")}`,
+      name: input.name.trim(),
+      category: input.category.trim(),
+      unitPrice: Math.max(0, Number(input.unitPrice) || 0),
+      priceDisclaimer: input.priceDisclaimer?.trim() || "Configurable local shop fee (not an official IndianOil charge).",
+      active: true,
+      updatedBy: actor,
+      updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+    };
+    this.state.services.unshift(rec);
+    this.saveToDisk();
+    this.syncDoc("lpg_services", rec.serviceId, rec);
+    this.appendAudit(actor, role, "SERVICE_CREATED", rec.serviceId, `Added service ${rec.name} (\u20B9${rec.unitPrice})`);
+    return rec;
+  }
+  createProduct(input, actor, role) {
+    this.state.sequences.product += 1;
+    const rec = {
+      productId: `LPGPRD-${String(this.state.sequences.product).padStart(4, "0")}`,
+      name: input.name.trim(),
+      category: input.category.trim(),
+      unitPrice: Math.max(0, Number(input.unitPrice) || 0),
+      stockQty: Math.max(0, Math.round(Number(input.stockQty) || 0)),
+      reorderLevel: Math.max(0, Math.round(Number(input.reorderLevel) || 0)),
+      sku: input.sku?.trim() || `SKU-LPG-${String(this.state.sequences.product).padStart(4, "0")}`,
+      active: true,
+      updatedBy: actor,
+      updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+    };
+    this.state.products.unshift(rec);
+    this.saveToDisk();
+    this.syncDoc("lpg_products", rec.productId, rec);
+    this.appendAudit(actor, role, "PRODUCT_CREATED", rec.productId, `Added product ${rec.name} (Stock: ${rec.stockQty})`);
+    return rec;
+  }
+  adjustProductStock(productId, delta, reason, actor, role) {
+    const product = this.state.products.find((p) => p.productId === productId);
+    if (!product) throw this.httpError(404, "PRODUCT_NOT_FOUND", "Product not found.");
+    const nextQty = product.stockQty + Math.round(delta);
+    if (nextQty < 0) {
+      throw this.httpError(400, "INSUFFICIENT_STOCK", `Stock cannot go below 0 (current ${product.stockQty}).`);
+    }
+    product.stockQty = nextQty;
+    product.updatedBy = actor;
+    product.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+    this.state.sequences.history += 1;
+    const hist = {
+      historyId: `LPGHST-${String(this.state.sequences.history).padStart(6, "0")}`,
+      recordType: "STOCK_ADJUSTMENT",
+      productId: product.productId,
+      itemName: product.name,
+      connectionId: null,
+      customerId: null,
+      customerName: "",
+      stockDelta: Math.round(delta),
+      oldSerial: "",
+      newSerial: "",
+      reason: reason.trim() || "Stock adjustment",
+      chargeAmount: 0,
+      actor,
+      approvedBy: actor,
+      immutableLock: true,
+      createdAt: product.updatedAt
+    };
+    this.state.productHistory.unshift(hist);
+    this.saveToDisk();
+    this.syncDoc("lpg_products", product.productId, product);
+    this.syncDoc("lpg_product_history", hist.historyId, hist);
+    this.appendAudit(actor, role, "STOCK_ADJUSTED", product.productId, `Delta ${delta > 0 ? `+${delta}` : delta}; New stock ${nextQty}`);
+    return product;
+  }
+  recordImmutableReplacement(input, actor, role) {
+    if (!input.oldSerial.trim() || !input.newSerial.trim() || !input.reason.trim()) {
+      throw this.httpError(400, "REPLACEMENT_FIELDS_REQUIRED", "Old serial, new serial, and reason are required.");
+    }
+    this.state.sequences.history += 1;
+    const rec = {
+      historyId: `LPGREP-${String(this.state.sequences.history).padStart(6, "0")}`,
+      recordType: "REPLACEMENT",
+      productId: input.productId ?? null,
+      itemName: input.itemName.trim(),
+      connectionId: input.connectionId,
+      customerId: input.customerId,
+      customerName: input.customerName,
+      stockDelta: null,
+      oldSerial: input.oldSerial.trim(),
+      newSerial: input.newSerial.trim(),
+      reason: input.reason.trim(),
+      chargeAmount: Math.max(0, Number(input.chargeAmount) || 0),
+      actor,
+      approvedBy: actor,
+      immutableLock: true,
+      createdAt: (/* @__PURE__ */ new Date()).toISOString()
+    };
+    this.state.productHistory.unshift(rec);
+    this.saveToDisk();
+    this.syncDoc("lpg_product_history", rec.historyId, rec);
+    this.appendAudit(actor, role, "REPLACEMENT_LOCKED", rec.historyId, `Immutable replacement ${rec.oldSerial} -> ${rec.newSerial}`);
+    return rec;
+  }
+  recordCollection(customerId, bookingId, category, amountDue) {
+    this.state.sequences.collection += 1;
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const rec = {
+      collectionId: `LPGCOL-${String(this.state.sequences.collection).padStart(6, "0")}`,
+      date: now.slice(0, 10),
+      customerId,
+      bookingId,
+      category,
+      amountDue,
+      amountCollected: 0,
+      status: "Pending",
+      updatedAt: now
+    };
+    this.state.collections.unshift(rec);
+    this.syncDoc("lpg_collections", rec.collectionId, rec);
+  }
+  recordPayment(input, actor, role) {
+    const amount = Math.max(0, Number(input.amount) || 0);
+    if (amount <= 0) {
+      throw this.httpError(400, "INVALID_AMOUNT", "Payment amount must be greater than zero.");
+    }
+    this.state.sequences.payment += 1;
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const fy = getFinancialYearLabel(new Date(now));
+    const rec = {
+      paymentId: `LPGPAY-${String(this.state.sequences.payment).padStart(6, "0")}`,
+      erpReceiptNo: input.erpReceiptNo || `MCR-${fy}-L${String(this.state.sequences.payment).padStart(5, "0")}`,
+      customerId: input.customerId,
+      customerName: input.customerName,
+      bookingId: input.bookingId ?? null,
+      category: input.category,
+      amount,
+      mode: input.mode,
+      date: input.date || now.slice(0, 10),
+      remarks: (input.remarks ?? "").trim(),
+      recordedBy: actor,
+      createdAt: now
+    };
+    this.state.paymentTransactions.unshift(rec);
+    if (rec.bookingId && rec.category !== "Refund") {
+      const booking = this.getBookingById(rec.bookingId);
+      if (booking) {
+        booking.paidAmount += amount;
+        booking.updatedAt = now;
+        this.syncDoc("lpg_bookings", booking.bookingId, booking);
+      }
+    }
+    this.recalculateCashRegister(rec.date, actor);
+    this.saveToDisk();
+    this.syncDoc("lpg_payment_transactions", rec.paymentId, rec);
+    this.appendAudit(actor, role, "PAYMENT_RECORDED", rec.erpReceiptNo, `${rec.category} \u20B9${rec.amount} via ${rec.mode}`);
+    return rec;
+  }
+  recordExpense(input, actor, role) {
+    const amount = Math.max(0, Number(input.amount) || 0);
+    if (amount <= 0) throw this.httpError(400, "INVALID_AMOUNT", "Expense amount must be greater than zero.");
+    this.state.sequences.expense += 1;
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const rec = {
+      expenseId: `LPGEXP-${String(this.state.sequences.expense).padStart(6, "0")}`,
+      date: input.date || now.slice(0, 10),
+      category: input.category.trim(),
+      description: input.description.trim(),
+      amount,
+      mode: input.mode,
+      recordedBy: actor,
+      createdAt: now
+    };
+    this.state.expenses.unshift(rec);
+    this.recalculateCashRegister(rec.date, actor);
+    this.saveToDisk();
+    this.syncDoc("lpg_expenses", rec.expenseId, rec);
+    this.appendAudit(actor, role, "EXPENSE_RECORDED", rec.expenseId, `${rec.category}: \u20B9${rec.amount}`);
+    return rec;
+  }
+  getOrBuildCashRegister(date) {
+    const existing = this.state.cashRegisters.find((r) => r.date === date);
+    const cashReceived = this.state.paymentTransactions.filter((p) => p.date === date && p.mode === "Cash" && p.category !== "Refund").reduce((sum, p) => sum + p.amount, 0);
+    const paymentRefunds = this.state.paymentTransactions.filter((p) => p.date === date && p.mode === "Cash" && p.category === "Refund").reduce((sum, p) => sum + p.amount, 0);
+    const expenseCash = this.state.expenses.filter((e) => e.date === date && e.mode === "Cash").reduce((sum, e) => sum + e.amount, 0);
+    const openingBalance = existing?.openingBalance ?? 0;
+    const otherReceipts = existing?.otherReceipts ?? 0;
+    const expenses = Math.max(existing?.expenses ?? 0, expenseCash);
+    const refunds = (existing?.refunds ?? 0) + paymentRefunds;
+    const bankDeposits = existing?.bankDeposits ?? 0;
+    return {
+      date,
+      openingBalance,
+      cashReceived,
+      otherReceipts,
+      expenses,
+      refunds,
+      bankDeposits,
+      expectedClosingCash: computeLpgExpectedClosingCash({
+        openingBalance,
+        cashReceived,
+        otherReceipts,
+        expenses,
+        refunds,
+        bankDeposits
+      }),
+      notes: existing?.notes ?? "",
+      updatedBy: existing?.updatedBy ?? "SYSTEM",
+      updatedAt: existing?.updatedAt ?? (/* @__PURE__ */ new Date()).toISOString()
+    };
+  }
+  recalculateCashRegister(date, actor) {
+    const cashReceived = this.state.paymentTransactions.filter((p) => p.date === date && p.mode === "Cash" && p.category !== "Refund").reduce((sum, p) => sum + p.amount, 0);
+    const paymentRefunds = this.state.paymentTransactions.filter((p) => p.date === date && p.mode === "Cash" && p.category === "Refund").reduce((sum, p) => sum + p.amount, 0);
+    const expenseCash = this.state.expenses.filter((e) => e.date === date && e.mode === "Cash").reduce((sum, e) => sum + e.amount, 0);
+    let reg = this.state.cashRegisters.find((r) => r.date === date);
+    if (!reg) {
+      reg = {
+        date,
+        openingBalance: 0,
+        cashReceived,
+        otherReceipts: 0,
+        expenses: expenseCash,
+        refunds: paymentRefunds,
+        bankDeposits: 0,
+        expectedClosingCash: 0,
+        notes: "",
+        updatedBy: actor,
+        updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+      };
+      this.state.cashRegisters.unshift(reg);
+    } else {
+      reg.cashReceived = cashReceived;
+      reg.expenses = Math.max(reg.expenses, expenseCash);
+      reg.refunds = paymentRefunds;
+      reg.updatedBy = actor;
+      reg.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+    }
+    reg.expectedClosingCash = computeLpgExpectedClosingCash(reg);
+    this.syncDoc("lpg_cash_register", reg.date, reg);
+    return reg;
+  }
+  updateCashRegister(input, actor, role) {
+    const cashReceived = this.state.paymentTransactions.filter((p) => p.date === input.date && p.mode === "Cash" && p.category !== "Refund").reduce((sum, p) => sum + p.amount, 0);
+    const rec = {
+      date: input.date,
+      openingBalance: Math.max(0, Number(input.openingBalance) || 0),
+      cashReceived,
+      otherReceipts: Math.max(0, Number(input.otherReceipts) || 0),
+      expenses: Math.max(0, Number(input.expenses) || 0),
+      refunds: Math.max(0, Number(input.refunds) || 0),
+      bankDeposits: Math.max(0, Number(input.bankDeposits) || 0),
+      expectedClosingCash: 0,
+      notes: (input.notes ?? "").trim(),
+      updatedBy: actor,
+      updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+    };
+    rec.expectedClosingCash = computeLpgExpectedClosingCash(rec);
+    const idx = this.state.cashRegisters.findIndex((r) => r.date === rec.date);
+    if (idx >= 0) this.state.cashRegisters[idx] = rec;
+    else this.state.cashRegisters.unshift(rec);
+    this.saveToDisk();
+    this.syncDoc("lpg_cash_register", rec.date, rec);
+    this.appendAudit(actor, role, "CASH_REGISTER_UPDATED", rec.date, `Expected closing cash \u20B9${rec.expectedClosingCash}`);
+    return rec;
+  }
+  closeCashRegister(date, actualCountedCash, notes, actor, role) {
+    const reg = this.getOrBuildCashRegister(date);
+    this.state.sequences.closing += 1;
+    const counted = Math.max(0, Number(actualCountedCash) || 0);
+    const closing = {
+      closingId: `LPGCLS-${String(this.state.sequences.closing).padStart(6, "0")}`,
+      date,
+      openingBalance: reg.openingBalance,
+      cashReceived: reg.cashReceived,
+      otherReceipts: reg.otherReceipts,
+      expenses: reg.expenses,
+      refunds: reg.refunds,
+      bankDeposits: reg.bankDeposits,
+      expectedClosingCash: reg.expectedClosingCash,
+      actualCountedCash: counted,
+      variance: counted - reg.expectedClosingCash,
+      closedBy: actor,
+      closedAt: (/* @__PURE__ */ new Date()).toISOString(),
+      notes: notes.trim(),
+      immutableLock: true
+    };
+    this.state.cashClosings.unshift(closing);
+    this.saveToDisk();
+    this.syncDoc("lpg_cash_closings", closing.closingId, closing);
+    this.appendAudit(actor, role, "CASH_CLOSED", closing.closingId, `Date ${date}; Expected \u20B9${closing.expectedClosingCash}; Counted \u20B9${counted}; Variance \u20B9${closing.variance}`);
+    return closing;
+  }
+  logNotification(input, actor, role) {
+    this.state.sequences.notification += 1;
+    const rec = {
+      notificationId: `LPGNTF-${String(this.state.sequences.notification).padStart(6, "0")}`,
+      ...input,
+      createdBy: actor,
+      createdAt: (/* @__PURE__ */ new Date()).toISOString()
+    };
+    this.state.notifications.unshift(rec);
+    this.saveToDisk();
+    this.syncDoc("lpg_notifications", rec.notificationId, rec);
+    this.appendAudit(actor, role, "NOTIFICATION_LOGGED", rec.notificationId, `${rec.channel} -> ${rec.status}`);
+    return rec;
+  }
+  createComplaint(input, actor, role) {
+    this.state.sequences.complaint += 1;
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const rec = {
+      complaintId: `LPGCMP-${String(this.state.sequences.complaint).padStart(6, "0")}`,
+      ...input,
+      status: "Open",
+      resolutionNote: "",
+      createdBy: actor,
+      createdAt: now,
+      updatedAt: now
+    };
+    this.state.complaints.unshift(rec);
+    this.saveToDisk();
+    this.syncDoc("lpg_complaints", rec.complaintId, rec);
+    this.appendAudit(actor, role, "COMPLAINT_CREATED", rec.complaintId, `${rec.type} (${rec.priority})`);
+    return rec;
+  }
+  updateComplaintStatus(complaintId, status, resolutionNote, actor, role) {
+    const rec = this.state.complaints.find((c) => c.complaintId === complaintId);
+    if (!rec) throw this.httpError(404, "COMPLAINT_NOT_FOUND", "Complaint not found.");
+    rec.status = status;
+    rec.resolutionNote = resolutionNote.trim() || rec.resolutionNote;
+    rec.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+    this.saveToDisk();
+    this.syncDoc("lpg_complaints", rec.complaintId, rec);
+    this.appendAudit(actor, role, "COMPLAINT_UPDATED", rec.complaintId, `Status -> ${status}`);
+    return rec;
+  }
+  updateSettings(patch, actor, role) {
+    this.state.settings = {
+      ...this.state.settings,
+      ...patch,
+      updatedBy: actor,
+      updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+    };
+    this.saveToDisk();
+    this.syncDoc("lpg_settings", "default", this.state.settings);
+    this.appendAudit(actor, role, "SETTINGS_UPDATED", "lpg_settings/default", "Updated LPG module policy settings.");
+    return this.getSnapshot().settings;
+  }
+  httpError(statusCode, code, message2) {
+    const err = new Error(message2);
+    err.statusCode = statusCode;
+    err.code = code;
+    return err;
+  }
+};
+
+// server/lpgRoutes.ts
+function actorOf(req) {
+  const u = req.authUser;
+  return {
+    actor: String(u?.fullName || u?.userId || u?.email || "Authenticated User"),
+    role: String(u?.role || "").toUpperCase()
+  };
+}
+function sendOk(res, data, message2 = "OK", status = 200) {
+  res.status(status).json({
+    success: true,
+    message: message2,
+    data,
+    meta: { timestamp: (/* @__PURE__ */ new Date()).toISOString() }
+  });
+}
+function sendErr(res, status, code, message2, extra) {
+  res.status(status).json({
+    success: false,
+    code,
+    error: { code, message: message2 },
+    message: message2,
+    data: extra ?? null,
+    meta: { timestamp: (/* @__PURE__ */ new Date()).toISOString() },
+    errors: { code: [code] }
+  });
+}
+function handleErr(res, err) {
+  const e = err;
+  const status = e.statusCode && e.statusCode >= 400 && e.statusCode < 600 ? e.statusCode : 500;
+  sendErr(
+    res,
+    status,
+    e.code || "LPG_ERROR",
+    status === 500 ? "Internal LPG service error." : e.message || "Request failed."
+  );
+}
+function requireRoles(allowed) {
+  return (req, res, next) => {
+    const role = String(req.authUser?.role || "").toUpperCase();
+    if (!allowed.includes(role)) {
+      sendErr(
+        res,
+        403,
+        "LPG_FORBIDDEN",
+        `Role "${role || "UNKNOWN"}" is not permitted for this LPG action.`
+      );
+      return;
+    }
+    next();
+  };
+}
+function buildCustomerSnapshot(c) {
+  return {
+    customerId: c.customerId,
+    erpRefNo: deriveCustomerReferenceNo(c.customerId, c.referenceNo),
+    fullName: c.fullName || c.name || "",
+    fatherOrHusbandName: c.fatherOrHusbandName || "",
+    mobile: c.mobile || "",
+    altMobile: "",
+    village: c.village || "",
+    address: c.presentAddress || c.permanentAddress || "",
+    district: c.district || "",
+    pinCode: c.pinCode || "",
+    status: c.status,
+    smsConsent: Boolean(c.consents?.find((x) => x.category === "SMS_CONSENT")?.granted),
+    whatsappConsent: Boolean(c.consents?.find((x) => x.category === "WHATSAPP_CONSENT")?.granted)
+  };
+}
+function findCrmCustomer(erpStore, customerId) {
+  const id = String(customerId || "").trim();
+  if (!id) return void 0;
+  return erpStore.customers.find((c) => c.customerId === id);
+}
+function registerLpgRoutes(app, lpgStore, erpStore, requireAuth) {
+  const canRead = requireRoles(["ADMIN", "MANAGER", "STAFF", "AUDITOR"]);
+  const canOperate = requireRoles(["ADMIN", "MANAGER", "STAFF"]);
+  const canManage = requireRoles(["ADMIN", "MANAGER"]);
+  const canReadAudit = requireRoles(["ADMIN", "MANAGER", "AUDITOR"]);
+  const rejectCredentials = (req, res, next) => {
+    try {
+      assertNoIndianOilCredentials(req.body);
+      next();
+    } catch (err) {
+      handleErr(res, err);
+    }
+  };
+  const ensureHydrated = async (_req, _res, next) => {
+    try {
+      await lpgStore.hydrateFromFirestoreIfAvailable();
+      next();
+    } catch {
+      next();
+    }
+  };
+  app.get("/api/v1/lpg/overview", requireAuth, canRead, ensureHydrated, (req, res) => {
+    const { role } = actorOf(req);
+    const snap = lpgStore.getSnapshot();
+    const customers = erpStore.customers;
+    const nameMap = new Map(customers.map((c) => [c.customerId, c.fullName || c.name || c.customerId]));
+    const activeRule = lpgStore.getActiveReminderRule();
+    const reminders = calculateLpgReminders({
+      connections: snap.connections,
+      bookings: snap.bookings,
+      customerNamesById: nameMap,
+      rule: activeRule
+    });
+    const today = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+    const cashRegister = lpgStore.getOrBuildCashRegister(today);
+    sendOk(res, {
+      role,
+      distributors: snap.distributors,
+      connections: snap.connections,
+      bookings: snap.bookings,
+      bookingEvents: snap.bookingEvents.slice(0, 200),
+      reminderRules: snap.reminderRules,
+      reminders,
+      followUps: snap.followUps,
+      deliveries: snap.deliveries,
+      services: snap.services,
+      products: snap.products,
+      productHistory: snap.productHistory,
+      collections: snap.collections,
+      paymentTransactions: snap.paymentTransactions,
+      cashRegister,
+      cashClosings: snap.cashClosings,
+      expenses: snap.expenses,
+      notifications: snap.notifications,
+      complaints: snap.complaints,
+      aiAuditLogs: role === "STAFF" ? [] : snap.aiAuditLogs.slice(0, 200),
+      auditLogs: role === "STAFF" ? [] : snap.auditLogs.slice(0, 300),
+      settings: snap.settings
+    });
+  });
+  app.get("/api/v1/lpg/consumers", requireAuth, canRead, (req, res) => {
+    const q = String(req.query.q || "").trim().toLowerCase();
+    const all = erpStore.customers;
+    const matched = q ? all.filter(
+      (c) => [
+        c.customerId,
+        c.referenceNo || "",
+        c.fullName || c.name || "",
+        c.mobile || "",
+        c.village || "",
+        c.presentAddress || ""
+      ].some((val) => val.toLowerCase().includes(q))
+    ) : all;
+    sendOk(res, matched.slice(0, 50).map(buildCustomerSnapshot));
+  });
+  app.post("/api/v1/lpg/consumers", requireAuth, canRead, (_req, res) => {
+    sendErr(
+      res,
+      409,
+      "SINGLE_CUSTOMER_MASTER",
+      "Register new customers inside Existing Customer CRM. LPG never creates duplicate customer records."
+    );
+  });
+  app.post("/api/v1/lpg/distributors", requireAuth, canManage, rejectCredentials, (req, res) => {
+    try {
+      const { actor, role } = actorOf(req);
+      const { name, code, contactPerson, phone, areaCovered, serviceWindow, notes } = req.body ?? {};
+      if (!String(name || "").trim()) {
+        sendErr(res, 400, "NAME_REQUIRED", "Distributor name is required.");
+        return;
+      }
+      const record = lpgStore.createDistributor(
+        {
+          name: String(name).trim(),
+          code: String(code || "").trim(),
+          contactPerson: String(contactPerson || "").trim(),
+          phone: String(phone || "").trim(),
+          areaCovered: String(areaCovered || "").trim(),
+          serviceWindow: String(serviceWindow || "").trim(),
+          notes: String(notes || "").trim()
+        },
+        actor,
+        role
+      );
+      sendOk(res, record, "Distributor created", 201);
+    } catch (err) {
+      handleErr(res, err);
+    }
+  });
+  app.post("/api/v1/lpg/connections", requireAuth, canOperate, rejectCredentials, (req, res) => {
+    try {
+      const { actor, role } = actorOf(req);
+      const b = req.body ?? {};
+      const customer = findCrmCustomer(erpStore, String(b.customerId || ""));
+      if (!customer) {
+        sendErr(
+          res,
+          404,
+          "CRM_CUSTOMER_NOT_FOUND",
+          "Select a valid customer from Existing Customer CRM first."
+        );
+        return;
+      }
+      const record = lpgStore.createConnection(
+        {
+          customerId: customer.customerId,
+          consumerNumber: String(b.consumerNumber || ""),
+          lpgId: String(b.lpgId || ""),
+          connectionType: b.connectionType || "Domestic 14.2 kg",
+          category: b.category || "General",
+          distributorId: String(b.distributorId || ""),
+          svNumber: String(b.svNumber || "").trim(),
+          connectionDate: String(b.connectionDate || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10)),
+          kycStatus: b.kycStatus === "Verified" || b.kycStatus === "Incomplete" ? b.kycStatus : "Pending",
+          appRegistrationStatus: b.appRegistrationStatus === "Registered" || b.appRegistrationStatus === "Assisted Setup Pending" ? b.appRegistrationStatus : "Not Using App",
+          appRegistrationNote: String(b.appRegistrationNote || "").trim()
+        },
+        actor,
+        role
+      );
+      sendOk(res, record, "Connection created", 201);
+    } catch (err) {
+      handleErr(res, err);
+    }
+  });
+  app.post("/api/v1/lpg/bookings", requireAuth, canOperate, rejectCredentials, (req, res) => {
+    try {
+      const { actor, role } = actorOf(req);
+      const b = req.body ?? {};
+      const allowedStatuses = ["Draft", "Booked", "Pending Verification", "Delivered", "Cancelled"];
+      const status = allowedStatuses.includes(b.status) ? b.status : "Pending Verification";
+      const booking = lpgStore.createBooking(
+        {
+          connectionId: String(b.connectionId || ""),
+          customerId: String(b.customerId || ""),
+          cylinderType: b.cylinderType || "14.2 kg Domestic",
+          bookingDate: String(b.bookingDate || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10)),
+          status,
+          officialBookingRef: String(b.officialBookingRef || ""),
+          cylinderAmount: Number(b.cylinderAmount) || 0,
+          serviceFee: Number(b.serviceFee) || 0,
+          paymentMode: b.paymentMode || "Due",
+          notes: String(b.notes || "")
+        },
+        actor,
+        role
+      );
+      sendOk(res, booking, "Booking created", 201);
+    } catch (err) {
+      handleErr(res, err);
+    }
+  });
+  app.patch("/api/v1/lpg/bookings/:bookingId/reference", requireAuth, canOperate, rejectCredentials, (req, res) => {
+    try {
+      const { actor, role } = actorOf(req);
+      const b = req.body ?? {};
+      const allowed = ["Verified", "Pending Verification", "Mismatch", "Not Issued"];
+      const status = allowed.includes(b.refVerificationStatus) ? b.refVerificationStatus : "Pending Verification";
+      const updated = lpgStore.updateBookingRef(
+        String(req.params.bookingId),
+        String(b.officialBookingRef || ""),
+        status,
+        String(b.note || ""),
+        actor,
+        role
+      );
+      sendOk(res, updated, "Booking reference updated");
+    } catch (err) {
+      handleErr(res, err);
+    }
+  });
+  app.patch("/api/v1/lpg/bookings/:bookingId/status", requireAuth, canOperate, rejectCredentials, (req, res) => {
+    try {
+      const { actor, role } = actorOf(req);
+      const b = req.body ?? {};
+      const allowed = ["Draft", "Booked", "Pending Verification", "Delivered", "Cancelled"];
+      if (!allowed.includes(b.status)) {
+        sendErr(res, 400, "INVALID_STATUS", "Invalid booking status.");
+        return;
+      }
+      const updated = lpgStore.updateBookingStatus(
+        String(req.params.bookingId),
+        b.status,
+        b.deliveryDate === void 0 ? void 0 : b.deliveryDate ? String(b.deliveryDate) : null,
+        actor,
+        role
+      );
+      sendOk(res, updated, "Booking status updated");
+    } catch (err) {
+      handleErr(res, err);
+    }
+  });
+  app.post("/api/v1/lpg/reminder-rules", requireAuth, canManage, rejectCredentials, (req, res) => {
+    try {
+      const { actor, role } = actorOf(req);
+      const b = req.body ?? {};
+      const rule = lpgStore.saveReminderRule(
+        {
+          basis: b.basis === "Booking Date" ? "Booking Date" : "Delivery Date",
+          intervalDays: Number(b.intervalDays),
+          advanceDays: Number(b.advanceDays),
+          scope: b.scope || "All Domestic",
+          effectiveDate: String(b.effectiveDate || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10)),
+          reason: String(b.reason || "")
+        },
+        actor,
+        role
+      );
+      sendOk(res, rule, "Reminder rule saved", 201);
+    } catch (err) {
+      handleErr(res, err);
+    }
+  });
+  app.get("/api/v1/lpg/reminders", requireAuth, canRead, (req, res) => {
+    const snap = lpgStore.getSnapshot();
+    const customers = erpStore.customers;
+    const nameMap = new Map(customers.map((c) => [c.customerId, c.fullName || c.name || c.customerId]));
+    const activeRule = lpgStore.getActiveReminderRule();
+    const overrideBasis = req.query.basis === "Booking Date" || req.query.basis === "Delivery Date" ? req.query.basis : activeRule.basis;
+    const overrideInterval = Number(req.query.intervalDays) > 0 ? Number(req.query.intervalDays) : activeRule.intervalDays;
+    const overrideAdvance = req.query.advanceDays !== void 0 && Number(req.query.advanceDays) >= 0 ? Number(req.query.advanceDays) : activeRule.advanceDays;
+    const list = calculateLpgReminders({
+      connections: snap.connections,
+      bookings: snap.bookings,
+      customerNamesById: nameMap,
+      rule: { ...activeRule, basis: overrideBasis, intervalDays: overrideInterval, advanceDays: overrideAdvance }
+    });
+    sendOk(res, list);
+  });
+  app.post("/api/v1/lpg/followups", requireAuth, canOperate, rejectCredentials, (req, res) => {
+    try {
+      const { actor, role } = actorOf(req);
+      const b = req.body ?? {};
+      const conn = lpgStore.getConnectionById(String(b.connectionId || ""));
+      if (!conn) {
+        sendErr(res, 404, "CONNECTION_NOT_FOUND", "Connection not found.");
+        return;
+      }
+      const customer = findCrmCustomer(erpStore, conn.customerId);
+      const rec = lpgStore.createFollowUp(
+        {
+          connectionId: conn.connectionId,
+          customerId: conn.customerId,
+          customerName: customer?.fullName || customer?.name || conn.customerId,
+          channel: b.channel || "Phone Call",
+          scheduledDate: String(b.scheduledDate || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10)),
+          outcome: b.outcome || "Open",
+          note: String(b.note || "").trim()
+        },
+        actor,
+        role
+      );
+      sendOk(res, rec, "Follow-up saved", 201);
+    } catch (err) {
+      handleErr(res, err);
+    }
+  });
+  app.post("/api/v1/lpg/deliveries", requireAuth, canOperate, rejectCredentials, (req, res) => {
+    try {
+      const { actor, role } = actorOf(req);
+      const b = req.body ?? {};
+      const conn = lpgStore.getConnectionById(String(b.connectionId || ""));
+      if (!conn) {
+        sendErr(res, 404, "CONNECTION_NOT_FOUND", "Connection not found.");
+        return;
+      }
+      const bookingId = String(b.bookingId || "").trim();
+      if (bookingId && !lpgStore.getBookingById(bookingId)) {
+        sendErr(res, 404, "BOOKING_NOT_FOUND", "Referenced LPG booking not found.");
+        return;
+      }
+      const customer = findCrmCustomer(erpStore, conn.customerId);
+      const rec = lpgStore.createOrUpdateDelivery(
+        {
+          deliveryId: b.deliveryId ? String(b.deliveryId) : void 0,
+          bookingId,
+          connectionId: conn.connectionId,
+          customerId: conn.customerId,
+          customerName: customer?.fullName || customer?.name || conn.customerId,
+          consumerNumber: conn.consumerNumber,
+          deliveryDate: String(b.deliveryDate || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10)),
+          cylinderSerialOut: String(b.cylinderSerialOut || "").trim(),
+          cylinderSerialIn: String(b.cylinderSerialIn || "").trim(),
+          deliveryStaff: String(b.deliveryStaff || "").trim(),
+          status: b.status || "Scheduled",
+          receiverNote: String(b.receiverNote || "").trim()
+        },
+        actor,
+        role
+      );
+      sendOk(res, rec, "Delivery saved", 201);
+    } catch (err) {
+      handleErr(res, err);
+    }
+  });
+  app.post("/api/v1/lpg/services", requireAuth, canManage, rejectCredentials, (req, res) => {
+    try {
+      const { actor, role } = actorOf(req);
+      const b = req.body ?? {};
+      if (!String(b.name || "").trim()) {
+        sendErr(res, 400, "NAME_REQUIRED", "Service name is required.");
+        return;
+      }
+      const rec = lpgStore.createService(
+        {
+          name: String(b.name),
+          category: String(b.category || "General"),
+          unitPrice: Number(b.unitPrice) || 0,
+          priceDisclaimer: b.priceDisclaimer ? String(b.priceDisclaimer) : void 0
+        },
+        actor,
+        role
+      );
+      sendOk(res, rec, "Service created", 201);
+    } catch (err) {
+      handleErr(res, err);
+    }
+  });
+  app.post("/api/v1/lpg/products", requireAuth, canManage, rejectCredentials, (req, res) => {
+    try {
+      const { actor, role } = actorOf(req);
+      const b = req.body ?? {};
+      if (!String(b.name || "").trim()) {
+        sendErr(res, 400, "NAME_REQUIRED", "Product name is required.");
+        return;
+      }
+      const rec = lpgStore.createProduct(
+        {
+          name: String(b.name),
+          category: String(b.category || "Accessory"),
+          unitPrice: Number(b.unitPrice) || 0,
+          stockQty: Number(b.stockQty) || 0,
+          reorderLevel: Number(b.reorderLevel) || 0,
+          sku: b.sku ? String(b.sku) : void 0
+        },
+        actor,
+        role
+      );
+      sendOk(res, rec, "Product created", 201);
+    } catch (err) {
+      handleErr(res, err);
+    }
+  });
+  app.post("/api/v1/lpg/products/:productId/stock", requireAuth, canOperate, rejectCredentials, (req, res) => {
+    try {
+      const { actor, role } = actorOf(req);
+      const b = req.body ?? {};
+      const updated = lpgStore.adjustProductStock(
+        String(req.params.productId),
+        Number(b.delta) || 0,
+        String(b.reason || ""),
+        actor,
+        role
+      );
+      sendOk(res, updated, "Stock updated");
+    } catch (err) {
+      handleErr(res, err);
+    }
+  });
+  app.post("/api/v1/lpg/replacements", requireAuth, canOperate, rejectCredentials, (req, res) => {
+    try {
+      const { actor, role } = actorOf(req);
+      const b = req.body ?? {};
+      const conn = lpgStore.getConnectionById(String(b.connectionId || ""));
+      if (!conn) {
+        sendErr(res, 404, "CONNECTION_NOT_FOUND", "Connection not found.");
+        return;
+      }
+      const customer = findCrmCustomer(erpStore, conn.customerId);
+      const rec = lpgStore.recordImmutableReplacement(
+        {
+          connectionId: conn.connectionId,
+          customerId: conn.customerId,
+          customerName: customer?.fullName || customer?.name || conn.customerId,
+          productId: b.productId ? String(b.productId) : null,
+          itemName: String(b.itemName || "").trim(),
+          oldSerial: String(b.oldSerial || ""),
+          newSerial: String(b.newSerial || ""),
+          reason: String(b.reason || ""),
+          chargeAmount: Number(b.chargeAmount) || 0
+        },
+        actor,
+        role
+      );
+      sendOk(res, rec, "Replacement locked", 201);
+    } catch (err) {
+      handleErr(res, err);
+    }
+  });
+  app.delete("/api/v1/lpg/product-history/:historyId", requireAuth, canRead, (_req, res) => {
+    sendErr(
+      res,
+      403,
+      "IMMUTABLE_RECORD",
+      "Product replacement and stock history records are immutable and cannot be deleted."
+    );
+  });
+  app.post("/api/v1/lpg/payments", requireAuth, canOperate, rejectCredentials, (req, res) => {
+    try {
+      const { actor, role } = actorOf(req);
+      const b = req.body ?? {};
+      const customer = findCrmCustomer(erpStore, String(b.customerId || ""));
+      if (!customer) {
+        sendErr(res, 404, "CRM_CUSTOMER_NOT_FOUND", "Valid CRM customer required.");
+        return;
+      }
+      const bookingId = b.bookingId ? String(b.bookingId).trim() : null;
+      if (bookingId && !lpgStore.getBookingById(bookingId)) {
+        sendErr(res, 404, "BOOKING_NOT_FOUND", "Referenced LPG booking not found.");
+        return;
+      }
+      const rec = lpgStore.recordPayment(
+        {
+          customerId: customer.customerId,
+          customerName: customer.fullName || customer.name || customer.customerId,
+          bookingId,
+          category: b.category || "Cylinder Value",
+          amount: Number(b.amount) || 0,
+          mode: b.mode || "Cash",
+          remarks: String(b.remarks || ""),
+          date: b.date ? String(b.date) : void 0
+        },
+        actor,
+        role
+      );
+      sendOk(res, rec, "Payment recorded", 201);
+    } catch (err) {
+      handleErr(res, err);
+    }
+  });
+  app.post("/api/v1/lpg/expenses", requireAuth, canOperate, rejectCredentials, (req, res) => {
+    try {
+      const { actor, role } = actorOf(req);
+      const b = req.body ?? {};
+      const rec = lpgStore.recordExpense(
+        {
+          date: b.date ? String(b.date) : void 0,
+          category: String(b.category || "General"),
+          description: String(b.description || ""),
+          amount: Number(b.amount) || 0,
+          mode: b.mode || "Cash"
+        },
+        actor,
+        role
+      );
+      sendOk(res, rec, "Expense recorded", 201);
+    } catch (err) {
+      handleErr(res, err);
+    }
+  });
+  app.put("/api/v1/lpg/cash-register", requireAuth, canManage, rejectCredentials, (req, res) => {
+    try {
+      const { actor, role } = actorOf(req);
+      const b = req.body ?? {};
+      const date = String(b.date || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10));
+      const updated = lpgStore.updateCashRegister(
+        {
+          date,
+          openingBalance: Number(b.openingBalance) || 0,
+          otherReceipts: Number(b.otherReceipts) || 0,
+          expenses: Number(b.expenses) || 0,
+          refunds: Number(b.refunds) || 0,
+          bankDeposits: Number(b.bankDeposits) || 0,
+          notes: String(b.notes || "")
+        },
+        actor,
+        role
+      );
+      sendOk(res, updated, "Cash register updated");
+    } catch (err) {
+      handleErr(res, err);
+    }
+  });
+  app.post("/api/v1/lpg/cash-closings", requireAuth, canManage, rejectCredentials, (req, res) => {
+    try {
+      const { actor, role } = actorOf(req);
+      const b = req.body ?? {};
+      const date = String(b.date || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10));
+      const closing = lpgStore.closeCashRegister(
+        date,
+        Number(b.actualCountedCash) || 0,
+        String(b.notes || ""),
+        actor,
+        role
+      );
+      sendOk(res, closing, "Day closed", 201);
+    } catch (err) {
+      handleErr(res, err);
+    }
+  });
+  app.post("/api/v1/lpg/notifications/send", requireAuth, canOperate, rejectCredentials, (req, res) => {
+    try {
+      const { actor, role } = actorOf(req);
+      const b = req.body ?? {};
+      const customer = findCrmCustomer(erpStore, String(b.customerId || ""));
+      if (!customer) {
+        sendErr(res, 404, "CRM_CUSTOMER_NOT_FOUND", "Valid CRM customer required.");
+        return;
+      }
+      const channel = b.channel === "WhatsApp" ? "WhatsApp" : "SMS";
+      const consentKey = channel === "SMS" ? "SMS_CONSENT" : "WHATSAPP_CONSENT";
+      const consentGranted = Boolean(customer.consents?.find((x) => x.category === consentKey)?.granted);
+      const providerConfigured = channel === "SMS" ? Boolean(process.env.FAST2SMS_API_KEY || process.env.SMS_API_KEY) : Boolean(process.env.WHATSAPP_API_KEY && process.env.WHATSAPP_API_KEY !== "MY_WHATSAPP_API_KEY");
+      let status;
+      let reason;
+      if (!consentGranted) {
+        status = "Blocked (No Consent)";
+        reason = `Customer ${channel} consent is not granted in Existing Customer CRM.`;
+      } else if (!providerConfigured) {
+        status = "Provider Not Configured";
+        reason = `${channel} gateway credentials are not configured on this server. No message was sent.`;
+      } else {
+        status = "Queued";
+        reason = "Ready for provider dispatch.";
+      }
+      const rec = lpgStore.logNotification(
+        {
+          customerId: customer.customerId,
+          customerName: customer.fullName || customer.name || customer.customerId,
+          mobile: customer.mobile || "",
+          channel,
+          template: String(b.template || "LPG Refill Reminder"),
+          consentStatus: consentGranted ? "Granted" : "Missing",
+          status,
+          reason
+        },
+        actor,
+        role
+      );
+      if (!consentGranted) {
+        sendErr(res, 403, "CONSENT_REQUIRED", reason, rec);
+        return;
+      }
+      sendOk(res, rec, reason);
+    } catch (err) {
+      handleErr(res, err);
+    }
+  });
+  app.post("/api/v1/lpg/complaints", requireAuth, canOperate, rejectCredentials, (req, res) => {
+    try {
+      const { actor, role } = actorOf(req);
+      const b = req.body ?? {};
+      const conn = lpgStore.getConnectionById(String(b.connectionId || ""));
+      if (!conn) {
+        sendErr(res, 404, "CONNECTION_NOT_FOUND", "Connection not found.");
+        return;
+      }
+      const customer = findCrmCustomer(erpStore, conn.customerId);
+      const rec = lpgStore.createComplaint(
+        {
+          connectionId: conn.connectionId,
+          customerId: conn.customerId,
+          customerName: customer?.fullName || customer?.name || conn.customerId,
+          type: b.type || "Ref Verification",
+          priority: b.priority === "High" || b.priority === "Low" ? b.priority : "Medium",
+          summary: String(b.summary || "").trim()
+        },
+        actor,
+        role
+      );
+      sendOk(res, rec, "Complaint created", 201);
+    } catch (err) {
+      handleErr(res, err);
+    }
+  });
+  app.patch("/api/v1/lpg/complaints/:complaintId", requireAuth, canOperate, rejectCredentials, (req, res) => {
+    try {
+      const { actor, role } = actorOf(req);
+      const b = req.body ?? {};
+      const rec = lpgStore.updateComplaintStatus(
+        String(req.params.complaintId),
+        b.status || "Resolved",
+        String(b.resolutionNote || ""),
+        actor,
+        role
+      );
+      sendOk(res, rec, "Complaint updated");
+    } catch (err) {
+      handleErr(res, err);
+    }
+  });
+  app.patch("/api/v1/lpg/settings", requireAuth, canManage, rejectCredentials, (req, res) => {
+    try {
+      const { actor, role } = actorOf(req);
+      const b = req.body ?? {};
+      const updated = lpgStore.updateSettings(
+        {
+          ...typeof b.moduleEnabled === "boolean" ? { moduleEnabled: b.moduleEnabled } : {},
+          ...typeof b.requireRefVerificationBeforeDelivery === "boolean" ? { requireRefVerificationBeforeDelivery: b.requireRefVerificationBeforeDelivery } : {},
+          ...typeof b.officialChargeDisclaimer === "string" ? { officialChargeDisclaimer: b.officialChargeDisclaimer.trim() } : {}
+        },
+        actor,
+        role
+      );
+      sendOk(res, updated, "Settings updated");
+    } catch (err) {
+      handleErr(res, err);
+    }
+  });
+  app.get("/api/v1/lpg/audit-logs", requireAuth, canReadAudit, (_req, res) => {
+    sendOk(res, lpgStore.getSnapshot().auditLogs);
+  });
+  app.delete("/api/v1/lpg/audit-logs/:auditId", requireAuth, canRead, (_req, res) => {
+    sendErr(
+      res,
+      403,
+      "IMMUTABLE_AUDIT_LOG",
+      "LPG audit logs are immutable and cannot be deleted."
+    );
+  });
+  app.post("/api/v1/lpg/ai-assistant", requireAuth, canRead, rejectCredentials, async (req, res) => {
+    const { actor, role } = actorOf(req);
+    const query = String(req.body?.query || "").trim();
+    if (!query) {
+      sendErr(res, 400, "QUERY_REQUIRED", "Enter a question for the LPG assistant.");
+      return;
+    }
+    if (role === "STAFF" && /cash|revenue|profit|margin|expense|audit|closing|salary/i.test(query)) {
+      const msg = "Access restricted for STAFF role. Financial margin, cash closing, and audit questions require ADMIN, MANAGER, or AUDITOR access.";
+      lpgStore.appendAiAudit({
+        actor,
+        role,
+        promptSummary: query.slice(0, 120),
+        responseMode: "RBAC_DENIED",
+        citations: ["RBAC-POLICY"]
+      });
+      sendErr(res, 403, "AI_RBAC_DENIED", msg, { citations: ["RBAC-POLICY"] });
+      return;
+    }
+    const snap = lpgStore.getSnapshot();
+    const pendingRefs = snap.bookings.filter((b) => b.refVerificationStatus === "Pending Verification");
+    const citations = [];
+    let summary = "";
+    if (/pending|ref|verify/i.test(query)) {
+      citations.push(...pendingRefs.slice(0, 5).map((b) => b.internalErpRef));
+      summary = `${pendingRefs.length} booking(s) currently have Official IndianOil Booking Reference marked Pending Verification.`;
+    } else if (/connection|duplicate|multiple/i.test(query)) {
+      citations.push(...snap.connections.slice(0, 5).map((c) => c.connectionId));
+      const uniqueCusts = new Set(snap.connections.map((c) => c.customerId)).size;
+      summary = `${snap.connections.length} LPG connection(s) are linked to ${uniqueCusts} existing CRM customer record(s).`;
+    } else {
+      citations.push("LPG-LIVE-STORE");
+      summary = `Current persisted LPG state has ${snap.connections.length} connection(s), ${snap.bookings.length} booking(s), and ${pendingRefs.length} pending reference verification(s).`;
+    }
+    const geminiKey = process.env.GEMINI_API_KEY;
+    const geminiConfigured = Boolean(geminiKey && geminiKey !== "MY_GEMINI_API_KEY");
+    if (!geminiConfigured) {
+      lpgStore.appendAiAudit({
+        actor,
+        role,
+        promptSummary: query.slice(0, 120),
+        responseMode: "UNCONFIGURED_LOCAL_SUMMARY",
+        citations
+      });
+      sendOk(res, {
+        mode: "UNCONFIGURED_LOCAL_SUMMARY",
+        providerConfigured: false,
+        answer: `${summary} (Note: Live AI provider GEMINI_API_KEY is not configured on this server; showing verified deterministic lookup only.)`,
+        citations
+      });
+      return;
+    }
+    try {
+      const { GoogleGenAI } = await import("@google/genai");
+      const ai = new GoogleGenAI({ apiKey: geminiKey });
+      const result = await ai.models.generateContent({
+        model: "gemini-2.5-flash",
+        contents: `You are a concise, read-only assistant for an IndianOil LPG counter module. Answer ONLY using this verified context and never invent prices or claim IndianOil live sync.
+Context: ${summary}
+User role: ${role}
+Citations: ${citations.join(", ")}
+Question: ${query}`
+      });
+      lpgStore.appendAiAudit({
+        actor,
+        role,
+        promptSummary: query.slice(0, 120),
+        responseMode: "LIVE_GEMINI",
+        citations
+      });
+      sendOk(res, {
+        mode: "LIVE_GEMINI",
+        providerConfigured: true,
+        answer: result.text || summary,
+        citations
+      });
+    } catch {
+      lpgStore.appendAiAudit({
+        actor,
+        role,
+        promptSummary: query.slice(0, 120),
+        responseMode: "UNCONFIGURED_LOCAL_SUMMARY",
+        citations
+      });
+      sendOk(res, {
+        mode: "UNCONFIGURED_LOCAL_SUMMARY",
+        providerConfigured: false,
+        answer: `${summary} (Live AI request failed; showing deterministic verified lookup.)`,
+        citations
+      });
+    }
+  });
+}
+
 // shared/catalogStats.ts
 function isCatalogEntryActive(entry) {
   if (entry.active === false) return false;
@@ -113390,7 +116137,8 @@ var UnifiedServicesStore = class {
     if (!erpSvc && targetErpCat) {
       const nextId = this.erp.nextNumericId("service");
       const serviceCode = `MC-${String(nextId).padStart(4, "0")}`;
-      const serviceId = `MC2627SRV${String(nextId).padStart(4, "0")}`;
+      const fyCompact = this.erp.getIndianFinancialYearCode();
+      const serviceId = `MC${fyCompact}SRV${String(nextId).padStart(4, "0")}`;
       erpSvc = {
         id: nextId,
         serviceId,
@@ -113939,6 +116687,7 @@ function createApp(store = new SecurityStore(), options = {}) {
   const cscStore = options.cscStore ?? new CscStore();
   financeStore.setCscStore(cscStore);
   const annapurnaStore = options.annapurnaStore ?? new AnnapurnaStore();
+  const lpgStore = options.lpgStore ?? new LpgStore();
   const reportDataEngine = new ReportDataEngine(
     store,
     phase03Store,
@@ -115465,10 +118214,10 @@ function createApp(store = new SecurityStore(), options = {}) {
     ]);
   };
   const readLiveBuildManifest = () => {
-    const manifestPath = import_node_path8.default.resolve(process.cwd(), "dist", "version.json");
+    const manifestPath = import_node_path9.default.resolve(process.cwd(), "dist", "version.json");
     try {
-      if (import_node_fs8.default.existsSync(manifestPath)) {
-        const parsed = JSON.parse(import_node_fs8.default.readFileSync(manifestPath, "utf8"));
+      if (import_node_fs9.default.existsSync(manifestPath)) {
+        const parsed = JSON.parse(import_node_fs9.default.readFileSync(manifestPath, "utf8"));
         if (parsed.version && parsed.buildId) {
           return {
             version: parsed.version,
@@ -115484,7 +118233,7 @@ function createApp(store = new SecurityStore(), options = {}) {
     let baseVersion = "1.1.0";
     try {
       const pkg = JSON.parse(
-        import_node_fs8.default.readFileSync(import_node_path8.default.resolve(process.cwd(), "package.json"), "utf8")
+        import_node_fs9.default.readFileSync(import_node_path9.default.resolve(process.cwd(), "package.json"), "utf8")
       );
       if (pkg.version && pkg.version !== "0.0.0") {
         baseVersion = pkg.version;
@@ -115514,9 +118263,9 @@ function createApp(store = new SecurityStore(), options = {}) {
     let appletProjectId = "";
     let appletDbId = "(default)";
     try {
-      const cfgPath = import_node_path8.default.resolve(process.cwd(), "firebase-applet-config.json");
-      if (import_node_fs8.default.existsSync(cfgPath)) {
-        const parsed = JSON.parse(import_node_fs8.default.readFileSync(cfgPath, "utf8"));
+      const cfgPath = import_node_path9.default.resolve(process.cwd(), "firebase-applet-config.json");
+      if (import_node_fs9.default.existsSync(cfgPath)) {
+        const parsed = JSON.parse(import_node_fs9.default.readFileSync(cfgPath, "utf8"));
         appletProjectId = String(parsed.projectId || "").trim();
         const rawDb = String(parsed.firestoreDatabaseId || "(default)").trim();
         appletDbId = rawDb && rawDb !== "remixed-firestore-database-id" ? rawDb : "(default)";
@@ -118054,6 +120803,7 @@ data: ${JSON.stringify({ userId: actor.userId, role: actor.role, timestamp: (/* 
     phase08Store,
     onPersistRuntime: () => persistRuntimeState()
   });
+  registerLpgRoutes(app, lpgStore, erpStore, requireAuth);
   app.use(
     [
       "/api/security/backups/create",

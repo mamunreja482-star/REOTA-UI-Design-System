@@ -215,9 +215,9 @@ export function registerWbsedclRoutes(
     const totalAmount = round2(bill + serviceCharge + receiptCharge);
 
     const now = new Date().toISOString();
-    const nextNum = erpStore.payments.length + 1;
-    const transactionId = `TXN-WBSEDCL-${Date.now()}-${nextNum}`;
-    const receiptNo = `MCR-2026-27-${String(nextNum).padStart(6, '0')}`;
+    const p3Seq = erpStore.phase03Store.docSequence;
+    const transactionId = p3Seq.allocateAtomicTransactionIdSync();
+    const receiptNo = p3Seq.allocateNextSync('RECEIPT', erpStore.phase03Store.globalConfig.prefixes.RECEIPT);
 
     const txRecord = {
       transactionId,

@@ -158,6 +158,8 @@ import { CscStore } from './cscStore.js';
 import { registerCscRoutes } from './cscRoutes.js';
 import { AnnapurnaStore } from './annapurnaStore.js';
 import { registerAnnapurnaRoutes } from './annapurnaRoutes.js';
+import { LpgStore } from './lpgStore.js';
+import { registerLpgRoutes } from './lpgRoutes.js';
 import { UnifiedServicesStore } from './servicesStore.js';
 import { registerUnifiedServicesRoutes } from './servicesRoutes.js';
 import {
@@ -194,6 +196,7 @@ export interface CreateAppOptions {
   qaStore?: QaStore;
   cscStore?: CscStore;
   annapurnaStore?: AnnapurnaStore;
+  lpgStore?: LpgStore;
   enableReportScheduler?: boolean;
   enableBackupScheduler?: boolean;
   verifyFirebaseToken?: (
@@ -359,6 +362,7 @@ export function createApp(
   const cscStore = options.cscStore ?? new CscStore();
   financeStore.setCscStore(cscStore);
   const annapurnaStore = options.annapurnaStore ?? new AnnapurnaStore();
+  const lpgStore = options.lpgStore ?? new LpgStore();
   const reportDataEngine = new ReportDataEngine(
     store,
     phase03Store,
@@ -5183,6 +5187,11 @@ export function createApp(
     phase08Store,
     onPersistRuntime: () => persistRuntimeState(),
   });
+
+  // ==========================================================================
+  // INDIANOIL LPG MANAGEMENT MODULE (SINGLE CRM MASTER, 19 SUB-TABS)
+  // ==========================================================================
+  registerLpgRoutes(app, lpgStore, erpStore, requireAuth);
 
   // ==========================================================================
   // PHASE 08: ENTERPRISE SECURITY, BACKUP, DISASTER RECOVERY & DATA PROTECTION

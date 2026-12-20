@@ -1,3 +1,4 @@
+import { deriveCustomerReferralCode } from '../shared/referenceRegistry.js';
 import crypto from 'node:crypto';
 import { sanitizeText } from './crypto.js';
 import type { ErpStore } from './erpStore.js';
@@ -209,11 +210,8 @@ export function addDaysToIsoTimestamp(baseIso: string, days: number): string {
 }
 
 export function generateCustomerReferralCode(customerId: string): string {
-  const clean = String(customerId || '').trim().toUpperCase();
-  if (clean.startsWith('MCC-')) {
-    return `REF-${clean.slice(4)}`;
-  }
-  return `REF-${clean.replace(/[^A-Z0-9-]/g, '') || crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+  const fallback = crypto.randomBytes(4).toString('hex').toUpperCase();
+  return deriveCustomerReferralCode(customerId, fallback);
 }
 
 export function resolveCustomerByReferralInput(

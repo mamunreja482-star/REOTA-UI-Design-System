@@ -1,3 +1,4 @@
+import { deriveCustomerReferenceNo, deriveCustomerReferralCode } from '../shared/referenceRegistry.js';
 import crypto from 'node:crypto';
 import {
   buildPrivateStorageFileUrl,
@@ -667,14 +668,18 @@ export class ErpStore {
       return { service: existing, created: false };
     }
 
-    // Ensure sequential code & service ID strictly follow MAX_SEEDED_SERVICE_NUM (653) and are never reused
-    this.serviceCodeSequences['2627'] = Math.max(
-      this.serviceCodeSequences['2627'] ?? 0,
-      MAX_SEEDED_SERVICE_NUM
+    // Ensure sequential code & service ID strictly follow MAX_SEEDED_SERVICE_NUM (653) and derive FY from Asia/Kolkata
+    const currentFyCompact = this.getIndianFinancialYearCode();
+    const currentFyLong = this.phase03Store.docSequence.getCurrentFinancialYear();
+    this.serviceCodeSequences[currentFyCompact] = Math.max(
+      this.serviceCodeSequences[currentFyCompact] ?? 0,
+      currentFyCompact === '2627' ? MAX_SEEDED_SERVICE_NUM : 0
     );
-    this.phase03Store.docSequence.seed('SERVICE', 'MCS', '2026-27', MAX_SEEDED_SERVICE_NUM);
+    if (currentFyLong === '2026-27') {
+      this.phase03Store.docSequence.seed('SERVICE', 'MCS', '2026-27', MAX_SEEDED_SERVICE_NUM);
+    }
 
-    const { serviceCode, seqNumber } = this.allocateNextServiceCodeSync('2627');
+    const { serviceCode, seqNumber } = this.allocateNextServiceCodeSync(currentFyCompact);
     let nextServiceId = this.phase03Store.docSequence.allocateNextSync('SERVICE', 'MCS');
     while (
       this.deletedServiceIds.has(nextServiceId) ||
@@ -682,7 +687,7 @@ export class ErpStore {
     ) {
       nextServiceId = this.phase03Store.docSequence.allocateNextSync('SERVICE', 'MCS');
     }
-    const minServiceIdFromSeq = `MCS-2026-27-${String(seqNumber).padStart(6, '0')}`;
+    const minServiceIdFromSeq = `MCS-${currentFyLong}-${String(seqNumber).padStart(6, '0')}`;
     if (nextServiceId < minServiceIdFromSeq && !this.deletedServiceIds.has(minServiceIdFromSeq) && !this.services.some((s) => s.serviceId === minServiceIdFromSeq)) {
       nextServiceId = minServiceIdFromSeq;
     }
@@ -912,9 +917,9 @@ export class ErpStore {
       ...(resolvedBlock.areaType ? { areaType: resolvedBlock.areaType } : {}),
       ...(resolvedBlock.blockMunicipalityId ? { blockMunicipalityId: resolvedBlock.blockMunicipalityId } : {}),
       ...(resolvedBlock.blockMunicipality ? { blockMunicipality: resolvedBlock.blockMunicipality } : {}),
-      referenceNo: base.referenceNo || (base.customerId ? `MCR-${base.customerId.replace(/^MCC-/, '')}` : undefined),
+      referenceNo: deriveCustomerReferenceNo(base.customerId, base.referenceNo) || undefined,
       referralCode:
-        base.referralCode || (base.customerId ? `REF-${base.customerId.replace(/^MCC-/, '')}` : undefined),
+        base.referralCode || (base.customerId ? deriveCustomerReferralCode(base.customerId) : undefined),
       referredByCustomerId: base.referredByCustomerId ?? null,
       referralCodeUsed: base.referralCodeUsed ?? null,
       referredAt: base.referredAt ?? null,
@@ -1149,7 +1154,7 @@ export class ErpStore {
           ...c,
           country: String(c.country || 'India').trim() || 'India',
           referenceNo:
-            c.referenceNo || (c.customerId ? `MCR-${c.customerId.replace(/^MCC-/, '')}` : undefined),
+            deriveCustomerReferenceNo(c.customerId, c.referenceNo) || undefined,
           isArchived: Boolean(c.isArchived || c.deletedAt),
         };
         return isCustomerOtpConsentLocked(normalized)

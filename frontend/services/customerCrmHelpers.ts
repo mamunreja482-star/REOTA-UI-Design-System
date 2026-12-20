@@ -1,3 +1,4 @@
+import { deriveCustomerReferenceNo } from '../../shared/referenceRegistry';
 import {
   ConsentCategoryKey,
   CustomerConsentState,
@@ -178,8 +179,7 @@ export function normalizeCustomerRecord(c: ErpCustomerItem): ErpCustomerItem {
   const base: ErpCustomerItem = {
     ...c,
     referenceNo:
-      c.referenceNo ||
-      (c.customerId ? `MCR-${c.customerId.replace(/^MCC-/, '')}` : undefined),
+      deriveCustomerReferenceNo(c.customerId, c.referenceNo) || undefined,
     fullName,
     name: fullName,
     country: String(c.country || 'India').trim() || 'India',
@@ -244,9 +244,7 @@ export function mergeTwoCustomerRecordsMonotonic(
     ...secondary,
     ...primary,
     referenceNo:
-      primary.referenceNo ||
-      secondary.referenceNo ||
-      `MCR-${incomingNorm.customerId.replace(/^MCC-/, '')}`,
+      deriveCustomerReferenceNo(incomingNorm.customerId, primary.referenceNo || secondary.referenceNo),
     photoStoragePath: primary.photoStoragePath || secondary.photoStoragePath,
     photoDownloadURL: resolvedPhoto,
     photoUrl: resolvedPhoto,
