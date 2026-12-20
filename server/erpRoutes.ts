@@ -13,6 +13,16 @@ import {
   REASONS_REQUIRED_STATUSES,
 } from './erpStore.js';
 import { normalizeServiceName } from '../shared/serviceDedupe.js';
+import {
+  WBSEDCL_SERVICE_ID,
+  WBSEDCL_SERVICE_NAME,
+  buildWbsedclApplicationSnapshot,
+  computeWbsedclPricing,
+  isWbsedclService,
+  validateWbsedclFormFields,
+  type WbsedclApplicationSnapshot,
+  type WbsedclPricingBreakdown,
+} from '../shared/wbsedclConfig.js';
 import { normalizeTimeTo24h } from '../shared/appointmentHelpers.js';
 import {
   formatWardLabel,
@@ -6244,6 +6254,28 @@ export function registerErpRoutes(
     }
 
     const hasPvcSelected = validRawLines.some((l) => l.isPvc);
+    const hasWbsedclSelected = validRawLines.some((l) => isWbsedclService(l.service.serviceId));
+    const modeEarly: 'Draft' | 'Submitted' = b.submitMode === 'Draft' ? 'Draft' : 'Submitted';
+    const wbsedclValidation = hasWbsedclSelected
+      ? validateWbsedclFormFields(
+          b.formData && typeof b.formData === 'object' ? (b.formData as Record<string, unknown>) : {},
+          modeEarly === 'Submitted'
+        )
+      : null;
+    if (wbsedclValidation && !wbsedclValidation.valid) {
+      const errorBag: Record<string, string[]> = {};
+      for (const [k, v] of Object.entries(wbsedclValidation.errors)) errorBag[k] = [v];
+      return fail(res, 'WBSEDCL form validation failed.', 422, errorBag);
+    }
+    const wbsedclPricing: WbsedclPricingBreakdown | null = hasWbsedclSelected
+      ? (() => {
+          erp.ensureWbsedclSlabsSeeded();
+          return computeWbsedclPricing(
+            p3.wbsedclSlabConfig,
+            wbsedclValidation?.cleaned.billAmount ?? 0
+          );
+        })()
+      : null;
     const requestedShopId =
       typeof b.wholesaleShopId === 'string' && b.wholesaleShopId.trim()
         ? sanitizeText(b.wholesaleShopId.trim())
@@ -6301,6 +6333,14 @@ export function registerErpRoutes(
           appliedRate: quotedLine.unitCharge,
           rateSource: quotedLine.rateSource,
           quotedAt: pvcQuote?.quotedAt,
+        });
+      } else if (isWbsedclService(svc.serviceId) && wbsedclPricing) {
+        resolvedItems.push({
+          service: svc,
+          quantity: 1,
+          unitCharge: wbsedclPricing.serviceCharge,
+          formVersion: formVer,
+          isPvc: false,
         });
       } else {
         const unifiedMatch = req.app?.locals?.unifiedServicesStore?.getServiceById?.(svc.serviceId);
@@ -6431,12 +6471,16 @@ export function registerErpRoutes(
       (sum, item) => sum + toPaise(item.lineTotal),
       0
     );
-    const rawGovtFee = b.govtFeeAmount !== undefined && b.govtFeeAmount !== null && String(b.govtFeeAmount) !== ''
-      ? Number(b.govtFeeAmount)
-      : 0;
-    const rawOtherCharges = b.otherChargesAmount !== undefined && b.otherChargesAmount !== null && String(b.otherChargesAmount) !== ''
-      ? Number(b.otherChargesAmount)
-      : 0;
+    const rawGovtFee = wbsedclPricing
+      ? wbsedclPricing.billAmount
+      : b.govtFeeAmount !== undefined && b.govtFeeAmount !== null && String(b.govtFeeAmount) !== ''
+        ? Number(b.govtFeeAmount)
+        : 0;
+    const rawOtherCharges = wbsedclPricing
+      ? wbsedclPricing.receiptCharge
+      : b.otherChargesAmount !== undefined && b.otherChargesAmount !== null && String(b.otherChargesAmount) !== ''
+        ? Number(b.otherChargesAmount)
+        : 0;
     if (!Number.isFinite(rawGovtFee) || rawGovtFee < 0) {
       return fail(res, 'Government fee amount must be a valid non-negative number.', 422);
     }
@@ -6781,6 +6825,19 @@ export function registerErpRoutes(
             };
           }
 
+          const wbsedclAppSnapshot: WbsedclApplicationSnapshot | undefined =
+            wbsedclValidation && wbsedclPricing
+              ? buildWbsedclApplicationSnapshot({
+                  cleaned: {
+                    ...wbsedclValidation.cleaned,
+                    erpCustomerId: wbsedclValidation.cleaned.erpCustomerId || customer.customerId,
+                  },
+                  pricing: wbsedclPricing,
+                  locked: mode === 'Submitted',
+                  receiptNo: null,
+                  now,
+                })
+              : undefined;
           const newApp: ErpApplication = {
             id: erp.nextNumericId('app'),
             applicationNo,
@@ -6820,7 +6877,9 @@ export function registerErpRoutes(
                     wholesaleShopName: pvcQuote.wholesaleShop.shopName,
                   }
                 : {}),
+              ...(wbsedclAppSnapshot ? { wbsedclSnapshot: wbsedclAppSnapshot } : {}),
             },
+            ...(wbsedclAppSnapshot ? { wbsedclSnapshot: wbsedclAppSnapshot } : {}),
             subtotalAmount: grossBillAmount,
             govtFeeAmount,
             otherChargesAmount,
@@ -7042,6 +7101,55 @@ export function registerErpRoutes(
               docId: `paymentAuditLog:${payAudit.auditId}`,
               record: payAudit as unknown as Record<string, unknown>,
               requireExpectedIfExisting: false,
+            });
+            if (newApp.wbsedclSnapshot) {
+              newApp.wbsedclSnapshot.receiptNo = receiptNo;
+              if (newApp.serviceSnapshot.wbsedclSnapshot) {
+                newApp.serviceSnapshot.wbsedclSnapshot.receiptNo = receiptNo;
+              }
+              erp.wbsedclTransactions.unshift({
+                transactionId: initialPaymentRecord.transactionId,
+                receiptNo,
+                applicationNo,
+                customerId: customer.customerId,
+                consumerId: newApp.wbsedclSnapshot.consumerId,
+                ...(newApp.wbsedclSnapshot.installationNo
+                  ? { installationNo: newApp.wbsedclSnapshot.installationNo }
+                  : {}),
+                billDate: newApp.wbsedclSnapshot.billDate,
+                installmentId: newApp.wbsedclSnapshot.installmentId,
+                billAmount: newApp.wbsedclSnapshot.billAmount,
+                serviceCharge: newApp.wbsedclSnapshot.serviceCharge,
+                receiptCharge: newApp.wbsedclSnapshot.receiptCharge,
+                amount: newApp.wbsedclSnapshot.netPayable,
+                slabId: newApp.wbsedclSnapshot.slabId,
+                slabVersion: newApp.wbsedclSnapshot.slabVersion,
+                slabConfigVersion: newApp.wbsedclSnapshot.slabConfigVersion,
+                effectiveDate: newApp.wbsedclSnapshot.effectiveDate,
+                overflowApplied: newApp.wbsedclSnapshot.overflowApplied,
+                overflowSteps: newApp.wbsedclSnapshot.overflowSteps,
+                overflowAmount: newApp.wbsedclSnapshot.overflowAmount,
+                paymentMethod: method,
+                verificationStatus: initialPaymentRecord.verificationStatus,
+                serviceId: WBSEDCL_SERVICE_ID,
+                serviceName: WBSEDCL_SERVICE_NAME,
+                customerName: customer.fullName,
+                recordedBy: actor.userId,
+                createdAt: now,
+              });
+            }
+          }
+          if (newApp.wbsedclSnapshot) {
+            erp.addActivity({
+              actorUserId: actor.userId,
+              actorRole: actor.role,
+              action:
+                mode === 'Submitted'
+                  ? 'WBSEDCL_APPLICATION_SUBMITTED'
+                  : 'WBSEDCL_APPLICATION_DRAFT',
+              applicationNo,
+              newValue: `WBSEDCL ${mode} · Customer ${customer.customerId} · Consumer ${newApp.wbsedclSnapshot.consumerId || '-'} · Bill ₹${newApp.wbsedclSnapshot.billAmount} + Svc ₹${newApp.wbsedclSnapshot.serviceCharge} + Rcpt ₹${newApp.wbsedclSnapshot.receiptCharge} = ₹${newApp.wbsedclSnapshot.netPayable} · Slab v${newApp.wbsedclSnapshot.slabConfigVersion}${newApp.wbsedclSnapshot.receiptNo ? ` · Receipt ${newApp.wbsedclSnapshot.receiptNo}` : ''}`,
+              ipAddress: getIp(req),
             });
           }
 
@@ -7702,6 +7810,45 @@ export function registerErpRoutes(
 
           if (isDraftSubmit) {
             application.submissionDate = now;
+            if (
+              (isWbsedclService(application.serviceId) || application.wbsedclSnapshot) &&
+              !application.wbsedclSnapshot?.locked
+            ) {
+              const wbVal = validateWbsedclFormFields(
+                application.formData && typeof application.formData === 'object'
+                  ? (application.formData as Record<string, unknown>)
+                  : {},
+                true
+              );
+              if (!wbVal.valid) {
+                throw new HttpValidationError(
+                  Object.values(wbVal.errors)[0] || 'WBSEDCL required fields must be valid before submitting.',
+                  422
+                );
+              }
+              erp.ensureWbsedclSlabsSeeded();
+              const wbPricing = computeWbsedclPricing(
+                p3.wbsedclSlabConfig,
+                wbVal.cleaned.billAmount ?? 0
+              );
+              const lockedSnap = buildWbsedclApplicationSnapshot({
+                cleaned: {
+                  ...wbVal.cleaned,
+                  erpCustomerId: wbVal.cleaned.erpCustomerId || application.customerId,
+                },
+                pricing: wbPricing,
+                locked: true,
+                receiptNo: application.wbsedclSnapshot?.receiptNo ?? null,
+                now,
+              });
+              application.wbsedclSnapshot = lockedSnap;
+              application.serviceSnapshot.wbsedclSnapshot = lockedSnap;
+              application.govtFeeAmount = wbPricing.billAmount;
+              application.otherChargesAmount = wbPricing.receiptCharge;
+              application.grossBillAmount = wbPricing.netPayable;
+              application.subtotalAmount = wbPricing.netPayable;
+              application.serviceSnapshot.customerChargeSnapshot = wbPricing.serviceCharge;
+            }
           }
 
           application.status = targetStatus;
@@ -7839,6 +7986,49 @@ export function registerErpRoutes(
                 }
               }
 
+              if (application.wbsedclSnapshot && createdPaymentRecord.receiptNo) {
+                application.wbsedclSnapshot.receiptNo = createdPaymentRecord.receiptNo;
+                application.wbsedclSnapshot.locked = true;
+                if (!application.wbsedclSnapshot.lockedAt) {
+                  application.wbsedclSnapshot.lockedAt = now;
+                }
+                if (application.serviceSnapshot.wbsedclSnapshot) {
+                  application.serviceSnapshot.wbsedclSnapshot.receiptNo = createdPaymentRecord.receiptNo;
+                  application.serviceSnapshot.wbsedclSnapshot.locked = true;
+                  application.serviceSnapshot.wbsedclSnapshot.lockedAt =
+                    application.wbsedclSnapshot.lockedAt;
+                }
+                erp.wbsedclTransactions.unshift({
+                  transactionId: createdPaymentRecord.transactionId,
+                  receiptNo: createdPaymentRecord.receiptNo,
+                  applicationNo: application.applicationNo,
+                  customerId: application.customerId,
+                  consumerId: application.wbsedclSnapshot.consumerId,
+                  ...(application.wbsedclSnapshot.installationNo
+                    ? { installationNo: application.wbsedclSnapshot.installationNo }
+                    : {}),
+                  billDate: application.wbsedclSnapshot.billDate,
+                  installmentId: application.wbsedclSnapshot.installmentId,
+                  billAmount: application.wbsedclSnapshot.billAmount,
+                  serviceCharge: application.wbsedclSnapshot.serviceCharge,
+                  receiptCharge: application.wbsedclSnapshot.receiptCharge,
+                  amount: application.wbsedclSnapshot.netPayable,
+                  slabId: application.wbsedclSnapshot.slabId,
+                  slabVersion: application.wbsedclSnapshot.slabVersion,
+                  slabConfigVersion: application.wbsedclSnapshot.slabConfigVersion,
+                  effectiveDate: application.wbsedclSnapshot.effectiveDate,
+                  overflowApplied: application.wbsedclSnapshot.overflowApplied,
+                  overflowSteps: application.wbsedclSnapshot.overflowSteps,
+                  overflowAmount: application.wbsedclSnapshot.overflowAmount,
+                  paymentMethod: createdPaymentRecord.paymentMethod,
+                  verificationStatus: createdPaymentRecord.verificationStatus,
+                  serviceId: WBSEDCL_SERVICE_ID,
+                  serviceName: WBSEDCL_SERVICE_NAME,
+                  customerName: application.customerSnapshot.fullName,
+                  recordedBy: actor.userId,
+                  createdAt: now,
+                });
+              }
               if (cscStore && createdPaymentRecord.verificationStatus === 'Confirmed') {
                 mirroredPvc = cscStore.mirrorApplicationPaymentToPvcOrder({
                   parentApplicationId: String(application.id),
@@ -8185,6 +8375,28 @@ export function registerErpRoutes(
     }
 
     const prevApp = fastCloneSnapshotValue(application);
+    if (application.wbsedclSnapshot?.locked) {
+      const incoming = req.body?.formData && typeof req.body.formData === 'object'
+        ? (req.body.formData as Record<string, unknown>)
+        : {};
+      if (
+        incoming.billAmount !== undefined &&
+        toPaise(Number(incoming.billAmount)) !== toPaise(application.wbsedclSnapshot.billAmount)
+      ) {
+        return fail(
+          res,
+          'WBSEDCL submitted bill snapshot is locked and cannot be modified after submission.',
+          409
+        );
+      }
+      validation.cleaned.consumerId = application.wbsedclSnapshot.consumerId;
+      if (application.wbsedclSnapshot.installationNo) {
+        validation.cleaned.installationNo = application.wbsedclSnapshot.installationNo;
+      }
+      validation.cleaned.billDate = application.wbsedclSnapshot.billDate;
+      validation.cleaned.installmentId = application.wbsedclSnapshot.installmentId;
+      validation.cleaned.billAmount = application.wbsedclSnapshot.billAmount;
+    }
     try {
       const snapshotKeys = new Set(application.serviceSnapshot.formFieldsSnapshot.map((f) => f.fieldKey));
       const preservedHistorical: Record<string, unknown> = {};
@@ -12622,16 +12834,131 @@ export function registerErpRoutes(
     const applicationNo = b.applicationNo ? sanitizeText(String(b.applicationNo)).trim() : undefined;
     const invoiceNo = b.invoiceNo ? sanitizeText(String(b.invoiceNo)).trim() : undefined;
     const cscOrderId = b.cscOrderId ? sanitizeText(String(b.cscOrderId)).trim() : undefined;
+    const invoiceKey = invoiceNo || applicationNo || cscOrderId;
 
-    if (actor.role === 'CUSTOMER' && applicationNo) {
-      const appObj = erp.applications.find((a) => a.applicationNo === applicationNo);
-      if (appObj && linkedCustomer && appObj.customerId !== linkedCustomer.customerId) {
-        return fail(res, 'Forbidden: customers can only submit feedback for their own invoices.', 403);
+    // R1-2: Unlinked customer accounts cannot submit feedback for any reference
+    if (actor.role === 'CUSTOMER' && invoiceKey && !linkedCustomer) {
+      return fail(
+        res,
+        'Forbidden: customer account must be linked to a verified customer profile to submit feedback for an invoice/application/order.',
+        403
+      );
+    }
+
+    let appRef = undefined as (typeof erp.applications)[number] | undefined;
+    let cscOrderRef: any = undefined;
+    let verifiedRefOwnerId: string | undefined = undefined;
+    let isCompletedInvoice = false;
+
+    const verifyOwner = (ownerId: string | undefined, label: string): boolean => {
+      if (!ownerId) return false;
+      if (actor.role === 'CUSTOMER' && ownerId !== linkedCustomer!.customerId) {
+        fail(res, 'Forbidden: customers can only submit feedback for their own invoices.', 403);
+        return false;
+      }
+      if (linkedCustomer && ownerId !== linkedCustomer.customerId) {
+        fail(res, `Forbidden: ${label} belongs to a different customer.`, 403);
+        return false;
+      }
+      if (verifiedRefOwnerId && verifiedRefOwnerId !== ownerId) {
+        fail(res, `Provided ${label} does not belong to the same customer as the other reference.`, 422);
+        return false;
+      }
+      verifiedRefOwnerId = ownerId;
+      return true;
+    };
+
+    if (applicationNo) {
+      appRef = erp.applications.find(
+        (a) =>
+          a.applicationNo === applicationNo &&
+          !a.archivedAt &&
+          !(a as { deletedAt?: string | null }).deletedAt
+      );
+      if (!appRef) {
+        return fail(res, `Application ${applicationNo} not found.`, 404);
+      }
+      if (!verifyOwner(appRef.customerId, `application ${applicationNo}`)) return;
+      if (appRef.status !== 'Completed') {
+        return fail(res, 'Feedback can only be submitted for Completed applications.', 422);
+      }
+      isCompletedInvoice = true;
+    }
+
+    if (invoiceNo) {
+      const activePay = erp.payments.find(
+        (p) =>
+          p.invoiceNo === invoiceNo &&
+          !p.isVoided &&
+          !p.isReversed &&
+          p.verificationStatus !== 'Voided' &&
+          p.verificationStatus !== 'Reversed' &&
+          p.verificationStatus !== 'Rejected'
+      );
+      if (activePay) {
+        const payApp = erp.applications.find(
+          (a) =>
+            a.applicationNo === activePay.applicationNo &&
+            !a.archivedAt &&
+            !(a as { deletedAt?: string | null }).deletedAt
+        );
+        if (!payApp) {
+          return fail(res, `Application for invoice ${invoiceNo} not found.`, 404);
+        }
+        if (applicationNo && payApp.applicationNo !== applicationNo) {
+          return fail(res, `invoiceNo ${invoiceNo} does not match applicationNo ${applicationNo}.`, 422);
+        }
+        if (!verifyOwner(activePay.customerId || payApp.customerId, `invoice ${invoiceNo}`)) return;
+        if (payApp.customerId && payApp.customerId !== (activePay.customerId || payApp.customerId)) {
+          return fail(res, `Invoice ${invoiceNo} ownership mismatch.`, 403);
+        }
+        if (payApp.status !== 'Completed') {
+          return fail(res, 'Feedback can only be submitted for Completed invoices.', 422);
+        }
+        if (!appRef) appRef = payApp;
+        isCompletedInvoice = true;
+      } else {
+        const anyVoidedPay = erp.payments.find((p) => p.invoiceNo === invoiceNo);
+        if (anyVoidedPay) {
+          return fail(res, `Invoice ${invoiceNo} is voided, reversed, or rejected.`, 422);
+        }
+        const syntheticApp = erp.applications.find(
+          (a) =>
+            `INV-${a.applicationNo}` === invoiceNo &&
+            !a.archivedAt &&
+            !(a as { deletedAt?: string | null }).deletedAt
+        );
+        if (!syntheticApp) {
+          return fail(res, `Invoice ${invoiceNo} not found.`, 404);
+        }
+        if (applicationNo && syntheticApp.applicationNo !== applicationNo) {
+          return fail(res, `invoiceNo ${invoiceNo} does not match applicationNo ${applicationNo}.`, 422);
+        }
+        if (!verifyOwner(syntheticApp.customerId, `invoice ${invoiceNo}`)) return;
+        if (syntheticApp.status !== 'Completed') {
+          return fail(res, 'Feedback can only be submitted for Completed invoices.', 422);
+        }
+        if (!appRef) appRef = syntheticApp;
+        isCompletedInvoice = true;
       }
     }
 
-    // Prevent duplicate feedback for the same invoice/application unless Admin explicitly permits an update
-    const invoiceKey = invoiceNo || applicationNo || cscOrderId;
+    if (cscOrderId) {
+      const cscOrders = cscStore?.orders ?? req.app?.locals?.cscStore?.orders ?? [];
+      cscOrderRef = cscOrders.find(
+        (o: { orderId?: string; id?: string }) => o.orderId === cscOrderId || o.id === cscOrderId
+      );
+      if (!cscOrderRef) {
+        return fail(res, `CSC order ${cscOrderId} not found.`, 404);
+      }
+      if (!verifyOwner(cscOrderRef.customerId, `CSC order ${cscOrderId}`)) return;
+      if (cscOrderRef.applicationStatus !== 'Completed') {
+        return fail(res, 'Feedback can only be submitted for Completed CSC orders.', 422);
+      }
+      isCompletedInvoice = true;
+    }
+
+    // R1-3: Never overwrite existing feedback via POST (even for Master Admin); edits must go through PATCH
     const now = new Date().toISOString();
     if (invoiceKey) {
       const existing = erp.feedbacks.find(
@@ -12641,25 +12968,9 @@ export function registerErpRoutes(
           (cscOrderId && f.cscOrderId === cscOrderId)
       );
       if (existing) {
-        if (
-          existing.allowAdminEdit ||
-          securityStore.isMasterAdminUser(actor) ||
-          securityStore.hasPermission(actor, 'customers', 'MANAGE')
-        ) {
-          existing.rating = ratingNum;
-          existing.comments = comments;
-          existing.serviceName = sanitizeText(String(b.serviceName || existing.serviceName || 'General Service'));
-          if (b.serviceId) existing.serviceId = sanitizeText(String(b.serviceId));
-          if (b.serviceCompletionDate) {
-            existing.serviceCompletionDate = sanitizeText(String(b.serviceCompletionDate)).slice(0, 24);
-          }
-          existing.allowAdminEdit = false;
-          existing.updatedAt = now;
-          return ok(res, existing, `Feedback ${existing.feedbackNo} updated.`);
-        }
         return fail(
           res,
-          `Feedback (${existing.feedbackNo}) has already been submitted for invoice/reference ${invoiceKey}. Ask Admin to permit an update if changes are needed.`,
+          `Feedback (${existing.feedbackNo}) already exists for invoice/reference ${invoiceKey}. Edits are allowed only via PATCH /api/erp/feedback/${existing.feedbackNo}.`,
           409
         );
       }
@@ -12680,15 +12991,6 @@ export function registerErpRoutes(
     };
     const ratingBreakdown = sanitizeRatingBreakdown(b.ratingBreakdown);
 
-    const appRef = applicationNo
-      ? erp.applications.find((a) => a.applicationNo === applicationNo)
-      : undefined;
-    const isCompletedInvoice = Boolean(
-      appRef &&
-        appRef.status === 'Completed' &&
-        !appRef.archivedAt &&
-        !(appRef as { deletedAt?: string | null }).deletedAt
-    );
     const selfRewardBlocked =
       actor.role !== 'CUSTOMER' &&
       isStaffSelfFeedback(erp, actor, mobileRes.normalized, linkedCustomer?.customerId);
@@ -13115,10 +13417,10 @@ export function registerErpRoutes(
         securityStore.hasPermission(actor, 'customers', 'EDIT'));
     if (actor.role === 'CUSTOMER') {
       const linked = resolveLinkedErpCustomerForActor(erp, actor);
-      const isOwner =
-        target.submittedBy === actor.userId ||
-        (linked && target.customerId === linked.customerId) ||
-        normalizePhone(target.mobile) === normalizePhone(actor.mobile);
+      const isOwner = target.customerId
+        ? Boolean(linked && target.customerId === linked.customerId)
+        : target.submittedBy === actor.userId ||
+          Boolean(actor.mobile && normalizePhone(target.mobile) === normalizePhone(actor.mobile));
       if (!isOwner) return fail(res, 'Forbidden: cannot modify another customer feedback.', 403);
       if (!target.allowAdminEdit) {
         return fail(res, 'Feedback updates require Admin permission once submitted.', 403);
@@ -13128,6 +13430,41 @@ export function registerErpRoutes(
     }
 
     const b = req.body ?? {};
+    // R1-3: Block changes to immutable identity/reference/reward fields on existing feedback
+    const immutableKeys = [
+      'customerId',
+      'invoiceNo',
+      'applicationNo',
+      'cscOrderId',
+      'invoiceId',
+      'feedbackNo',
+      'submittedBy',
+      'rewardStatus',
+      'scratchCardId',
+    ] as const;
+    for (const key of immutableKeys) {
+      if (b[key] !== undefined && String(b[key] ?? '') !== String((target as unknown as Record<string, unknown>)[key] ?? '')) {
+        return fail(res, `Identity/reference field "${key}" cannot be changed on an existing feedback record.`, 422);
+      }
+    }
+
+    if (b.rating !== undefined) {
+      const ratingRaw = Number(b.rating);
+      if (!Number.isFinite(ratingRaw) || ratingRaw < 1 || ratingRaw > 10) {
+        return fail(res, 'Rating must be between 1 and 10 stars.', 422);
+      }
+    }
+
+    const beforeSnapshot = {
+      rating: target.rating,
+      isNegative: target.isNegative,
+      comments: target.comments,
+      allowAdminEdit: target.allowAdminEdit,
+      internalRemarks: target.internalRemarks,
+      reviewed: target.reviewed,
+      status: target.status,
+    };
+
     if (b.rating !== undefined) {
       const r = Math.min(10, Math.max(1, Math.round(Number(b.rating))));
       target.rating = r;
@@ -13157,6 +13494,33 @@ export function registerErpRoutes(
       target.allowAdminEdit = false;
     }
     target.updatedAt = new Date().toISOString();
+
+    const afterSnapshot = {
+      rating: target.rating,
+      isNegative: target.isNegative,
+      comments: target.comments,
+      allowAdminEdit: target.allowAdminEdit,
+      internalRemarks: target.internalRemarks,
+      reviewed: target.reviewed,
+      status: target.status,
+    };
+    erp.addActivity({
+      actorUserId: actor.userId,
+      actorRole: actor.role,
+      action: 'UPDATE_CUSTOMER_FEEDBACK',
+      previousValue: JSON.stringify(beforeSnapshot),
+      newValue: JSON.stringify(afterSnapshot),
+      ipAddress: getIp(req),
+    });
+    securityStore.addAuditLog({
+      actorUserId: actor.userId,
+      action: 'UPDATE_CUSTOMER_FEEDBACK',
+      targetType: 'feedback',
+      targetId: target.feedbackNo,
+      details: JSON.stringify({ before: beforeSnapshot, after: afterSnapshot }),
+      ipAddress: getIp(req),
+    });
+
     return ok(res, target, `Feedback ${target.feedbackNo} updated.`);
   });
 

@@ -65,6 +65,14 @@ import {
   normalizeCustomerMaskedAadhaar,
 } from '../shared/farmerFormHelpers.js';
 import {
+  WBSEDCL_SERVICE_FORM_FIELDS,
+  WBSEDCL_SERVICE_ID,
+  computeWbsedclPricing,
+  createDefaultWbsedclSlabConfig,
+  type WbsedclChargeSlab,
+} from '../shared/wbsedclConfig.js';
+export type { WbsedclChargeSlab };
+import {
   buildInitialPvcCardTypeNameMap,
   normalizePvcCardTypeName,
 } from '../shared/cscCatalogSeed.js';
@@ -286,6 +294,7 @@ export interface ErpSnapshot {
   recoveryFollowUps?: PaymentFollowUpRecord[];
   reminderEvents?: ReminderEventRecord[];
   paymentAuditLogs?: PaymentAuditLogRecord[];
+  wbsedclTransactions?: WbsedclTransactionRecord[];
 }
 
 export function createDefaultRewardCampaignSettings(actor = 'MC2627110001'): RewardCampaignSettings {
@@ -320,22 +329,14 @@ export function createDefaultRewardCampaignSettings(actor = 'MC2627110001'): Rew
   };
 }
 
-export interface WbsedclChargeSlab {
-  slabId: string;
-  fromAmount: number;
-  toAmount: number;
-  charge: number;
-  status: 'active' | 'inactive';
-  version: number;
-  createdAt: string;
-  updatedAt: string;
-  updatedBy: string;
-}
-
 export interface WbsedclTransactionRecord {
   transactionId: string;
   receiptNo: string;
+  applicationNo?: string;
   customerId: string;
+  consumerId?: string;
+  installationNo?: string;
+  billDate?: string;
   installmentId: string;
   billAmount: number;
   serviceCharge: number;
@@ -343,6 +344,11 @@ export interface WbsedclTransactionRecord {
   amount: number;
   slabId: string;
   slabVersion: number;
+  slabConfigVersion?: number;
+  effectiveDate?: string;
+  overflowApplied?: boolean;
+  overflowSteps?: number;
+  overflowAmount?: number;
   paymentMethod: string;
   verificationStatus: string;
   serviceId: string;
@@ -358,7 +364,18 @@ export class ErpStore {
   public serviceCategories: ServiceCategory[] = [];
   public serviceSubcategories: ServiceSubcategory[] = [];
   public services: ErpService[] = [];
-  public wbsedclChargeSlabs: WbsedclChargeSlab[] = [];
+  public get wbsedclChargeSlabs(): WbsedclChargeSlab[] {
+    if (!this.phase03Store.wbsedclSlabConfig) {
+      this.phase03Store.wbsedclSlabConfig = createDefaultWbsedclSlabConfig();
+    }
+    return this.phase03Store.wbsedclSlabConfig.slabs;
+  }
+  public set wbsedclChargeSlabs(nextSlabs: WbsedclChargeSlab[]) {
+    if (!this.phase03Store.wbsedclSlabConfig) {
+      this.phase03Store.wbsedclSlabConfig = createDefaultWbsedclSlabConfig();
+    }
+    this.phase03Store.wbsedclSlabConfig.slabs = nextSlabs;
+  }
   public wbsedclTransactions: WbsedclTransactionRecord[] = [];
   public referenceFields: ReferenceFieldDefinition[] = [];
   public applications: ErpApplication[] = [];
@@ -465,6 +482,7 @@ export class ErpStore {
     public readonly phase03Store: Phase03Store
   ) {
     this.seedEnterpriseBaseline();
+    this.ensureWbsedclServiceSchemaConfigured('SYSTEM');
   }
 
   public nextNumericId(key: keyof typeof this.nextIds): number {
@@ -1084,6 +1102,7 @@ export class ErpStore {
       recoveryFollowUps: this.recoveryFollowUps,
       reminderEvents: this.reminderEvents,
       paymentAuditLogs: this.paymentAuditLogs,
+      wbsedclTransactions: this.wbsedclTransactions,
     };
   }
 
@@ -1349,7 +1368,13 @@ export class ErpStore {
         }
       }
     }
+    if (Array.isArray(snapshot.wbsedclTransactions)) {
+      this.wbsedclTransactions = snapshot.wbsedclTransactions.filter(
+        (t) => t && typeof t.transactionId === 'string'
+      );
+    }
     this.deduplicateServicesByName();
+    this.ensureWbsedclServiceSchemaConfigured('SYSTEM');
     this.reindexServiceDisplayOrder();
     this.syncSequencesFromCollections();
   }
@@ -2208,6 +2233,7 @@ export class ErpStore {
     );
     this.phase03Store.docSequence.seed('SERVICE', 'MCS', '2026-27', MAX_SEEDED_SERVICE_NUM);
     this.backfillPvcServiceMappings();
+    this.ensureWbsedclServiceSchemaConfigured('SYSTEM');
     this.reindexServiceDisplayOrder();
     this.syncSequencesFromCollections();
   }
@@ -2331,33 +2357,86 @@ export class ErpStore {
     }
   }
 
+  public ensureWbsedclServiceSchemaConfigured(actorUserId = 'SYSTEM'): boolean {
+    const svc = this.services.find(
+      (s) => !s.deletedAt && s.serviceId === WBSEDCL_SERVICE_ID
+    );
+    if (!svc) return false;
+    const activeVer =
+      svc.formVersions.find((v) => v.versionNo === svc.currentFormVersion) ??
+      svc.formVersions[svc.formVersions.length - 1];
+    const activeFields = activeVer?.fields ?? [];
+    const schemaMatches =
+      activeFields.length === WBSEDCL_SERVICE_FORM_FIELDS.length &&
+      WBSEDCL_SERVICE_FORM_FIELDS.every((target, idx) => {
+        const cur = activeFields[idx];
+        if (!cur) return false;
+        return (
+          cur.fieldKey === target.fieldKey &&
+          cur.label === target.label &&
+          cur.fieldType === target.fieldType &&
+          Boolean(cur.required) === Boolean(target.required) &&
+          (cur.displayOrder ?? idx + 1) === target.displayOrder &&
+          (cur.colSpan ?? 2) === target.colSpan &&
+          (cur.enabled !== false) === target.enabled &&
+          String((cur as { validationRule?: string }).validationRule || 'NONE') ===
+            target.validationRule
+        );
+      });
+    if (schemaMatches) return false;
+    const now = new Date().toISOString();
+    for (const v of svc.formVersions) {
+      if (v.status === 'published') v.status = 'archived';
+    }
+    const nextVerNo = Math.max(0, ...svc.formVersions.map((v) => v.versionNo)) + 1;
+    svc.formVersions.push({
+      versionNo: nextVerNo,
+      publishedAt: now,
+      publishedBy: actorUserId,
+      status: 'published',
+      fields: WBSEDCL_SERVICE_FORM_FIELDS.map((f) => ({ ...f })) as DynamicFormFieldDef[],
+    });
+    svc.currentFormVersion = nextVerNo;
+    svc.updatedBy = actorUserId;
+    svc.updatedAt = now;
+    return true;
+  }
+
   public ensureWbsedclSlabsSeeded(): void {
-    if (this.wbsedclChargeSlabs.length === 0) {
-      const now = new Date().toISOString();
-      this.wbsedclChargeSlabs = [
-        { slabId: 'SLAB-1', fromAmount: 0, toAmount: 1000, charge: 10, status: 'active', version: 1, createdAt: now, updatedAt: now, updatedBy: 'SYSTEM' },
-        { slabId: 'SLAB-2', fromAmount: 1001, toAmount: 2000, charge: 20, status: 'active', version: 1, createdAt: now, updatedAt: now, updatedBy: 'SYSTEM' },
-        { slabId: 'SLAB-3', fromAmount: 2001, toAmount: 3499, charge: 30, status: 'active', version: 1, createdAt: now, updatedAt: now, updatedBy: 'SYSTEM' },
-        { slabId: 'SLAB-4', fromAmount: 3500, toAmount: 10000, charge: 40, status: 'active', version: 1, createdAt: now, updatedAt: now, updatedBy: 'SYSTEM' },
-      ];
+    if (
+      !this.phase03Store.wbsedclSlabConfig ||
+      !Array.isArray(this.phase03Store.wbsedclSlabConfig.slabs) ||
+      this.phase03Store.wbsedclSlabConfig.slabs.length === 0
+    ) {
+      this.phase03Store.wbsedclSlabConfig = createDefaultWbsedclSlabConfig();
     }
   }
 
-  public computeWbsedclCharge(billAmount: number): { serviceCharge: number; slabId: string; slabVersion: number } {
+  public computeWbsedclCharge(billAmount: number): {
+    serviceCharge: number;
+    slabId: string;
+    slabVersion: number;
+    slabConfigVersion: number;
+    receiptCharge: number;
+    netPayable: number;
+    effectiveDate: string;
+    overflowApplied: boolean;
+    overflowSteps: number;
+    overflowAmount: number;
+  } {
     this.ensureWbsedclSlabsSeeded();
-    const activeSlabs = this.wbsedclChargeSlabs.filter((s) => s.status === 'active').sort((a, b) => a.fromAmount - b.fromAmount);
-    const matched = activeSlabs.find((s) => billAmount >= s.fromAmount && billAmount <= s.toAmount);
-    if (matched) {
-      return { serviceCharge: matched.charge, slabId: matched.slabId, slabVersion: matched.version };
-    }
-    const lastSlab = activeSlabs[activeSlabs.length - 1];
-    if (lastSlab && billAmount > lastSlab.toAmount) {
-      const extra = billAmount - lastSlab.toAmount;
-      const extraSteps = Math.ceil(extra / 1000);
-      const charge = lastSlab.charge + extraSteps * 10;
-      return { serviceCharge: charge, slabId: lastSlab.slabId, slabVersion: lastSlab.version };
-    }
-    const charge = Math.max(10, Math.ceil(billAmount / 1000) * 10);
-    return { serviceCharge: charge, slabId: 'DEFAULT', slabVersion: 1 };
+    const breakdown = computeWbsedclPricing(this.phase03Store.wbsedclSlabConfig, billAmount);
+    return {
+      serviceCharge: breakdown.serviceCharge,
+      slabId: breakdown.slabId,
+      slabVersion: breakdown.slabVersion,
+      slabConfigVersion: breakdown.slabConfigVersion,
+      receiptCharge: breakdown.receiptCharge,
+      netPayable: breakdown.netPayable,
+      effectiveDate: breakdown.effectiveDate,
+      overflowApplied: breakdown.overflowApplied,
+      overflowSteps: breakdown.overflowSteps,
+      overflowAmount: breakdown.overflowAmount,
+    };
   }
 }

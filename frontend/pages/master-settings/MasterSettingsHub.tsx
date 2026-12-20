@@ -24,6 +24,7 @@ import {
   UserCheck,
   Wallet,
   Wrench,
+  Zap,
 } from 'lucide-react';
 import {
   ApiIntegrationItem,
@@ -90,6 +91,7 @@ import {
   SettingsProposalsPanel,
 } from './GovernanceSecurityPanels';
 import { BlockMunicipalityMasterPanel } from './BlockMunicipalityMasterPanel';
+import { WbsedclSlabSettingsPanel } from './WbsedclSlabSettingsPanel';
 import { WardMasterPanel } from './WardMasterPanel';
 import { AnnapurnaSettingsAdminTab } from '../../components/annapurna/AnnapurnaSettingsAdminTab';
 import { annapurnaApi } from '../../services/annapurnaFirestore';
@@ -106,6 +108,7 @@ export type MasterSettingsSectionKey =
   | 'print-settings'
   | 'document-templates'
   | 'payment-qr'
+  | 'wbsedcl-slabs'
   | 'security-settings'
   | 'approval-management'
   | 'permission-matrix'
@@ -151,6 +154,7 @@ const SECTIONS: SectionMeta[] = [
   { id: 'print-settings', label: 'Print Settings (A4)', category: 'Templates & Finance', managerAllowed: true, icon: Printer },
   { id: 'document-templates', label: 'Document Templates', category: 'Templates & Finance', managerAllowed: false, icon: FileCode2 },
   { id: 'payment-qr', label: 'Payment & QR Settings', category: 'Templates & Finance', managerAllowed: false, icon: QrCode },
+  { id: 'wbsedcl-slabs', label: 'WBSEDCL Slab Rules', category: 'Templates & Finance', managerAllowed: true, icon: Zap },
   { id: 'customer-privacy', label: 'Customer & Privacy Policy', category: 'Templates & Finance', managerAllowed: false, icon: UserCheck },
   { id: 'document-uploads', label: 'Document Upload Controls', category: 'Templates & Finance', managerAllowed: true, icon: FileUp },
   { id: 'security-settings', label: 'Security Settings', category: 'Governance & Security', managerAllowed: false, icon: Shield },
@@ -790,6 +794,13 @@ export const MasterSettingsHub: React.FC<MasterSettingsHubProps> = ({
             initial={overview.paymentQrSettings}
             isAdmin={isAdmin}
             onRefresh={loadAll}
+            onShowToast={onShowToast}
+          />
+        );
+      case 'wbsedcl-slabs':
+        return (
+          <WbsedclSlabSettingsPanel
+            isAdmin={isAdmin}
             onShowToast={onShowToast}
           />
         );

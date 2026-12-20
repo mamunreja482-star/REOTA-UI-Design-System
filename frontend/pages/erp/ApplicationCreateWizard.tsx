@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, ArrowLeft, Plus, Trash2, UserPlus } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, Plus, RefreshCw, Trash2, UserPlus, WifiOff, Zap } from 'lucide-react';
 import {
   DynamicFormFieldDef,
   ErpApplicationItem,
@@ -32,6 +32,23 @@ import {
 import type { WholesaleShop } from '../../../shared/cscTypes';
 import { erpApi } from '../../services/erpApi';
 import { cscApi, PvcLinesQuoteResult } from '../../services/cscApi';
+import {
+  WBSEDCL_SERVICE_ID,
+  computeWbsedclPricing,
+  createDefaultWbsedclSlabConfig,
+  isWbsedclService,
+  validateWbsedclFormFields,
+  type WbsedclSlabConfig,
+} from '../../../shared/wbsedclConfig';
+import { loadCachedWbsedclConfig, wbsedclApi } from '../../services/wbsedclApi';
+import {
+  enqueueApplicationSubmission,
+  isOfflineOrTransientSyncError,
+  loadApplicationSyncQueue,
+  removeQueuedApplicationSubmission,
+  replayApplicationSyncQueue,
+  type QueuedApplicationSubmission,
+} from '../../services/wbsedclSyncQueue';
 import { SecurityApiError, securityRequest } from '../../services/securityApi';
 import { useCompanyBranding } from '../../services/companyBranding';
 import { saveRuntimeSnapshotNow } from '../../services/runtimeSync';
@@ -926,9 +943,127 @@ export const ApplicationCreateWizard: React.FC<ApplicationCreateWizardProps> = (
 
   const primaryService = selectedServicesList[0]?.service ?? null;
 
-  const combinedServiceTotal = useMemo(
-    () => computeCombinedServiceTotal(selectedServicesList),
+  const hasWbsedclSelected = useMemo(
+    () => selectedServicesList.some((item) => isWbsedclService(item.service.serviceId)),
     [selectedServicesList]
+  );
+  const [wbsedclConfig, setWbsedclConfig] = useState<WbsedclSlabConfig>(
+    () => loadCachedWbsedclConfig() ?? createDefaultWbsedclSlabConfig()
+  );
+  const [wbsedclConfigSource, setWbsedclConfigSource] = useState<'live' | 'cached' | 'default'>(
+    () => (loadCachedWbsedclConfig() ? 'cached' : 'default')
+  );
+  const [syncQueue, setSyncQueue] = useState<QueuedApplicationSubmission[]>(() =>
+    loadApplicationSyncQueue()
+  );
+  const [syncingQueue, setSyncingQueue] = useState(false);
+
+  const loadWbsedclConfig = useCallback(async () => {
+    try {
+      const res = await wbsedclApi.getConfig();
+      if (res?.data?.config) {
+        setWbsedclConfig({
+          ...res.data.config,
+          history: res.data.history || [],
+        });
+        setWbsedclConfigSource('live');
+      }
+    } catch {
+      const cached = loadCachedWbsedclConfig();
+      if (cached) {
+        setWbsedclConfig(cached);
+        setWbsedclConfigSource('cached');
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!hasWbsedclSelected) return;
+    loadWbsedclConfig();
+  }, [hasWbsedclSelected, loadWbsedclConfig]);
+
+  const flushSyncQueue = useCallback(async (silent = false) => {
+    const pending = loadApplicationSyncQueue();
+    if (pending.length === 0) {
+      setSyncQueue([]);
+      return;
+    }
+    setSyncingQueue(true);
+    try {
+      const result = await replayApplicationSyncQueue(async (item) => {
+        const res = await erpApi.createApplication(item.payload, {
+          idempotencyKey: item.idempotencyKey,
+        });
+        const savedApp = await saveApplicationToFirestore(res.data, {
+          isExplicitCreate: true,
+        });
+        for (const pay of savedApp.payments || []) {
+          await savePaymentToFirestore({ ...pay, applicationNo: savedApp.applicationNo }, savedApp);
+        }
+        return savedApp;
+      });
+      setSyncQueue(result.remaining);
+      if (result.synced.length > 0 && !silent) {
+        onShowToast(
+          'success',
+          `Synced ${result.synced.length} Queued Application${result.synced.length > 1 ? 's' : ''}`,
+          result.synced.map((a) => a.applicationNo).join(', ')
+        );
+      } else if (result.errors.length > 0 && !silent) {
+        onShowToast(
+          'error',
+          `${result.remaining.length} Queued Item${result.remaining.length > 1 ? 's' : ''} Still Pending`,
+          result.errors[0].message
+        );
+      }
+    } finally {
+      setSyncingQueue(false);
+    }
+  }, [onShowToast]);
+
+  useEffect(() => {
+    const handleOnline = () => {
+      flushSyncQueue(false);
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('online', handleOnline);
+      if (loadApplicationSyncQueue().length > 0 && navigator.onLine !== false) {
+        flushSyncQueue(true);
+      }
+      return () => window.removeEventListener('online', handleOnline);
+    }
+    return undefined;
+  }, [flushSyncQueue]);
+
+  useEffect(() => {
+    if (!hasWbsedclSelected || !selectedCustomer?.customerId) return;
+    setFormData((prev) => {
+      if (String(prev.erpCustomerId ?? '').trim() === selectedCustomer.customerId) return prev;
+      if (manuallyEditedKeysRef.current.has('erpCustomerId')) return prev;
+      return { ...prev, erpCustomerId: selectedCustomer.customerId };
+    });
+  }, [hasWbsedclSelected, selectedCustomer?.customerId]);
+
+  const wbsedclBreakdown = useMemo(() => {
+    if (!hasWbsedclSelected) return null;
+    const rawBill = Number(String(formData.billAmount ?? '').trim());
+    return computeWbsedclPricing(wbsedclConfig, Number.isFinite(rawBill) && rawBill >= 0 ? rawBill : 0);
+  }, [hasWbsedclSelected, formData.billAmount, wbsedclConfig]);
+
+  const nonWbsedclServiceTotal = useMemo(
+    () =>
+      computeCombinedServiceTotal(
+        selectedServicesList.filter((item) => !isWbsedclService(item.service.serviceId))
+      ),
+    [selectedServicesList]
+  );
+
+  const combinedServiceTotal = useMemo(
+    () =>
+      wbsedclBreakdown
+        ? Math.round((nonWbsedclServiceTotal + wbsedclBreakdown.netPayable) * 100) / 100
+        : computeCombinedServiceTotal(selectedServicesList),
+    [wbsedclBreakdown, nonWbsedclServiceTotal, selectedServicesList]
   );
 
   const totalServiceQuantity = useMemo(
@@ -1351,18 +1486,33 @@ export const ApplicationCreateWizard: React.FC<ApplicationCreateWizardProps> = (
           nextErrors[field.fieldKey] = `${field.label} is required.`;
         }
       }
+      if (hasWbsedclSelected) {
+        const wbCheck = validateWbsedclFormFields(formData, true);
+        if (!wbCheck.valid) {
+          Object.assign(nextErrors, wbCheck.errors);
+        }
+      }
       if (Object.keys(nextErrors).length > 0) {
         setFieldErrors(nextErrors);
         const firstMsg = Object.values(nextErrors)[0];
         onShowToast('error', 'Required Fields Missing', firstMsg);
         return;
       }
+    } else if (hasWbsedclSelected) {
+      const wbDraftCheck = validateWbsedclFormFields(formData, false);
+      if (!wbDraftCheck.valid) {
+        setFieldErrors(wbDraftCheck.errors);
+        onShowToast('error', 'Invalid WBSEDCL Field', Object.values(wbDraftCheck.errors)[0]);
+        return;
+      }
     }
     setFieldErrors({});
     setSubmitting(true);
+    let activeAppPayload: Record<string, unknown> | null = null;
+    let activeIdempotencyKey = '';
     try {
       const serviceItemsPayload = selectedServicesList.map((item) =>
-        isPvcServiceItem(item.service)
+        isPvcServiceItem(item.service) || isWbsedclService(item.service.serviceId)
           ? {
               serviceId: item.service.serviceId,
               quantity: item.quantity,
@@ -1422,6 +1572,8 @@ export const ApplicationCreateWizard: React.FC<ApplicationCreateWizardProps> = (
         submitAttemptKeyRef.current = { signature: attemptSig, key: randKey };
       }
       const idempotencyKey = submitAttemptKeyRef.current.key;
+      activeAppPayload = appPayload;
+      activeIdempotencyKey = idempotencyKey;
 
       let createdApp: ErpApplicationItem;
       try {
@@ -1457,6 +1609,25 @@ export const ApplicationCreateWizard: React.FC<ApplicationCreateWizardProps> = (
       onShowToast('success', `Application ${savedApp.applicationNo} (${submitMode}) Saved to Cloud`);
       onCreated(savedApp);
     } catch (err) {
+      if (activeAppPayload && activeIdempotencyKey && isOfflineOrTransientSyncError(err)) {
+        enqueueApplicationSubmission({
+          idempotencyKey: activeIdempotencyKey,
+          customerId: activeCustomerId,
+          customerName: selectedCustomer?.fullName || activeCustomerId,
+          serviceId: primaryService.serviceId,
+          submitMode,
+          payload: activeAppPayload,
+          lastError: extractFriendlyErrorMessage(err),
+        });
+        setSyncQueue(loadApplicationSyncQueue());
+        submitAttemptKeyRef.current = null;
+        onShowToast(
+          'info',
+          `Saved to Offline Sync Queue (${submitMode})`,
+          'Will automatically sync to Firestore/backend when connection is restored.'
+        );
+        return;
+      }
       if (err instanceof SecurityApiError && err.errors) {
         const serverFieldErrors: Record<string, string> = {};
         for (const [key, messages] of Object.entries(err.errors)) {
@@ -1678,6 +1849,38 @@ export const ApplicationCreateWizard: React.FC<ApplicationCreateWizardProps> = (
 
   return (
     <div className="space-y-5 max-w-5xl">
+      {syncQueue.length > 0 && (
+        <div className="p-3.5 rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50/90 dark:bg-amber-950/30 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="flex items-center gap-2 text-amber-900 dark:text-amber-200">
+            <WifiOff className="w-4 h-4 shrink-0" />
+            <span>
+              <strong>{syncQueue.length} application{syncQueue.length > 1 ? 's' : ''}</strong> queued offline and waiting to sync with backend/Firestore.
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              disabled={syncingQueue}
+              onClick={() => flushSyncQueue(false)}
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${syncingQueue ? 'animate-spin' : ''}`} />
+              {syncingQueue ? 'Syncing...' : 'Sync Now'}
+            </Button>
+            <button
+              type="button"
+              onClick={() => {
+                const next = removeQueuedApplicationSubmission(syncQueue[0].queueId);
+                setSyncQueue(next);
+              }}
+              className="text-[11px] underline text-amber-900 dark:text-amber-300 cursor-pointer"
+            >
+              Discard oldest
+            </button>
+          </div>
+        </div>
+      )}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <Button
@@ -2172,6 +2375,48 @@ export const ApplicationCreateWizard: React.FC<ApplicationCreateWizardProps> = (
                 </span>
               )}
             </div>
+            {hasWbsedclSelected && wbsedclBreakdown && (
+              <div className="p-3.5 rounded-lg border border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/20 space-y-2.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 font-semibold text-amber-900 dark:text-amber-200">
+                    <Zap className="w-4 h-4 text-amber-500" />
+                    <span>WBSEDCL Bill Payment ({WBSEDCL_SERVICE_ID}) · Live Slab Pricing</span>
+                  </div>
+                  <span className="text-[11px] font-mono text-amber-800 dark:text-amber-300">
+                    Master Config v{wbsedclBreakdown.slabConfigVersion} · Eff. {wbsedclBreakdown.effectiveDate} · {wbsedclConfigSource === 'live' ? 'Synced' : wbsedclConfigSource === 'cached' ? 'Cached Offline' : 'Default'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  <div className="p-2 rounded bg-white/90 dark:bg-[#070D1F] border border-amber-200/70 dark:border-amber-900/40">
+                    <div className="text-[10px] text-neutral-500">Bill Amount</div>
+                    <div className="font-mono font-bold text-neutral-900 dark:text-white">{formatCurrency(wbsedclBreakdown.billAmount)}</div>
+                  </div>
+                  <div className="p-2 rounded bg-white/90 dark:bg-[#070D1F] border border-amber-200/70 dark:border-amber-900/40">
+                    <div className="text-[10px] text-neutral-500">Service Charge ({wbsedclBreakdown.slabId})</div>
+                    <div className="font-mono font-bold text-neutral-900 dark:text-white">{formatCurrency(wbsedclBreakdown.serviceCharge)}</div>
+                  </div>
+                  <div className="p-2 rounded bg-white/90 dark:bg-[#070D1F] border border-amber-200/70 dark:border-amber-900/40">
+                    <div className="text-[10px] text-neutral-500">Receipt Charge</div>
+                    <div className="font-mono font-bold text-neutral-900 dark:text-white">{formatCurrency(wbsedclBreakdown.receiptCharge)}</div>
+                  </div>
+                  <div className="p-2 rounded bg-white/90 dark:bg-[#070D1F] border border-emerald-300 dark:border-emerald-800">
+                    <div className="text-[10px] text-emerald-700 dark:text-emerald-400">Net Payable</div>
+                    <div className="font-mono font-bold text-emerald-800 dark:text-emerald-300">{formatCurrency(wbsedclBreakdown.netPayable)}</div>
+                  </div>
+                </div>
+                <div className="text-[11px] text-neutral-600 dark:text-neutral-300 flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    Overflow rule: {wbsedclBreakdown.overflowRule.description}
+                    {wbsedclBreakdown.overflowApplied
+                      ? ` · Applied ${wbsedclBreakdown.overflowSteps} extra step(s) (+${formatCurrency(wbsedclBreakdown.overflowAmount)})`
+                      : ''}
+                  </span>
+                  <span className="text-emerald-700 dark:text-emerald-400 font-medium">
+                    Snapshot &amp; MCR receipt lock automatically on Submit
+                  </span>
+                </div>
+              </div>
+            )}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
               {activeFormFields.map((field) => {
                 const span = resolveFieldColSpan(field);
