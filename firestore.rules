@@ -546,6 +546,14 @@ service cloud.firestore {
     match /rewardScratchCards/{cardId} { allow read, write: if false; }
     match /rewardReferralEarnings/{earningId} { allow read, write: if false; }
     match /rewardLedger/{ledgerId} { allow read, write: if false; }
+    match /rewardDailyPools/{campaignDate} { allow read, write: if false; }
+    match /rewardWalletGuards/{customerId} { allow read, write: if false; }
+    match /rewardAdjustmentRequests/{requestId} { allow read, write: if false; }
+    match /rewardExceptions/{exceptionId} { allow read, write: if false; }
+    match /feedbackRequestTokens/{tokenId} { allow read, write: if false; }
+    match /smsOutbox/{outboxId} { allow read, write: if false; }
+    match /leaveTypes/{leaveTypeId} { allow read, write: if false; }
+    match /leaveRequests/{leaveId} { allow read, write: if false; }
 
     // --- 6F. Permission-Gated Operational ERP, CSC, PVC, Appointments & Annapurna ---
     // Firestore Rules cannot evaluate explicit per-user module/report/3-tier service

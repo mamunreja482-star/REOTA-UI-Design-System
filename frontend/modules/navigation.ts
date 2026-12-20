@@ -100,12 +100,12 @@ export const SIDEBAR_NAV_ITEMS: NavItemConfig[] = [
   },
   {
     id: 'feedback',
-    label: 'Customer Feedback',
+    label: 'Feedback & Rewards',
     group: 'Operations',
-    description: '10-star customer experience rating, feedback submissions, testimonial reviews, and rating analytics.',
+    description: '10-star customer feedback, digital scratch cards, non-cash reward wallets, POS redemption, campaigns, expiry, audit & reconciliation.',
     phaseStatus: 'Phase 03 Active',
     mysqlTables: ['customer_feedbacks'],
-    apiEndpoints: ['GET /api/erp/feedbacks', 'POST /api/erp/feedbacks'],
+    apiEndpoints: ['GET /api/erp/feedbacks', 'POST /api/erp/feedbacks', 'GET /api/erp/rewards/summary'],
   },
   {
     id: 'wbsedcl-billing',

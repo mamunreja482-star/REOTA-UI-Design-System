@@ -7,17 +7,27 @@ import { ServerUser } from './types.js';
 import {
   expireDueScratchCardsForCustomer,
   filterFeedbacksForActor,
-  flushPendingRewardExpiryWrites,
   getCustomerRewardsOverview,
   getDailyScratchPoolStats,
   getTodayIstDateStr,
-  manualAdjustCustomerWallet,
+  manualAdjustCustomerWalletWithMeta,
   previewInvoiceRewards,
+  redactScratchCardForClient,
   resolveLinkedErpCustomerForActor,
   revealScratchCard,
   updateRewardCampaignSettings,
 } from './rewardsService.js';
-import type { RewardWalletType } from '../shared/rewardsTypes.js';
+import {
+  approveRewardAdjustmentRequest,
+  maskSmsOutboxDoc,
+  rejectRewardAdjustmentRequest,
+  runRewardExpiryJob,
+  runRewardReconciliationJob,
+  shouldRequireAdjustmentApproval,
+  submitRewardAdjustmentRequest,
+} from './rewardsControls.js';
+import { fromPaiseInt, toPaiseInt } from '../shared/money.js';
+import type { RewardWalletType, ScratchCardRecord } from '../shared/rewardsTypes.js';
 import { FirestorePersistenceError } from './firebaseAdminDb.js';
 import { getClientIp as getIp } from './clientIp.js';
 
@@ -44,7 +54,14 @@ function fail(res: Response, message: string, status = 400) {
 }
 
 function round2(n: number): number {
-  return Math.round((Number.isFinite(Number(n)) ? Number(n) : 0) * 100) / 100;
+  return fromPaiseInt(toPaiseInt(n));
+}
+
+function extractRewardIdempotencyKey(req: AuthedRequest): string {
+  const bodyKey = typeof req.body?.idempotencyKey === 'string' ? req.body.idempotencyKey.trim() : '';
+  const headerRaw = req.headers['idempotency-key'];
+  const headerKey = typeof headerRaw === 'string' ? headerRaw.trim() : Array.isArray(headerRaw) ? String(headerRaw[0] || '').trim() : '';
+  return bodyKey || headerKey;
 }
 
 export function registerRewardsRoutes(
@@ -60,14 +77,17 @@ export function registerRewardsRoutes(
   app.get('/api/erp/rewards/summary', requireAuth, async (req: AuthedRequest, res) => {
     const actor = req.authUser!;
     const nowIso = new Date().toISOString();
+    const isMasterAdmin = securityStore.isMasterAdminUser(actor);
 
     if (actor.role === 'CUSTOMER') {
       const linked = resolveLinkedErpCustomerForActor(erp, actor);
       if (linked) {
         expireDueScratchCardsForCustomer(erp, linked.customerId, nowIso, 'SYSTEM');
-        await flushPendingRewardExpiryWrites(erp).catch(() => {});
+        await runRewardExpiryJob(erp, { nowIso, actorUserId: 'SYSTEM' });
       }
-      const customerOverview = linked ? getCustomerRewardsOverview(erp, linked.customerId) : null;
+      const customerOverview = linked
+        ? getCustomerRewardsOverview(erp, linked.customerId, { includeUnrevealedPrize: false })
+        : null;
       const s = erp.rewardCampaignSettings;
       return ok(res, {
         roleMode: 'CUSTOMER',
@@ -83,6 +103,7 @@ export function registerRewardsRoutes(
           allowPartialRedemption: s.allowPartialRedemption,
           minInvoiceAmount: s.minInvoiceAmount,
           maxDiscountPerInvoice: s.maxDiscountPerInvoice,
+          maxRedemptionPercent: s.maxRedemptionPercent ?? null,
           scratchExpiryDays: s.scratchExpiryDays,
           paused: s.paused,
         },
@@ -98,15 +119,21 @@ export function registerRewardsRoutes(
       return fail(res, 'Forbidden: insufficient permissions to view rewards summary.', 403);
     }
 
-    expireDueScratchCardsForCustomer(erp, undefined, nowIso, 'SYSTEM');
-    await flushPendingRewardExpiryWrites(erp).catch(() => {});
+    await runRewardExpiryJob(erp, { nowIso, actorUserId: 'SYSTEM' });
     const today = typeof req.query.date === 'string' && req.query.date.trim()
       ? req.query.date.trim()
       : getTodayIstDateStr();
-    const dailyPoolStats = getDailyScratchPoolStats(erp, today);
+    const dailyPoolStats = getDailyScratchPoolStats(erp, today, {
+      revealedOnly: !isMasterAdmin,
+    });
 
-    const wonCards = erp.scratchCards.filter((c) => c.outcome === 'WON' && c.status !== 'REVERSED');
-    const totalScratchWonAmount = round2(wonCards.reduce((s, c) => s + c.prizeAmount, 0));
+    const visibleWonCards = erp.scratchCards.filter(
+      (c) =>
+        c.outcome === 'WON' &&
+        c.status !== 'REVERSED' &&
+        (isMasterAdmin || c.status !== 'UNSCRATCHED')
+    );
+    const totalScratchWonAmount = round2(visibleWonCards.reduce((s, c) => s + c.prizeAmount, 0));
     const totalScratchRedeemedAmount = round2(
       erp.rewardLedger
         .filter((e) => e.walletType === 'SCRATCH' && e.entryType === 'REDEEM')
@@ -138,9 +165,13 @@ export function registerRewardsRoutes(
       settings: erp.rewardCampaignSettings,
       dailyPoolStats,
       campaignAuditLogs: erp.campaignAuditLogs.slice(0, 100),
-      recentScratchCards: erp.scratchCards.slice(0, 120),
+      recentScratchCards: erp.scratchCards
+        .slice(0, 120)
+        .map((c) => redactScratchCardForClient(c, { allowUnrevealedPrize: isMasterAdmin })),
       recentReferralEarnings: erp.referralEarnings.slice(0, 120),
       recentLedger: erp.rewardLedger.slice(0, 150),
+      pendingAdjustmentRequestsCount: erp.rewardAdjustmentRequests.filter((r) => r.status === 'PENDING').length,
+      openExceptionsCount: erp.rewardExceptions.filter((e) => e.status === 'OPEN').length,
       kpis: {
         totalScratchPoolToday: dailyPoolStats.dailyPoolAmount,
         totalScratchAllocatedToday: dailyPoolStats.totalAllocatedToday,
@@ -162,6 +193,7 @@ export function registerRewardsRoutes(
   app.get('/api/erp/rewards/customer/:customerId', requireAuth, (req: AuthedRequest, res) => {
     const actor = req.authUser!;
     const targetCustomerId = String(req.params.customerId || '').trim();
+    const isMasterAdmin = securityStore.isMasterAdminUser(actor);
 
     if (actor.role === 'CUSTOMER') {
       const linked = resolveLinkedErpCustomerForActor(erp, actor);
@@ -175,7 +207,9 @@ export function registerRewardsRoutes(
       return fail(res, 'Forbidden: missing customers.VIEW or applications.VIEW permission.', 403);
     }
 
-    const overview = getCustomerRewardsOverview(erp, targetCustomerId);
+    const overview = getCustomerRewardsOverview(erp, targetCustomerId, {
+      includeUnrevealedPrize: isMasterAdmin,
+    });
     if (!overview) return fail(res, 'Customer not found.', 404);
     return ok(res, overview);
   });
@@ -221,6 +255,7 @@ export function registerRewardsRoutes(
     const cardId = String(req.params.cardId || '').trim();
     const card = erp.scratchCards.find((c) => c.cardId === cardId);
     if (!card) return fail(res, 'Scratch card not found.', 404);
+    const isMasterAdmin = securityStore.isMasterAdminUser(actor);
 
     if (actor.role === 'CUSTOMER') {
       const linked = resolveLinkedErpCustomerForActor(erp, actor);
@@ -236,7 +271,9 @@ export function registerRewardsRoutes(
 
     try {
       const result = await revealScratchCard(erp, cardId, actor.userId);
-      const overview = getCustomerRewardsOverview(erp, card.customerId);
+      const overview = getCustomerRewardsOverview(erp, card.customerId, {
+        includeUnrevealedPrize: isMasterAdmin,
+      });
       onPersistRuntime?.();
       return ok(
         res,
@@ -288,10 +325,14 @@ export function registerRewardsRoutes(
     }
   });
 
-  // 6. Admin-Only Manual Reward Wallet Adjustment (Staff/Manager Strictly Blocked)
+  // 6. Manual Reward Wallet Adjustment (Idempotent + Maker-Checker Approval Queue)
   app.post('/api/erp/rewards/adjust', requireAuth, async (req: AuthedRequest, res) => {
     const actor = req.authUser!;
-    if (!securityStore.isMasterAdminUser(actor)) {
+    const isMasterAdmin = securityStore.isMasterAdminUser(actor);
+    const allowManagerSubmit =
+      actor.role === 'MANAGER' && Boolean(erp.rewardCampaignSettings.allowManagerSubmitAdjustment);
+
+    if (!isMasterAdmin && !allowManagerSubmit) {
       securityStore.addSecurityLog({
         actorUserId: actor.userId,
         eventType: 'UNAUTHORIZED_ACCESS',
@@ -305,40 +346,248 @@ export function registerRewardsRoutes(
 
     const b = req.body ?? {};
     const walletType: RewardWalletType = b.walletType === 'REFERRAL' ? 'REFERRAL' : 'SCRATCH';
-    const direction = b.direction === 'DEBIT' ? 'DEBIT' : 'CREDIT';
+    const direction: 'CREDIT' | 'DEBIT' = b.direction === 'DEBIT' ? 'DEBIT' : 'CREDIT';
+    const idempotencyKey = extractRewardIdempotencyKey(req);
+
+    if (idempotencyKey.length < 3) {
+      return fail(
+        res,
+        'idempotencyKey (body field or Idempotency-Key header, minimum 3 characters) is required.',
+        422
+      );
+    }
+
+    const amount = Number(b.amount);
+    if (!Number.isFinite(amount) || toPaiseInt(amount) <= 0) {
+      return fail(res, 'Adjustment amount must be greater than zero.', 422);
+    }
+
+    const requiresApproval = !isMasterAdmin || shouldRequireAdjustmentApproval(erp, amount);
+    if (requiresApproval) {
+      try {
+        const { request, replayed } = submitRewardAdjustmentRequest(erp, {
+          customerId: String(b.customerId || '').trim(),
+          walletType,
+          direction,
+          amount,
+          reason: String(b.reason || ''),
+          idempotencyKey,
+          actor,
+        });
+        securityStore.addAuditLog({
+          actorUserId: actor.userId,
+          action: 'SUBMIT_REWARD_ADJUSTMENT_REQUEST',
+          targetType: 'reward_adjustment_request',
+          targetId: request.requestId,
+          details: `${walletType} ${direction} ₹${request.amount} queued for maker-checker approval. Reason: ${request.reason}`,
+          ipAddress: getIp(req),
+        });
+        onPersistRuntime?.();
+        return ok(
+          res,
+          { status: 'PENDING_APPROVAL', request, replayed },
+          replayed
+            ? `Adjustment request ${request.requestId} already queued (replayed).`
+            : `Adjustment request ${request.requestId} submitted for Master Admin approval.`,
+          202
+        );
+      } catch (err) {
+        return fail(res, err instanceof Error ? err.message : 'Unable to submit adjustment request.', 422);
+      }
+    }
 
     try {
-      const entry = await manualAdjustCustomerWallet(erp, {
+      const { entry, replayed } = await manualAdjustCustomerWalletWithMeta(erp, {
         customerId: String(b.customerId || '').trim(),
         walletType,
         direction,
-        amount: Number(b.amount),
+        amount,
         reason: String(b.reason || ''),
         actorUserId: actor.userId,
+        approvedBy: actor.userId,
+        idempotencyKey,
       });
-      securityStore.addAuditLog({
-        actorUserId: actor.userId,
-        action: 'MANUAL_REWARD_WALLET_ADJUSTMENT',
-        targetType: 'customer_wallet',
-        targetId: entry.customerId,
-        details: `${walletType} ${direction} ₹${entry.amount} -> balance ₹${entry.balanceAfter}. Reason: ${entry.reason}`,
-        ipAddress: getIp(req),
+      if (!replayed) {
+        securityStore.addAuditLog({
+          actorUserId: actor.userId,
+          action: 'MANUAL_REWARD_WALLET_ADJUSTMENT',
+          targetType: 'customer_wallet',
+          targetId: entry.customerId,
+          details: `${walletType} ${direction} ₹${entry.amount} -> balance ₹${entry.balanceAfter}. Reason: ${entry.reason}`,
+          ipAddress: getIp(req),
+        });
+        erp.addActivity({
+          actorUserId: actor.userId,
+          actorRole: actor.role,
+          action: 'MANUAL_REWARD_WALLET_ADJUSTMENT',
+          newValue: `${entry.customerId} ${walletType} ${direction} ₹${entry.amount}`,
+          reason: entry.reason,
+          ipAddress: getIp(req),
+        });
+        onPersistRuntime?.();
+      }
+      const overview = getCustomerRewardsOverview(erp, entry.customerId, {
+        includeUnrevealedPrize: isMasterAdmin,
       });
-      erp.addActivity({
-        actorUserId: actor.userId,
-        actorRole: actor.role,
-        action: 'MANUAL_REWARD_WALLET_ADJUSTMENT',
-        newValue: `${entry.customerId} ${walletType} ${direction} ₹${entry.amount}`,
-        reason: entry.reason,
-        ipAddress: getIp(req),
-      });
-      onPersistRuntime?.();
-      const overview = getCustomerRewardsOverview(erp, entry.customerId);
-      return ok(res, { entry, overview }, `Wallet adjustment posted (${entry.ledgerId}).`, 201);
+      return ok(
+        res,
+        { entry, overview, replayed },
+        replayed
+          ? `Wallet adjustment replayed (${entry.ledgerId}).`
+          : `Wallet adjustment posted (${entry.ledgerId}).`,
+        replayed ? 200 : 201
+      );
     } catch (err) {
       const status = err instanceof FirestorePersistenceError ? err.statusCode : 422;
       return fail(res, err instanceof Error ? err.message : 'Unable to adjust reward wallet.', status);
     }
+  });
+
+  // 6b. Maker-Checker Adjustment Requests Queue
+  app.get('/api/erp/rewards/adjust-requests', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (!securityStore.isMasterAdminUser(actor) && actor.role !== 'MANAGER') {
+      return fail(res, 'Forbidden: Adjustment approval queue requires Master Admin or Manager role.', 403);
+    }
+    const statusFilter = typeof req.query.status === 'string' ? req.query.status.trim().toUpperCase() : '';
+    const items = erp.rewardAdjustmentRequests.filter(
+      (r) => !statusFilter || statusFilter === 'ALL' || r.status === statusFilter
+    );
+    return ok(res, items);
+  });
+
+  app.post('/api/erp/rewards/adjust-requests/:requestId/approve', requireAuth, async (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (!securityStore.isMasterAdminUser(actor)) {
+      return fail(res, 'Forbidden: Only Master Admin can approve reward adjustment requests.', 403);
+    }
+    try {
+      const { request, ledgerEntryId } = await approveRewardAdjustmentRequest(erp, {
+        requestId: String(req.params.requestId || '').trim(),
+        actor,
+        decisionReason: typeof req.body?.decisionReason === 'string' ? req.body.decisionReason : undefined,
+      });
+      securityStore.addAuditLog({
+        actorUserId: actor.userId,
+        action: 'APPROVE_REWARD_ADJUSTMENT_REQUEST',
+        targetType: 'reward_adjustment_request',
+        targetId: request.requestId,
+        details: `Approved ${request.walletType} ${request.direction} ₹${request.amount} for ${request.customerId} (ledger ${ledgerEntryId}).`,
+        ipAddress: getIp(req),
+      });
+      onPersistRuntime?.();
+      return ok(res, { request, ledgerEntryId }, `Adjustment request ${request.requestId} approved.`);
+    } catch (err) {
+      const code = (err as { statusCode?: number }).statusCode || (err instanceof FirestorePersistenceError ? err.statusCode : 422);
+      return fail(res, err instanceof Error ? err.message : 'Unable to approve adjustment request.', code);
+    }
+  });
+
+  app.post('/api/erp/rewards/adjust-requests/:requestId/reject', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (!securityStore.isMasterAdminUser(actor)) {
+      return fail(res, 'Forbidden: Only Master Admin can reject reward adjustment requests.', 403);
+    }
+    try {
+      const request = rejectRewardAdjustmentRequest(erp, {
+        requestId: String(req.params.requestId || '').trim(),
+        actor,
+        reason: String(req.body?.reason || req.body?.decisionReason || ''),
+      });
+      securityStore.addAuditLog({
+        actorUserId: actor.userId,
+        action: 'REJECT_REWARD_ADJUSTMENT_REQUEST',
+        targetType: 'reward_adjustment_request',
+        targetId: request.requestId,
+        details: `Rejected adjustment request for ${request.customerId}. Reason: ${request.decisionReason}`,
+        ipAddress: getIp(req),
+      });
+      onPersistRuntime?.();
+      return ok(res, { request }, `Adjustment request ${request.requestId} rejected.`);
+    } catch (err) {
+      const code = (err as { statusCode?: number }).statusCode || 422;
+      return fail(res, err instanceof Error ? err.message : 'Unable to reject adjustment request.', code);
+    }
+  });
+
+  // 6c. Reconciliation Exceptions (Master Admin Only, Read-Only Detection)
+  app.get('/api/erp/rewards/exceptions', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (!securityStore.isMasterAdminUser(actor)) {
+      return fail(res, 'Forbidden: Only Master Admin can inspect reward reconciliation exceptions.', 403);
+    }
+    const statusFilter = typeof req.query.status === 'string' ? req.query.status.trim().toUpperCase() : '';
+    const items = erp.rewardExceptions.filter(
+      (e) => !statusFilter || statusFilter === 'ALL' || e.status === statusFilter
+    );
+    return ok(res, items);
+  });
+
+  app.post('/api/erp/rewards/exceptions/reconcile', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (!securityStore.isMasterAdminUser(actor)) {
+      return fail(res, 'Forbidden: Only Master Admin can run reward reconciliation.', 403);
+    }
+    const summary = runRewardReconciliationJob(erp);
+    securityStore.addAuditLog({
+      actorUserId: actor.userId,
+      action: 'RUN_REWARD_RECONCILIATION',
+      targetType: 'reward_exceptions',
+      targetId: 'RECONCILE',
+      details: `Read-only reconciliation completed: ${summary.checksRun} checks, ${summary.issuesFound} issues found, ${summary.openExceptionsCount} open.`,
+      ipAddress: getIp(req),
+    });
+    return ok(res, { summary, exceptions: erp.rewardExceptions.slice(0, 200) }, 'Reconciliation completed.');
+  });
+
+  app.patch('/api/erp/rewards/exceptions/:exceptionId', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (!securityStore.isMasterAdminUser(actor)) {
+      return fail(res, 'Forbidden: Only Master Admin can update reward exceptions.', 403);
+    }
+    const exceptionId = String(req.params.exceptionId || '').trim();
+    const record = erp.rewardExceptions.find((e) => e.exceptionId === exceptionId);
+    if (!record) return fail(res, 'Exception record not found.', 404);
+    const nextStatus = String(req.body?.status || '').trim().toUpperCase();
+    if (!['OPEN', 'ACKNOWLEDGED', 'RESOLVED'].includes(nextStatus)) {
+      return fail(res, 'Status must be OPEN, ACKNOWLEDGED, or RESOLVED.', 422);
+    }
+    const resolutionNotes = String(req.body?.resolutionNotes || '').trim();
+    if (nextStatus === 'RESOLVED' && resolutionNotes.length < 3) {
+      return fail(res, 'Resolution notes (minimum 3 characters) are required to resolve an exception.', 422);
+    }
+    const nowIso = new Date().toISOString();
+    record.status = nextStatus as 'OPEN' | 'ACKNOWLEDGED' | 'RESOLVED';
+    record.resolutionNotes = resolutionNotes || record.resolutionNotes;
+    if (nextStatus === 'RESOLVED') {
+      record.resolvedBy = actor.userId;
+      record.resolvedAt = nowIso;
+    }
+    erp.campaignAuditLogs.unshift({
+      auditId: `CAUD-${Date.now()}`,
+      changeType: 'EXCEPTION_RESOLUTION',
+      targetCustomerId: record.customerId,
+      reason: `[${record.exceptionId}] -> ${nextStatus}: ${resolutionNotes || 'Status updated'}`,
+      actorUserId: actor.userId,
+      approvedBy: actor.userId,
+      createdAt: nowIso,
+    });
+    onPersistRuntime?.();
+    return ok(res, record, `Exception ${exceptionId} updated to ${nextStatus}.`);
+  });
+
+  // 6d. SMS Outbox (Master Admin Only, Mobile Masked)
+  app.get('/api/erp/rewards/sms-outbox', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (!securityStore.isMasterAdminUser(actor)) {
+      return fail(res, 'Forbidden: Only Master Admin can inspect the reward SMS outbox.', 403);
+    }
+    const statusFilter = typeof req.query.status === 'string' ? req.query.status.trim().toUpperCase() : '';
+    const items = erp.smsOutbox
+      .filter((d) => !statusFilter || statusFilter === 'ALL' || d.status === statusFilter)
+      .slice(0, 200)
+      .map(maskSmsOutboxDoc);
+    return ok(res, items);
   });
 
   // 7. Admin/Manager/Auditor Rewards, Scratch, Referral & Feedback Analytics Report
@@ -347,6 +596,7 @@ export function registerRewardsRoutes(
     if (actor.role === 'CUSTOMER' || !securityStore.hasPermission(actor, 'reports', 'VIEW')) {
       return fail(res, 'Forbidden: Rewards analytics reports require reports.VIEW permission.', 403);
     }
+    const isMasterAdmin = securityStore.isMasterAdminUser(actor);
 
     const dateFrom = typeof req.query.dateFrom === 'string' ? req.query.dateFrom.trim() : '';
     const dateTo = typeof req.query.dateTo === 'string' ? req.query.dateTo.trim() : '';
@@ -367,6 +617,7 @@ export function registerRewardsRoutes(
       }
       return true;
     });
+    const visibleCards = isMasterAdmin ? cards : cards.filter((c) => c.status !== 'UNSCRATCHED');
 
     const referrals = erp.referralEarnings.filter((r) => {
       if (!inDateRange(r.createdAt)) return false;
@@ -446,17 +697,25 @@ export function registerRewardsRoutes(
 
     return ok(res, {
       filters: { dateFrom, dateTo, serviceName },
-      dailyPoolToday: getDailyScratchPoolStats(erp),
+      dailyPoolToday: getDailyScratchPoolStats(erp, undefined, { revealedOnly: !isMasterAdmin }),
       scratchSummary: {
         totalIssued: cards.length,
-        winnersCount: cards.filter((c) => c.outcome === 'WON' && c.status !== 'REVERSED').length,
-        consolationCount: cards.filter((c) => c.outcome === 'CONSOLATION').length,
+        winnersCount: visibleCards.filter((c) => c.outcome === 'WON' && c.status !== 'REVERSED').length,
+        consolationCount: visibleCards.filter((c) => c.outcome === 'CONSOLATION').length,
         unscratchedCount: cards.filter((c) => c.status === 'UNSCRATCHED').length,
         expiredCount: cards.filter((c) => c.status === 'EXPIRED').length,
         reversedCount: cards.filter((c) => c.status === 'REVERSED').length,
-        totalWonAmount: round2(cards.filter((c) => c.outcome === 'WON' && c.status !== 'REVERSED').reduce((s, c) => s + c.prizeAmount, 0)),
-        totalRedeemedAmount: round2(cards.reduce((s, c) => s + c.redeemedAmount, 0)),
-        totalRemainingAmount: round2(cards.filter((c) => c.status === 'SCRATCHED' && c.outcome === 'WON').reduce((s, c) => s + c.remainingAmount, 0)),
+        totalWonAmount: round2(
+          visibleCards
+            .filter((c) => c.outcome === 'WON' && c.status !== 'REVERSED')
+            .reduce((s, c) => s + c.prizeAmount, 0)
+        ),
+        totalRedeemedAmount: round2(visibleCards.reduce((s, c) => s + c.redeemedAmount, 0)),
+        totalRemainingAmount: round2(
+          visibleCards
+            .filter((c) => c.status === 'SCRATCHED' && c.outcome === 'WON')
+            .reduce((s, c) => s + c.remainingAmount, 0)
+        ),
       },
       referralSummary: {
         totalEarningEvents: referrals.length,
@@ -481,7 +740,9 @@ export function registerRewardsRoutes(
         .filter((e) => e.entryType === 'REVERSAL' || e.entryType === 'ADJUSTMENT' || e.entryType === 'EXPIRY')
         .slice(0, 100),
       campaignAuditLogs: erp.campaignAuditLogs.filter((l) => inDateRange(l.createdAt)).slice(0, 100),
-      cards: cards.slice(0, 150),
+      cards: cards
+        .slice(0, 150)
+        .map((c) => redactScratchCardForClient(c, { allowUnrevealedPrize: isMasterAdmin }) as ScratchCardRecord),
       referrals: referrals.slice(0, 150),
     });
   });

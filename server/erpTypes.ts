@@ -834,15 +834,26 @@ export interface ErpFeedbackRecord {
   serviceId?: string;
   serviceName: string;
   invoiceNo?: string;
+  invoiceId?: string;
   applicationNo?: string;
   cscOrderId?: string;
   serviceCompletionDate?: string;
   rating: number;
+  ratingBreakdown?: {
+    service?: number;
+    speed?: number;
+    behavior?: number;
+    value?: number;
+  };
+  isNegative?: boolean;
+  rewardStatus?: 'NOT_ELIGIBLE' | 'INELIGIBLE' | 'PENDING' | 'ISSUED' | 'ALREADY_ISSUED' | 'CREDITED' | 'REVOKED' | 'BLOCKED_SELF_REWARD';
+  scratchCardId?: string;
+  requestTokenId?: string;
   comments: string;
   testimonialConsent: boolean;
   isPrivate?: boolean;
   allowAdminEdit?: boolean;
-  status?: 'Submitted' | 'Reviewed' | 'Archived';
+  status?: 'Submitted' | 'Reviewed' | 'Archived' | 'Hidden';
   reviewed: boolean;
   internalRemarks?: string;
   submittedBy?: string;

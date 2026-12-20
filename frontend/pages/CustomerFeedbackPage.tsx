@@ -11,11 +11,13 @@ import {
   saveFeedbackToFirestore,
   subscribeFeedbacksFromFirestore,
 } from '../services/erpFirestore';
+import { usePagination } from '../hooks/usePagination';
+import { DataTablePagination } from '../components/DataTablePagination';
 import {
-  subscribeRewardLedgerFromFirestore,
-  subscribeRewardScratchCardsFromFirestore,
-  subscribeRewardSettingsFromFirestore,
-} from '../services/rewardsFirestore';
+  REWARDS_TAB_META,
+  RewardsWorkspacePanels,
+  type RewardsWorkspaceTab,
+} from './rewards/RewardsWorkspacePanels';
 
 interface CustomerFeedbackPageProps {
   currentUser: UserProfile;
@@ -40,6 +42,7 @@ export const CustomerFeedbackPage: React.FC<CustomerFeedbackPageProps> = ({
   onShowToast,
 }) => {
   const isAdminOrManager = currentUser.role === 'ADMIN' || currentUser.role === 'MANAGER' || currentUser.role === 'AUDITOR';
+  const [workspaceTab, setWorkspaceTab] = useState<RewardsWorkspaceTab>('feedback');
   const [activeTab, setActiveTab] = useState<'submit' | 'management'>(isAdminOrManager ? 'management' : 'submit');
   const cloudSync = useCloudSync();
 
@@ -108,14 +111,8 @@ export const CustomerFeedbackPage: React.FC<CustomerFeedbackPageProps> = ({
       },
       accessOpts
     );
-    const unsubRewardSettings = subscribeRewardSettingsFromFirestore(() => {}, () => {}, accessOpts);
-    const unsubScratchCards = subscribeRewardScratchCardsFromFirestore(() => {}, () => {}, accessOpts);
-    const unsubRewardLedger = subscribeRewardLedgerFromFirestore(() => {}, () => {}, accessOpts);
     return () => {
       unsubFeedbacks();
-      unsubRewardSettings();
-      unsubScratchCards();
-      unsubRewardLedger();
     };
   }, [activeSessionUid, currentUser.role, currentUser.status, onShowToast]);
 
@@ -176,8 +173,15 @@ export const CustomerFeedbackPage: React.FC<CustomerFeedbackPageProps> = ({
 
   const filteredFeedbacks = feedbacks.filter((f) => {
     if (ratingFilter !== 'ALL') {
-      const minR = Number(ratingFilter);
-      if (f.rating < minR || f.rating > minR + 1) return false;
+      const [minR, maxR] =
+        ratingFilter === '1'
+          ? [1, 4]
+          : ratingFilter === '5'
+            ? [5, 6]
+            : ratingFilter === '7'
+              ? [7, 8]
+              : [9, 10];
+      if (f.rating < minR || f.rating > maxR) return false;
     }
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase();
@@ -191,6 +195,13 @@ export const CustomerFeedbackPage: React.FC<CustomerFeedbackPageProps> = ({
     return true;
   });
 
+  const feedbackPag = usePagination({
+    moduleKey: 'feedback_records',
+    totalItems: filteredFeedbacks.length,
+    resetDeps: [ratingFilter, searchQuery],
+  });
+  const pagedFeedbacks = feedbackPag.pageItems(filteredFeedbacks);
+
   const avgRating = feedbacks.length > 0 ? (feedbacks.reduce((acc, f) => acc + f.rating, 0) / feedbacks.length).toFixed(1) : '10.0';
 
   return (
@@ -199,18 +210,18 @@ export const CustomerFeedbackPage: React.FC<CustomerFeedbackPageProps> = ({
       <div className="bg-[#0B1630] text-white rounded-xl p-6 sm:p-8 shadow-xl flex flex-col md:flex-row items-center justify-between gap-6">
         <div>
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-600/30 border border-blue-400/30 text-blue-300 text-xs font-semibold mb-3">
-            <Building2 className="h-3.5 w-3.5" /> MUN COMPUTER · Customer Experience
+            <Building2 className="h-3.5 w-3.5" /> MUN COMPUTER · Feedback &amp; Rewards
           </div>
-          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight">We Value Your Feedback!</h1>
+          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight">Feedback &amp; Rewards</h1>
           <p className="text-xs sm:text-sm text-neutral-300 mt-1 max-w-xl">
-            Thank you for choosing MUN COMPUTER. Please share your experience and help us improve our services.
+            Collect customer ratings, issue rating-neutral digital scratch cards, manage non-cash reward wallets, campaigns, expiry, and audit reconciliation.
           </p>
           <div className="mt-3 text-xs font-mono text-[#D9BC7C]">
             One Place, Every Digital Solution.
           </div>
         </div>
 
-        {isAdminOrManager && (
+        {isAdminOrManager && workspaceTab === 'feedback' && (
           <div className="flex bg-white/10 p-1 rounded-lg backdrop-blur shrink-0">
             <button
               type="button"
@@ -234,7 +245,32 @@ export const CustomerFeedbackPage: React.FC<CustomerFeedbackPageProps> = ({
         )}
       </div>
 
-      {activeTab === 'submit' ? (
+      {/* 11-Tab Workspace Navigation */}
+      <div className="flex flex-wrap gap-1.5 bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 p-2 rounded-xl overflow-x-auto">
+        {REWARDS_TAB_META.map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => setWorkspaceTab(tab.id)}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+              workspaceTab === tab.id
+                ? 'bg-[#0B132B] text-white dark:bg-[#2563EB]'
+                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+          >
+            {tab.icon}
+            <span>{tab.label}</span>
+          </button>
+        ))}
+      </div>
+
+      {workspaceTab !== 'feedback' ? (
+        <RewardsWorkspacePanels
+          activeTab={workspaceTab}
+          currentUser={currentUser}
+          onShowToast={onShowToast}
+        />
+      ) : activeTab === 'submit' ? (
         <div className="max-w-2xl mx-auto bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 rounded-xl p-6 sm:p-8 shadow-lg">
           {submittedRef ? (
             <div className="text-center py-10 space-y-4">
@@ -567,10 +603,10 @@ export const CustomerFeedbackPage: React.FC<CustomerFeedbackPageProps> = ({
               {filteredFeedbacks.length === 0 ? (
                 <div className="p-8 text-center text-xs text-slate-500">No feedback records found.</div>
               ) : (
-                filteredFeedbacks.map((f) => (
+                pagedFeedbacks.map((f) => (
                   <div key={f.id} className="p-4 sm:p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 hover:bg-neutral-50/50 dark:hover:bg-neutral-800/30">
                     <div className="space-y-1">
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span className="font-mono text-xs font-semibold text-[#0B132B] dark:text-white">
                           {f.feedbackNo}
                         </span>
@@ -580,6 +616,16 @@ export const CustomerFeedbackPage: React.FC<CustomerFeedbackPageProps> = ({
                         <span className={`text-[11px] px-2 py-0.5 rounded font-medium ${RATING_LABELS[f.rating]?.color}`}>
                           {RATING_LABELS[f.rating]?.text}
                         </span>
+                        {(f.isNegative || f.rating <= 4) && (
+                          <span className="text-[10px] px-2 py-0.5 rounded font-semibold bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300">
+                            Needs Follow-up
+                          </span>
+                        )}
+                        {f.rewardStatus && (
+                          <span className="text-[10px] px-2 py-0.5 rounded font-mono bg-blue-50 text-[#0D2A6C] dark:bg-blue-950/50 dark:text-blue-200">
+                            Reward: {f.rewardStatus}
+                          </span>
+                        )}
                       </div>
 
                       <div className="font-medium text-sm text-[#0B132B] dark:text-white">
@@ -610,6 +656,13 @@ export const CustomerFeedbackPage: React.FC<CustomerFeedbackPageProps> = ({
                 ))
               )}
             </div>
+            <DataTablePagination
+              totalItems={filteredFeedbacks.length}
+              page={feedbackPag.page}
+              pageSize={feedbackPag.pageSize}
+              onPageChange={feedbackPag.setPage}
+              onPageSizeChange={feedbackPag.setPageSize}
+            />
           </div>
         </div>
       )}

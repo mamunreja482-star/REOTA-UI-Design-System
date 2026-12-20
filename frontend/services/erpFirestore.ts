@@ -47,10 +47,14 @@ export interface FeedbackRecord {
   cscOrderId?: string;
   serviceCompletionDate?: string;
   rating: number;
+  ratingBreakdown?: Record<string, number>;
+  isNegative?: boolean;
+  rewardStatus?: 'ISSUED' | 'INELIGIBLE' | 'BLOCKED_SELF_REWARD';
+  scratchCardId?: string;
   comments: string;
   testimonialConsent: boolean;
   reviewed: boolean;
-  status?: 'Submitted' | 'Reviewed' | 'Hidden';
+  status?: 'Submitted' | 'Reviewed' | 'Hidden' | 'Archived';
   isPrivate?: boolean;
   allowAdminEdit?: boolean;
   internalRemarks?: string;
@@ -1028,10 +1032,29 @@ export function mapFirestoreFeedbackDoc(
         ? data.serviceCompletionDate
         : undefined,
     rating: Number(data.rating ?? 10),
+    ratingBreakdown:
+      data.ratingBreakdown && typeof data.ratingBreakdown === 'object' && !Array.isArray(data.ratingBreakdown)
+        ? (data.ratingBreakdown as Record<string, number>)
+        : undefined,
+    isNegative: typeof data.isNegative === 'boolean' ? data.isNegative : Number(data.rating ?? 10) <= 4,
+    rewardStatus:
+      data.rewardStatus === 'ISSUED' ||
+      data.rewardStatus === 'INELIGIBLE' ||
+      data.rewardStatus === 'BLOCKED_SELF_REWARD'
+        ? data.rewardStatus
+        : undefined,
+    scratchCardId: typeof data.scratchCardId === 'string' && data.scratchCardId ? data.scratchCardId : undefined,
     comments: String(data.comments || ''),
     testimonialConsent: Boolean(data.testimonialConsent),
     reviewed,
-    status: rawStatus === 'Hidden' ? 'Hidden' : rawStatus === 'Reviewed' ? 'Reviewed' : 'Submitted',
+    status:
+      rawStatus === 'Archived'
+        ? 'Archived'
+        : rawStatus === 'Hidden'
+          ? 'Hidden'
+          : rawStatus === 'Reviewed'
+            ? 'Reviewed'
+            : 'Submitted',
     isPrivate: data.isPrivate !== false,
     allowAdminEdit: Boolean(data.allowAdminEdit),
     internalRemarks:

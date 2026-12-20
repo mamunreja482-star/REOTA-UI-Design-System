@@ -80,10 +80,16 @@ import {
 } from '../shared/appointmentHelpers.js';
 import type {
   CampaignRateAuditRecord,
+  FeedbackRequestTokenDoc,
   ReferralEarningRecord,
+  RewardAdjustmentRequest,
   RewardCampaignSettings,
+  RewardDailyPoolDoc,
+  RewardExceptionRecord,
   RewardLedgerEntry,
+  RewardWalletGuardDoc,
   ScratchCardRecord,
+  SmsOutboxDoc,
 } from '../shared/rewardsTypes.js';
 import type {
   CustomerPromiseRecord,
@@ -401,6 +407,12 @@ export class ErpStore {
   public rewardLedger: RewardLedgerEntry[] = [];
   public referralEarnings: ReferralEarningRecord[] = [];
   public campaignAuditLogs: CampaignRateAuditRecord[] = [];
+  public rewardDailyPools: Map<string, RewardDailyPoolDoc> = new Map();
+  public rewardWalletGuards: Map<string, RewardWalletGuardDoc> = new Map();
+  public rewardAdjustmentRequests: RewardAdjustmentRequest[] = [];
+  public rewardExceptions: RewardExceptionRecord[] = [];
+  public feedbackRequestTokens: FeedbackRequestTokenDoc[] = [];
+  public smsOutbox: SmsOutboxDoc[] = [];
   public customerPromises: CustomerPromiseRecord[] = [];
   public recoveryFollowUps: PaymentFollowUpRecord[] = [];
   public reminderEvents: ReminderEventRecord[] = [];

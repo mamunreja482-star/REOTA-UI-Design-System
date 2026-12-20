@@ -115,7 +115,7 @@ var require_main = __commonJS({
     var fs9 = require("fs");
     var path9 = require("path");
     var os2 = require("os");
-    var crypto20 = require("crypto");
+    var crypto21 = require("crypto");
     var packageJson = require_package();
     var version = packageJson.version;
     var TIPS = [
@@ -369,7 +369,7 @@ var require_main = __commonJS({
       const authTag = ciphertext.subarray(-16);
       ciphertext = ciphertext.subarray(12, -16);
       try {
-        const aesgcm = crypto20.createDecipheriv("aes-256-gcm", key, nonce);
+        const aesgcm = crypto21.createDecipheriv("aes-256-gcm", key, nonce);
         aesgcm.setAuthTag(authTag);
         return `${aesgcm.update(ciphertext)}${aesgcm.final()}`;
       } catch (error) {
@@ -21330,14 +21330,14 @@ var require_etag = __commonJS({
   "node_modules/etag/index.js"(exports2, module2) {
     "use strict";
     module2.exports = etag;
-    var crypto20 = require("crypto");
+    var crypto21 = require("crypto");
     var Stats = require("fs").Stats;
     var toString = Object.prototype.toString;
     function entitytag(entity) {
       if (entity.length === 0) {
         return '"0-2jmj7l5rSw0yVb/vlWAYkK/YBwk"';
       }
-      var hash2 = crypto20.createHash("sha1").update(entity, "utf8").digest("base64").substring(0, 27);
+      var hash2 = crypto21.createHash("sha1").update(entity, "utf8").digest("base64").substring(0, 27);
       var len = typeof entity === "string" ? Buffer.byteLength(entity, "utf8") : entity.length;
       return '"' + len.toString(16) + "-" + hash2 + '"';
     }
@@ -24255,11 +24255,11 @@ var require_request = __commonJS({
 // node_modules/cookie-signature/index.js
 var require_cookie_signature = __commonJS({
   "node_modules/cookie-signature/index.js"(exports2) {
-    var crypto20 = require("crypto");
+    var crypto21 = require("crypto");
     exports2.sign = function(val, secret) {
       if ("string" !== typeof val) throw new TypeError("Cookie value must be provided as a string.");
       if (null == secret) throw new TypeError("Secret key must be provided.");
-      return val + "." + crypto20.createHmac("sha256", secret).update(val).digest("base64").replace(/\=+$/, "");
+      return val + "." + crypto21.createHmac("sha256", secret).update(val).digest("base64").replace(/\=+$/, "");
     };
     exports2.unsign = function(val, secret) {
       if ("string" !== typeof val) throw new TypeError("Signed cookie string must be provided.");
@@ -24268,7 +24268,7 @@ var require_cookie_signature = __commonJS({
       return sha1(mac) == sha1(val) ? str : false;
     };
     function sha1(str) {
-      return crypto20.createHash("sha1").update(str).digest("hex");
+      return crypto21.createHash("sha1").update(str).digest("hex");
     }
   }
 });
@@ -32694,7 +32694,7 @@ module.exports = __toCommonJS(vercelHandler_exports);
 })();
 
 // server/app.ts
-var import_node_crypto18 = __toESM(require("node:crypto"), 1);
+var import_node_crypto19 = __toESM(require("node:crypto"), 1);
 var import_node_fs8 = __toESM(require("node:fs"), 1);
 var import_node_path8 = __toESM(require("node:path"), 1);
 var import_express3 = __toESM(require_express2(), 1);
@@ -38899,6 +38899,12 @@ var ErpStore = class {
     this.rewardLedger = [];
     this.referralEarnings = [];
     this.campaignAuditLogs = [];
+    this.rewardDailyPools = /* @__PURE__ */ new Map();
+    this.rewardWalletGuards = /* @__PURE__ */ new Map();
+    this.rewardAdjustmentRequests = [];
+    this.rewardExceptions = [];
+    this.feedbackRequestTokens = [];
+    this.smsOutbox = [];
     this.customerPromises = [];
     this.recoveryFollowUps = [];
     this.reminderEvents = [];
@@ -43156,9 +43162,6 @@ async function deleteErpApplicationCascadeFromFirebaseAdmin(params) {
     for (const id of params.feedbackDocIds ?? []) queueDocDelete("feedbacks", id);
     for (const id of params.notificationDocIds ?? []) queueDocDelete("notifications", id);
     for (const id of params.pvcOrderIds ?? []) queueDocDelete("pvcOrders", id);
-    for (const id of params.scratchCardIds ?? []) queueDocDelete("rewardScratchCards", id);
-    for (const id of params.referralEarningIds ?? []) queueDocDelete("rewardReferralEarnings", id);
-    for (const id of params.rewardLedgerIds ?? []) queueDocDelete("rewardLedger", id);
     for (const id of params.voucherNos ?? []) queueDocDelete("financeVouchers", id);
     const isSafeOrphanFinancialDoc = (docId, data, idSet) => {
       if (idSet.has(sanitizeKey(docId))) return true;
@@ -43176,10 +43179,7 @@ async function deleteErpApplicationCascadeFromFirebaseAdmin(params) {
       "refunds",
       "feedbacks",
       "notifications",
-      "income",
-      "rewardScratchCards",
-      "rewardReferralEarnings",
-      "rewardLedger"
+      "income"
     ];
     const [colSnaps, pvcSnap] = await Promise.all([
       Promise.all(queryCols.map((col) => firestore.collection(col).where("applicationNo", "==", appNo).get())),
@@ -61189,7 +61189,7 @@ function registerPhase03Routes(app, securityStore, p3, requireAuth, persistSecur
 }
 
 // server/erpRoutes.ts
-var import_node_crypto11 = __toESM(require("node:crypto"), 1);
+var import_node_crypto12 = __toESM(require("node:crypto"), 1);
 
 // shared/paymentLedger.ts
 function toPaiseInt(n) {
@@ -62045,32 +62045,153 @@ function buildCustomerRecoverySummary(customerId, customerName, mobileNumber, al
 
 // server/rewardsService.ts
 var import_node_crypto10 = __toESM(require("node:crypto"), 1);
+
+// shared/money.ts
+function toPaiseInt2(rupees) {
+  const n = Number(rupees);
+  if (!Number.isFinite(n)) return 0;
+  const sign = n < 0 ? -1 : 1;
+  return sign * Math.round((Math.abs(n) + Number.EPSILON) * 100);
+}
+function fromPaiseInt2(paisa) {
+  if (!Number.isFinite(paisa)) return 0;
+  return Math.round(paisa) / 100;
+}
+function readPaisaField(paisaValue, rupeeFallback) {
+  if (typeof paisaValue === "number" && Number.isSafeInteger(paisaValue)) {
+    return paisaValue;
+  }
+  return toPaiseInt2(Number(rupeeFallback ?? 0));
+}
+function toBpsInt(percent) {
+  const n = Number(percent);
+  if (!Number.isFinite(n)) return 0;
+  const sign = n < 0 ? -1 : 1;
+  return sign * Math.round((Math.abs(n) + Number.EPSILON) * 100);
+}
+function validateProbabilityTotalBps(tierPercentages, consolationPercent) {
+  let totalBps = 0;
+  for (const pct of tierPercentages) {
+    if (pct === void 0 || pct === null) continue;
+    const n = Number(pct);
+    if (!Number.isFinite(n) || n < 0) {
+      return { valid: false, totalBps: -1, totalPercent: Number.NaN };
+    }
+    totalBps += toBpsInt(n);
+  }
+  if (consolationPercent !== void 0 && consolationPercent !== null) {
+    const c = Number(consolationPercent);
+    if (!Number.isFinite(c) || c < 0) {
+      return { valid: false, totalBps: -1, totalPercent: Number.NaN };
+    }
+    totalBps += toBpsInt(c);
+  }
+  return {
+    valid: totalBps === 1e4,
+    totalBps,
+    totalPercent: Math.round(totalBps) / 100
+  };
+}
+
+// server/rewardsService.ts
+var MAX_CARDS_PER_REDEEM_TX = 400;
+function deterministicRewardDocId(prefix, idempotencyKey) {
+  const cleanPrefix = String(prefix || "RW").trim().toUpperCase().replace(/[^A-Z0-9_-]/g, "");
+  const hash2 = import_node_crypto10.default.createHash("sha256").update(String(idempotencyKey || ""), "utf8").digest("hex").slice(0, 24).toUpperCase();
+  return `${cleanPrefix}-${hash2}`;
+}
+function redactScratchCardForClient(card, options) {
+  if (card.status !== "UNSCRATCHED" || options?.allowUnrevealedPrize) {
+    return card;
+  }
+  const {
+    outcome: _o,
+    prizeAmount: _p,
+    prizeAmountPaisa: _pp,
+    remainingAmount: _r,
+    remainingAmountPaisa: _rp,
+    redeemedAmount: _rd,
+    redeemedAmountPaisa: _rdp,
+    redemptionStatus: _rs,
+    message: _m,
+    ...safeCard
+  } = card;
+  return {
+    ...safeCard,
+    unrevealed: true,
+    displayMessage: "Scratch to reveal"
+  };
+}
+function updateWalletGuardInMemory(erp, customerId, lastLedgerId, lastOpType, nowIso) {
+  const prev = erp.rewardWalletGuards.get(customerId);
+  const scratchBal = getCustomerAvailableScratchBalanceRaw(erp, customerId, nowIso);
+  const referralBal = getCustomerAvailableReferralBalance(erp, customerId);
+  erp.rewardWalletGuards.set(customerId, {
+    customerId,
+    version: (prev?.version ?? 0) + 1,
+    scratchBalanceCached: scratchBal,
+    scratchBalanceCachedPaisa: toPaiseInt2(scratchBal),
+    referralBalanceCached: referralBal,
+    referralBalanceCachedPaisa: toPaiseInt2(referralBal),
+    lastLedgerId,
+    lastOpType,
+    updatedAt: nowIso
+  });
+}
+function getCustomerAvailableScratchBalanceRaw(erp, customerId, nowIso) {
+  const nowMs = Date.parse(nowIso) || Date.now();
+  const paisa = erp.scratchCards.filter(
+    (c) => c.customerId === customerId && c.status === "SCRATCHED" && c.outcome === "WON" && readPaisaField(c.remainingAmountPaisa, c.remainingAmount) > 0 && Date.parse(c.expiresAt) > nowMs
+  ).reduce((acc, c) => acc + readPaisaField(c.remainingAmountPaisa, c.remainingAmount), 0);
+  return fromPaiseInt2(Math.max(0, paisa));
+}
+function syncDailyPoolSnapshot(erp, campaignDate, nowIso) {
+  const stats = getDailyScratchPoolStats(erp, campaignDate);
+  const prev = erp.rewardDailyPools.get(campaignDate);
+  const tierUsedCounts = {};
+  for (const ts of stats.tierStats) {
+    tierUsedCounts[ts.id] = ts.usedCount;
+  }
+  erp.rewardDailyPools.set(campaignDate, {
+    campaignDate,
+    version: (prev?.version ?? 0) + 1,
+    dailyPoolAmount: stats.dailyPoolAmount,
+    dailyPoolAmountPaisa: toPaiseInt2(stats.dailyPoolAmount),
+    allocatedAmount: stats.totalAllocatedToday,
+    allocatedAmountPaisa: toPaiseInt2(stats.totalAllocatedToday),
+    cardsIssuedCount: stats.totalCardsIssuedToday,
+    winnersCount: stats.winnersToday,
+    consolationsCount: stats.consolationsToday,
+    tierUsedCounts,
+    updatedAt: nowIso
+  });
+}
 var pendingExpiryWrites = /* @__PURE__ */ new WeakMap();
 async function flushPendingRewardExpiryWrites(erp) {
   const bucket = pendingExpiryWrites.get(erp);
   if (!bucket || bucket.cards.size === 0 && bucket.ledgers.size === 0) return;
-  const cards = Array.from(bucket.cards.values());
-  const ledgers = Array.from(bucket.ledgers.values());
-  bucket.cards.clear();
-  bucket.ledgers.clear();
+  const cardEntries = Array.from(bucket.cards.entries());
+  const ledgerEntries = Array.from(bucket.ledgers.entries());
   await commitDirectOpsAtomic({
     label: "rewards/expiry_flush",
     ops: [
-      ...cards.map((c) => ({
+      ...cardEntries.map(([, c]) => ({
         collection: "rewardScratchCards",
         docId: c.cardId,
         data: c
       })),
-      ...ledgers.map((l) => ({
+      ...ledgerEntries.map(([, l]) => ({
         collection: "rewardLedger",
         docId: l.ledgerId,
         data: l
       }))
     ]
   });
+  for (const [k] of cardEntries) bucket.cards.delete(k);
+  for (const [k] of ledgerEntries) bucket.ledgers.delete(k);
 }
 function round22(n) {
-  return Math.round((Number.isFinite(Number(n)) ? Number(n) : 0) * 100) / 100;
+  return fromPaiseInt2(toPaiseInt2(n));
 }
 function resolveCustomerFirebaseUid(erp, customerId) {
   const customer = erp.customers.find((c) => c.customerId === customerId && !c.deletedAt);
@@ -62189,27 +62310,33 @@ function expireDueScratchCardsForCustomer(erp, customerId, nowIso = (/* @__PURE_
     if (card.status === "EXPIRED" || card.status === "REVERSED") continue;
     const expMs = Date.parse(card.expiresAt);
     if (!Number.isFinite(expMs) || expMs > nowMs) continue;
-    const remaining = round22(Math.max(0, card.remainingAmount));
+    const remainingPaisa = Math.max(0, readPaisaField(card.remainingAmountPaisa, card.remainingAmount));
+    const remaining = fromPaiseInt2(remainingPaisa);
     const ownerUid = card.customerUid || resolveCustomerFirebaseUid(erp, card.customerId);
     if (ownerUid && !card.customerUid) card.customerUid = ownerUid;
     card.status = "EXPIRED";
     let createdExpiryLedger = null;
-    if (card.outcome === "WON" && remaining > 0) {
+    if (card.outcome === "WON" && remainingPaisa > 0) {
       card.redemptionStatus = "EXPIRED";
       const idemKey = `EXPIRY:${card.cardId}`;
       if (!erp.rewardLedger.some((e) => e.idempotencyKey === idemKey)) {
-        const currentBal = getWalletBalanceFromLedger(erp, card.customerId, "SCRATCH");
-        const nextBal = round22(Math.max(0, currentBal - remaining));
+        const currentBalPaisa = toPaiseInt2(getWalletBalanceFromLedger(erp, card.customerId, "SCRATCH"));
+        const nextBalPaisa = Math.max(0, currentBalPaisa - remainingPaisa);
+        const ledgerId = deterministicRewardDocId("LED", idemKey);
         createdExpiryLedger = {
-          ledgerId: `LED-${Date.now()}-${import_node_crypto10.default.randomBytes(3).toString("hex").toUpperCase()}`,
+          ledgerId,
           customerId: card.customerId,
           ...ownerUid ? { customerUid: ownerUid } : {},
           walletType: "SCRATCH",
           entryType: "EXPIRY",
           amount: remaining,
+          amountPaisa: remainingPaisa,
           signedAmount: -remaining,
-          balanceAfter: nextBal,
+          signedAmountPaisa: -remainingPaisa,
+          balanceAfter: fromPaiseInt2(nextBalPaisa),
+          balanceAfterPaisa: nextBalPaisa,
           remainingAmount: 0,
+          remainingAmountPaisa: 0,
           sourceRef: card.invoiceNo || card.applicationNo || card.cardId,
           invoiceNo: card.invoiceNo,
           applicationNo: card.applicationNo,
@@ -62222,6 +62349,7 @@ function expireDueScratchCardsForCustomer(erp, customerId, nowIso = (/* @__PURE_
           createdAt: nowIso
         };
         erp.rewardLedger.unshift(createdExpiryLedger);
+        updateWalletGuardInMemory(erp, card.customerId, ledgerId, "EXPIRY", nowIso);
       }
       expiredCount += 1;
     } else if (card.outcome === "CONSOLATION") {
@@ -62240,10 +62368,10 @@ function expireDueScratchCardsForCustomer(erp, customerId, nowIso = (/* @__PURE_
   return expiredCount;
 }
 function getWalletBalanceFromLedger(erp, customerId, walletType) {
-  const sum = erp.rewardLedger.filter(
+  const sumPaisa = erp.rewardLedger.filter(
     (e) => e.customerId === customerId && e.walletType === walletType && e.status !== "PENDING"
-  ).reduce((acc, e) => acc + (Number(e.signedAmount) || 0), 0);
-  return round22(Math.max(0, sum));
+  ).reduce((acc, e) => acc + readPaisaField(e.signedAmountPaisa, e.signedAmount), 0);
+  return fromPaiseInt2(Math.max(0, sumPaisa));
 }
 function getCustomerAvailableScratchBalance(erp, customerId, nowIso = (/* @__PURE__ */ new Date()).toISOString()) {
   expireDueScratchCardsForCustomer(erp, customerId, nowIso);
@@ -62256,7 +62384,8 @@ function getCustomerAvailableScratchBalance(erp, customerId, nowIso = (/* @__PUR
 function getCustomerAvailableReferralBalance(erp, customerId) {
   return getWalletBalanceFromLedger(erp, customerId, "REFERRAL");
 }
-function computeWalletSummary(erp, customerId, walletType, nowIso = (/* @__PURE__ */ new Date()).toISOString()) {
+function computeWalletSummary(erp, customerId, walletType, nowIso = (/* @__PURE__ */ new Date()).toISOString(), options) {
+  const allowUnrevealedPrize = options?.includeUnrevealedPrize === true;
   if (walletType === "SCRATCH") {
     expireDueScratchCardsForCustomer(erp, customerId, nowIso);
   }
@@ -62264,38 +62393,40 @@ function computeWalletSummary(erp, customerId, walletType, nowIso = (/* @__PURE_
   const entries = erp.rewardLedger.filter(
     (e) => e.customerId === customerId && e.walletType === walletType
   );
-  const totalEarned = round22(
-    entries.filter((e) => (e.entryType === "EARN" || e.entryType === "ADJUSTMENT" && e.signedAmount > 0) && e.status !== "PENDING").reduce((acc, e) => acc + Math.max(0, e.signedAmount), 0)
+  const totalEarned = fromPaiseInt2(
+    entries.filter((e) => (e.entryType === "EARN" || e.entryType === "ADJUSTMENT" && readPaisaField(e.signedAmountPaisa, e.signedAmount) > 0) && e.status !== "PENDING").reduce((acc, e) => acc + Math.max(0, readPaisaField(e.signedAmountPaisa, e.signedAmount)), 0)
   );
-  const totalRedeemed = round22(
-    entries.filter((e) => e.entryType === "REDEEM").reduce((acc, e) => acc + Math.abs(e.signedAmount), 0)
+  const totalRedeemed = fromPaiseInt2(
+    entries.filter((e) => e.entryType === "REDEEM").reduce((acc, e) => acc + Math.abs(readPaisaField(e.signedAmountPaisa, e.signedAmount)), 0)
   );
-  const expiredAmount = round22(
-    entries.filter((e) => e.entryType === "EXPIRY").reduce((acc, e) => acc + Math.abs(e.signedAmount), 0)
+  const expiredAmount = fromPaiseInt2(
+    entries.filter((e) => e.entryType === "EXPIRY").reduce((acc, e) => acc + Math.abs(readPaisaField(e.signedAmountPaisa, e.signedAmount)), 0)
   );
-  const reversedAmount = round22(
-    entries.filter((e) => e.entryType === "REVERSAL").reduce((acc, e) => acc + Math.abs(e.signedAmount), 0)
+  const reversedAmount = fromPaiseInt2(
+    entries.filter((e) => e.entryType === "REVERSAL").reduce((acc, e) => acc + Math.abs(readPaisaField(e.signedAmountPaisa, e.signedAmount)), 0)
   );
   let availableBalance = 0;
   let pendingBalance = 0;
   let nextExpiryAt = null;
   if (walletType === "SCRATCH") {
     const activeCards = erp.scratchCards.filter(
-      (c) => c.customerId === customerId && c.status === "SCRATCHED" && c.outcome === "WON" && c.remainingAmount > 0 && Date.parse(c.expiresAt) > nowMs
+      (c) => c.customerId === customerId && c.status === "SCRATCHED" && c.outcome === "WON" && readPaisaField(c.remainingAmountPaisa, c.remainingAmount) > 0 && Date.parse(c.expiresAt) > nowMs
     );
-    availableBalance = round22(activeCards.reduce((acc, c) => acc + c.remainingAmount, 0));
-    pendingBalance = round22(
+    availableBalance = fromPaiseInt2(
+      activeCards.reduce((acc, c) => acc + readPaisaField(c.remainingAmountPaisa, c.remainingAmount), 0)
+    );
+    pendingBalance = allowUnrevealedPrize ? fromPaiseInt2(
       erp.scratchCards.filter(
         (c) => c.customerId === customerId && c.status === "UNSCRATCHED" && c.outcome === "WON" && Date.parse(c.expiresAt) > nowMs
-      ).reduce((acc, c) => acc + c.prizeAmount, 0)
-    );
+      ).reduce((acc, c) => acc + readPaisaField(c.prizeAmountPaisa, c.prizeAmount), 0)
+    ) : 0;
     if (activeCards.length > 0) {
       nextExpiryAt = activeCards.map((c) => c.expiresAt).sort((a, b) => Date.parse(a) - Date.parse(b))[0];
     }
   } else {
     availableBalance = getCustomerAvailableReferralBalance(erp, customerId);
-    pendingBalance = round22(
-      erp.referralEarnings.filter((r) => r.referrerCustomerId === customerId && r.status === "PENDING").reduce((acc, r) => acc + r.earnedAmount, 0)
+    pendingBalance = fromPaiseInt2(
+      erp.referralEarnings.filter((r) => r.referrerCustomerId === customerId && r.status === "PENDING").reduce((acc, r) => acc + readPaisaField(r.earnedAmountPaisa, r.earnedAmount), 0)
     );
   }
   return {
@@ -62309,12 +62440,17 @@ function computeWalletSummary(erp, customerId, walletType, nowIso = (/* @__PURE_
     nextExpiryAt
   };
 }
-function getCustomerRewardsOverview(erp, customerId) {
+function getCustomerRewardsOverview(erp, customerId, options) {
+  const allowUnrevealedPrize = options?.includeUnrevealedPrize === true;
   const customer = erp.customers.find((c) => c.customerId === customerId && !c.deletedAt);
   if (!customer) return null;
   const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-  const scratchWallet = computeWalletSummary(erp, customerId, "SCRATCH", nowIso);
-  const referralWallet = computeWalletSummary(erp, customerId, "REFERRAL", nowIso);
+  const scratchWallet = computeWalletSummary(erp, customerId, "SCRATCH", nowIso, {
+    includeUnrevealedPrize: allowUnrevealedPrize
+  });
+  const referralWallet = computeWalletSummary(erp, customerId, "REFERRAL", nowIso, {
+    includeUnrevealedPrize: allowUnrevealedPrize
+  });
   const referredCustomersCount = erp.customers.filter(
     (c) => !c.deletedAt && c.referredByCustomerId === customerId
   ).length;
@@ -62329,8 +62465,10 @@ function getCustomerRewardsOverview(erp, customerId) {
     referredCustomersCount,
     scratchWallet,
     referralWallet,
-    combinedAvailableBalance: round22(scratchWallet.availableBalance + referralWallet.availableBalance),
-    scratchCards: erp.scratchCards.filter((c) => c.customerId === customerId).sort((a, b) => Date.parse(b.issuedAt) - Date.parse(a.issuedAt)),
+    combinedAvailableBalance: fromPaiseInt2(
+      toPaiseInt2(scratchWallet.availableBalance) + toPaiseInt2(referralWallet.availableBalance)
+    ),
+    scratchCards: erp.scratchCards.filter((c) => c.customerId === customerId).sort((a, b) => Date.parse(b.issuedAt) - Date.parse(a.issuedAt)).map((c) => redactScratchCardForClient(c, { allowUnrevealedPrize })),
     referralEarnings: erp.referralEarnings.filter((r) => r.referrerCustomerId === customerId).sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)),
     ledgerEntries: erp.rewardLedger.filter((e) => e.customerId === customerId).sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
   };
@@ -62385,8 +62523,20 @@ function previewInvoiceRewards(erp, params) {
   const defaultApply = params.applyRewards !== void 0 ? Boolean(params.applyRewards) : settings.applyMode === "AUTO";
   const wantScratch = params.useScratchReward !== void 0 ? Boolean(params.useScratchReward) : defaultApply;
   const wantReferral = params.useReferralReward !== void 0 ? Boolean(params.useReferralReward) : defaultApply;
-  const remainingAfterManual = round22(Math.max(0, grossBillAmount - manualDiscountAmount));
-  const maxRewardCap = settings.maxDiscountPerInvoice !== null && settings.maxDiscountPerInvoice !== void 0 && Number(settings.maxDiscountPerInvoice) > 0 ? round22(Math.min(remainingAfterManual, Number(settings.maxDiscountPerInvoice))) : remainingAfterManual;
+  const remainingAfterManualPaisa = Math.max(0, toPaiseInt2(grossBillAmount) - toPaiseInt2(manualDiscountAmount));
+  let maxRewardCapPaisa = remainingAfterManualPaisa;
+  if (settings.maxDiscountPerInvoice !== null && settings.maxDiscountPerInvoice !== void 0 && readPaisaField(settings.maxDiscountPerInvoicePaisa, settings.maxDiscountPerInvoice) > 0) {
+    maxRewardCapPaisa = Math.min(
+      maxRewardCapPaisa,
+      readPaisaField(settings.maxDiscountPerInvoicePaisa, settings.maxDiscountPerInvoice)
+    );
+  }
+  if (settings.maxRedemptionPercent !== null && settings.maxRedemptionPercent !== void 0 && Number.isFinite(Number(settings.maxRedemptionPercent)) && Number(settings.maxRedemptionPercent) >= 0) {
+    const pct = Math.min(100, Math.max(0, Number(settings.maxRedemptionPercent)));
+    const pctCapPaisa = Math.round(remainingAfterManualPaisa * pct / 100);
+    maxRewardCapPaisa = Math.min(maxRewardCapPaisa, pctCapPaisa);
+  }
+  const maxRewardCap = fromPaiseInt2(maxRewardCapPaisa);
   let scratchDiscountAmount = 0;
   let referralDiscountAmount = 0;
   const allocations = [];
@@ -62477,51 +62627,76 @@ async function redeemRewardsForInvoice(erp, params) {
     expireDueScratchCardsForCustomer(erp, params.customerId, nowIso, params.actorUserId);
     await flushPendingRewardExpiryWrites(erp);
     const ownerUid = resolveCustomerFirebaseUid(erp, params.customerId);
-    const targetScratch = round22(Math.max(0, params.scratchDiscountAmount));
-    const targetReferral = round22(Math.max(0, params.referralDiscountAmount));
+    const targetScratchPaisa = Math.max(0, toPaiseInt2(params.scratchDiscountAmount));
+    const targetReferralPaisa = Math.max(0, toPaiseInt2(params.referralDiscountAmount));
+    const targetScratch = fromPaiseInt2(targetScratchPaisa);
+    const targetReferral = fromPaiseInt2(targetReferralPaisa);
     const touchedCards = [];
     const createdLedgerEntries = [];
-    let scratchRedeemed = 0;
-    if (targetScratch > 0) {
-      const availableScratch = getCustomerAvailableScratchBalance(erp, params.customerId, nowIso);
-      if (targetScratch > availableScratch + 9e-3) {
+    let scratchRedeemedPaisa = 0;
+    if (targetScratchPaisa > 0) {
+      const availableScratchPaisa = toPaiseInt2(
+        getCustomerAvailableScratchBalance(erp, params.customerId, nowIso)
+      );
+      if (targetScratchPaisa > availableScratchPaisa) {
         throw new Error(
-          `Insufficient active Scratch Card reward balance (available \u20B9${availableScratch}, required \u20B9${targetScratch}).`
+          `Insufficient active Scratch Card reward balance (available \u20B9${fromPaiseInt2(availableScratchPaisa)}, required \u20B9${targetScratch}).`
         );
       }
-      let remainingNeed = targetScratch;
+      let remainingNeedPaisa = targetScratchPaisa;
       const activeCards = erp.scratchCards.filter(
-        (c) => c.customerId === params.customerId && c.status === "SCRATCHED" && c.outcome === "WON" && c.remainingAmount > 0 && Date.parse(c.expiresAt) > Date.parse(nowIso)
+        (c) => c.customerId === params.customerId && c.status === "SCRATCHED" && c.outcome === "WON" && readPaisaField(c.remainingAmountPaisa, c.remainingAmount) > 0 && Date.parse(c.expiresAt) > Date.parse(nowIso)
       ).sort((a, b) => Date.parse(a.expiresAt) - Date.parse(b.expiresAt));
-      for (const card of activeCards) {
-        if (remainingNeed <= 0) break;
-        const deduct = round22(Math.min(remainingNeed, card.remainingAmount));
-        if (deduct <= 0) continue;
+      if (activeCards.length > MAX_CARDS_PER_REDEEM_TX) {
+        const coveredPaisa = activeCards.slice(0, MAX_CARDS_PER_REDEEM_TX).reduce((acc, c) => acc + readPaisaField(c.remainingAmountPaisa, c.remainingAmount), 0);
+        if (coveredPaisa < targetScratchPaisa) {
+          throw new Error(
+            `Redemption spans more than ${MAX_CARDS_PER_REDEEM_TX} active scratch cards; please split into smaller redemptions.`
+          );
+        }
+      }
+      for (const card of activeCards.slice(0, MAX_CARDS_PER_REDEEM_TX)) {
+        if (remainingNeedPaisa <= 0) break;
+        const cardRemPaisa = readPaisaField(card.remainingAmountPaisa, card.remainingAmount);
+        const cardRedPaisa = readPaisaField(card.redeemedAmountPaisa, card.redeemedAmount);
+        const deductPaisa = Math.min(remainingNeedPaisa, cardRemPaisa);
+        if (deductPaisa <= 0) continue;
         touchedCards.push({
           card,
           prevRedeemed: card.redeemedAmount,
+          prevRedeemedPaisa: card.redeemedAmountPaisa,
           prevRemaining: card.remainingAmount,
+          prevRemainingPaisa: card.remainingAmountPaisa,
           prevRedemptionStatus: card.redemptionStatus
         });
         if (ownerUid && !card.customerUid) card.customerUid = ownerUid;
-        card.redeemedAmount = round22(card.redeemedAmount + deduct);
-        card.remainingAmount = round22(Math.max(0, card.remainingAmount - deduct));
-        card.redemptionStatus = card.remainingAmount <= 0 ? "REDEEMED" : "PARTIALLY_REDEEMED";
-        remainingNeed = round22(remainingNeed - deduct);
-        scratchRedeemed = round22(scratchRedeemed + deduct);
+        const nextRedPaisa = cardRedPaisa + deductPaisa;
+        const nextRemPaisa = Math.max(0, cardRemPaisa - deductPaisa);
+        card.redeemedAmountPaisa = nextRedPaisa;
+        card.redeemedAmount = fromPaiseInt2(nextRedPaisa);
+        card.remainingAmountPaisa = nextRemPaisa;
+        card.remainingAmount = fromPaiseInt2(nextRemPaisa);
+        card.redemptionStatus = nextRemPaisa <= 0 ? "REDEEMED" : "PARTIALLY_REDEEMED";
+        remainingNeedPaisa -= deductPaisa;
+        scratchRedeemedPaisa += deductPaisa;
       }
-      if (scratchRedeemed > 0) {
-        const currBal = getWalletBalanceFromLedger(erp, params.customerId, "SCRATCH");
-        const balAfter = round22(Math.max(0, currBal - scratchRedeemed));
+      if (scratchRedeemedPaisa > 0) {
+        const currBalPaisa = toPaiseInt2(getWalletBalanceFromLedger(erp, params.customerId, "SCRATCH"));
+        const balAfterPaisa = Math.max(0, currBalPaisa - scratchRedeemedPaisa);
+        const scratchRedeemedAmt = fromPaiseInt2(scratchRedeemedPaisa);
+        const ledgerId = deterministicRewardDocId("LED", idemScratch);
         const ledgerEntry = {
-          ledgerId: `LED-${Date.now()}-${import_node_crypto10.default.randomBytes(3).toString("hex").toUpperCase()}`,
+          ledgerId,
           customerId: params.customerId,
           ...ownerUid ? { customerUid: ownerUid } : {},
           walletType: "SCRATCH",
           entryType: "REDEEM",
-          amount: scratchRedeemed,
-          signedAmount: -scratchRedeemed,
-          balanceAfter: balAfter,
+          amount: scratchRedeemedAmt,
+          amountPaisa: scratchRedeemedPaisa,
+          signedAmount: -scratchRedeemedAmt,
+          signedAmountPaisa: -scratchRedeemedPaisa,
+          balanceAfter: fromPaiseInt2(balAfterPaisa),
+          balanceAfterPaisa: balAfterPaisa,
           sourceRef: params.invoiceRef,
           invoiceNo: params.invoiceNo,
           applicationNo: params.applicationNo,
@@ -62535,13 +62710,17 @@ async function redeemRewardsForInvoice(erp, params) {
         createdLedgerEntries.push(ledgerEntry);
       }
     }
-    let referralRedeemed = 0;
-    if (targetReferral > 0) {
-      const availableReferral = getCustomerAvailableReferralBalance(erp, params.customerId);
-      if (targetReferral > availableReferral + 9e-3) {
+    let referralRedeemedPaisa = 0;
+    if (targetReferralPaisa > 0) {
+      const availableReferralPaisa = toPaiseInt2(
+        getCustomerAvailableReferralBalance(erp, params.customerId)
+      );
+      if (targetReferralPaisa > availableReferralPaisa) {
         for (const t of touchedCards) {
           t.card.redeemedAmount = t.prevRedeemed;
+          t.card.redeemedAmountPaisa = t.prevRedeemedPaisa;
           t.card.remainingAmount = t.prevRemaining;
+          t.card.remainingAmountPaisa = t.prevRemainingPaisa;
           t.card.redemptionStatus = t.prevRedemptionStatus;
         }
         for (const le of createdLedgerEntries) {
@@ -62549,20 +62728,25 @@ async function redeemRewardsForInvoice(erp, params) {
           if (idx >= 0) erp.rewardLedger.splice(idx, 1);
         }
         throw new Error(
-          `Insufficient Referral Reward balance (available \u20B9${availableReferral}, required \u20B9${targetReferral}).`
+          `Insufficient Referral Reward balance (available \u20B9${fromPaiseInt2(availableReferralPaisa)}, required \u20B9${targetReferral}).`
         );
       }
-      referralRedeemed = targetReferral;
-      const balAfter = round22(Math.max(0, availableReferral - referralRedeemed));
+      referralRedeemedPaisa = targetReferralPaisa;
+      const balAfterPaisa = Math.max(0, availableReferralPaisa - referralRedeemedPaisa);
+      const refRedeemedAmt = fromPaiseInt2(referralRedeemedPaisa);
+      const refLedgerId = deterministicRewardDocId("LED", idemReferral);
       const refEntry = {
-        ledgerId: `LED-${Date.now()}-${import_node_crypto10.default.randomBytes(3).toString("hex").toUpperCase()}`,
+        ledgerId: refLedgerId,
         customerId: params.customerId,
         ...ownerUid ? { customerUid: ownerUid } : {},
         walletType: "REFERRAL",
         entryType: "REDEEM",
-        amount: referralRedeemed,
-        signedAmount: -referralRedeemed,
-        balanceAfter: balAfter,
+        amount: refRedeemedAmt,
+        amountPaisa: referralRedeemedPaisa,
+        signedAmount: -refRedeemedAmt,
+        signedAmountPaisa: -referralRedeemedPaisa,
+        balanceAfter: fromPaiseInt2(balAfterPaisa),
+        balanceAfterPaisa: balAfterPaisa,
         sourceRef: params.invoiceRef,
         invoiceNo: params.invoiceNo,
         applicationNo: params.applicationNo,
@@ -62575,6 +62759,15 @@ async function redeemRewardsForInvoice(erp, params) {
       erp.rewardLedger.unshift(refEntry);
       createdLedgerEntries.push(refEntry);
     }
+    const scratchRedeemed = fromPaiseInt2(scratchRedeemedPaisa);
+    const referralRedeemed = fromPaiseInt2(referralRedeemedPaisa);
+    updateWalletGuardInMemory(
+      erp,
+      params.customerId,
+      createdLedgerEntries[createdLedgerEntries.length - 1]?.ledgerId ?? null,
+      "REDEEM",
+      nowIso
+    );
     try {
       await commitDirectOpsAtomic({
         label: "rewards redeem invoice",
@@ -62613,16 +62806,25 @@ async function redeemRewardsForInvoice(erp, params) {
     };
   });
 }
-function getDailyScratchPoolStats(erp, campaignDate = getTodayIstDateStr()) {
+function getDailyScratchPoolStats(erp, campaignDate = getTodayIstDateStr(), options) {
   const settings = erp.rewardCampaignSettings;
+  const revealedOnly = options?.revealedOnly === true;
   const todaysCards = erp.scratchCards.filter(
     (c) => c.campaignDate === campaignDate && c.status !== "REVERSED"
   );
-  const wonCards = todaysCards.filter((c) => c.outcome === "WON");
-  const totalAllocatedToday = round22(wonCards.reduce((s2, c) => s2 + c.prizeAmount, 0));
-  const remainingBudget = round22(Math.max(0, settings.dailyPoolAmount - totalAllocatedToday));
+  const eligiblePoolCards = revealedOnly ? todaysCards.filter((c) => c.status !== "UNSCRATCHED") : todaysCards;
+  const wonCards = eligiblePoolCards.filter((c) => c.outcome === "WON");
+  const dailyPoolPaisa = readPaisaField(settings.dailyPoolAmountPaisa, settings.dailyPoolAmount);
+  const totalAllocatedPaisa = wonCards.reduce(
+    (s2, c) => s2 + readPaisaField(c.prizeAmountPaisa, c.prizeAmount),
+    0
+  );
+  const remainingBudgetPaisa = Math.max(0, dailyPoolPaisa - totalAllocatedPaisa);
+  const totalAllocatedToday = fromPaiseInt2(totalAllocatedPaisa);
+  const remainingBudget = fromPaiseInt2(remainingBudgetPaisa);
   const tierStats = settings.prizeTiers.map((tier) => {
-    const used = wonCards.filter((c) => round22(c.prizeAmount) === round22(tier.amount)).length;
+    const tierPaisa = readPaisaField(tier.amountPaisa, tier.amount);
+    const used = wonCards.filter((c) => readPaisaField(c.prizeAmountPaisa, c.prizeAmount) === tierPaisa).length;
     return {
       ...tier,
       usedCount: used,
@@ -62631,12 +62833,12 @@ function getDailyScratchPoolStats(erp, campaignDate = getTodayIstDateStr()) {
   });
   return {
     campaignDate,
-    dailyPoolAmount: settings.dailyPoolAmount,
+    dailyPoolAmount: fromPaiseInt2(dailyPoolPaisa),
     totalAllocatedToday,
     remainingBudget,
     totalCardsIssuedToday: todaysCards.length,
     winnersToday: wonCards.length,
-    consolationsToday: todaysCards.filter((c) => c.outcome === "CONSOLATION").length,
+    consolationsToday: eligiblePoolCards.filter((c) => c.outcome === "CONSOLATION").length,
     tierStats
   };
 }
@@ -62672,33 +62874,36 @@ async function issueScratchCardForInvoice(erp, params) {
     }
     const ownerUid = resolveCustomerFirebaseUid(erp, customer.customerId);
     const stats = getDailyScratchPoolStats(erp, campaignDate);
-    const remainingPrizes = [];
+    const remainingBudgetPaisa = toPaiseInt2(stats.remainingBudget);
+    const remainingPrizesPaisa = [];
     for (const ts of stats.tierStats) {
-      if (ts.amount > 0 && ts.amount <= stats.remainingBudget) {
+      const tsAmtPaisa = readPaisaField(ts.amountPaisa, ts.amount);
+      if (tsAmtPaisa > 0 && tsAmtPaisa <= remainingBudgetPaisa) {
         for (let i = 0; i < ts.remainingCount; i += 1) {
-          remainingPrizes.push(round22(ts.amount));
+          remainingPrizesPaisa.push(tsAmtPaisa);
         }
       }
     }
-    let prizeAmount = 0;
-    if (remainingPrizes.length > 0 && stats.remainingBudget > 0) {
+    let prizeAmountPaisa = 0;
+    if (remainingPrizesPaisa.length > 0 && remainingBudgetPaisa > 0) {
       const remainingConsolationSlots = Math.max(
         0,
         (settings.consolationPoolSlots ?? 10) - stats.consolationsToday
       );
-      const totalTickets = remainingPrizes.length + remainingConsolationSlots;
+      const totalTickets = remainingPrizesPaisa.length + remainingConsolationSlots;
       const pick = import_node_crypto10.default.randomInt(0, Math.max(1, totalTickets));
-      if (pick < remainingPrizes.length) {
-        const candidate = remainingPrizes[pick];
-        if (candidate <= stats.remainingBudget + 1e-3) {
-          prizeAmount = candidate;
+      if (pick < remainingPrizesPaisa.length) {
+        const candidatePaisa = remainingPrizesPaisa[pick];
+        if (candidatePaisa <= remainingBudgetPaisa) {
+          prizeAmountPaisa = candidatePaisa;
         }
       }
     }
+    const prizeAmount = fromPaiseInt2(prizeAmountPaisa);
     const nowIso = (/* @__PURE__ */ new Date()).toISOString();
     const expiresAt = addDaysToIsoTimestamp(nowIso, settings.scratchExpiryDays || 30);
-    const cardId = `SC-${campaignDate.replace(/-/g, "")}-${import_node_crypto10.default.randomBytes(3).toString("hex").toUpperCase()}`;
-    const outcome = prizeAmount > 0 ? "WON" : "CONSOLATION";
+    const cardId = deterministicRewardDocId("SC", idemKey);
+    const outcome = prizeAmountPaisa > 0 ? "WON" : "CONSOLATION";
     const card = {
       cardId,
       customerId: customer.customerId,
@@ -62713,8 +62918,11 @@ async function issueScratchCardForInvoice(erp, params) {
       status: "UNSCRATCHED",
       outcome,
       prizeAmount,
+      prizeAmountPaisa,
       remainingAmount: prizeAmount,
+      remainingAmountPaisa: prizeAmountPaisa,
       redeemedAmount: 0,
+      redeemedAmountPaisa: 0,
       redemptionStatus: outcome === "WON" ? "AVAILABLE" : "NONE",
       message: outcome === "WON" ? `Congratulations! You won \u20B9${prizeAmount} Scratch Card reward!` : settings.consolationMessage || "Better luck next time! Thank you for choosing MUN COMPUTER.",
       issuedAt: nowIso,
@@ -62723,6 +62931,7 @@ async function issueScratchCardForInvoice(erp, params) {
       idempotencyKey: idemKey
     };
     erp.scratchCards.unshift(card);
+    syncDailyPoolSnapshot(erp, campaignDate, nowIso);
     try {
       await commitDirectOpsAtomic({
         label: `rewardScratchCards/${card.cardId}`,
@@ -62757,8 +62966,31 @@ async function revealScratchCard(erp, cardId, actorUserId) {
     }
     if (Date.parse(card.expiresAt) <= Date.parse(nowIso)) {
       expireDueScratchCardsForCustomer(erp, card.customerId, nowIso, actorUserId);
-      await flushPendingRewardExpiryWrites(erp).catch(() => {
-      });
+      try {
+        await flushPendingRewardExpiryWrites(erp);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        console.error("[RewardsExpiry] flush failed during revealScratchCard:", card.cardId, msg);
+        const exId = deterministicRewardDocId("REX", `EXPIRY_WRITE_FAILED:${card.cardId}:${nowIso.slice(0, 10)}`);
+        const existingEx = erp.rewardExceptions.find((x) => x.exceptionId === exId);
+        if (existingEx) {
+          existingEx.lastSeenAt = nowIso;
+          existingEx.occurrenceCount += 1;
+        } else {
+          erp.rewardExceptions.unshift({
+            exceptionId: exId,
+            type: "EXPIRY_WRITE_FAILED",
+            severity: "HIGH",
+            status: "OPEN",
+            customerId: card.customerId,
+            cardId: card.cardId,
+            message: `Failed to flush expiry write for card ${card.cardId}: ${msg.slice(0, 200)}`,
+            detectedAt: nowIso,
+            lastSeenAt: nowIso,
+            occurrenceCount: 1
+          });
+        }
+      }
       throw new Error("This scratch card has expired and can no longer be scratched.");
     }
     if (card.status === "SCRATCHED") {
@@ -62771,33 +63003,41 @@ async function revealScratchCard(erp, cardId, actorUserId) {
     card.status = "SCRATCHED";
     card.scratchedAt = nowIso;
     let createdLedger = null;
-    if (card.outcome === "WON" && card.prizeAmount > 0) {
+    const prizePaisa = readPaisaField(card.prizeAmountPaisa, card.prizeAmount);
+    const remPaisa = readPaisaField(card.remainingAmountPaisa, card.remainingAmount);
+    if (card.outcome === "WON" && prizePaisa > 0) {
       const idemKey = `EARN-SCRATCH:${card.cardId}`;
       if (!erp.rewardLedger.some((e) => e.idempotencyKey === idemKey)) {
-        const currentBal = getWalletBalanceFromLedger(erp, card.customerId, "SCRATCH");
-        const nextBal = round22(currentBal + card.prizeAmount);
+        const currentBalPaisa = toPaiseInt2(getWalletBalanceFromLedger(erp, card.customerId, "SCRATCH"));
+        const nextBalPaisa = currentBalPaisa + prizePaisa;
+        const ledgerId = deterministicRewardDocId("LED", idemKey);
         createdLedger = {
-          ledgerId: `LED-${Date.now()}-${import_node_crypto10.default.randomBytes(3).toString("hex").toUpperCase()}`,
+          ledgerId,
           customerId: card.customerId,
           ...ownerUid ? { customerUid: ownerUid } : {},
           walletType: "SCRATCH",
           entryType: "EARN",
-          amount: card.prizeAmount,
-          signedAmount: card.prizeAmount,
-          balanceAfter: nextBal,
-          remainingAmount: card.remainingAmount,
+          amount: fromPaiseInt2(prizePaisa),
+          amountPaisa: prizePaisa,
+          signedAmount: fromPaiseInt2(prizePaisa),
+          signedAmountPaisa: prizePaisa,
+          balanceAfter: fromPaiseInt2(nextBalPaisa),
+          balanceAfterPaisa: nextBalPaisa,
+          remainingAmount: fromPaiseInt2(remPaisa),
+          remainingAmountPaisa: remPaisa,
           sourceRef: card.invoiceNo || card.applicationNo || card.cardId,
           invoiceNo: card.invoiceNo,
           applicationNo: card.applicationNo,
           cardId: card.cardId,
           status: "ACTIVE",
           expiresAt: card.expiresAt,
-          reason: `Scratch Card reward won (\u20B9${card.prizeAmount}) for ${card.serviceName || "Service"}`,
+          reason: `Scratch Card reward won (\u20B9${fromPaiseInt2(prizePaisa)}) for ${card.serviceName || "Service"}`,
           actorUserId,
           idempotencyKey: idemKey,
           createdAt: nowIso
         };
         erp.rewardLedger.unshift(createdLedger);
+        updateWalletGuardInMemory(erp, card.customerId, ledgerId, "REVEAL", nowIso);
       }
     }
     try {
@@ -62877,14 +63117,14 @@ async function creditReferralIncomeForInvoice(erp, params) {
     if (rateValue <= 0) {
       return { earning: null, alreadyCredited: false, skippedReason: "Referral rate is 0." };
     }
-    const earnedAmount = round22(
-      settings.referralRateType === "PERCENT" ? params.invoiceNetAmount * Math.min(100, rateValue) / 100 : rateValue
-    );
-    if (earnedAmount <= 0) {
+    const invoiceNetPaisa = toPaiseInt2(params.invoiceNetAmount);
+    const earnedPaisa = settings.referralRateType === "PERCENT" ? Math.round(invoiceNetPaisa * Math.min(100, rateValue) / 100) : toPaiseInt2(rateValue);
+    const earnedAmount = fromPaiseInt2(earnedPaisa);
+    if (earnedPaisa <= 0) {
       return { earning: null, alreadyCredited: false, skippedReason: "Computed referral amount is 0." };
     }
     const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-    const earningId = `REFE-${Date.now().toString().slice(-6)}-${import_node_crypto10.default.randomBytes(2).toString("hex").toUpperCase()}`;
+    const earningId = deterministicRewardDocId("REFE", idemKey);
     const referrerUid = resolveCustomerFirebaseUid(erp, referrer.customerId);
     const earning = {
       earningId,
@@ -62898,26 +63138,33 @@ async function creditReferralIncomeForInvoice(erp, params) {
       paymentTxnId: params.paymentTxnId,
       serviceId: params.serviceIds[0],
       serviceName: params.serviceName,
-      invoiceNetAmount: round22(params.invoiceNetAmount),
+      invoiceNetAmount: fromPaiseInt2(invoiceNetPaisa),
+      invoiceNetAmountPaisa: invoiceNetPaisa,
       rateType: settings.referralRateType,
       rateValue,
       earnedAmount,
+      earnedAmountPaisa: earnedPaisa,
       status: "CREDITED",
       idempotencyKey: idemKey,
       createdAt: nowIso
     };
     erp.referralEarnings.unshift(earning);
-    const prevBal = getWalletBalanceFromLedger(erp, referrer.customerId, "REFERRAL");
-    const nextBal = round22(prevBal + earnedAmount);
+    const prevBalPaisa = toPaiseInt2(getWalletBalanceFromLedger(erp, referrer.customerId, "REFERRAL"));
+    const nextBalPaisa = prevBalPaisa + earnedPaisa;
+    const ledRefIdem = `LED-REF-EARN:${params.invoiceRef}`;
+    const ledgerId = deterministicRewardDocId("LED", ledRefIdem);
     const ledgerEntry = {
-      ledgerId: `LED-${Date.now()}-${import_node_crypto10.default.randomBytes(3).toString("hex").toUpperCase()}`,
+      ledgerId,
       customerId: referrer.customerId,
       ...referrerUid ? { customerUid: referrerUid } : {},
       walletType: "REFERRAL",
       entryType: "EARN",
       amount: earnedAmount,
+      amountPaisa: earnedPaisa,
       signedAmount: earnedAmount,
-      balanceAfter: nextBal,
+      signedAmountPaisa: earnedPaisa,
+      balanceAfter: fromPaiseInt2(nextBalPaisa),
+      balanceAfterPaisa: nextBalPaisa,
       sourceRef: params.invoiceNo || params.invoiceRef,
       invoiceNo: params.invoiceNo,
       applicationNo: params.applicationNo,
@@ -62925,10 +63172,11 @@ async function creditReferralIncomeForInvoice(erp, params) {
       status: "POSTED",
       reason: `Referral income earned from ${referredCustomer.fullName} (${referredCustomer.customerId}) for ${params.serviceName}`,
       actorUserId: params.actorUserId,
-      idempotencyKey: `LED-REF-EARN:${params.invoiceRef}`,
+      idempotencyKey: ledRefIdem,
       createdAt: nowIso
     };
     erp.rewardLedger.unshift(ledgerEntry);
+    updateWalletGuardInMemory(erp, referrer.customerId, ledgerId, "CREDIT_REFERRAL", nowIso);
     try {
       await commitDirectOpsAtomic({
         label: `rewardReferralEarnings/${earning.earningId}`,
@@ -62973,33 +63221,44 @@ async function reverseRewardsForInvoice(erp, params) {
     for (const entry of redeemEntries) {
       const idemKey = `REDEEM-REV:${entry.ledgerId}`;
       if (erp.rewardLedger.some((x) => x.idempotencyKey === idemKey)) continue;
-      const revAmount = round22(Math.abs(entry.signedAmount));
-      if (revAmount <= 0) continue;
+      const revAmountPaisa = Math.abs(readPaisaField(entry.signedAmountPaisa, entry.signedAmount));
+      const revAmount = fromPaiseInt2(revAmountPaisa);
+      if (revAmountPaisa <= 0) continue;
       const ownerUid = entry.customerUid || resolveCustomerFirebaseUid(erp, entry.customerId);
       if (entry.walletType === "SCRATCH") {
-        let left = revAmount;
-        const candidateCards = erp.scratchCards.filter((c) => c.customerId === entry.customerId && c.outcome === "WON" && c.redeemedAmount > 0 && c.status !== "REVERSED").sort((a, b) => Date.parse(b.expiresAt) - Date.parse(a.expiresAt));
+        let leftPaisa = revAmountPaisa;
+        const candidateCards = erp.scratchCards.filter((c) => c.customerId === entry.customerId && c.outcome === "WON" && readPaisaField(c.redeemedAmountPaisa, c.redeemedAmount) > 0 && c.status !== "REVERSED").sort((a, b) => Date.parse(b.expiresAt) - Date.parse(a.expiresAt));
         for (const card of candidateCards) {
-          if (left <= 0) break;
-          const restore = round22(Math.min(left, card.redeemedAmount));
-          card.redeemedAmount = round22(card.redeemedAmount - restore);
-          card.remainingAmount = round22(card.remainingAmount + restore);
-          card.redemptionStatus = Date.parse(card.expiresAt) <= Date.parse(nowIso) ? "EXPIRED" : card.redeemedAmount > 0 ? "PARTIALLY_REDEEMED" : "AVAILABLE";
+          if (leftPaisa <= 0) break;
+          const cardRedPaisa = readPaisaField(card.redeemedAmountPaisa, card.redeemedAmount);
+          const cardRemPaisa = readPaisaField(card.remainingAmountPaisa, card.remainingAmount);
+          const restorePaisa = Math.min(leftPaisa, cardRedPaisa);
+          const nextRedPaisa = Math.max(0, cardRedPaisa - restorePaisa);
+          const nextRemPaisa = cardRemPaisa + restorePaisa;
+          card.redeemedAmountPaisa = nextRedPaisa;
+          card.redeemedAmount = fromPaiseInt2(nextRedPaisa);
+          card.remainingAmountPaisa = nextRemPaisa;
+          card.remainingAmount = fromPaiseInt2(nextRemPaisa);
+          card.redemptionStatus = Date.parse(card.expiresAt) <= Date.parse(nowIso) ? "EXPIRED" : nextRedPaisa > 0 ? "PARTIALLY_REDEEMED" : "AVAILABLE";
           if (ownerUid && !card.customerUid) card.customerUid = ownerUid;
           touchedCards.push(card);
-          left = round22(left - restore);
+          leftPaisa -= restorePaisa;
         }
       }
-      const currBal = getWalletBalanceFromLedger(erp, entry.customerId, entry.walletType);
+      const currBalPaisa = toPaiseInt2(getWalletBalanceFromLedger(erp, entry.customerId, entry.walletType));
+      const revLedgerId = deterministicRewardDocId("LED", idemKey);
       const revLedger = {
-        ledgerId: `LED-${Date.now()}-${import_node_crypto10.default.randomBytes(3).toString("hex").toUpperCase()}`,
+        ledgerId: revLedgerId,
         customerId: entry.customerId,
         ...ownerUid ? { customerUid: ownerUid } : {},
         walletType: entry.walletType,
         entryType: "REVERSAL",
         amount: revAmount,
+        amountPaisa: revAmountPaisa,
         signedAmount: revAmount,
-        balanceAfter: round22(currBal + revAmount),
+        signedAmountPaisa: revAmountPaisa,
+        balanceAfter: fromPaiseInt2(currBalPaisa + revAmountPaisa),
+        balanceAfterPaisa: currBalPaisa + revAmountPaisa,
         sourceRef: params.invoiceRef,
         invoiceNo: entry.invoiceNo,
         applicationNo: entry.applicationNo,
@@ -63011,6 +63270,7 @@ async function reverseRewardsForInvoice(erp, params) {
       };
       erp.rewardLedger.unshift(revLedger);
       createdLedgerEntries.push(revLedger);
+      updateWalletGuardInMemory(erp, entry.customerId, revLedgerId, "REVERSE", nowIso);
       reversedRedemptions = round22(reversedRedemptions + revAmount);
     }
     const refEarnings = erp.referralEarnings.filter(
@@ -63026,17 +63286,23 @@ async function reverseRewardsForInvoice(erp, params) {
         earning.customerUid = referrerUid;
       }
       touchedEarnings.push(earning);
-      const currBal = getWalletBalanceFromLedger(erp, earning.referrerCustomerId, "REFERRAL");
-      const nextBal = round22(Math.max(0, currBal - earning.earnedAmount));
+      const earnedPaisa = readPaisaField(earning.earnedAmountPaisa, earning.earnedAmount);
+      const earnedAmt = fromPaiseInt2(earnedPaisa);
+      const currBalPaisa = toPaiseInt2(getWalletBalanceFromLedger(erp, earning.referrerCustomerId, "REFERRAL"));
+      const nextBalPaisa = Math.max(0, currBalPaisa - earnedPaisa);
+      const revLedgerId = deterministicRewardDocId("LED", idemKey);
       const revLedger = {
-        ledgerId: `LED-${Date.now()}-${import_node_crypto10.default.randomBytes(3).toString("hex").toUpperCase()}`,
+        ledgerId: revLedgerId,
         customerId: earning.referrerCustomerId,
         ...referrerUid ? { customerUid: referrerUid } : {},
         walletType: "REFERRAL",
         entryType: "REVERSAL",
-        amount: earning.earnedAmount,
-        signedAmount: -earning.earnedAmount,
-        balanceAfter: nextBal,
+        amount: earnedAmt,
+        amountPaisa: earnedPaisa,
+        signedAmount: -earnedAmt,
+        signedAmountPaisa: -earnedPaisa,
+        balanceAfter: fromPaiseInt2(nextBalPaisa),
+        balanceAfterPaisa: nextBalPaisa,
         sourceRef: params.invoiceRef,
         invoiceNo: earning.invoiceNo,
         applicationNo: earning.applicationNo,
@@ -63049,33 +63315,41 @@ async function reverseRewardsForInvoice(erp, params) {
       };
       erp.rewardLedger.unshift(revLedger);
       createdLedgerEntries.push(revLedger);
-      reversedReferralEarnings = round22(reversedReferralEarnings + earning.earnedAmount);
+      updateWalletGuardInMemory(erp, earning.referrerCustomerId, revLedgerId, "REVERSE", nowIso);
+      reversedReferralEarnings = round22(reversedReferralEarnings + earnedAmt);
     }
     const issuedCards = erp.scratchCards.filter(
       (c) => c.status !== "REVERSED" && (c.applicationNo === params.invoiceRef || c.cscOrderId === params.invoiceRef || c.invoiceNo === params.invoiceRef || c.idempotencyKey === `SCRATCH-CARD:${params.invoiceRef}`)
     );
     for (const card of issuedCards) {
       const prevStatus = card.status;
-      const revAmt = round22(card.remainingAmount);
+      const revAmtPaisa = readPaisaField(card.remainingAmountPaisa, card.remainingAmount);
+      const revAmt = fromPaiseInt2(revAmtPaisa);
       const ownerUid = card.customerUid || resolveCustomerFirebaseUid(erp, card.customerId);
       if (ownerUid && !card.customerUid) card.customerUid = ownerUid;
       card.status = "REVERSED";
       card.redemptionStatus = "REVERSED";
       card.remainingAmount = 0;
+      card.remainingAmountPaisa = 0;
       touchedCards.push(card);
-      if (prevStatus === "SCRATCHED" && card.outcome === "WON" && revAmt > 0) {
+      if (prevStatus === "SCRATCHED" && card.outcome === "WON" && revAmtPaisa > 0) {
         const idemKey = `SCRATCH-CARD-REV:${card.cardId}`;
         if (!erp.rewardLedger.some((x) => x.idempotencyKey === idemKey)) {
-          const currBal = getWalletBalanceFromLedger(erp, card.customerId, "SCRATCH");
+          const currBalPaisa = toPaiseInt2(getWalletBalanceFromLedger(erp, card.customerId, "SCRATCH"));
+          const nextBalPaisa = Math.max(0, currBalPaisa - revAmtPaisa);
+          const revLedgerId = deterministicRewardDocId("LED", idemKey);
           const revLedger = {
-            ledgerId: `LED-${Date.now()}-${import_node_crypto10.default.randomBytes(3).toString("hex").toUpperCase()}`,
+            ledgerId: revLedgerId,
             customerId: card.customerId,
             ...ownerUid ? { customerUid: ownerUid } : {},
             walletType: "SCRATCH",
             entryType: "REVERSAL",
             amount: revAmt,
+            amountPaisa: revAmtPaisa,
             signedAmount: -revAmt,
-            balanceAfter: round22(Math.max(0, currBal - revAmt)),
+            signedAmountPaisa: -revAmtPaisa,
+            balanceAfter: fromPaiseInt2(nextBalPaisa),
+            balanceAfterPaisa: nextBalPaisa,
             sourceRef: params.invoiceRef,
             invoiceNo: card.invoiceNo,
             applicationNo: card.applicationNo,
@@ -63088,6 +63362,7 @@ async function reverseRewardsForInvoice(erp, params) {
           };
           erp.rewardLedger.unshift(revLedger);
           createdLedgerEntries.push(revLedger);
+          updateWalletGuardInMemory(erp, card.customerId, revLedgerId, "REVERSE", nowIso);
         }
       }
       reversedCards += 1;
@@ -63142,23 +63417,48 @@ async function updateRewardCampaignSettings(erp, input, actorUserId) {
   return erp.runRewardAtomic(async () => {
     const prev = erp.rewardCampaignSettings;
     const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-    const dailyPoolAmount = input.dailyPoolAmount !== void 0 ? round22(Number(input.dailyPoolAmount)) : prev.dailyPoolAmount;
-    if (!Number.isFinite(dailyPoolAmount) || dailyPoolAmount < 0) {
+    const dailyPoolPaisa = input.dailyPoolAmount !== void 0 ? toPaiseInt2(input.dailyPoolAmount) : readPaisaField(prev.dailyPoolAmountPaisa, prev.dailyPoolAmount);
+    const dailyPoolAmount = fromPaiseInt2(dailyPoolPaisa);
+    if (!Number.isFinite(dailyPoolAmount) || dailyPoolPaisa < 0) {
       throw new Error("Daily reward pool budget cannot be negative.");
     }
-    const prizeTiers = Array.isArray(input.prizeTiers) ? input.prizeTiers.map((t, idx) => ({
-      id: sanitizeText(String(t.id || `TIER-${idx + 1}`)),
-      label: sanitizeText(String(t.label || `\u20B9${t.amount} Prize`)),
-      amount: round22(Math.max(0, Number(t.amount || 0))),
-      count: Math.max(0, Math.floor(Number(t.count || 0)))
-    })) : prev.prizeTiers;
-    const scheduledWinnerSum = round22(
-      prizeTiers.reduce((sum, tier) => sum + tier.amount * tier.count, 0)
+    const prizeTiers = Array.isArray(input.prizeTiers) ? input.prizeTiers.map((t, idx) => {
+      const tPaisa = Math.max(0, toPaiseInt2(t.amount || 0));
+      return {
+        id: sanitizeText(String(t.id || `TIER-${idx + 1}`)),
+        label: sanitizeText(String(t.label || `\u20B9${fromPaiseInt2(tPaisa)} Prize`)),
+        amount: fromPaiseInt2(tPaisa),
+        amountPaisa: tPaisa,
+        count: Math.max(0, Math.floor(Number(t.count || 0))),
+        ...t.probabilityPercent !== void 0 && t.probabilityPercent !== null ? { probabilityPercent: Number(t.probabilityPercent) } : {}
+      };
+    }) : prev.prizeTiers;
+    const hasProbabilities = prizeTiers.some((t) => t.probabilityPercent !== void 0 && t.probabilityPercent !== null) || input.consolationProbabilityPercent !== void 0 && input.consolationProbabilityPercent !== null;
+    if (hasProbabilities) {
+      const consolationPct = input.consolationProbabilityPercent !== void 0 ? input.consolationProbabilityPercent : prev.consolationProbabilityPercent ?? 0;
+      const probCheck = validateProbabilityTotalBps(
+        prizeTiers.map((t) => t.probabilityPercent),
+        consolationPct
+      );
+      if (!probCheck.valid) {
+        throw new Error(
+          `Prize tier probabilities (including consolation) must total exactly 100% (got ${Number.isFinite(probCheck.totalPercent) ? `${probCheck.totalPercent}%` : "invalid"}).`
+        );
+      }
+    }
+    const scheduledWinnerSumPaisa = prizeTiers.reduce(
+      (sum, tier) => sum + readPaisaField(tier.amountPaisa, tier.amount) * tier.count,
+      0
     );
-    if (scheduledWinnerSum > dailyPoolAmount + 1e-3) {
+    const scheduledWinnerSum = fromPaiseInt2(scheduledWinnerSumPaisa);
+    if (scheduledWinnerSumPaisa > dailyPoolPaisa) {
       throw new Error(
         `Configured prize tier allocation (\u20B9${scheduledWinnerSum}) exceeds daily campaign budget (\u20B9${dailyPoolAmount}).`
       );
+    }
+    const maxRedemptionPercent = input.maxRedemptionPercent === null ? null : input.maxRedemptionPercent !== void 0 ? Number(input.maxRedemptionPercent) : prev.maxRedemptionPercent ?? null;
+    if (maxRedemptionPercent !== null && (!Number.isFinite(maxRedemptionPercent) || maxRedemptionPercent < 0 || maxRedemptionPercent > 100)) {
+      throw new Error("Maximum redemption percentage must be between 0 and 100.");
     }
     const scratchExpiryDays = input.scratchExpiryDays !== void 0 ? Math.max(1, Math.min(3650, Math.round(Number(input.scratchExpiryDays)))) : prev.scratchExpiryDays;
     const referralRateType = input.referralRateType === "PERCENT" || input.referralRateType === "FIXED" ? input.referralRateType : prev.referralRateType;
@@ -63168,21 +63468,32 @@ async function updateRewardCampaignSettings(erp, input, actorUserId) {
     }
     const referralRatePolicy = input.referralRatePolicy === "LIFETIME_RECALCULATION" || input.referralRatePolicy === "FUTURE_ONLY" ? input.referralRatePolicy : prev.referralRatePolicy;
     const referralRateEffectiveDate = typeof input.referralRateEffectiveDate === "string" && input.referralRateEffectiveDate.trim() ? sanitizeText(input.referralRateEffectiveDate.trim()).slice(0, 10) : getTodayIstDateStr();
-    const maxDiscountPerInvoice = input.maxDiscountPerInvoice === null ? null : input.maxDiscountPerInvoice !== void 0 ? round22(Math.max(0, Number(input.maxDiscountPerInvoice))) : prev.maxDiscountPerInvoice;
+    const maxDiscountPerInvoicePaisa = input.maxDiscountPerInvoice === null ? null : input.maxDiscountPerInvoice !== void 0 ? Math.max(0, toPaiseInt2(input.maxDiscountPerInvoice)) : prev.maxDiscountPerInvoice !== null && prev.maxDiscountPerInvoice !== void 0 ? readPaisaField(prev.maxDiscountPerInvoicePaisa, prev.maxDiscountPerInvoice) : null;
+    const maxDiscountPerInvoice = maxDiscountPerInvoicePaisa === null ? null : fromPaiseInt2(maxDiscountPerInvoicePaisa);
+    const minInvoiceAmountPaisa = input.minInvoiceAmount !== void 0 ? Math.max(0, toPaiseInt2(input.minInvoiceAmount)) : readPaisaField(prev.minInvoiceAmountPaisa, prev.minInvoiceAmount);
+    const manualAdjustApprovalThreshold = input.manualAdjustApprovalThreshold !== void 0 ? round22(Math.max(0, Number(input.manualAdjustApprovalThreshold))) : prev.manualAdjustApprovalThreshold ?? 100;
     const updated = {
       ...prev,
       ...input,
       dailyPoolAmount,
+      dailyPoolAmountPaisa: dailyPoolPaisa,
       prizeTiers,
       consolationPoolSlots: input.consolationPoolSlots !== void 0 ? Math.max(0, Math.round(Number(input.consolationPoolSlots))) : prev.consolationPoolSlots,
       consolationMessage: input.consolationMessage !== void 0 ? sanitizeText(String(input.consolationMessage)) : prev.consolationMessage,
       scratchExpiryDays,
-      minInvoiceAmount: input.minInvoiceAmount !== void 0 ? round22(Math.max(0, Number(input.minInvoiceAmount))) : prev.minInvoiceAmount,
+      minInvoiceAmount: fromPaiseInt2(minInvoiceAmountPaisa),
+      minInvoiceAmountPaisa,
       maxDiscountPerInvoice,
+      maxDiscountPerInvoicePaisa,
+      maxRedemptionPercent,
       referralRateType,
       referralRateValue,
+      ...referralRateType === "FIXED" ? { referralFixedValuePaisa: toPaiseInt2(referralRateValue) } : {},
       referralRateEffectiveDate,
       referralRatePolicy,
+      manualAdjustApprovalThreshold,
+      requireApprovalBelowThreshold: input.requireApprovalBelowThreshold !== void 0 ? Boolean(input.requireApprovalBelowThreshold) : prev.requireApprovalBelowThreshold ?? false,
+      allowManagerSubmitAdjustment: input.allowManagerSubmitAdjustment !== void 0 ? Boolean(input.allowManagerSubmitAdjustment) : prev.allowManagerSubmitAdjustment ?? false,
       updatedAt: nowIso,
       updatedBy: actorUserId
     };
@@ -63206,15 +63517,22 @@ async function updateRewardCampaignSettings(erp, input, actorUserId) {
             continue;
           }
         }
-        const newAmt = round22(
-          updated.referralRateType === "PERCENT" ? earning.invoiceNetAmount * Math.min(100, updated.referralRateValue) / 100 : updated.referralRateValue
-        );
-        const delta = round22(newAmt - earning.earnedAmount);
-        if (Math.abs(delta) < 0.01) continue;
+        const invoiceNetPaisa = readPaisaField(earning.invoiceNetAmountPaisa, earning.invoiceNetAmount);
+        const newAmtPaisa = updated.referralRateType === "PERCENT" ? Math.round(invoiceNetPaisa * Math.min(100, updated.referralRateValue) / 100) : toPaiseInt2(updated.referralRateValue);
+        const prevEarnedPaisa = readPaisaField(earning.earnedAmountPaisa, earning.earnedAmount);
+        const deltaPaisa = newAmtPaisa - prevEarnedPaisa;
+        if (deltaPaisa === 0) continue;
+        const newAmt = fromPaiseInt2(newAmtPaisa);
+        const delta = fromPaiseInt2(deltaPaisa);
         const referrerUid = earning.referrerUid || resolveCustomerFirebaseUid(erp, earning.referrerCustomerId);
         if (referrerUid && !earning.referrerUid) {
           earning.referrerUid = referrerUid;
           earning.customerUid = referrerUid;
+        }
+        if (earning.originalEarnedAmount === void 0) {
+          earning.originalEarnedAmount = earning.earnedAmount;
+          earning.originalRateType = earning.rateType;
+          earning.originalRateValue = earning.rateValue;
         }
         touchedEarnings.push({
           earning,
@@ -63222,17 +63540,22 @@ async function updateRewardCampaignSettings(erp, input, actorUserId) {
           prevType: earning.rateType,
           prevVal: earning.rateValue
         });
-        const currBal = getWalletBalanceFromLedger(erp, earning.referrerCustomerId, "REFERRAL");
-        const nextBal = round22(Math.max(0, currBal + delta));
+        const currBalPaisa = toPaiseInt2(getWalletBalanceFromLedger(erp, earning.referrerCustomerId, "REFERRAL"));
+        const nextBalPaisa = Math.max(0, currBalPaisa + deltaPaisa);
+        const adjIdem = `LIFETIME-ADJ:${auditId}:${earning.earningId}`;
+        const adjLedgerId = deterministicRewardDocId("LED", adjIdem);
         const adjEntry = {
-          ledgerId: `LED-${Date.now()}-${import_node_crypto10.default.randomBytes(3).toString("hex").toUpperCase()}`,
+          ledgerId: adjLedgerId,
           customerId: earning.referrerCustomerId,
           ...referrerUid ? { customerUid: referrerUid } : {},
           walletType: "REFERRAL",
           entryType: "ADJUSTMENT",
-          amount: Math.abs(delta),
+          amount: fromPaiseInt2(Math.abs(deltaPaisa)),
+          amountPaisa: Math.abs(deltaPaisa),
           signedAmount: delta,
-          balanceAfter: nextBal,
+          signedAmountPaisa: deltaPaisa,
+          balanceAfter: fromPaiseInt2(nextBalPaisa),
+          balanceAfterPaisa: nextBalPaisa,
           sourceRef: earning.invoiceNo || earning.applicationNo || earning.earningId,
           invoiceNo: earning.invoiceNo,
           applicationNo: earning.applicationNo,
@@ -63240,12 +63563,13 @@ async function updateRewardCampaignSettings(erp, input, actorUserId) {
           status: "POSTED",
           reason: `Lifetime referral recalculation (${prev.referralRateType} ${prev.referralRateValue} -> ${updated.referralRateType} ${updated.referralRateValue}): ${reason}`,
           actorUserId,
-          idempotencyKey: `LIFETIME-ADJ:${auditId}:${earning.earningId}`,
+          idempotencyKey: adjIdem,
           createdAt: nowIso
         };
         erp.rewardLedger.unshift(adjEntry);
         createdAdjLedger.push(adjEntry);
         earning.earnedAmount = newAmt;
+        earning.earnedAmountPaisa = newAmtPaisa;
         earning.rateType = updated.referralRateType;
         earning.rateValue = updated.referralRateValue;
         affectedEarnings += 1;
@@ -63324,32 +63648,57 @@ async function updateRewardCampaignSettings(erp, input, actorUserId) {
     };
   });
 }
-async function manualAdjustCustomerWallet(erp, params) {
+async function manualAdjustCustomerWalletWithMeta(erp, params) {
   return erp.runRewardAtomic(async () => {
+    const cleanIdemKey = String(params.idempotencyKey || "").trim();
+    if (cleanIdemKey.length < 3) {
+      throw new Error("idempotencyKey (minimum 3 characters) is required for manual wallet adjustments.");
+    }
+    const ledgerIdemKey = `MANUAL-ADJ:${cleanIdemKey}`;
+    const ledgerId = deterministicRewardDocId("LED", ledgerIdemKey);
+    const amountPaisa = toPaiseInt2(Number(params.amount));
+    const amount = fromPaiseInt2(amountPaisa);
+    if (!Number.isFinite(amount) || amountPaisa <= 0) {
+      throw new Error("Adjustment amount must be greater than zero.");
+    }
+    const signedAmountPaisa = params.direction === "CREDIT" ? amountPaisa : -amountPaisa;
+    const signedAmount = fromPaiseInt2(signedAmountPaisa);
+    const existing = erp.rewardLedger.find(
+      (e) => e.ledgerId === ledgerId || e.idempotencyKey === ledgerIdemKey
+    );
+    if (existing) {
+      const existingSignedPaisa = readPaisaField(existing.signedAmountPaisa, existing.signedAmount);
+      if (existing.customerId !== params.customerId || existing.walletType !== params.walletType || existingSignedPaisa !== signedAmountPaisa) {
+        throw new Error(
+          "Idempotency key was already used with a different customer, wallet type, or adjustment amount."
+        );
+      }
+      return { entry: existing, replayed: true };
+    }
     const customer = erp.customers.find((c) => c.customerId === params.customerId && !c.deletedAt);
     if (!customer) throw new Error("Customer not found.");
     const ownerUid = resolveCustomerFirebaseUid(erp, customer.customerId);
-    const amount = round22(Number(params.amount));
-    if (!Number.isFinite(amount) || amount <= 0) {
-      throw new Error("Adjustment amount must be greater than zero.");
-    }
     const reason = sanitizeText(String(params.reason || ""));
     if (reason.length < 3) {
       throw new Error("Mandatory audit reason (minimum 3 characters) is required for wallet adjustments.");
     }
     const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-    const signedAmount = params.direction === "CREDIT" ? amount : -amount;
     let createdCard = null;
     const touchedCards = [];
     if (params.walletType === "SCRATCH") {
-      const currScratch = getCustomerAvailableScratchBalance(erp, customer.customerId, nowIso);
-      if (params.direction === "DEBIT" && amount > currScratch + 1e-3) {
-        throw new Error(`Cannot debit \u20B9${amount}: available scratch balance is \u20B9${currScratch}.`);
+      const currScratchPaisa = toPaiseInt2(
+        getCustomerAvailableScratchBalance(erp, customer.customerId, nowIso)
+      );
+      if (params.direction === "DEBIT" && amountPaisa > currScratchPaisa) {
+        throw new Error(
+          `Cannot debit \u20B9${amount}: available scratch balance is \u20B9${fromPaiseInt2(currScratchPaisa)}.`
+        );
       }
       if (params.direction === "CREDIT") {
         const expAt = addDaysToIsoTimestamp(nowIso, erp.rewardCampaignSettings.scratchExpiryDays || 30);
+        const cardIdem = `SC-ADJ:${cleanIdemKey}`;
         createdCard = {
-          cardId: `SC-ADJ-${Date.now().toString().slice(-6)}-${import_node_crypto10.default.randomBytes(2).toString("hex").toUpperCase()}`,
+          cardId: deterministicRewardDocId("SC-ADJ", cardIdem),
           customerId: customer.customerId,
           ...ownerUid ? { customerUid: ownerUid } : {},
           customerName: customer.fullName,
@@ -63358,69 +63707,91 @@ async function manualAdjustCustomerWallet(erp, params) {
           status: "SCRATCHED",
           outcome: "WON",
           prizeAmount: amount,
+          prizeAmountPaisa: amountPaisa,
           remainingAmount: amount,
+          remainingAmountPaisa: amountPaisa,
           redeemedAmount: 0,
+          redeemedAmountPaisa: 0,
           redemptionStatus: "AVAILABLE",
           message: `Admin adjustment credit: ${reason}`,
           issuedAt: nowIso,
           scratchedAt: nowIso,
           expiresAt: expAt,
-          idempotencyKey: `SC-ADJ:${nowIso}:${import_node_crypto10.default.randomBytes(4).toString("hex")}`
+          idempotencyKey: cardIdem
         };
         erp.scratchCards.unshift(createdCard);
       } else {
-        let left = amount;
+        let leftPaisa = amountPaisa;
         const activeCards = erp.scratchCards.filter(
-          (c) => c.customerId === customer.customerId && c.status === "SCRATCHED" && c.outcome === "WON" && c.remainingAmount > 0 && Date.parse(c.expiresAt) > Date.parse(nowIso)
+          (c) => c.customerId === customer.customerId && c.status === "SCRATCHED" && c.outcome === "WON" && readPaisaField(c.remainingAmountPaisa, c.remainingAmount) > 0 && Date.parse(c.expiresAt) > Date.parse(nowIso)
         ).sort((a, b) => Date.parse(a.expiresAt) - Date.parse(b.expiresAt));
         for (const card of activeCards) {
-          if (left <= 0) break;
-          const take = round22(Math.min(left, card.remainingAmount));
+          if (leftPaisa <= 0) break;
+          const cardRemPaisa = readPaisaField(card.remainingAmountPaisa, card.remainingAmount);
+          const cardRedPaisa = readPaisaField(card.redeemedAmountPaisa, card.redeemedAmount);
+          const takePaisa = Math.min(leftPaisa, cardRemPaisa);
           touchedCards.push({
             card,
             prevRem: card.remainingAmount,
+            prevRemPaisa: card.remainingAmountPaisa,
             prevRed: card.redeemedAmount,
+            prevRedPaisa: card.redeemedAmountPaisa,
             prevSt: card.redemptionStatus
           });
           if (ownerUid && !card.customerUid) card.customerUid = ownerUid;
-          card.remainingAmount = round22(card.remainingAmount - take);
-          card.redeemedAmount = round22(card.redeemedAmount + take);
-          card.redemptionStatus = card.remainingAmount <= 0 ? "REDEEMED" : "PARTIALLY_REDEEMED";
-          left = round22(left - take);
+          const nextRemPaisa = cardRemPaisa - takePaisa;
+          const nextRedPaisa = cardRedPaisa + takePaisa;
+          card.remainingAmountPaisa = nextRemPaisa;
+          card.remainingAmount = fromPaiseInt2(nextRemPaisa);
+          card.redeemedAmountPaisa = nextRedPaisa;
+          card.redeemedAmount = fromPaiseInt2(nextRedPaisa);
+          card.redemptionStatus = nextRemPaisa <= 0 ? "REDEEMED" : "PARTIALLY_REDEEMED";
+          leftPaisa -= takePaisa;
         }
       }
     } else {
-      const currRef = getCustomerAvailableReferralBalance(erp, customer.customerId);
-      if (params.direction === "DEBIT" && amount > currRef + 1e-3) {
-        throw new Error(`Cannot debit \u20B9${amount}: available referral balance is \u20B9${currRef}.`);
+      const currRefPaisa = toPaiseInt2(
+        getCustomerAvailableReferralBalance(erp, customer.customerId)
+      );
+      if (params.direction === "DEBIT" && amountPaisa > currRefPaisa) {
+        throw new Error(
+          `Cannot debit \u20B9${amount}: available referral balance is \u20B9${fromPaiseInt2(currRefPaisa)}.`
+        );
       }
     }
-    const currBal = getWalletBalanceFromLedger(erp, customer.customerId, params.walletType);
-    const nextBal = round22(Math.max(0, currBal + signedAmount));
+    const currBalPaisa = toPaiseInt2(getWalletBalanceFromLedger(erp, customer.customerId, params.walletType));
+    const nextBalPaisa = Math.max(0, currBalPaisa + signedAmountPaisa);
     const entry = {
-      ledgerId: `LED-${Date.now()}-${import_node_crypto10.default.randomBytes(3).toString("hex").toUpperCase()}`,
+      ledgerId,
       customerId: customer.customerId,
       ...ownerUid ? { customerUid: ownerUid } : {},
       walletType: params.walletType,
       entryType: "ADJUSTMENT",
       amount,
+      amountPaisa,
       signedAmount,
-      balanceAfter: nextBal,
+      signedAmountPaisa,
+      balanceAfter: fromPaiseInt2(nextBalPaisa),
+      balanceAfterPaisa: nextBalPaisa,
       status: "POSTED",
       reason: `Admin ${params.direction}: ${reason}`,
       actorUserId: params.actorUserId,
-      idempotencyKey: `MANUAL-ADJ:${Date.now()}:${import_node_crypto10.default.randomBytes(4).toString("hex")}`,
+      ...params.approvedBy ? { approvedBy: params.approvedBy } : {},
+      idempotencyKey: ledgerIdemKey,
       createdAt: nowIso
     };
     erp.rewardLedger.unshift(entry);
+    updateWalletGuardInMemory(erp, customer.customerId, ledgerId, "ADJUST", nowIso);
     const auditLog = {
-      auditId: `AUD-${Date.now().toString().slice(-6)}-${import_node_crypto10.default.randomBytes(2).toString("hex").toUpperCase()}`,
+      auditId: deterministicRewardDocId("AUD", `AUD-ADJ:${cleanIdemKey}`),
       changeType: "WALLET_ADJUSTMENT",
       targetCustomerId: customer.customerId,
       walletType: params.walletType,
       adjustmentTotal: signedAmount,
+      adjustmentTotalPaisa: signedAmountPaisa,
       reason,
       actorUserId: params.actorUserId,
+      ...params.approvedBy ? { approvedBy: params.approvedBy } : {},
       createdAt: nowIso
     };
     erp.campaignAuditLogs.unshift(auditLog);
@@ -63461,7 +63832,9 @@ async function manualAdjustCustomerWallet(erp, params) {
         }
         for (const t of touchedCards) {
           t.card.remainingAmount = t.prevRem;
+          t.card.remainingAmountPaisa = t.prevRemPaisa;
           t.card.redeemedAmount = t.prevRed;
+          t.card.redeemedAmountPaisa = t.prevRedPaisa;
           t.card.redemptionStatus = t.prevSt;
         }
         const lIdx = erp.rewardLedger.indexOf(entry);
@@ -63471,7 +63844,7 @@ async function manualAdjustCustomerWallet(erp, params) {
       }
       throw err;
     }
-    return entry;
+    return { entry, replayed: false };
   });
 }
 function resolveApplicationPaymentAndRewardsHooks(params) {
@@ -63607,6 +63980,534 @@ function filterFeedbacksForActor(erp, actor, query = {}) {
       ratingDistribution: dist
     }
   };
+}
+
+// server/rewardsControls.ts
+var import_node_crypto11 = __toESM(require("node:crypto"), 1);
+function maskMobile(mobile) {
+  const digits = String(mobile || "").replace(/\D/g, "").slice(-10);
+  if (digits.length < 4) return "******";
+  return `${"*".repeat(Math.max(0, digits.length - 4))}${digits.slice(-4)}`;
+}
+function maskSmsOutboxDoc(doc) {
+  return {
+    ...doc,
+    recipientMobile: maskMobile(doc.recipientMobile)
+  };
+}
+function recordRewardException(erp, input) {
+  const nowIso = input.nowIso || (/* @__PURE__ */ new Date()).toISOString();
+  const dedupeKey = [
+    input.type,
+    input.customerId || "",
+    input.cardId || "",
+    input.ledgerId || "",
+    input.invoiceRef || "",
+    input.campaignDate || ""
+  ].join("|");
+  const exceptionId = deterministicRewardDocId("REX", dedupeKey);
+  const existing = erp.rewardExceptions.find((e) => e.exceptionId === exceptionId);
+  if (existing) {
+    existing.lastSeenAt = nowIso;
+    existing.occurrenceCount = (existing.occurrenceCount || 1) + 1;
+    existing.severity = input.severity;
+    existing.message = input.message;
+    if (input.expectedValue !== void 0) existing.expectedValue = input.expectedValue;
+    if (input.actualValue !== void 0) existing.actualValue = input.actualValue;
+    if (input.delta !== void 0) existing.delta = input.delta;
+    if (existing.status === "RESOLVED") {
+      existing.status = "OPEN";
+      existing.resolvedAt = null;
+      existing.resolvedBy = null;
+    }
+    return existing;
+  }
+  const record = {
+    exceptionId,
+    type: input.type,
+    severity: input.severity,
+    status: "OPEN",
+    customerId: input.customerId,
+    cardId: input.cardId,
+    ledgerId: input.ledgerId,
+    invoiceRef: input.invoiceRef,
+    campaignDate: input.campaignDate,
+    expectedValue: input.expectedValue,
+    actualValue: input.actualValue,
+    delta: input.delta,
+    message: input.message,
+    detectedAt: nowIso,
+    lastSeenAt: nowIso,
+    occurrenceCount: 1,
+    resolvedBy: null,
+    resolvedAt: null,
+    resolutionNotes: null
+  };
+  erp.rewardExceptions.unshift(record);
+  if (erp.rewardExceptions.length > 500) {
+    erp.rewardExceptions.length = 500;
+  }
+  return record;
+}
+async function runRewardExpiryJob(erp, options) {
+  const nowIso = options?.nowIso || (/* @__PURE__ */ new Date()).toISOString();
+  const actorUserId = options?.actorUserId || "SYSTEM_CRON";
+  const expiredCards = expireDueScratchCardsForCustomer(erp, void 0, nowIso, actorUserId);
+  try {
+    await flushPendingRewardExpiryWrites(erp);
+    return {
+      executedAt: nowIso,
+      expiredCardsCount: expiredCards.length,
+      flushed: true
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error("[rewards/expiry-job] Failed to flush expiry writes:", msg);
+    recordRewardException(erp, {
+      type: "EXPIRY_WRITE_FAILED",
+      severity: "HIGH",
+      campaignDate: getTodayIstDateStr(new Date(nowIso)),
+      message: `Reward expiry persistence flush failed: ${msg}`,
+      nowIso
+    });
+    return {
+      executedAt: nowIso,
+      expiredCardsCount: expiredCards.length,
+      flushed: false,
+      error: msg
+    };
+  }
+}
+function runRewardReconciliationJob(erp, options) {
+  const nowIso = options?.nowIso || (/* @__PURE__ */ new Date()).toISOString();
+  const nowMs = Date.parse(nowIso) || Date.now();
+  const byType = {};
+  const record = (type, severity, message2, extra) => {
+    byType[type] = (byType[type] || 0) + 1;
+    recordRewardException(erp, {
+      type,
+      severity,
+      message: message2,
+      nowIso,
+      customerId: extra.customerId,
+      cardId: extra.cardId,
+      ledgerId: extra.ledgerId,
+      invoiceRef: extra.invoiceRef,
+      campaignDate: extra.campaignDate,
+      expectedValue: extra.expectedValue,
+      actualValue: extra.actualValue,
+      delta: extra.delta
+    });
+  };
+  let issuesFound = 0;
+  const customerIds = /* @__PURE__ */ new Set();
+  for (const c of erp.customers) {
+    if (!c.deletedAt && c.customerId) customerIds.add(c.customerId);
+  }
+  for (const card of erp.scratchCards) {
+    if (card.customerId) customerIds.add(card.customerId);
+  }
+  for (const entry of erp.rewardLedger) {
+    if (entry.customerId) customerIds.add(entry.customerId);
+  }
+  for (const customerId of customerIds) {
+    const scratchLedgerBal = getWalletBalanceFromLedger(erp, customerId, "SCRATCH");
+    const scratchLedgerPaisa = toPaiseInt2(scratchLedgerBal);
+    const referralLedgerBal = getWalletBalanceFromLedger(erp, customerId, "REFERRAL");
+    const referralLedgerPaisa = toPaiseInt2(referralLedgerBal);
+    if (scratchLedgerPaisa < 0) {
+      issuesFound += 1;
+      record("NEGATIVE_BALANCE", "CRITICAL", `Scratch wallet ledger balance is negative for ${customerId}.`, {
+        customerId,
+        expectedValue: 0,
+        actualValue: scratchLedgerBal,
+        delta: scratchLedgerBal
+      });
+    }
+    if (referralLedgerPaisa < 0) {
+      issuesFound += 1;
+      record("NEGATIVE_BALANCE", "CRITICAL", `Referral wallet ledger balance is negative for ${customerId}.`, {
+        customerId,
+        expectedValue: 0,
+        actualValue: referralLedgerBal,
+        delta: referralLedgerBal
+      });
+    }
+    const activeCardsPaisa = erp.scratchCards.filter(
+      (c) => c.customerId === customerId && c.status === "SCRATCHED" && c.outcome === "WON" && !c.sourceDeleted && readPaisaField(c.remainingAmountPaisa, c.remainingAmount) > 0 && Date.parse(c.expiresAt) > nowMs
+    ).reduce((acc, c) => acc + readPaisaField(c.remainingAmountPaisa, c.remainingAmount), 0);
+    if (scratchLedgerPaisa !== activeCardsPaisa) {
+      const delta = fromPaiseInt2(scratchLedgerPaisa - activeCardsPaisa);
+      issuesFound += 1;
+      record(
+        "LEDGER_CARD_MISMATCH",
+        "HIGH",
+        `Scratch ledger balance (\u20B9${fromPaiseInt2(scratchLedgerPaisa)}) differs from active scratch card remaining sum (\u20B9${fromPaiseInt2(activeCardsPaisa)}) for ${customerId}.`,
+        {
+          customerId,
+          expectedValue: fromPaiseInt2(activeCardsPaisa),
+          actualValue: fromPaiseInt2(scratchLedgerPaisa),
+          delta
+        }
+      );
+    }
+  }
+  const seenLedgerKeys = /* @__PURE__ */ new Map();
+  for (const entry of erp.rewardLedger) {
+    const key = String(entry.idempotencyKey || "").trim();
+    if (!key) continue;
+    const prevId = seenLedgerKeys.get(key);
+    if (prevId && prevId !== entry.ledgerId) {
+      issuesFound += 1;
+      record(
+        "DUPLICATE_IDEMPOTENCY_KEY",
+        "HIGH",
+        `Duplicate reward ledger idempotency key "${key}" detected (${prevId} and ${entry.ledgerId}).`,
+        {
+          customerId: entry.customerId,
+          ledgerId: entry.ledgerId,
+          expectedValue: prevId,
+          actualValue: entry.ledgerId
+        }
+      );
+    } else {
+      seenLedgerKeys.set(key, entry.ledgerId);
+    }
+  }
+  for (const card of erp.scratchCards) {
+    if ((card.status === "UNSCRATCHED" || card.status === "SCRATCHED") && card.expiresAt && Date.parse(card.expiresAt) <= nowMs && (card.status === "UNSCRATCHED" || readPaisaField(card.remainingAmountPaisa, card.remainingAmount) > 0)) {
+      issuesFound += 1;
+      record(
+        "EXPIRED_BUT_ACTIVE_CARD",
+        "MEDIUM",
+        `Scratch card ${card.cardId} passed expiry (${card.expiresAt}) but remains ${card.status}.`,
+        {
+          customerId: card.customerId,
+          cardId: card.cardId,
+          expectedValue: "EXPIRED",
+          actualValue: card.status
+        }
+      );
+    }
+  }
+  for (const entry of erp.rewardLedger) {
+    if (entry.entryType !== "REDEEM" || entry.status === "REVERSED") continue;
+    const ref = String(entry.invoiceNo || entry.applicationNo || entry.sourceRef || "").trim();
+    if (!ref) {
+      issuesFound += 1;
+      record(
+        "REDEMPTION_WITHOUT_INVOICE",
+        "HIGH",
+        `Redemption ledger entry ${entry.ledgerId} has no invoice/application reference.`,
+        {
+          customerId: entry.customerId,
+          ledgerId: entry.ledgerId,
+          expectedValue: "non-empty invoiceRef",
+          actualValue: "(missing)"
+        }
+      );
+    }
+  }
+  const campaignDates = new Set(erp.scratchCards.map((c) => c.campaignDate).filter(Boolean));
+  campaignDates.add(getTodayIstDateStr(new Date(nowIso)));
+  for (const campaignDate of campaignDates) {
+    const stats = getDailyScratchPoolStats(erp, campaignDate);
+    const poolPaisa = toPaiseInt2(stats.dailyPoolAmount);
+    const allocatedPaisa = toPaiseInt2(stats.totalAllocatedToday);
+    if (poolPaisa > 0 && allocatedPaisa > poolPaisa) {
+      issuesFound += 1;
+      record(
+        "BUDGET_OVERRUN",
+        "CRITICAL",
+        `Daily scratch pool overrun on ${campaignDate}: allocated \u20B9${stats.totalAllocatedToday} exceeds pool \u20B9${stats.dailyPoolAmount}.`,
+        {
+          campaignDate,
+          expectedValue: stats.dailyPoolAmount,
+          actualValue: stats.totalAllocatedToday,
+          delta: fromPaiseInt2(allocatedPaisa - poolPaisa)
+        }
+      );
+    }
+  }
+  return {
+    executedAt: nowIso,
+    checksRun: 6,
+    issuesFound,
+    openExceptionsCount: erp.rewardExceptions.filter((e) => e.status === "OPEN").length,
+    byType
+  };
+}
+function shouldRequireAdjustmentApproval(erp, amount) {
+  const s2 = erp.rewardCampaignSettings;
+  const threshold = Number.isFinite(Number(s2.manualAdjustApprovalThreshold)) ? Number(s2.manualAdjustApprovalThreshold) : 100;
+  if (s2.requireApprovalBelowThreshold === true) return true;
+  return toPaiseInt2(amount) > toPaiseInt2(threshold);
+}
+function submitRewardAdjustmentRequest(erp, params) {
+  const nowIso = params.nowIso || (/* @__PURE__ */ new Date()).toISOString();
+  const cleanIdem = String(params.idempotencyKey || "").trim();
+  if (cleanIdem.length < 3) {
+    throw new Error("idempotencyKey (minimum 3 characters) is required for adjustment requests.");
+  }
+  const amountPaisa = toPaiseInt2(Number(params.amount));
+  if (amountPaisa <= 0) {
+    throw new Error("Adjustment amount must be greater than zero.");
+  }
+  const reason = String(params.reason || "").trim();
+  if (reason.length < 3) {
+    throw new Error("A clear reason (minimum 3 characters) is required.");
+  }
+  const requestId = deterministicRewardDocId("RADJ", cleanIdem);
+  const existing = erp.rewardAdjustmentRequests.find(
+    (r) => r.requestId === requestId || r.idempotencyKey === cleanIdem
+  );
+  if (existing) {
+    if (existing.customerId !== params.customerId || existing.walletType !== params.walletType || existing.direction !== params.direction || existing.amountPaisa !== amountPaisa) {
+      throw new Error("Idempotency key was already used for a different adjustment request.");
+    }
+    return { request: existing, replayed: true };
+  }
+  const customer = erp.customers.find((c) => c.customerId === params.customerId && !c.deletedAt);
+  if (!customer) throw new Error("Customer not found.");
+  const balanceBefore = params.walletType === "SCRATCH" ? getCustomerAvailableScratchBalance(erp, customer.customerId, nowIso) : getCustomerAvailableReferralBalance(erp, customer.customerId);
+  const signedPaisa = params.direction === "CREDIT" ? amountPaisa : -amountPaisa;
+  const balanceAfterProjected = fromPaiseInt2(toPaiseInt2(balanceBefore) + signedPaisa);
+  if (params.direction === "DEBIT" && toPaiseInt2(balanceAfterProjected) < 0) {
+    throw new Error(`Insufficient ${params.walletType} wallet balance (available \u20B9${balanceBefore}).`);
+  }
+  const request = {
+    requestId,
+    customerId: customer.customerId,
+    customerName: customer.fullName,
+    walletType: params.walletType,
+    direction: params.direction,
+    amount: fromPaiseInt2(amountPaisa),
+    amountPaisa,
+    reason,
+    status: "PENDING",
+    balanceBeforeSnapshot: balanceBefore,
+    balanceAfterProjected,
+    createdBy: params.actor.userId,
+    createdByRole: params.actor.role,
+    createdAt: nowIso,
+    approvedBy: null,
+    approvedByRole: null,
+    approvedAt: null,
+    rejectedBy: null,
+    rejectedAt: null,
+    decisionReason: null,
+    executedLedgerId: null,
+    auditBefore: null,
+    auditAfter: null,
+    idempotencyKey: cleanIdem
+  };
+  erp.rewardAdjustmentRequests.unshift(request);
+  return { request, replayed: false };
+}
+async function approveRewardAdjustmentRequest(erp, params) {
+  const nowIso = params.nowIso || (/* @__PURE__ */ new Date()).toISOString();
+  const reqDoc = erp.rewardAdjustmentRequests.find((r) => r.requestId === params.requestId);
+  if (!reqDoc) {
+    const err = new Error("Adjustment request not found.");
+    err.statusCode = 404;
+    throw err;
+  }
+  if (reqDoc.status !== "PENDING") {
+    const err = new Error(`Adjustment request is already ${reqDoc.status}.`);
+    err.statusCode = 409;
+    throw err;
+  }
+  if (reqDoc.createdBy === params.actor.userId) {
+    const err = new Error(
+      "Forbidden: Maker-checker policy blocks self-approval of your own adjustment request."
+    );
+    err.statusCode = 403;
+    throw err;
+  }
+  const auditBefore = {
+    scratchBalance: getCustomerAvailableScratchBalance(erp, reqDoc.customerId, nowIso),
+    referralBalance: getCustomerAvailableReferralBalance(erp, reqDoc.customerId)
+  };
+  const { entry } = await manualAdjustCustomerWalletWithMeta(erp, {
+    customerId: reqDoc.customerId,
+    walletType: reqDoc.walletType,
+    direction: reqDoc.direction,
+    amount: reqDoc.amount,
+    reason: reqDoc.reason,
+    actorUserId: reqDoc.createdBy,
+    approvedBy: params.actor.userId,
+    idempotencyKey: reqDoc.idempotencyKey
+  });
+  const auditAfter = {
+    scratchBalance: getCustomerAvailableScratchBalance(erp, reqDoc.customerId, nowIso),
+    referralBalance: getCustomerAvailableReferralBalance(erp, reqDoc.customerId)
+  };
+  reqDoc.status = "APPROVED";
+  reqDoc.approvedBy = params.actor.userId;
+  reqDoc.approvedByRole = params.actor.role;
+  reqDoc.approvedAt = nowIso;
+  reqDoc.decisionReason = String(params.decisionReason || "Approved by Master Admin").trim();
+  reqDoc.executedLedgerId = entry.ledgerId;
+  reqDoc.auditBefore = auditBefore;
+  reqDoc.auditAfter = auditAfter;
+  return { request: reqDoc, ledgerEntryId: entry.ledgerId };
+}
+function rejectRewardAdjustmentRequest(erp, params) {
+  const nowIso = params.nowIso || (/* @__PURE__ */ new Date()).toISOString();
+  const reason = String(params.reason || "").trim();
+  if (reason.length < 3) {
+    const err = new Error("A rejection reason (minimum 3 characters) is required.");
+    err.statusCode = 422;
+    throw err;
+  }
+  const reqDoc = erp.rewardAdjustmentRequests.find((r) => r.requestId === params.requestId);
+  if (!reqDoc) {
+    const err = new Error("Adjustment request not found.");
+    err.statusCode = 404;
+    throw err;
+  }
+  if (reqDoc.status !== "PENDING") {
+    const err = new Error(`Adjustment request is already ${reqDoc.status}.`);
+    err.statusCode = 409;
+    throw err;
+  }
+  reqDoc.status = "REJECTED";
+  reqDoc.rejectedBy = params.actor.userId;
+  reqDoc.rejectedAt = nowIso;
+  reqDoc.decisionReason = reason;
+  return reqDoc;
+}
+async function processSmsOutboxBatch(erp, options) {
+  const nowIso = options?.nowIso || (/* @__PURE__ */ new Date()).toISOString();
+  const nowMs = Date.parse(nowIso) || Date.now();
+  const batchSize = Math.max(1, Math.min(50, Math.round(options?.batchSize ?? 20)));
+  const retryBackoffMs = Math.max(1, options?.retryBackoffMinutes ?? 5) * 60 * 1e3;
+  const sender = options?.sender ?? (async () => ({
+    ok: false,
+    error: "SMS transport not configured in this environment."
+  }));
+  const candidates = erp.smsOutbox.filter(
+    (d) => (d.status === "QUEUED" || d.status === "RETRY_WAIT") && (!d.nextAttemptAt || Date.parse(d.nextAttemptAt) <= nowMs)
+  ).slice(0, batchSize);
+  let sent = 0;
+  let retried = 0;
+  let deadLettered = 0;
+  for (const doc of candidates) {
+    doc.status = "SENDING";
+    doc.attempts += 1;
+    doc.updatedAt = nowIso;
+    try {
+      const res = await sender(doc);
+      if (res.ok) {
+        doc.status = "SENT";
+        doc.providerMessageId = res.providerMessageId || `MSG-${Date.now()}`;
+        doc.sentAt = nowIso;
+        doc.nextAttemptAt = null;
+        doc.lastError = null;
+        sent += 1;
+      } else {
+        throw new Error(res.error || "SMS provider rejected delivery.");
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      doc.lastError = msg.slice(0, 240);
+      if (doc.attempts >= doc.maxAttempts) {
+        doc.status = "DEAD_LETTER";
+        doc.nextAttemptAt = null;
+        deadLettered += 1;
+      } else {
+        doc.status = "RETRY_WAIT";
+        doc.nextAttemptAt = new Date(nowMs + retryBackoffMs * doc.attempts).toISOString();
+        retried += 1;
+      }
+    }
+    doc.updatedAt = nowIso;
+  }
+  return {
+    executedAt: nowIso,
+    processed: candidates.length,
+    sent,
+    retried,
+    deadLettered
+  };
+}
+function hashFeedbackToken(rawToken) {
+  return import_node_crypto11.default.createHash("sha256").update(String(rawToken || "").trim(), "utf8").digest("hex");
+}
+function isStaffSelfFeedback(erp, actor, customerMobile, customerId) {
+  if (!actor) return false;
+  const actorMob = String(actor.mobile || "").replace(/\D/g, "").slice(-10);
+  const custMob = String(customerMobile || "").replace(/\D/g, "").slice(-10);
+  if (actorMob.length === 10 && custMob.length === 10 && actorMob === custMob) {
+    return true;
+  }
+  if (customerId) {
+    const cust = erp.customers.find((c) => c.customerId === customerId);
+    const linkedMob = String(cust?.mobile || "").replace(/\D/g, "").slice(-10);
+    if (actorMob.length === 10 && linkedMob.length === 10 && actorMob === linkedMob) {
+      return true;
+    }
+    if (cust?.portalUid && actor.userId && cust.portalUid === actor.userId) {
+      return true;
+    }
+  }
+  return false;
+}
+function createFeedbackRequestToken(erp, params) {
+  const nowIso = params.nowIso || (/* @__PURE__ */ new Date()).toISOString();
+  const nowMs = Date.parse(nowIso) || Date.now();
+  const ttlHours = Math.max(1, Math.min(720, Math.round(params.ttlHours ?? 72)));
+  const rawToken = import_node_crypto11.default.randomBytes(32).toString("base64url");
+  const tokenHash = hashFeedbackToken(rawToken);
+  const tokenId = deterministicRewardDocId("FBT", tokenHash);
+  const doc = {
+    tokenId,
+    tokenHash,
+    invoiceRef: params.invoiceRef,
+    applicationNo: params.applicationNo,
+    invoiceNo: params.invoiceNo,
+    cscOrderId: params.cscOrderId,
+    customerId: params.customerId,
+    serviceId: params.serviceId,
+    serviceName: params.serviceName || "General Service",
+    createdBy: params.createdBy,
+    createdAt: nowIso,
+    expiresAt: new Date(nowMs + ttlHours * 3600 * 1e3).toISOString(),
+    claimed: false,
+    claimedAt: null,
+    claimedFeedbackNo: null
+  };
+  erp.feedbackRequestTokens.unshift(doc);
+  return { rawToken, doc };
+}
+function validateFeedbackRequestToken(erp, rawToken, nowIso) {
+  const clean = String(rawToken || "").trim();
+  if (clean.length < 16) {
+    return { ok: false, status: 404, code: "TOKEN_NOT_FOUND", message: "Invalid feedback link." };
+  }
+  const hash2 = hashFeedbackToken(clean);
+  const doc = erp.feedbackRequestTokens.find((t) => t.tokenHash === hash2);
+  if (!doc) {
+    return { ok: false, status: 404, code: "TOKEN_NOT_FOUND", message: "Feedback link not found." };
+  }
+  if (doc.claimed) {
+    return {
+      ok: false,
+      status: 410,
+      code: "TOKEN_ALREADY_USED",
+      message: "This feedback link has already been used."
+    };
+  }
+  const nowMs = Date.parse(nowIso || (/* @__PURE__ */ new Date()).toISOString()) || Date.now();
+  if (Date.parse(doc.expiresAt) <= nowMs) {
+    return {
+      ok: false,
+      status: 410,
+      code: "TOKEN_EXPIRED",
+      message: "This feedback link has expired."
+    };
+  }
+  return { ok: true, doc };
 }
 
 // server/erpRoutes.ts
@@ -63766,7 +64667,7 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
   const CUSTOMER_RESERVATION_IDEMP_COLLECTION = "customerReservationIdempotency";
   const reservedCustomerIds = /* @__PURE__ */ new Set();
   const customerReservationIdempotencyMap = /* @__PURE__ */ new Map();
-  const buildReservationIdempDocId = (idemKey) => `resv_${import_node_crypto11.default.createHash("sha256").update(idemKey, "utf8").digest("hex").slice(0, 40)}`;
+  const buildReservationIdempDocId = (idemKey) => `resv_${import_node_crypto12.default.createHash("sha256").update(idemKey, "utf8").digest("hex").slice(0, 40)}`;
   const extractReservationIdempotencyKey = (req) => {
     const b = req.body && typeof req.body === "object" ? req.body : {};
     const bodyIdem = typeof b.idempotencyKey === "string" ? b.idempotencyKey.trim() : "";
@@ -63779,7 +64680,7 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
     const rawHeader = typeof req.headers["x-correlation-id"] === "string" ? req.headers["x-correlation-id"].trim() : "";
     const rawBody = typeof b.correlationId === "string" ? b.correlationId.trim() : "";
     const candidate = (rawHeader || rawBody).replace(/[^A-Za-z0-9_-]/g, "").slice(0, 64);
-    return candidate || `res_${import_node_crypto11.default.randomUUID().slice(0, 12)}`;
+    return candidate || `res_${import_node_crypto12.default.randomUUID().slice(0, 12)}`;
   };
   const computeReservationPayloadHash = (params) => {
     const canonical = JSON.stringify({
@@ -63787,15 +64688,15 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
       fullName: params.fullName.replace(/\s+/g, " ").trim().toLowerCase(),
       mobile: params.mobileNormalized ? normalizePhone(params.mobileNormalized) : "",
       village: params.village.replace(/\s+/g, " ").trim().toLowerCase(),
-      aadhaarHash: params.aadhaarRaw ? import_node_crypto11.default.createHash("sha256").update(params.aadhaarRaw, "utf8").digest("hex") : "",
+      aadhaarHash: params.aadhaarRaw ? import_node_crypto12.default.createHash("sha256").update(params.aadhaarRaw, "utf8").digest("hex") : "",
       pinCode: params.pinCode.trim(),
-      panHash: params.panRaw ? import_node_crypto11.default.createHash("sha256").update(params.panRaw.trim().toUpperCase(), "utf8").digest("hex") : "",
+      panHash: params.panRaw ? import_node_crypto12.default.createHash("sha256").update(params.panRaw.trim().toUpperCase(), "utf8").digest("hex") : "",
       minSequence: params.minSequence
     });
-    return import_node_crypto11.default.createHash("sha256").update(canonical, "utf8").digest("hex");
+    return import_node_crypto12.default.createHash("sha256").update(canonical, "utf8").digest("hex");
   };
   const logReservationEvent = (event, fields) => {
-    const keyTag = fields.idempotencyKey ? `k_${import_node_crypto11.default.createHash("sha256").update(fields.idempotencyKey, "utf8").digest("hex").slice(0, 10)}` : "none";
+    const keyTag = fields.idempotencyKey ? `k_${import_node_crypto12.default.createHash("sha256").update(fields.idempotencyKey, "utf8").digest("hex").slice(0, 10)}` : "none";
     console.info(
       JSON.stringify({
         scope: "CustomerReservation",
@@ -68849,7 +69750,7 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
           const assignedCounterCode = b.assignedCounterCode ? sanitizeText(String(b.assignedCounterCode)) : "COUNTER-2";
           const assignedStaffUser = securityStore.findUserByUserId(assignedStaffId);
           const assignedStaffName = assignedStaffUser?.fullName || assignedStaffId;
-          const makeRecId = (prefix) => `${prefix}-${Date.now().toString(36).toUpperCase()}-${import_node_crypto11.default.randomBytes(3).toString("hex").toUpperCase()}`;
+          const makeRecId = (prefix) => `${prefix}-${Date.now().toString(36).toUpperCase()}-${import_node_crypto12.default.randomBytes(3).toString("hex").toUpperCase()}`;
           const createdMasterEntries = [];
           let discountAuditRecord = null;
           if (manualDiscountPaise > 0) {
@@ -69042,7 +69943,7 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
             const mime = d.mimeType;
             erp.documents.unshift({
               id: erp.nextNumericId("doc"),
-              fileUuid: import_node_crypto11.default.randomUUID(),
+              fileUuid: import_node_crypto12.default.randomUUID(),
               applicationNo,
               customerId: customer.customerId,
               docKey: sanitizeText(String(d.docKey || "supporting_doc")),
@@ -69675,7 +70576,7 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
           }
           const now = (/* @__PURE__ */ new Date()).toISOString();
           const prevStatus = application.status;
-          const makeRecId = (prefix) => `${prefix}-${Date.now().toString(36).toUpperCase()}-${import_node_crypto11.default.randomBytes(3).toString("hex").toUpperCase()}`;
+          const makeRecId = (prefix) => `${prefix}-${Date.now().toString(36).toUpperCase()}-${import_node_crypto12.default.randomBytes(3).toString("hex").toUpperCase()}`;
           if (isDraftSubmit) {
             application.submissionDate = now;
           }
@@ -70207,7 +71108,7 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
     try {
       const now = (/* @__PURE__ */ new Date()).toISOString();
       const todayKolkata = getKolkataDateStr(now);
-      const makeRecId = (prefix) => `${prefix}-${Date.now().toString(36).toUpperCase()}-${import_node_crypto11.default.randomBytes(3).toString("hex").toUpperCase()}`;
+      const makeRecId = (prefix) => `${prefix}-${Date.now().toString(36).toUpperCase()}-${import_node_crypto12.default.randomBytes(3).toString("hex").toUpperCase()}`;
       const prevType = application.discountType ?? "FLAT";
       const prevVal = Number(application.discountValue ?? application.manualDiscountAmount ?? 0);
       const prevAmt = Number(application.manualDiscountAmount ?? application.discountAmount ?? 0);
@@ -70765,7 +71666,7 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
     const now = (/* @__PURE__ */ new Date()).toISOString();
     const newDoc = {
       id: erp.nextNumericId("doc"),
-      fileUuid: import_node_crypto11.default.randomUUID(),
+      fileUuid: import_node_crypto12.default.randomUUID(),
       applicationNo: application.applicationNo,
       customerId: application.customerId,
       docKey: sanitizeText(String(docKey || "supporting_doc")),
@@ -71356,29 +72257,50 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
         erp.paymentAuditLogs = erp.paymentAuditLogs.filter(
           (log) => log.applicationNo !== removed.applicationNo
         );
-        const removedScratchCards = erp.scratchCards.filter(
-          (c) => (c.applicationNo === removed.applicationNo || c.invoiceNo && removedInvoiceNoSet.has(c.invoiceNo)) && round23(Number(c.redeemedAmount || 0)) <= 0
+        await reverseRewardsForInvoice(erp, {
+          invoiceRef: removed.applicationNo,
+          reason: `Source application ${removed.applicationNo} permanently deleted: ${deleteReason}`,
+          actorUserId: actor.userId
+        });
+        const voidedScratchCards = erp.scratchCards.filter(
+          (c) => c.applicationNo === removed.applicationNo || c.invoiceNo && removedInvoiceNoSet.has(c.invoiceNo)
         );
-        const removedCardIds = new Set(removedScratchCards.map((c) => c.cardId));
-        if (removedCardIds.size > 0) {
-          erp.scratchCards = erp.scratchCards.filter((c) => !removedCardIds.has(c.cardId));
+        for (const c of voidedScratchCards) {
+          c.status = "REVERSED";
+          c.redemptionStatus = "REVERSED";
+          c.sourceDeleted = true;
+          c.voidedAt = now;
+          c.voidReason = "SOURCE_APPLICATION_DELETED";
+          c.updatedAt = now;
         }
-        const removedRefEarnings = erp.referralEarnings.filter(
+        const voidedRefEarnings = erp.referralEarnings.filter(
           (e) => e.applicationNo === removed.applicationNo || e.invoiceNo && removedInvoiceNoSet.has(e.invoiceNo)
         );
-        const removedRefEarningIds = new Set(removedRefEarnings.map((e) => e.earningId));
-        if (removedRefEarningIds.size > 0) {
-          erp.referralEarnings = erp.referralEarnings.filter(
-            (e) => !removedRefEarningIds.has(e.earningId)
-          );
+        for (const e of voidedRefEarnings) {
+          e.status = "REVERSED";
+          e.sourceDeleted = true;
+          e.voidedAt = now;
+          e.voidReason = "SOURCE_APPLICATION_DELETED";
+          e.updatedAt = now;
         }
-        const removedLedgerEntries = erp.rewardLedger.filter(
-          (l) => l.applicationNo === removed.applicationNo || l.sourceRef === removed.applicationNo || l.invoiceNo && removedInvoiceNoSet.has(l.invoiceNo)
-        );
-        const removedLedgerIds = new Set(removedLedgerEntries.map((l) => l.ledgerId));
-        if (removedLedgerIds.size > 0) {
-          erp.rewardLedger = erp.rewardLedger.filter((l) => !removedLedgerIds.has(l.ledgerId));
+        if (voidedScratchCards.length > 0 || voidedRefEarnings.length > 0) {
+          await commitDirectOpsAtomic({
+            label: "rewards/void_on_app_delete",
+            ops: [
+              ...voidedScratchCards.map((c) => ({
+                collection: "rewardScratchCards",
+                docId: c.cardId,
+                data: c
+              })),
+              ...voidedRefEarnings.map((e) => ({
+                collection: "rewardReferralEarnings",
+                docId: e.earningId,
+                data: e
+              }))
+            ]
+          });
         }
+        const voidedRewardEntries = voidedScratchCards.length + voidedRefEarnings.length;
         const pvcOrderIdSet = new Set(linkedPvcOrders.map((o) => o.orderId));
         if (cscStore && pvcOrderIdSet.size > 0) {
           for (const o of linkedPvcOrders) {
@@ -71452,9 +72374,6 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
             feedbackDocIds: removedFeedbacks.map((f) => `FB-${String(f.id)}`),
             notificationDocIds: removedNotifications.map((n) => `NOTIF-${String(n.id)}`),
             pvcOrderIds: Array.from(pvcOrderIdSet),
-            scratchCardIds: Array.from(removedCardIds),
-            referralEarningIds: Array.from(removedRefEarningIds),
-            rewardLedgerIds: Array.from(removedLedgerIds),
             voucherNos: removedVoucherNos
           })
         });
@@ -71474,7 +72393,8 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
           feedbacks: removedFeedbacks.length,
           notifications: removedNotifications.length,
           pvcOrders: pvcOrderIdSet.size,
-          rewardEntries: removedCardIds.size + removedRefEarningIds.size + removedLedgerIds.size,
+          rewardEntries: 0,
+          voidedRewardEntries,
           vouchers: removedVoucherNos.length
         };
         const remainingApps = erp.applications.filter(
@@ -73904,7 +74824,36 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
         );
       }
     }
+    const sanitizeRatingBreakdown = (raw) => {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) return void 0;
+      const obj = raw;
+      const keys = ["speed", "staff", "price", "quality", "accuracy"];
+      const out = {};
+      for (const k of keys) {
+        const v = Number(obj[k]);
+        if (Number.isFinite(v) && v >= 1 && v <= 5) {
+          out[k] = Math.round(v);
+        }
+      }
+      return Object.keys(out).length > 0 ? out : void 0;
+    };
+    const ratingBreakdown = sanitizeRatingBreakdown(b.ratingBreakdown);
     const appRef = applicationNo ? erp.applications.find((a) => a.applicationNo === applicationNo) : void 0;
+    const isCompletedInvoice = Boolean(
+      appRef && appRef.status === "Completed" && !appRef.archivedAt && !appRef.deletedAt
+    );
+    const selfRewardBlocked = actor.role !== "CUSTOMER" && isStaffSelfFeedback(erp, actor, mobileRes.normalized, linkedCustomer?.customerId);
+    const rewardStatus = !invoiceKey ? "INELIGIBLE" : selfRewardBlocked ? "BLOCKED_SELF_REWARD" : !isCompletedInvoice ? "INELIGIBLE" : "INELIGIBLE";
+    if (selfRewardBlocked) {
+      securityStore.addAuditLog({
+        actorUserId: actor.userId,
+        action: "BLOCKED_SELF_REWARD_FEEDBACK",
+        targetType: "feedback",
+        targetId: invoiceKey || customerName,
+        details: `Staff/Admin feedback matching own mobile/account blocked from reward eligibility.`,
+        ipAddress: getClientIp(req)
+      });
+    }
     const serviceCompletionDate = b.serviceCompletionDate ? sanitizeText(String(b.serviceCompletionDate)).slice(0, 24) : appRef?.actualCompletionDate || appRef?.updatedAt || now.slice(0, 10);
     const waDigits = String(b.whatsapp || "").replace(/\D/g, "").slice(-10);
     const fbId = erp.nextNumericId("feedback");
@@ -73921,14 +74870,18 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
       applicationNo,
       cscOrderId,
       invoiceNo,
+      invoiceId: invoiceKey,
       serviceCompletionDate,
       rating: ratingNum,
+      ratingBreakdown,
+      isNegative: ratingNum <= 4,
       comments,
       testimonialConsent: Boolean(b.testimonialConsent === true),
       isPrivate: b.testimonialConsent === true ? false : true,
       allowAdminEdit: false,
       status: "Submitted",
       reviewed: false,
+      rewardStatus,
       internalRemarks: b.internalRemarks ? sanitizeText(String(b.internalRemarks)) : void 0,
       submittedBy: actor.userId,
       createdAt: now,
@@ -73943,6 +74896,183 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
       ipAddress: getClientIp(req)
     });
     return ok(res, record, `Feedback ${feedbackNo} saved.`, 201);
+  });
+  app.post("/api/erp/feedback/tokens", requireAuth, (req, res) => {
+    const actor = req.authUser;
+    if (actor.role === "CUSTOMER" || !securityStore.hasPermission(actor, "applications", "VIEW") && !securityStore.hasPermission(actor, "customers", "VIEW")) {
+      return fail(res, "Forbidden: Staff permission required to issue feedback request links.", 403);
+    }
+    const b = req.body ?? {};
+    const applicationNo = b.applicationNo ? sanitizeText(String(b.applicationNo)).trim() : void 0;
+    const invoiceNo = b.invoiceNo ? sanitizeText(String(b.invoiceNo)).trim() : void 0;
+    const cscOrderId = b.cscOrderId ? sanitizeText(String(b.cscOrderId)).trim() : void 0;
+    const invoiceRef = invoiceNo || applicationNo || cscOrderId;
+    if (!invoiceRef) {
+      return fail(res, "applicationNo, invoiceNo, or cscOrderId is required.", 422);
+    }
+    const appRef = applicationNo ? erp.applications.find((a) => a.applicationNo === applicationNo) : void 0;
+    if (appRef && appRef.status !== "Completed") {
+      return fail(res, "Feedback request links can only be generated for Completed invoices/applications.", 422);
+    }
+    const customerId = String(b.customerId || appRef?.customerId || "").trim();
+    if (!customerId) {
+      return fail(res, "customerId is required.", 422);
+    }
+    const customer = erp.customers.find((c) => c.customerId === customerId && !c.deletedAt);
+    if (!customer) {
+      return fail(res, "Customer not found.", 404);
+    }
+    const serviceName = sanitizeText(String(b.serviceName || appRef?.serviceSnapshot.name || "General Service"));
+    const ttlHours = Number.isFinite(Number(b.ttlHours)) ? Number(b.ttlHours) : 72;
+    const { rawToken, doc } = createFeedbackRequestToken(erp, {
+      invoiceRef,
+      applicationNo,
+      invoiceNo,
+      cscOrderId,
+      customerId: customer.customerId,
+      serviceId: b.serviceId ? sanitizeText(String(b.serviceId)) : appRef?.serviceId,
+      serviceName,
+      createdBy: actor.userId,
+      ttlHours
+    });
+    return ok(
+      res,
+      {
+        tokenId: doc.tokenId,
+        invoiceRef: doc.invoiceRef,
+        expiresAt: doc.expiresAt,
+        feedbackUrl: `#feedback-token=${rawToken}`,
+        rawToken
+      },
+      "Feedback request link created.",
+      201
+    );
+  });
+  app.get("/api/public/feedback-token/:token", (req, res) => {
+    const check2 = validateFeedbackRequestToken(erp, String(req.params.token || ""));
+    if (!check2.ok) {
+      return fail(res, check2.message, check2.status, void 0, check2.code);
+    }
+    return ok(res, {
+      valid: true,
+      serviceName: check2.doc.serviceName,
+      invoiceRef: check2.doc.invoiceRef,
+      expiresAt: check2.doc.expiresAt
+    });
+  });
+  app.post("/api/public/feedback-token/:token", async (req, res) => {
+    const rawToken = String(req.params.token || "");
+    const check2 = validateFeedbackRequestToken(erp, rawToken);
+    if (!check2.ok) {
+      return fail(res, check2.message, check2.status, void 0, check2.code);
+    }
+    const doc = check2.doc;
+    const b = req.body ?? {};
+    const ratingRaw = Number(b.rating ?? 0);
+    if (!Number.isFinite(ratingRaw) || ratingRaw < 1 || ratingRaw > 10) {
+      return fail(res, "Rating must be between 1 and 10 stars.", 422);
+    }
+    const ratingNum = Math.min(10, Math.max(1, Math.round(ratingRaw)));
+    const comments = sanitizeText(String(b.comments || ""));
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const duplicate = erp.feedbacks.find(
+      (f) => f.customerId === doc.customerId && (doc.invoiceNo && f.invoiceNo === doc.invoiceNo || doc.applicationNo && f.applicationNo === doc.applicationNo || doc.cscOrderId && f.cscOrderId === doc.cscOrderId || f.invoiceId === doc.invoiceRef)
+    );
+    if (duplicate) {
+      doc.claimed = true;
+      doc.claimedAt = now;
+      doc.claimedFeedbackNo = duplicate.feedbackNo;
+      return fail(res, "Feedback has already been submitted for this invoice.", 409, void 0, "DUPLICATE_FEEDBACK");
+    }
+    const appRef = doc.applicationNo ? erp.applications.find((a) => a.applicationNo === doc.applicationNo) : void 0;
+    const isCompleted = Boolean(
+      !doc.applicationNo || appRef && appRef.status === "Completed" && !appRef.archivedAt && !appRef.deletedAt
+    );
+    if (!isCompleted) {
+      return fail(res, "Feedback rewards require a Completed invoice/application.", 422, void 0, "INVOICE_NOT_COMPLETED");
+    }
+    const customer = erp.customers.find((c) => c.customerId === doc.customerId && !c.deletedAt);
+    if (!customer) {
+      return fail(res, "Associated customer account is unavailable.", 404);
+    }
+    const rbRaw = b.ratingBreakdown && typeof b.ratingBreakdown === "object" ? b.ratingBreakdown : null;
+    const ratingBreakdown = {};
+    if (rbRaw) {
+      for (const k of ["speed", "staff", "price", "quality", "accuracy"]) {
+        const v = Number(rbRaw[k]);
+        if (Number.isFinite(v) && v >= 1 && v <= 5) ratingBreakdown[k] = Math.round(v);
+      }
+    }
+    doc.claimed = true;
+    doc.claimedAt = now;
+    const fbId = erp.nextNumericId("feedback");
+    const feedbackNo = `FB-${now.slice(0, 4)}-${String(fbId).padStart(5, "0")}`;
+    const record = {
+      id: feedbackNo,
+      feedbackNo,
+      customerId: customer.customerId,
+      customerName: customer.fullName,
+      mobile: customer.mobile,
+      whatsapp: customer.whatsapp || customer.mobile,
+      serviceId: doc.serviceId,
+      serviceName: doc.serviceName,
+      applicationNo: doc.applicationNo,
+      cscOrderId: doc.cscOrderId,
+      invoiceNo: doc.invoiceNo,
+      invoiceId: doc.invoiceRef,
+      requestTokenId: doc.tokenId,
+      serviceCompletionDate: appRef?.actualCompletionDate || now.slice(0, 10),
+      rating: ratingNum,
+      ratingBreakdown: Object.keys(ratingBreakdown).length > 0 ? ratingBreakdown : void 0,
+      isNegative: ratingNum <= 4,
+      comments,
+      testimonialConsent: Boolean(b.testimonialConsent === true),
+      isPrivate: b.testimonialConsent === true ? false : true,
+      allowAdminEdit: false,
+      status: "Submitted",
+      reviewed: false,
+      rewardStatus: "INELIGIBLE",
+      scratchCardId: void 0,
+      submittedBy: "PUBLIC_TOKEN",
+      createdAt: now,
+      updatedAt: now
+    };
+    doc.claimedFeedbackNo = feedbackNo;
+    let safeCard = null;
+    if (erp.rewardCampaignSettings.feedbackEnabled && erp.rewardCampaignSettings.scratchEnabled && !erp.rewardCampaignSettings.paused) {
+      try {
+        const issued = await issueScratchCardForInvoice(erp, {
+          customerId: customer.customerId,
+          customerName: customer.fullName,
+          invoiceNo: doc.invoiceNo,
+          applicationNo: doc.applicationNo,
+          cscOrderId: doc.cscOrderId,
+          serviceName: doc.serviceName,
+          serviceChargeAmount: appRef ? Number(appRef.serviceCharge || appRef.serviceSnapshot.serviceCharge || 0) : erp.rewardCampaignSettings.minInvoiceAmount,
+          actorUserId: "PUBLIC_TOKEN"
+        });
+        if (issued.card) {
+          record.rewardStatus = "ISSUED";
+          record.scratchCardId = issued.card.cardId;
+          safeCard = redactScratchCardForClient(issued.card, { allowUnrevealedPrize: false });
+        }
+      } catch (err) {
+        console.error("[feedback-token] Failed to issue scratch card:", err instanceof Error ? err.message : String(err));
+      }
+    }
+    erp.feedbacks.unshift(record);
+    return ok(
+      res,
+      {
+        feedbackNo,
+        rating: ratingNum,
+        isNegative: record.isNegative,
+        rewardStatus: record.rewardStatus,
+        scratchCard: safeCard
+      },
+      "Thank you for your feedback!",
+      201
+    );
   });
   app.patch("/api/erp/feedback/:id", requireAuth, (req, res) => {
     const actor = req.authUser;
@@ -73965,6 +75095,7 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
     if (b.rating !== void 0) {
       const r = Math.min(10, Math.max(1, Math.round(Number(b.rating))));
       target.rating = r;
+      target.isNegative = r <= 4;
     }
     if (b.comments !== void 0) {
       target.comments = sanitizeText(String(b.comments || ""));
@@ -73979,7 +75110,7 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
         target.reviewedBy = actor.userId;
         target.status = b.reviewed ? "Reviewed" : "Submitted";
       }
-      if (["Submitted", "Reviewed", "Archived"].includes(String(b.status))) {
+      if (["Submitted", "Reviewed", "Archived", "Hidden"].includes(String(b.status))) {
         target.status = b.status;
         if (b.status === "Reviewed") {
           target.reviewed = true;
@@ -74819,7 +75950,7 @@ function registerWbsedclRoutes(app, erpStore, requireAuth) {
 }
 
 // server/paymentRecoveryRoutes.ts
-var import_node_crypto12 = __toESM(require("node:crypto"), 1);
+var import_node_crypto13 = __toESM(require("node:crypto"), 1);
 var import_exceljs = __toESM(require("exceljs"), 1);
 var import_pdfkit = __toESM(require("pdfkit"), 1);
 var VALID_PAYMENT_METHODS = ["Cash", "UPI", "Card", "Bank Transfer", "Other"];
@@ -74889,10 +76020,10 @@ function timingSafeSecretEqual(provided, expected) {
   const a = Buffer.from(provided, "utf8");
   const b = Buffer.from(expected, "utf8");
   if (a.length !== b.length) return false;
-  return import_node_crypto12.default.timingSafeEqual(a, b);
+  return import_node_crypto13.default.timingSafeEqual(a, b);
 }
 function makeShortId(prefix) {
-  return `${prefix}-${Date.now().toString(36).toUpperCase()}-${import_node_crypto12.default.randomBytes(3).toString("hex").toUpperCase()}`;
+  return `${prefix}-${Date.now().toString(36).toUpperCase()}-${import_node_crypto13.default.randomBytes(3).toString("hex").toUpperCase()}`;
 }
 function registerPaymentRecoveryRoutes(app, securityStore, erp, requireAuth) {
   const resolveUserName = (userId) => {
@@ -76702,20 +77833,26 @@ function fail3(res, message2, status = 400) {
   });
 }
 function round24(n) {
-  return Math.round((Number.isFinite(Number(n)) ? Number(n) : 0) * 100) / 100;
+  return fromPaiseInt2(toPaiseInt2(n));
+}
+function extractRewardIdempotencyKey(req) {
+  const bodyKey = typeof req.body?.idempotencyKey === "string" ? req.body.idempotencyKey.trim() : "";
+  const headerRaw = req.headers["idempotency-key"];
+  const headerKey = typeof headerRaw === "string" ? headerRaw.trim() : Array.isArray(headerRaw) ? String(headerRaw[0] || "").trim() : "";
+  return bodyKey || headerKey;
 }
 function registerRewardsRoutes(app, securityStore, p3, erp, requireAuth, onPersistRuntime, cscStore) {
   app.get("/api/erp/rewards/summary", requireAuth, async (req, res) => {
     const actor = req.authUser;
     const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    const isMasterAdmin = securityStore.isMasterAdminUser(actor);
     if (actor.role === "CUSTOMER") {
       const linked = resolveLinkedErpCustomerForActor(erp, actor);
       if (linked) {
         expireDueScratchCardsForCustomer(erp, linked.customerId, nowIso, "SYSTEM");
-        await flushPendingRewardExpiryWrites(erp).catch(() => {
-        });
+        await runRewardExpiryJob(erp, { nowIso, actorUserId: "SYSTEM" });
       }
-      const customerOverview = linked ? getCustomerRewardsOverview(erp, linked.customerId) : null;
+      const customerOverview = linked ? getCustomerRewardsOverview(erp, linked.customerId, { includeUnrevealedPrize: false }) : null;
       const s2 = erp.rewardCampaignSettings;
       return ok3(res, {
         roleMode: "CUSTOMER",
@@ -76731,6 +77868,7 @@ function registerRewardsRoutes(app, securityStore, p3, erp, requireAuth, onPersi
           allowPartialRedemption: s2.allowPartialRedemption,
           minInvoiceAmount: s2.minInvoiceAmount,
           maxDiscountPerInvoice: s2.maxDiscountPerInvoice,
+          maxRedemptionPercent: s2.maxRedemptionPercent ?? null,
           scratchExpiryDays: s2.scratchExpiryDays,
           paused: s2.paused
         }
@@ -76739,13 +77877,15 @@ function registerRewardsRoutes(app, securityStore, p3, erp, requireAuth, onPersi
     if (!securityStore.hasPermission(actor, "customers", "VIEW") && !securityStore.hasPermission(actor, "applications", "VIEW") && !securityStore.hasPermission(actor, "receipts", "VIEW") && !securityStore.hasPermission(actor, "reports", "VIEW")) {
       return fail3(res, "Forbidden: insufficient permissions to view rewards summary.", 403);
     }
-    expireDueScratchCardsForCustomer(erp, void 0, nowIso, "SYSTEM");
-    await flushPendingRewardExpiryWrites(erp).catch(() => {
-    });
+    await runRewardExpiryJob(erp, { nowIso, actorUserId: "SYSTEM" });
     const today = typeof req.query.date === "string" && req.query.date.trim() ? req.query.date.trim() : getTodayIstDateStr();
-    const dailyPoolStats = getDailyScratchPoolStats(erp, today);
-    const wonCards = erp.scratchCards.filter((c) => c.outcome === "WON" && c.status !== "REVERSED");
-    const totalScratchWonAmount = round24(wonCards.reduce((s2, c) => s2 + c.prizeAmount, 0));
+    const dailyPoolStats = getDailyScratchPoolStats(erp, today, {
+      revealedOnly: !isMasterAdmin
+    });
+    const visibleWonCards = erp.scratchCards.filter(
+      (c) => c.outcome === "WON" && c.status !== "REVERSED" && (isMasterAdmin || c.status !== "UNSCRATCHED")
+    );
+    const totalScratchWonAmount = round24(visibleWonCards.reduce((s2, c) => s2 + c.prizeAmount, 0));
     const totalScratchRedeemedAmount = round24(
       erp.rewardLedger.filter((e) => e.walletType === "SCRATCH" && e.entryType === "REDEEM").reduce((s2, e) => s2 + Math.abs(e.signedAmount), 0)
     );
@@ -76767,9 +77907,11 @@ function registerRewardsRoutes(app, securityStore, p3, erp, requireAuth, onPersi
       settings: erp.rewardCampaignSettings,
       dailyPoolStats,
       campaignAuditLogs: erp.campaignAuditLogs.slice(0, 100),
-      recentScratchCards: erp.scratchCards.slice(0, 120),
+      recentScratchCards: erp.scratchCards.slice(0, 120).map((c) => redactScratchCardForClient(c, { allowUnrevealedPrize: isMasterAdmin })),
       recentReferralEarnings: erp.referralEarnings.slice(0, 120),
       recentLedger: erp.rewardLedger.slice(0, 150),
+      pendingAdjustmentRequestsCount: erp.rewardAdjustmentRequests.filter((r) => r.status === "PENDING").length,
+      openExceptionsCount: erp.rewardExceptions.filter((e) => e.status === "OPEN").length,
       kpis: {
         totalScratchPoolToday: dailyPoolStats.dailyPoolAmount,
         totalScratchAllocatedToday: dailyPoolStats.totalAllocatedToday,
@@ -76789,6 +77931,7 @@ function registerRewardsRoutes(app, securityStore, p3, erp, requireAuth, onPersi
   app.get("/api/erp/rewards/customer/:customerId", requireAuth, (req, res) => {
     const actor = req.authUser;
     const targetCustomerId = String(req.params.customerId || "").trim();
+    const isMasterAdmin = securityStore.isMasterAdminUser(actor);
     if (actor.role === "CUSTOMER") {
       const linked = resolveLinkedErpCustomerForActor(erp, actor);
       if (!linked || linked.customerId !== targetCustomerId) {
@@ -76797,7 +77940,9 @@ function registerRewardsRoutes(app, securityStore, p3, erp, requireAuth, onPersi
     } else if (!securityStore.hasPermission(actor, "customers", "VIEW") && !securityStore.hasPermission(actor, "applications", "VIEW")) {
       return fail3(res, "Forbidden: missing customers.VIEW or applications.VIEW permission.", 403);
     }
-    const overview = getCustomerRewardsOverview(erp, targetCustomerId);
+    const overview = getCustomerRewardsOverview(erp, targetCustomerId, {
+      includeUnrevealedPrize: isMasterAdmin
+    });
     if (!overview) return fail3(res, "Customer not found.", 404);
     return ok3(res, overview);
   });
@@ -76832,6 +77977,7 @@ function registerRewardsRoutes(app, securityStore, p3, erp, requireAuth, onPersi
     const cardId = String(req.params.cardId || "").trim();
     const card = erp.scratchCards.find((c) => c.cardId === cardId);
     if (!card) return fail3(res, "Scratch card not found.", 404);
+    const isMasterAdmin = securityStore.isMasterAdminUser(actor);
     if (actor.role === "CUSTOMER") {
       const linked = resolveLinkedErpCustomerForActor(erp, actor);
       if (!linked || linked.customerId !== card.customerId) {
@@ -76842,7 +77988,9 @@ function registerRewardsRoutes(app, securityStore, p3, erp, requireAuth, onPersi
     }
     try {
       const result = await revealScratchCard(erp, cardId, actor.userId);
-      const overview = getCustomerRewardsOverview(erp, card.customerId);
+      const overview = getCustomerRewardsOverview(erp, card.customerId, {
+        includeUnrevealedPrize: isMasterAdmin
+      });
       onPersistRuntime?.();
       return ok3(
         res,
@@ -76890,7 +78038,9 @@ function registerRewardsRoutes(app, securityStore, p3, erp, requireAuth, onPersi
   });
   app.post("/api/erp/rewards/adjust", requireAuth, async (req, res) => {
     const actor = req.authUser;
-    if (!securityStore.isMasterAdminUser(actor)) {
+    const isMasterAdmin = securityStore.isMasterAdminUser(actor);
+    const allowManagerSubmit = actor.role === "MANAGER" && Boolean(erp.rewardCampaignSettings.allowManagerSubmitAdjustment);
+    if (!isMasterAdmin && !allowManagerSubmit) {
       securityStore.addSecurityLog({
         actorUserId: actor.userId,
         eventType: "UNAUTHORIZED_ACCESS",
@@ -76904,44 +78054,233 @@ function registerRewardsRoutes(app, securityStore, p3, erp, requireAuth, onPersi
     const b = req.body ?? {};
     const walletType = b.walletType === "REFERRAL" ? "REFERRAL" : "SCRATCH";
     const direction = b.direction === "DEBIT" ? "DEBIT" : "CREDIT";
+    const idempotencyKey = extractRewardIdempotencyKey(req);
+    if (idempotencyKey.length < 3) {
+      return fail3(
+        res,
+        "idempotencyKey (body field or Idempotency-Key header, minimum 3 characters) is required.",
+        422
+      );
+    }
+    const amount = Number(b.amount);
+    if (!Number.isFinite(amount) || toPaiseInt2(amount) <= 0) {
+      return fail3(res, "Adjustment amount must be greater than zero.", 422);
+    }
+    const requiresApproval = !isMasterAdmin || shouldRequireAdjustmentApproval(erp, amount);
+    if (requiresApproval) {
+      try {
+        const { request, replayed } = submitRewardAdjustmentRequest(erp, {
+          customerId: String(b.customerId || "").trim(),
+          walletType,
+          direction,
+          amount,
+          reason: String(b.reason || ""),
+          idempotencyKey,
+          actor
+        });
+        securityStore.addAuditLog({
+          actorUserId: actor.userId,
+          action: "SUBMIT_REWARD_ADJUSTMENT_REQUEST",
+          targetType: "reward_adjustment_request",
+          targetId: request.requestId,
+          details: `${walletType} ${direction} \u20B9${request.amount} queued for maker-checker approval. Reason: ${request.reason}`,
+          ipAddress: getClientIp(req)
+        });
+        onPersistRuntime?.();
+        return ok3(
+          res,
+          { status: "PENDING_APPROVAL", request, replayed },
+          replayed ? `Adjustment request ${request.requestId} already queued (replayed).` : `Adjustment request ${request.requestId} submitted for Master Admin approval.`,
+          202
+        );
+      } catch (err) {
+        return fail3(res, err instanceof Error ? err.message : "Unable to submit adjustment request.", 422);
+      }
+    }
     try {
-      const entry = await manualAdjustCustomerWallet(erp, {
+      const { entry, replayed } = await manualAdjustCustomerWalletWithMeta(erp, {
         customerId: String(b.customerId || "").trim(),
         walletType,
         direction,
-        amount: Number(b.amount),
+        amount,
         reason: String(b.reason || ""),
-        actorUserId: actor.userId
-      });
-      securityStore.addAuditLog({
         actorUserId: actor.userId,
-        action: "MANUAL_REWARD_WALLET_ADJUSTMENT",
-        targetType: "customer_wallet",
-        targetId: entry.customerId,
-        details: `${walletType} ${direction} \u20B9${entry.amount} -> balance \u20B9${entry.balanceAfter}. Reason: ${entry.reason}`,
-        ipAddress: getClientIp(req)
+        approvedBy: actor.userId,
+        idempotencyKey
       });
-      erp.addActivity({
-        actorUserId: actor.userId,
-        actorRole: actor.role,
-        action: "MANUAL_REWARD_WALLET_ADJUSTMENT",
-        newValue: `${entry.customerId} ${walletType} ${direction} \u20B9${entry.amount}`,
-        reason: entry.reason,
-        ipAddress: getClientIp(req)
+      if (!replayed) {
+        securityStore.addAuditLog({
+          actorUserId: actor.userId,
+          action: "MANUAL_REWARD_WALLET_ADJUSTMENT",
+          targetType: "customer_wallet",
+          targetId: entry.customerId,
+          details: `${walletType} ${direction} \u20B9${entry.amount} -> balance \u20B9${entry.balanceAfter}. Reason: ${entry.reason}`,
+          ipAddress: getClientIp(req)
+        });
+        erp.addActivity({
+          actorUserId: actor.userId,
+          actorRole: actor.role,
+          action: "MANUAL_REWARD_WALLET_ADJUSTMENT",
+          newValue: `${entry.customerId} ${walletType} ${direction} \u20B9${entry.amount}`,
+          reason: entry.reason,
+          ipAddress: getClientIp(req)
+        });
+        onPersistRuntime?.();
+      }
+      const overview = getCustomerRewardsOverview(erp, entry.customerId, {
+        includeUnrevealedPrize: isMasterAdmin
       });
-      onPersistRuntime?.();
-      const overview = getCustomerRewardsOverview(erp, entry.customerId);
-      return ok3(res, { entry, overview }, `Wallet adjustment posted (${entry.ledgerId}).`, 201);
+      return ok3(
+        res,
+        { entry, overview, replayed },
+        replayed ? `Wallet adjustment replayed (${entry.ledgerId}).` : `Wallet adjustment posted (${entry.ledgerId}).`,
+        replayed ? 200 : 201
+      );
     } catch (err) {
       const status = err instanceof FirestorePersistenceError ? err.statusCode : 422;
       return fail3(res, err instanceof Error ? err.message : "Unable to adjust reward wallet.", status);
     }
+  });
+  app.get("/api/erp/rewards/adjust-requests", requireAuth, (req, res) => {
+    const actor = req.authUser;
+    if (!securityStore.isMasterAdminUser(actor) && actor.role !== "MANAGER") {
+      return fail3(res, "Forbidden: Adjustment approval queue requires Master Admin or Manager role.", 403);
+    }
+    const statusFilter = typeof req.query.status === "string" ? req.query.status.trim().toUpperCase() : "";
+    const items = erp.rewardAdjustmentRequests.filter(
+      (r) => !statusFilter || statusFilter === "ALL" || r.status === statusFilter
+    );
+    return ok3(res, items);
+  });
+  app.post("/api/erp/rewards/adjust-requests/:requestId/approve", requireAuth, async (req, res) => {
+    const actor = req.authUser;
+    if (!securityStore.isMasterAdminUser(actor)) {
+      return fail3(res, "Forbidden: Only Master Admin can approve reward adjustment requests.", 403);
+    }
+    try {
+      const { request, ledgerEntryId } = await approveRewardAdjustmentRequest(erp, {
+        requestId: String(req.params.requestId || "").trim(),
+        actor,
+        decisionReason: typeof req.body?.decisionReason === "string" ? req.body.decisionReason : void 0
+      });
+      securityStore.addAuditLog({
+        actorUserId: actor.userId,
+        action: "APPROVE_REWARD_ADJUSTMENT_REQUEST",
+        targetType: "reward_adjustment_request",
+        targetId: request.requestId,
+        details: `Approved ${request.walletType} ${request.direction} \u20B9${request.amount} for ${request.customerId} (ledger ${ledgerEntryId}).`,
+        ipAddress: getClientIp(req)
+      });
+      onPersistRuntime?.();
+      return ok3(res, { request, ledgerEntryId }, `Adjustment request ${request.requestId} approved.`);
+    } catch (err) {
+      const code = err.statusCode || (err instanceof FirestorePersistenceError ? err.statusCode : 422);
+      return fail3(res, err instanceof Error ? err.message : "Unable to approve adjustment request.", code);
+    }
+  });
+  app.post("/api/erp/rewards/adjust-requests/:requestId/reject", requireAuth, (req, res) => {
+    const actor = req.authUser;
+    if (!securityStore.isMasterAdminUser(actor)) {
+      return fail3(res, "Forbidden: Only Master Admin can reject reward adjustment requests.", 403);
+    }
+    try {
+      const request = rejectRewardAdjustmentRequest(erp, {
+        requestId: String(req.params.requestId || "").trim(),
+        actor,
+        reason: String(req.body?.reason || req.body?.decisionReason || "")
+      });
+      securityStore.addAuditLog({
+        actorUserId: actor.userId,
+        action: "REJECT_REWARD_ADJUSTMENT_REQUEST",
+        targetType: "reward_adjustment_request",
+        targetId: request.requestId,
+        details: `Rejected adjustment request for ${request.customerId}. Reason: ${request.decisionReason}`,
+        ipAddress: getClientIp(req)
+      });
+      onPersistRuntime?.();
+      return ok3(res, { request }, `Adjustment request ${request.requestId} rejected.`);
+    } catch (err) {
+      const code = err.statusCode || 422;
+      return fail3(res, err instanceof Error ? err.message : "Unable to reject adjustment request.", code);
+    }
+  });
+  app.get("/api/erp/rewards/exceptions", requireAuth, (req, res) => {
+    const actor = req.authUser;
+    if (!securityStore.isMasterAdminUser(actor)) {
+      return fail3(res, "Forbidden: Only Master Admin can inspect reward reconciliation exceptions.", 403);
+    }
+    const statusFilter = typeof req.query.status === "string" ? req.query.status.trim().toUpperCase() : "";
+    const items = erp.rewardExceptions.filter(
+      (e) => !statusFilter || statusFilter === "ALL" || e.status === statusFilter
+    );
+    return ok3(res, items);
+  });
+  app.post("/api/erp/rewards/exceptions/reconcile", requireAuth, (req, res) => {
+    const actor = req.authUser;
+    if (!securityStore.isMasterAdminUser(actor)) {
+      return fail3(res, "Forbidden: Only Master Admin can run reward reconciliation.", 403);
+    }
+    const summary = runRewardReconciliationJob(erp);
+    securityStore.addAuditLog({
+      actorUserId: actor.userId,
+      action: "RUN_REWARD_RECONCILIATION",
+      targetType: "reward_exceptions",
+      targetId: "RECONCILE",
+      details: `Read-only reconciliation completed: ${summary.checksRun} checks, ${summary.issuesFound} issues found, ${summary.openExceptionsCount} open.`,
+      ipAddress: getClientIp(req)
+    });
+    return ok3(res, { summary, exceptions: erp.rewardExceptions.slice(0, 200) }, "Reconciliation completed.");
+  });
+  app.patch("/api/erp/rewards/exceptions/:exceptionId", requireAuth, (req, res) => {
+    const actor = req.authUser;
+    if (!securityStore.isMasterAdminUser(actor)) {
+      return fail3(res, "Forbidden: Only Master Admin can update reward exceptions.", 403);
+    }
+    const exceptionId = String(req.params.exceptionId || "").trim();
+    const record = erp.rewardExceptions.find((e) => e.exceptionId === exceptionId);
+    if (!record) return fail3(res, "Exception record not found.", 404);
+    const nextStatus = String(req.body?.status || "").trim().toUpperCase();
+    if (!["OPEN", "ACKNOWLEDGED", "RESOLVED"].includes(nextStatus)) {
+      return fail3(res, "Status must be OPEN, ACKNOWLEDGED, or RESOLVED.", 422);
+    }
+    const resolutionNotes = String(req.body?.resolutionNotes || "").trim();
+    if (nextStatus === "RESOLVED" && resolutionNotes.length < 3) {
+      return fail3(res, "Resolution notes (minimum 3 characters) are required to resolve an exception.", 422);
+    }
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    record.status = nextStatus;
+    record.resolutionNotes = resolutionNotes || record.resolutionNotes;
+    if (nextStatus === "RESOLVED") {
+      record.resolvedBy = actor.userId;
+      record.resolvedAt = nowIso;
+    }
+    erp.campaignAuditLogs.unshift({
+      auditId: `CAUD-${Date.now()}`,
+      changeType: "EXCEPTION_RESOLUTION",
+      targetCustomerId: record.customerId,
+      reason: `[${record.exceptionId}] -> ${nextStatus}: ${resolutionNotes || "Status updated"}`,
+      actorUserId: actor.userId,
+      approvedBy: actor.userId,
+      createdAt: nowIso
+    });
+    onPersistRuntime?.();
+    return ok3(res, record, `Exception ${exceptionId} updated to ${nextStatus}.`);
+  });
+  app.get("/api/erp/rewards/sms-outbox", requireAuth, (req, res) => {
+    const actor = req.authUser;
+    if (!securityStore.isMasterAdminUser(actor)) {
+      return fail3(res, "Forbidden: Only Master Admin can inspect the reward SMS outbox.", 403);
+    }
+    const statusFilter = typeof req.query.status === "string" ? req.query.status.trim().toUpperCase() : "";
+    const items = erp.smsOutbox.filter((d) => !statusFilter || statusFilter === "ALL" || d.status === statusFilter).slice(0, 200).map(maskSmsOutboxDoc);
+    return ok3(res, items);
   });
   app.get("/api/erp/rewards/reports", requireAuth, (req, res) => {
     const actor = req.authUser;
     if (actor.role === "CUSTOMER" || !securityStore.hasPermission(actor, "reports", "VIEW")) {
       return fail3(res, "Forbidden: Rewards analytics reports require reports.VIEW permission.", 403);
     }
+    const isMasterAdmin = securityStore.isMasterAdminUser(actor);
     const dateFrom = typeof req.query.dateFrom === "string" ? req.query.dateFrom.trim() : "";
     const dateTo = typeof req.query.dateTo === "string" ? req.query.dateTo.trim() : "";
     const serviceName = typeof req.query.serviceName === "string" ? req.query.serviceName.trim() : "";
@@ -76959,6 +78298,7 @@ function registerRewardsRoutes(app, securityStore, p3, erp, requireAuth, onPersi
       }
       return true;
     });
+    const visibleCards = isMasterAdmin ? cards : cards.filter((c) => c.status !== "UNSCRATCHED");
     const referrals = erp.referralEarnings.filter((r) => {
       if (!inDateRange2(r.createdAt)) return false;
       if (serviceName && serviceName !== "ALL" && !(r.serviceName || "").toLowerCase().includes(serviceName.toLowerCase())) {
@@ -77019,17 +78359,21 @@ function registerRewardsRoutes(app, securityStore, p3, erp, requireAuth, onPersi
     );
     return ok3(res, {
       filters: { dateFrom, dateTo, serviceName },
-      dailyPoolToday: getDailyScratchPoolStats(erp),
+      dailyPoolToday: getDailyScratchPoolStats(erp, void 0, { revealedOnly: !isMasterAdmin }),
       scratchSummary: {
         totalIssued: cards.length,
-        winnersCount: cards.filter((c) => c.outcome === "WON" && c.status !== "REVERSED").length,
-        consolationCount: cards.filter((c) => c.outcome === "CONSOLATION").length,
+        winnersCount: visibleCards.filter((c) => c.outcome === "WON" && c.status !== "REVERSED").length,
+        consolationCount: visibleCards.filter((c) => c.outcome === "CONSOLATION").length,
         unscratchedCount: cards.filter((c) => c.status === "UNSCRATCHED").length,
         expiredCount: cards.filter((c) => c.status === "EXPIRED").length,
         reversedCount: cards.filter((c) => c.status === "REVERSED").length,
-        totalWonAmount: round24(cards.filter((c) => c.outcome === "WON" && c.status !== "REVERSED").reduce((s2, c) => s2 + c.prizeAmount, 0)),
-        totalRedeemedAmount: round24(cards.reduce((s2, c) => s2 + c.redeemedAmount, 0)),
-        totalRemainingAmount: round24(cards.filter((c) => c.status === "SCRATCHED" && c.outcome === "WON").reduce((s2, c) => s2 + c.remainingAmount, 0))
+        totalWonAmount: round24(
+          visibleCards.filter((c) => c.outcome === "WON" && c.status !== "REVERSED").reduce((s2, c) => s2 + c.prizeAmount, 0)
+        ),
+        totalRedeemedAmount: round24(visibleCards.reduce((s2, c) => s2 + c.redeemedAmount, 0)),
+        totalRemainingAmount: round24(
+          visibleCards.filter((c) => c.status === "SCRATCHED" && c.outcome === "WON").reduce((s2, c) => s2 + c.remainingAmount, 0)
+        )
       },
       referralSummary: {
         totalEarningEvents: referrals.length,
@@ -77050,14 +78394,14 @@ function registerRewardsRoutes(app, securityStore, p3, erp, requireAuth, onPersi
       feedbackAnalytics: feedbackRes.analytics,
       anomaliesAndReversals: ledgerFiltered.filter((e) => e.entryType === "REVERSAL" || e.entryType === "ADJUSTMENT" || e.entryType === "EXPIRY").slice(0, 100),
       campaignAuditLogs: erp.campaignAuditLogs.filter((l) => inDateRange2(l.createdAt)).slice(0, 100),
-      cards: cards.slice(0, 150),
+      cards: cards.slice(0, 150).map((c) => redactScratchCardForClient(c, { allowUnrevealedPrize: isMasterAdmin })),
       referrals: referrals.slice(0, 150)
     });
   });
 }
 
 // server/appointmentRoutes.ts
-var import_node_crypto14 = __toESM(require("node:crypto"), 1);
+var import_node_crypto15 = __toESM(require("node:crypto"), 1);
 var import_qrcode = __toESM(require_lib3(), 1);
 
 // server/reports/pdfExportService.ts
@@ -83342,7 +84686,7 @@ function buildAppointmentQrUrl(params) {
 }
 
 // server/appointmentPhase1Store.ts
-var import_node_crypto13 = __toESM(require("node:crypto"), 1);
+var import_node_crypto14 = __toESM(require("node:crypto"), 1);
 var APPOINTMENT_SLOT_COUNTERS_COL = "appointment_slot_counters";
 var APPOINTMENT_IDEMPOTENCY_KEYS_COL = "appointment_idempotency_keys";
 var APPOINTMENT_AUDIT_LOGS_COL = "appointment_audit_logs";
@@ -83646,7 +84990,7 @@ var AppointmentPhase1Store = class {
   }
   async appendAuditLog(db, params) {
     const at = params.at || (/* @__PURE__ */ new Date()).toISOString();
-    const rand = import_node_crypto13.default.randomBytes(3).toString("hex");
+    const rand = import_node_crypto14.default.randomBytes(3).toString("hex");
     const logId = `${sanitizeKey(params.appointmentId)}__${Date.now()}_${rand}`;
     const entry = {
       logId,
@@ -83679,7 +85023,7 @@ var AppointmentPhase1Store = class {
     return [...this.auditLogs.get(cleanId) || []];
   }
   async recordSecurityFlag(db, params) {
-    const rand = import_node_crypto13.default.randomBytes(3).toString("hex");
+    const rand = import_node_crypto14.default.randomBytes(3).toString("hex");
     const flagId = `flag_${Date.now()}_${rand}`;
     const record = {
       flagId,
@@ -83810,7 +85154,7 @@ function normalizeAppointmentMobile(raw) {
   }
   return { valid: true, mobile: normalized };
 }
-function maskMobile(mobile) {
+function maskMobile2(mobile) {
   if (mobile.length < 4) return "******";
   return `${mobile.slice(0, 2)}XXXXXX${mobile.slice(-2)}`;
 }
@@ -84009,8 +85353,8 @@ function buildPublicConfirmationSlip(record, p3) {
     categoryName: full.categoryName,
     estimatedCharge: full.estimatedCharge,
     customerName: full.customerName,
-    mobile: maskMobile(record.mobile),
-    mobileMasked: maskMobile(record.mobile),
+    mobile: maskMobile2(record.mobile),
+    mobileMasked: maskMobile2(record.mobile),
     assignedCounterCode: full.assignedCounterCode,
     assignedStaffName: full.assignedStaffName,
     qrPayload: buildAppointmentQrUrl({
@@ -84304,7 +85648,7 @@ async function generateAppointmentSlipPdfBuffer(record, p3, options) {
       ["Appointment ID", slip.appointmentId],
       ["Booking Mode", `${slip.confirmationMode} Confirmation (${slip.bookingSource})`],
       ["Applicant Name", slip.customerName],
-      ["Mobile Number", `${maskMobile(record.mobile)}${record.otpVerified ? " (OTP Verified)" : ""}`],
+      ["Mobile Number", `${maskMobile2(record.mobile)}${record.otpVerified ? " (OTP Verified)" : ""}`],
       ["Service Selected", `${slip.serviceName} (${slip.serviceCode})`],
       ["Service Category", slip.categoryName || "General Service"],
       ["Estimated Charge", `INR ${Number(slip.estimatedCharge || 0).toFixed(2)}`],
@@ -84800,7 +86144,7 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
       );
     }
     const challengeId = `aptotp_${generateToken(12)}`;
-    const salt = import_node_crypto14.default.randomBytes(16).toString("hex");
+    const salt = import_node_crypto15.default.randomBytes(16).toString("hex");
     const otp = generateNumericOtp(6);
     const otpHash = hmacOtp(otp, `${challengeId}:${salt}`);
     const challenge = {
@@ -84865,12 +86209,12 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
       res,
       {
         challengeId,
-        maskedMobile: maskMobile(mobile),
+        maskedMobile: maskMobile2(mobile),
         expiresInSeconds: Math.round(OTP_TTL_MS / 1e3),
         resendAfterSeconds: Math.round(OTP_RESEND_COOLDOWN_MS / 1e3),
         provider: "Fast2SMS"
       },
-      `6-digit OTP sent to ${maskMobile(mobile)}.`
+      `6-digit OTP sent to ${maskMobile2(mobile)}.`
     );
   });
   app.post("/api/public/appointments/otp/verify", async (req, res) => {
@@ -85423,7 +86767,7 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
             actorRole: "PUBLIC",
             action: "BOOKED",
             newValue: `${formatDateDdMmYyyy(appointmentDate)} ${formatTime12h(requestedSlot.slotStartTime)} IST (${tokenAlloc.tokenNumber})`,
-            notes: `Automatic confirmation via Public Online Booking (${maskMobile(mobCheck.mobile)})`
+            notes: `Automatic confirmation via Public Online Booking (${maskMobile2(mobCheck.mobile)})`
           }
         ],
         createdBy: "PUBLIC_PORTAL",
@@ -85543,7 +86887,7 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
         actorRole: "PUBLIC",
         before: null,
         after: buildAuditSnapshot(record2),
-        notes: `Public booking confirmed (${maskMobile(mobCheck.mobile)})`,
+        notes: `Public booking confirmed (${maskMobile2(mobCheck.mobile)})`,
         at: nowIso
       }).catch(() => {
       });
@@ -86069,7 +87413,7 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
       return fail4(res, "Custom start/end times must be valid IST times.", 400);
     }
     const record = {
-      holidayId: `HOL-${date}-${import_node_crypto14.default.randomBytes(2).toString("hex").toUpperCase()}`,
+      holidayId: `HOL-${date}-${import_node_crypto15.default.randomBytes(2).toString("hex").toUpperCase()}`,
       date,
       name,
       type,
@@ -86936,7 +88280,7 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
       if ((nextCounterCode || "") !== (record2.assignedCounterCode || "")) changedFields.push("counter");
       if ((nextStaffId || "") !== (record2.assignedStaffId || "")) changedFields.push("staff");
       const prevAuditSnapshot = buildAuditSnapshot(record2);
-      const prevSummary = `${record2.customerName} (${maskMobile(record2.mobile)}) \xB7 ${record2.serviceCode} \xB7 ${formatDateDdMmYyyy(record2.appointmentDate)} ${formatTime12h(record2.slotStartTime)} IST`;
+      const prevSummary = `${record2.customerName} (${maskMobile2(record2.mobile)}) \xB7 ${record2.serviceCode} \xB7 ${formatDateDdMmYyyy(record2.appointmentDate)} ${formatTime12h(record2.slotStartTime)} IST`;
       if (dateChanged) {
         const nextTok = erp.allocateNextDailyToken(nextDate);
         record2.tokenNumber = nextTok.tokenNumber;
@@ -86963,7 +88307,7 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
       record2.assignedStaffName = nextStaffName;
       record2.assignedCounterCode = nextCounterCode;
       record2.updatedAt = nowIso;
-      const newSummary = `${record2.customerName} (${maskMobile(record2.mobile)}) \xB7 ${record2.serviceCode} \xB7 ${formatDateDdMmYyyy(record2.appointmentDate)} ${formatTime12h(record2.slotStartTime)} IST (${record2.tokenNumber})`;
+      const newSummary = `${record2.customerName} (${maskMobile2(record2.mobile)}) \xB7 ${record2.serviceCode} \xB7 ${formatDateDdMmYyyy(record2.appointmentDate)} ${formatTime12h(record2.slotStartTime)} IST (${record2.tokenNumber})`;
       const reason = sanitizeText(String(req.body?.reason || ""));
       record2.auditHistory.push({
         at: nowIso,
@@ -88021,7 +89365,7 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
             actorRole: actor.role,
             action: "BOOKED",
             newValue: `${formatDateDdMmYyyy(appointmentDate)} ${formatTime12h(requestedSlot.slotStartTime)} IST (${tokenAlloc.tokenNumber})`,
-            notes: `Booked via logged-in Customer Portal (${maskMobile(mobCheck.mobile)})`
+            notes: `Booked via logged-in Customer Portal (${maskMobile2(mobCheck.mobile)})`
           }
         ],
         createdBy: actor.userId,
@@ -88111,7 +89455,7 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
         actorRole: actor.role,
         before: null,
         after: buildAuditSnapshot(record2),
-        notes: `Booked via logged-in Customer Portal (${maskMobile(mobCheck.mobile)})`,
+        notes: `Booked via logged-in Customer Portal (${maskMobile2(mobCheck.mobile)})`,
         at: nowIso
       }).catch(() => {
       });
@@ -92965,7 +94309,7 @@ function registerFinanceRoutes(app, securityStore, finance, requireAuth) {
 // server/reports/reportStore.ts
 var import_node_fs4 = __toESM(require("node:fs"), 1);
 var import_node_path4 = __toESM(require("node:path"), 1);
-var import_node_crypto15 = __toESM(require("node:crypto"), 1);
+var import_node_crypto16 = __toESM(require("node:crypto"), 1);
 var MAX_REPORT_ARCHIVE_BLOB_BYTES = 35e5;
 var ReportStore = class {
   constructor(options) {
@@ -93167,7 +94511,7 @@ var ReportStore = class {
     const versionNo = existingVersions.length > 0 ? Math.max(...existingVersions.map((v) => v.versionNo)) + 1 : 1;
     const archiveCode = `ARC-${params.financialYear.replace("-", "")}-${String(
       this.nextArchiveId
-    ).padStart(5, "0")}-${import_node_crypto15.default.randomBytes(2).toString("hex").toUpperCase()}`;
+    ).padStart(5, "0")}-${import_node_crypto16.default.randomBytes(2).toString("hex").toUpperCase()}`;
     const base64Raw = params.fileBuffer.toString("base64");
     const encryptedBlob = encryptSensitiveField(base64Raw);
     const checksumSha256 = sha256(params.fileBuffer.toString("hex"));
@@ -94913,7 +96257,7 @@ function registerReportRoutes(app, securityStore, phase03Store, erpStore, financ
 // server/phase08/phase08Store.ts
 var import_node_fs5 = __toESM(require("node:fs"), 1);
 var import_node_path5 = __toESM(require("node:path"), 1);
-var import_node_crypto16 = __toESM(require("node:crypto"), 1);
+var import_node_crypto17 = __toESM(require("node:crypto"), 1);
 var APP_BOOT_TIME = Date.now();
 function createFirestoreDistributedLockAdapter() {
   const localLocks = /* @__PURE__ */ new Map();
@@ -95525,7 +96869,7 @@ var Phase08Store = class _Phase08Store {
   }
   recordBeforeAfterAudit(entry) {
     const createdAt = (/* @__PURE__ */ new Date()).toISOString();
-    const auditUuid = import_node_crypto16.default.randomUUID();
+    const auditUuid = import_node_crypto17.default.randomUUID();
     const previousHash = this.lastAuditHash;
     const frozenBefore = entry.beforeValues ? JSON.parse(JSON.stringify(entry.beforeValues)) : null;
     const frozenAfter = entry.afterValues ? JSON.parse(JSON.stringify(entry.afterValues)) : null;
@@ -95726,7 +97070,7 @@ var Phase08Store = class _Phase08Store {
     if (this.backupOperationActive) {
       throw new Error("CONCURRENT_BACKUP_IN_PROGRESS: Another encrypted backup is already running.");
     }
-    const lockOwner = `bkp_${process.pid}_${import_node_crypto16.default.randomUUID()}`;
+    const lockOwner = `bkp_${process.pid}_${import_node_crypto17.default.randomUUID()}`;
     const lockAcquired = await this.distributedLock.tryAcquireLock("phase08_full_backup", lockOwner, 12e4);
     if (!lockAcquired) {
       throw new Error("CONCURRENT_BACKUP_IN_PROGRESS: Another encrypted backup is already running on an active instance.");
@@ -96100,7 +97444,7 @@ var Phase08Store = class _Phase08Store {
     const existingVoucherNos = new Set(this.financeStore.vouchers.map((v) => v.voucherNo));
     const backupVouchers = parsed.finance?.vouchers ?? [];
     const duplicateVouchers = backupVouchers.filter((v) => existingVoucherNos.has(v.voucherNo)).length;
-    const previewId = `PRV-${import_node_crypto16.default.randomBytes(6).toString("hex").toUpperCase()}`;
+    const previewId = `PRV-${import_node_crypto17.default.randomBytes(6).toString("hex").toUpperCase()}`;
     const preview = {
       previewId,
       backupCode,
@@ -96150,7 +97494,7 @@ var Phase08Store = class _Phase08Store {
     if (this.restoreOperationActive) {
       throw new Error("CONCURRENT_RESTORE_IN_PROGRESS: Another restore operation is already in progress.");
     }
-    const lockOwner = `rst_${process.pid}_${import_node_crypto16.default.randomUUID()}`;
+    const lockOwner = `rst_${process.pid}_${import_node_crypto17.default.randomUUID()}`;
     const lockAcquired = await this.distributedLock.tryAcquireLock("phase08_restore", lockOwner, 18e4);
     if (!lockAcquired) {
       throw new Error("CONCURRENT_RESTORE_IN_PROGRESS: Another restore operation is already active on another instance.");
@@ -99158,7 +100502,7 @@ function registerPhase08Routes(app, securityStore, p8, backupScheduler, requireA
 }
 
 // server/backup/backupOrchestrator.ts
-var import_node_crypto17 = __toESM(require("node:crypto"), 1);
+var import_node_crypto18 = __toESM(require("node:crypto"), 1);
 
 // server/backup/backupMetadataStore.ts
 var import_node_fs6 = __toESM(require("node:fs"), 1);
@@ -100508,7 +101852,7 @@ var BackupOrchestrator = class {
     this.healthChecker = options?.healthChecker;
   }
   nextId(prefix) {
-    return `${prefix}-${Date.now().toString(36).toUpperCase()}-${import_node_crypto17.default.randomBytes(3).toString("hex").toUpperCase()}`;
+    return `${prefix}-${Date.now().toString(36).toUpperCase()}-${import_node_crypto18.default.randomBytes(3).toString("hex").toUpperCase()}`;
   }
   async buildConnectionStatus() {
     if (this.healthChecker) {
@@ -113832,7 +115176,7 @@ data: ${serialized}
       if (typeof res.flushHeaders === "function") {
         res.flushHeaders();
       }
-      const clientId = import_node_crypto18.default.randomUUID();
+      const clientId = import_node_crypto19.default.randomUUID();
       sseClients.set(clientId, { res, userId: actor.userId, role: actor.role });
       res.write(
         `event: connected
@@ -113985,21 +115329,27 @@ data: ${JSON.stringify({ userId: actor.userId, role: actor.role, timestamp: (/* 
     if (!provided) {
       return apiError(res, "Missing CRON_SECRET credential.", 401);
     }
-    const expectedHash = import_node_crypto18.default.createHash("sha256").update(expectedSecret, "utf8").digest();
-    const providedHash = import_node_crypto18.default.createHash("sha256").update(provided, "utf8").digest();
-    if (!import_node_crypto18.default.timingSafeEqual(expectedHash, providedHash)) {
+    const expectedHash = import_node_crypto19.default.createHash("sha256").update(expectedSecret, "utf8").digest();
+    const providedHash = import_node_crypto19.default.createHash("sha256").update(provided, "utf8").digest();
+    if (!import_node_crypto19.default.timingSafeEqual(expectedHash, providedHash)) {
       return apiError(res, "Forbidden: Invalid CRON_SECRET.", 403);
     }
     try {
       await reportScheduler.tick();
       await backupScheduler.tick();
+      const rewardsExpiry = await runRewardExpiryJob(erpStore, { actorUserId: "SYSTEM_CRON" });
+      const rewardsReconciliation = runRewardReconciliationJob(erpStore);
+      const smsOutbox = await processSmsOutboxBatch(erpStore);
       return apiSuccess(
         res,
         {
           ok: true,
-          executedAt: (/* @__PURE__ */ new Date()).toISOString()
+          executedAt: (/* @__PURE__ */ new Date()).toISOString(),
+          rewardsExpiry,
+          rewardsReconciliation,
+          smsOutbox
         },
-        "Scheduled report and backup tasks completed."
+        "Scheduled report, backup, and rewards tasks completed."
       );
     } catch (err) {
       const safeMsg = err instanceof Error ? redactSensitiveErrorText(err.message) : "Scheduler execution failed.";

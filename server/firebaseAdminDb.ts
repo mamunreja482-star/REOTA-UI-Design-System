@@ -3779,9 +3779,7 @@ export async function deleteErpApplicationCascadeFromFirebaseAdmin(params: {
     for (const id of params.feedbackDocIds ?? []) queueDocDelete('feedbacks', id);
     for (const id of params.notificationDocIds ?? []) queueDocDelete('notifications', id);
     for (const id of params.pvcOrderIds ?? []) queueDocDelete('pvcOrders', id);
-    for (const id of params.scratchCardIds ?? []) queueDocDelete('rewardScratchCards', id);
-    for (const id of params.referralEarningIds ?? []) queueDocDelete('rewardReferralEarnings', id);
-    for (const id of params.rewardLedgerIds ?? []) queueDocDelete('rewardLedger', id);
+    // Reward records (rewardScratchCards, rewardReferralEarnings, rewardLedger) are immutable/voided — never hard-deleted.
     for (const id of params.voucherNos ?? []) queueDocDelete('financeVouchers', id);
 
     // Query Firestore directly by applicationNo so orphan/legacy MCI/MCR or doc records
@@ -3809,9 +3807,6 @@ export async function deleteErpApplicationCascadeFromFirebaseAdmin(params: {
       'feedbacks',
       'notifications',
       'income',
-      'rewardScratchCards',
-      'rewardReferralEarnings',
-      'rewardLedger',
     ] as const;
 
     const [colSnaps, pvcSnap] = await Promise.all([

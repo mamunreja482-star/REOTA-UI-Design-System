@@ -1097,11 +1097,167 @@ export const erpApi = {
     direction: 'CREDIT' | 'DEBIT';
     amount: number;
     reason: string;
+    idempotencyKey?: string;
+  }) => {
+    const key =
+      payload.idempotencyKey?.trim() ||
+      `UI-ADJ-${Date.now()}-${Math.random().toString(36).slice(2, 10).toUpperCase()}`;
+    return securityRequest<{
+      entry?: RewardLedgerEntry;
+      overview?: CustomerRewardsOverview | null;
+      replayed?: boolean;
+      status?: 'PENDING_APPROVAL';
+      request?: {
+        requestId: string;
+        status: 'PENDING' | 'APPROVED' | 'REJECTED';
+        customerId: string;
+        customerName: string;
+        walletType: RewardWalletType;
+        direction: 'CREDIT' | 'DEBIT';
+        amount: number;
+        reason: string;
+        createdBy: string;
+        createdAt: string;
+      };
+    }>('/api/erp/rewards/adjust', {
+      method: 'POST',
+      headers: {
+        'Idempotency-Key': key,
+      },
+      body: JSON.stringify({ ...payload, idempotencyKey: key }),
+    });
+  },
+
+  listRewardAdjustmentRequests: (status?: string) =>
+    securityRequest<
+      Array<{
+        requestId: string;
+        customerId: string;
+        customerName: string;
+        walletType: RewardWalletType;
+        direction: 'CREDIT' | 'DEBIT';
+        amount: number;
+        reason: string;
+        status: 'PENDING' | 'APPROVED' | 'REJECTED';
+        balanceBeforeSnapshot: number;
+        balanceAfterProjected: number;
+        createdBy: string;
+        createdByRole: string;
+        createdAt: string;
+        approvedBy?: string | null;
+        approvedAt?: string | null;
+        rejectedBy?: string | null;
+        rejectedAt?: string | null;
+        decisionReason?: string | null;
+        executedLedgerId?: string | null;
+      }>
+    >(`/api/erp/rewards/adjust-requests${status ? `?status=${encodeURIComponent(status)}` : ''}`),
+
+  approveRewardAdjustmentRequest: (requestId: string, decisionReason?: string) =>
+    securityRequest<{ request: Record<string, unknown>; ledgerEntryId: string }>(
+      `/api/erp/rewards/adjust-requests/${encodeURIComponent(requestId)}/approve`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ decisionReason }),
+      }
+    ),
+
+  rejectRewardAdjustmentRequest: (requestId: string, reason: string) =>
+    securityRequest<{ request: Record<string, unknown> }>(
+      `/api/erp/rewards/adjust-requests/${encodeURIComponent(requestId)}/reject`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ reason }),
+      }
+    ),
+
+  listRewardExceptions: (status?: string) =>
+    securityRequest<
+      Array<{
+        exceptionId: string;
+        type: string;
+        severity: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
+        status: 'OPEN' | 'ACKNOWLEDGED' | 'RESOLVED';
+        customerId?: string;
+        cardId?: string;
+        ledgerId?: string;
+        invoiceRef?: string;
+        campaignDate?: string;
+        expectedValue?: number | string;
+        actualValue?: number | string;
+        delta?: number;
+        message: string;
+        detectedAt: string;
+        lastSeenAt: string;
+        occurrenceCount: number;
+        resolvedBy?: string | null;
+        resolvedAt?: string | null;
+        resolutionNotes?: string | null;
+      }>
+    >(`/api/erp/rewards/exceptions${status ? `?status=${encodeURIComponent(status)}` : ''}`),
+
+  runRewardReconciliation: () =>
+    securityRequest<{
+      summary: {
+        executedAt: string;
+        checksRun: number;
+        issuesFound: number;
+        openExceptionsCount: number;
+        byType: Record<string, number>;
+      };
+      exceptions: Array<Record<string, unknown>>;
+    }>('/api/erp/rewards/exceptions/reconcile', {
+      method: 'POST',
+      body: '{}',
+    }),
+
+  updateRewardException: (
+    exceptionId: string,
+    payload: { status: 'OPEN' | 'ACKNOWLEDGED' | 'RESOLVED'; resolutionNotes?: string }
+  ) =>
+    securityRequest<Record<string, unknown>>(
+      `/api/erp/rewards/exceptions/${encodeURIComponent(exceptionId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  listRewardSmsOutbox: (status?: string) =>
+    securityRequest<
+      Array<{
+        outboxId: string;
+        dedupeKey: string;
+        category: 'TRANSACTIONAL' | 'MARKETING';
+        templateKey: string;
+        recipientMobile: string;
+        customerId?: string;
+        sourceRef?: string;
+        messagePreview: string;
+        status: string;
+        attempts: number;
+        maxAttempts: number;
+        lastError?: string | null;
+        createdAt: string;
+        sentAt?: string | null;
+      }>
+    >(`/api/erp/rewards/sms-outbox${status ? `?status=${encodeURIComponent(status)}` : ''}`),
+
+  createFeedbackRequestToken: (payload: {
+    customerId: string;
+    applicationNo?: string;
+    invoiceNo?: string;
+    cscOrderId?: string;
+    serviceName?: string;
+    ttlHours?: number;
   }) =>
     securityRequest<{
-      entry: RewardLedgerEntry;
-      overview: CustomerRewardsOverview | null;
-    }>('/api/erp/rewards/adjust', {
+      tokenId: string;
+      invoiceRef: string;
+      expiresAt: string;
+      feedbackUrl: string;
+      rawToken: string;
+    }>('/api/erp/feedback/tokens', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),

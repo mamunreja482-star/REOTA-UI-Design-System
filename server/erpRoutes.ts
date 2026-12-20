@@ -113,6 +113,7 @@ import {
   TARGET_FIREBASE_STORAGE_BUCKET,
 } from '../shared/photoPolicy.js';
 import {
+  commitDirectOpsAtomic,
   commitRecordRevision,
   commitRecordRevisionsAtomic,
   executeIdempotentMutation,
@@ -125,12 +126,19 @@ import {
 import {
   filterFeedbacksForActor,
   generateCustomerReferralCode,
+  issueScratchCardForInvoice,
   previewInvoiceRewards,
+  redactScratchCardForClient,
   resolveApplicationPaymentAndRewardsHooks,
   resolveLinkedErpCustomerForActor,
   reverseRewardsForInvoice,
   validateAndBindReferralForNewCustomer,
 } from './rewardsService.js';
+import {
+  createFeedbackRequestToken,
+  isStaffSelfFeedback,
+  validateFeedbackRequestToken,
+} from './rewardsControls.js';
 import { getClientIp as getIp } from './clientIp.js';
 
 interface AuthedRequest extends Request {
@@ -9647,40 +9655,56 @@ export function registerErpRoutes(
           (log) => log.applicationNo !== removed.applicationNo
         );
 
-        // Clean orphan scratch cards / reward ledger / referral earnings tied solely to deleted unpaid/Draft/Submitted app
-        const removedScratchCards = erp.scratchCards.filter(
+        // FIX 2: Never hard-delete rewardScratchCards, rewardReferralEarnings, or immutable rewardLedger.
+        // Instead reverse any active rewards and mark source-linked cards/earnings as voided/REVERSED.
+        await reverseRewardsForInvoice(erp, {
+          invoiceRef: removed.applicationNo,
+          reason: `Source application ${removed.applicationNo} permanently deleted: ${deleteReason}`,
+          actorUserId: actor.userId,
+        });
+        const voidedScratchCards = erp.scratchCards.filter(
           (c) =>
-            (c.applicationNo === removed.applicationNo ||
-              (c.invoiceNo && removedInvoiceNoSet.has(c.invoiceNo))) &&
-            round2(Number(c.redeemedAmount || 0)) <= 0
+            c.applicationNo === removed.applicationNo ||
+            (c.invoiceNo && removedInvoiceNoSet.has(c.invoiceNo))
         );
-        const removedCardIds = new Set(removedScratchCards.map((c) => c.cardId));
-        if (removedCardIds.size > 0) {
-          erp.scratchCards = erp.scratchCards.filter((c) => !removedCardIds.has(c.cardId));
+        for (const c of voidedScratchCards) {
+          c.status = 'REVERSED';
+          c.redemptionStatus = 'REVERSED';
+          c.sourceDeleted = true;
+          c.voidedAt = now;
+          c.voidReason = 'SOURCE_APPLICATION_DELETED';
+          c.updatedAt = now;
         }
-
-        const removedRefEarnings = erp.referralEarnings.filter(
+        const voidedRefEarnings = erp.referralEarnings.filter(
           (e) =>
             e.applicationNo === removed.applicationNo ||
             (e.invoiceNo && removedInvoiceNoSet.has(e.invoiceNo))
         );
-        const removedRefEarningIds = new Set(removedRefEarnings.map((e) => e.earningId));
-        if (removedRefEarningIds.size > 0) {
-          erp.referralEarnings = erp.referralEarnings.filter(
-            (e) => !removedRefEarningIds.has(e.earningId)
-          );
+        for (const e of voidedRefEarnings) {
+          e.status = 'REVERSED';
+          e.sourceDeleted = true;
+          e.voidedAt = now;
+          e.voidReason = 'SOURCE_APPLICATION_DELETED';
+          e.updatedAt = now;
         }
-
-        const removedLedgerEntries = erp.rewardLedger.filter(
-          (l) =>
-            l.applicationNo === removed.applicationNo ||
-            l.sourceRef === removed.applicationNo ||
-            (l.invoiceNo && removedInvoiceNoSet.has(l.invoiceNo))
-        );
-        const removedLedgerIds = new Set(removedLedgerEntries.map((l) => l.ledgerId));
-        if (removedLedgerIds.size > 0) {
-          erp.rewardLedger = erp.rewardLedger.filter((l) => !removedLedgerIds.has(l.ledgerId));
+        if (voidedScratchCards.length > 0 || voidedRefEarnings.length > 0) {
+          await commitDirectOpsAtomic({
+            label: 'rewards/void_on_app_delete',
+            ops: [
+              ...voidedScratchCards.map((c) => ({
+                collection: 'rewardScratchCards',
+                docId: c.cardId,
+                data: c as unknown as Record<string, unknown>,
+              })),
+              ...voidedRefEarnings.map((e) => ({
+                collection: 'rewardReferralEarnings',
+                docId: e.earningId,
+                data: e as unknown as Record<string, unknown>,
+              })),
+            ],
+          });
         }
+        const voidedRewardEntries = voidedScratchCards.length + voidedRefEarnings.length;
 
         // Remove linked PVC orders with zero independent payments
         const pvcOrderIdSet = new Set(linkedPvcOrders.map((o) => o.orderId));
@@ -9769,9 +9793,6 @@ export function registerErpRoutes(
               feedbackDocIds: removedFeedbacks.map((f) => `FB-${String(f.id)}`),
               notificationDocIds: removedNotifications.map((n) => `NOTIF-${String(n.id)}`),
               pvcOrderIds: Array.from(pvcOrderIdSet),
-              scratchCardIds: Array.from(removedCardIds),
-              referralEarningIds: Array.from(removedRefEarningIds),
-              rewardLedgerIds: Array.from(removedLedgerIds),
               voucherNos: removedVoucherNos,
             }),
         });
@@ -9792,7 +9813,8 @@ export function registerErpRoutes(
           feedbacks: removedFeedbacks.length,
           notifications: removedNotifications.length,
           pvcOrders: pvcOrderIdSet.size,
-          rewardEntries: removedCardIds.size + removedRefEarningIds.size + removedLedgerIds.size,
+          rewardEntries: 0,
+          voidedRewardEntries,
           vouchers: removedVoucherNos.length,
         };
 
@@ -12642,9 +12664,52 @@ export function registerErpRoutes(
       }
     }
 
+    const sanitizeRatingBreakdown = (raw: unknown): Record<string, number> | undefined => {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+      const obj = raw as Record<string, unknown>;
+      const keys = ['speed', 'staff', 'price', 'quality', 'accuracy'];
+      const out: Record<string, number> = {};
+      for (const k of keys) {
+        const v = Number(obj[k]);
+        if (Number.isFinite(v) && v >= 1 && v <= 5) {
+          out[k] = Math.round(v);
+        }
+      }
+      return Object.keys(out).length > 0 ? out : undefined;
+    };
+    const ratingBreakdown = sanitizeRatingBreakdown(b.ratingBreakdown);
+
     const appRef = applicationNo
       ? erp.applications.find((a) => a.applicationNo === applicationNo)
       : undefined;
+    const isCompletedInvoice = Boolean(
+      appRef &&
+        appRef.status === 'Completed' &&
+        !appRef.archivedAt &&
+        !(appRef as { deletedAt?: string | null }).deletedAt
+    );
+    const selfRewardBlocked =
+      actor.role !== 'CUSTOMER' &&
+      isStaffSelfFeedback(erp, actor, mobileRes.normalized, linkedCustomer?.customerId);
+    const rewardStatus = !invoiceKey
+      ? ('INELIGIBLE' as const)
+      : selfRewardBlocked
+        ? ('BLOCKED_SELF_REWARD' as const)
+        : !isCompletedInvoice
+          ? ('INELIGIBLE' as const)
+          : ('INELIGIBLE' as const);
+
+    if (selfRewardBlocked) {
+      securityStore.addAuditLog({
+        actorUserId: actor.userId,
+        action: 'BLOCKED_SELF_REWARD_FEEDBACK',
+        targetType: 'feedback',
+        targetId: invoiceKey || customerName,
+        details: `Staff/Admin feedback matching own mobile/account blocked from reward eligibility.`,
+        ipAddress: getIp(req),
+      });
+    }
+
     const serviceCompletionDate = b.serviceCompletionDate
       ? sanitizeText(String(b.serviceCompletionDate)).slice(0, 24)
       : appRef?.actualCompletionDate || appRef?.updatedAt || now.slice(0, 10);
@@ -12664,14 +12729,18 @@ export function registerErpRoutes(
       applicationNo,
       cscOrderId,
       invoiceNo,
+      invoiceId: invoiceKey,
       serviceCompletionDate,
       rating: ratingNum,
+      ratingBreakdown,
+      isNegative: ratingNum <= 4,
       comments,
       testimonialConsent: Boolean(b.testimonialConsent === true),
       isPrivate: b.testimonialConsent === true ? false : true,
       allowAdminEdit: false,
       status: 'Submitted' as const,
       reviewed: false,
+      rewardStatus,
       internalRemarks: b.internalRemarks ? sanitizeText(String(b.internalRemarks)) : undefined,
       submittedBy: actor.userId,
       createdAt: now,
@@ -12686,6 +12755,218 @@ export function registerErpRoutes(
       ipAddress: getIp(req),
     });
     return ok(res, record, `Feedback ${feedbackNo} saved.`, 201);
+  });
+
+  // Staff/Admin: Create Single-Use SHA-256 Feedback Request Token (72h TTL)
+  app.post('/api/erp/feedback/tokens', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (
+      actor.role === 'CUSTOMER' ||
+      (!securityStore.hasPermission(actor, 'applications', 'VIEW') &&
+        !securityStore.hasPermission(actor, 'customers', 'VIEW'))
+    ) {
+      return fail(res, 'Forbidden: Staff permission required to issue feedback request links.', 403);
+    }
+    const b = req.body ?? {};
+    const applicationNo = b.applicationNo ? sanitizeText(String(b.applicationNo)).trim() : undefined;
+    const invoiceNo = b.invoiceNo ? sanitizeText(String(b.invoiceNo)).trim() : undefined;
+    const cscOrderId = b.cscOrderId ? sanitizeText(String(b.cscOrderId)).trim() : undefined;
+    const invoiceRef = invoiceNo || applicationNo || cscOrderId;
+    if (!invoiceRef) {
+      return fail(res, 'applicationNo, invoiceNo, or cscOrderId is required.', 422);
+    }
+    const appRef = applicationNo
+      ? erp.applications.find((a) => a.applicationNo === applicationNo)
+      : undefined;
+    if (appRef && appRef.status !== 'Completed') {
+      return fail(res, 'Feedback request links can only be generated for Completed invoices/applications.', 422);
+    }
+    const customerId = String(b.customerId || appRef?.customerId || '').trim();
+    if (!customerId) {
+      return fail(res, 'customerId is required.', 422);
+    }
+    const customer = erp.customers.find((c) => c.customerId === customerId && !c.deletedAt);
+    if (!customer) {
+      return fail(res, 'Customer not found.', 404);
+    }
+    const serviceName = sanitizeText(String(b.serviceName || appRef?.serviceSnapshot.name || 'General Service'));
+    const ttlHours = Number.isFinite(Number(b.ttlHours)) ? Number(b.ttlHours) : 72;
+    const { rawToken, doc } = createFeedbackRequestToken(erp, {
+      invoiceRef,
+      applicationNo,
+      invoiceNo,
+      cscOrderId,
+      customerId: customer.customerId,
+      serviceId: b.serviceId ? sanitizeText(String(b.serviceId)) : appRef?.serviceId,
+      serviceName,
+      createdBy: actor.userId,
+      ttlHours,
+    });
+    return ok(
+      res,
+      {
+        tokenId: doc.tokenId,
+        invoiceRef: doc.invoiceRef,
+        expiresAt: doc.expiresAt,
+        feedbackUrl: `#feedback-token=${rawToken}`,
+        rawToken,
+      },
+      'Feedback request link created.',
+      201
+    );
+  });
+
+  // Public: Validate Feedback Request Token (Zero PII returned)
+  app.get('/api/public/feedback-token/:token', (req, res) => {
+    const check = validateFeedbackRequestToken(erp, String(req.params.token || ''));
+    if (!check.ok) {
+      return fail(res, check.message, check.status, undefined, check.code);
+    }
+    return ok(res, {
+      valid: true,
+      serviceName: check.doc.serviceName,
+      invoiceRef: check.doc.invoiceRef,
+      expiresAt: check.doc.expiresAt,
+    });
+  });
+
+  // Public: Submit Single-Use Feedback via Token (Rating-neutral scratch card, Zero PII)
+  app.post('/api/public/feedback-token/:token', async (req, res) => {
+    const rawToken = String(req.params.token || '');
+    const check = validateFeedbackRequestToken(erp, rawToken);
+    if (!check.ok) {
+      return fail(res, check.message, check.status, undefined, check.code);
+    }
+    const doc = check.doc;
+    const b = req.body ?? {};
+    const ratingRaw = Number(b.rating ?? 0);
+    if (!Number.isFinite(ratingRaw) || ratingRaw < 1 || ratingRaw > 10) {
+      return fail(res, 'Rating must be between 1 and 10 stars.', 422);
+    }
+    const ratingNum = Math.min(10, Math.max(1, Math.round(ratingRaw)));
+    const comments = sanitizeText(String(b.comments || ''));
+    const now = new Date().toISOString();
+
+    // Check uniqueness per (invoiceRef, customerId)
+    const duplicate = erp.feedbacks.find(
+      (f) =>
+        f.customerId === doc.customerId &&
+        ((doc.invoiceNo && f.invoiceNo === doc.invoiceNo) ||
+          (doc.applicationNo && f.applicationNo === doc.applicationNo) ||
+          (doc.cscOrderId && f.cscOrderId === doc.cscOrderId) ||
+          f.invoiceId === doc.invoiceRef)
+    );
+    if (duplicate) {
+      doc.claimed = true;
+      doc.claimedAt = now;
+      doc.claimedFeedbackNo = duplicate.feedbackNo;
+      return fail(res, 'Feedback has already been submitted for this invoice.', 409, undefined, 'DUPLICATE_FEEDBACK');
+    }
+
+    const appRef = doc.applicationNo
+      ? erp.applications.find((a) => a.applicationNo === doc.applicationNo)
+      : undefined;
+    const isCompleted = Boolean(
+      !doc.applicationNo ||
+        (appRef && appRef.status === 'Completed' && !appRef.archivedAt && !(appRef as { deletedAt?: string | null }).deletedAt)
+    );
+    if (!isCompleted) {
+      return fail(res, 'Feedback rewards require a Completed invoice/application.', 422, undefined, 'INVOICE_NOT_COMPLETED');
+    }
+
+    const customer = erp.customers.find((c) => c.customerId === doc.customerId && !c.deletedAt);
+    if (!customer) {
+      return fail(res, 'Associated customer account is unavailable.', 404);
+    }
+
+    const rbRaw = b.ratingBreakdown && typeof b.ratingBreakdown === 'object' ? (b.ratingBreakdown as Record<string, unknown>) : null;
+    const ratingBreakdown: Record<string, number> = {};
+    if (rbRaw) {
+      for (const k of ['speed', 'staff', 'price', 'quality', 'accuracy']) {
+        const v = Number(rbRaw[k]);
+        if (Number.isFinite(v) && v >= 1 && v <= 5) ratingBreakdown[k] = Math.round(v);
+      }
+    }
+
+    // Claim token atomically before async card issuance
+    doc.claimed = true;
+    doc.claimedAt = now;
+
+    const fbId = erp.nextNumericId('feedback');
+    const feedbackNo = `FB-${now.slice(0, 4)}-${String(fbId).padStart(5, '0')}`;
+    const record = {
+      id: feedbackNo,
+      feedbackNo,
+      customerId: customer.customerId,
+      customerName: customer.fullName,
+      mobile: customer.mobile,
+      whatsapp: customer.whatsapp || customer.mobile,
+      serviceId: doc.serviceId,
+      serviceName: doc.serviceName,
+      applicationNo: doc.applicationNo,
+      cscOrderId: doc.cscOrderId,
+      invoiceNo: doc.invoiceNo,
+      invoiceId: doc.invoiceRef,
+      requestTokenId: doc.tokenId,
+      serviceCompletionDate: appRef?.actualCompletionDate || now.slice(0, 10),
+      rating: ratingNum,
+      ratingBreakdown: Object.keys(ratingBreakdown).length > 0 ? ratingBreakdown : undefined,
+      isNegative: ratingNum <= 4,
+      comments,
+      testimonialConsent: Boolean(b.testimonialConsent === true),
+      isPrivate: b.testimonialConsent === true ? false : true,
+      allowAdminEdit: false,
+      status: 'Submitted' as const,
+      reviewed: false,
+      rewardStatus: 'INELIGIBLE' as 'ISSUED' | 'INELIGIBLE',
+      scratchCardId: undefined as string | undefined,
+      submittedBy: 'PUBLIC_TOKEN',
+      createdAt: now,
+      updatedAt: now,
+    };
+    doc.claimedFeedbackNo = feedbackNo;
+
+    let safeCard = null;
+    if (erp.rewardCampaignSettings.feedbackEnabled && erp.rewardCampaignSettings.scratchEnabled && !erp.rewardCampaignSettings.paused) {
+      try {
+        // Rating-neutral: 1-star through 10-star receive identical scratch eligibility!
+        const issued = await issueScratchCardForInvoice(erp, {
+          customerId: customer.customerId,
+          invoiceRef: doc.invoiceRef,
+          invoiceNo: doc.invoiceNo,
+          applicationNo: doc.applicationNo,
+          cscOrderId: doc.cscOrderId,
+          serviceIds: doc.serviceId ? [doc.serviceId] : [],
+          serviceName: doc.serviceName,
+          invoiceNetAmount: appRef
+            ? Number(appRef.subtotalAmount ?? appRef.grossBillAmount ?? 0)
+            : erp.rewardCampaignSettings.minInvoiceAmount,
+          actorUserId: 'PUBLIC_TOKEN',
+        });
+        if (issued.card) {
+          record.rewardStatus = 'ISSUED';
+          record.scratchCardId = issued.card.cardId;
+          safeCard = redactScratchCardForClient(issued.card, { allowUnrevealedPrize: false });
+        }
+      } catch (err) {
+        console.error('[feedback-token] Failed to issue scratch card:', err instanceof Error ? err.message : String(err));
+      }
+    }
+
+    erp.feedbacks.unshift(record);
+    // Zero PII response — never echo mobile, fullName, or unrevealed prize amount
+    return ok(
+      res,
+      {
+        feedbackNo,
+        rating: ratingNum,
+        isNegative: record.isNegative,
+        rewardStatus: record.rewardStatus,
+        scratchCard: safeCard,
+      },
+      'Thank you for your feedback!',
+      201
+    );
   });
 
   app.patch('/api/erp/feedback/:id', requireAuth, (req: AuthedRequest, res) => {
@@ -12717,6 +12998,7 @@ export function registerErpRoutes(
     if (b.rating !== undefined) {
       const r = Math.min(10, Math.max(1, Math.round(Number(b.rating))));
       target.rating = r;
+      target.isNegative = r <= 4;
     }
     if (b.comments !== undefined) {
       target.comments = sanitizeText(String(b.comments || ''));
@@ -12731,8 +13013,8 @@ export function registerErpRoutes(
         target.reviewedBy = actor.userId;
         target.status = b.reviewed ? 'Reviewed' : 'Submitted';
       }
-      if (['Submitted', 'Reviewed', 'Archived'].includes(String(b.status))) {
-        target.status = b.status as 'Submitted' | 'Reviewed' | 'Archived';
+      if (['Submitted', 'Reviewed', 'Archived', 'Hidden'].includes(String(b.status))) {
+        target.status = b.status as 'Submitted' | 'Reviewed' | 'Archived' | 'Hidden';
         if (b.status === 'Reviewed') {
           target.reviewed = true;
           target.reviewedBy = actor.userId;

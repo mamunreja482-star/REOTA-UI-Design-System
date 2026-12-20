@@ -133,6 +133,11 @@ import { registerErpRoutes } from './erpRoutes.js';
 import { registerWbsedclRoutes } from './wbsedclRoutes.js';
 import { registerPaymentRecoveryRoutes } from './paymentRecoveryRoutes.js';
 import { registerRewardsRoutes } from './rewardsRoutes.js';
+import {
+  processSmsOutboxBatch,
+  runRewardExpiryJob,
+  runRewardReconciliationJob,
+} from './rewardsControls.js';
 import { registerAppointmentRoutes } from './appointmentRoutes.js';
 import { FinanceStore } from './finance/financeStore.js';
 import { registerFinanceRoutes } from './finance/financeRoutes.js';
@@ -2677,13 +2682,19 @@ export function createApp(
     try {
       await reportScheduler.tick();
       await backupScheduler.tick();
+      const rewardsExpiry = await runRewardExpiryJob(erpStore, { actorUserId: 'SYSTEM_CRON' });
+      const rewardsReconciliation = runRewardReconciliationJob(erpStore);
+      const smsOutbox = await processSmsOutboxBatch(erpStore);
       return apiSuccess(
         res,
         {
           ok: true,
           executedAt: new Date().toISOString(),
+          rewardsExpiry,
+          rewardsReconciliation,
+          smsOutbox,
         },
-        'Scheduled report and backup tasks completed.'
+        'Scheduled report, backup, and rewards tasks completed.'
       );
     } catch (err) {
       const safeMsg = err instanceof Error ? redactSensitiveErrorText(err.message) : 'Scheduler execution failed.';

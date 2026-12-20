@@ -288,7 +288,18 @@ export const CustomersCrmPage: React.FC<CustomersCrmPageProps> = ({
     refunds?: ErpRefundItem[];
     paymentCorrections?: PaymentCorrectionItem[];
   } | null>(null);
-  const [profileTab, setProfileTab] = useState<'overview' | 'timeline' | 'consents' | 'apps' | 'bills' | 'notes' | 'idcard'>('overview');
+  const [profileTab, setProfileTab] = useState<'overview' | 'timeline' | 'consents' | 'apps' | 'bills' | 'notes' | 'rewards' | 'idcard'>('overview');
+  const [crmRewardsLoading, setCrmRewardsLoading] = useState(false);
+  const [crmRewardsError, setCrmRewardsError] = useState<string | null>(null);
+  const [crmRewards, setCrmRewards] = useState<{
+    referralCode: string;
+    referredCustomersCount: number;
+    combinedAvailableBalance: number;
+    scratchWallet: { availableBalance: number; totalEarned: number; totalRedeemed: number };
+    referralWallet: { availableBalance: number; totalEarned: number; totalRedeemed: number };
+    scratchCards: Array<{ cardId: string; status: string; outcome?: string; prizeAmount?: number; remainingAmount?: number; unrevealed?: boolean }>;
+    ledgerEntries: Array<{ ledgerId: string; walletType: string; entryType: string; signedAmount: number; balanceAfter: number; reason: string; createdAt: string }>;
+  } | null>(null);
   const [billSearch, setBillSearch] = useState('');
   const [photoFallbackMap, setPhotoFallbackMap] = useState<Record<string, string>>({});
   const [profilePhotoDraft, setProfilePhotoDraft] = useState<SelectedCustomerPhoto | null>(null);
@@ -3855,13 +3866,25 @@ export const CustomersCrmPage: React.FC<CustomersCrmPageProps> = ({
                     ['apps', `Applications (${profileData.applications.length})`],
                     ['bills', `Bills / Receipts (${profileData.applications.length + profileData.payments.length})`],
                     ['notes', 'Notes & Follow-ups'],
+                    ['rewards', 'Rewards'],
                     ['idcard', 'ID Card Print'],
                   ] as const
                 ).map(([id, label]) => (
                   <button
                     key={id}
                     type="button"
-                    onClick={() => setProfileTab(id)}
+                    onClick={() => {
+                      setProfileTab(id);
+                      if (id === 'rewards' && profileData?.customer?.customerId) {
+                        setCrmRewardsLoading(true);
+                        setCrmRewardsError(null);
+                        void erpApi
+                          .getCustomerRewards(profileData.customer.customerId)
+                          .then((res) => setCrmRewards(res.data))
+                          .catch((err) => setCrmRewardsError(err instanceof Error ? err.message : 'Failed to load rewards.'))
+                          .finally(() => setCrmRewardsLoading(false));
+                      }
+                    }}
                     className={`px-3 py-1.5 text-xs font-medium rounded border cursor-pointer ${
                       profileTab === id
                         ? 'bg-[#0B132B] text-white border-[#0B132B] dark:bg-[#0D2A6C] dark:text-white'
@@ -4665,6 +4688,70 @@ export const CustomersCrmPage: React.FC<CustomersCrmPageProps> = ({
                     </div>
                   ))}
                 </div>
+              </div>
+            )}
+
+            {profileTab === 'rewards' && (
+              <div className="space-y-4 text-xs">
+                <div className="rounded-lg border border-blue-200 dark:border-blue-900/60 bg-blue-50/70 dark:bg-blue-950/30 px-3 py-2 text-[11px] text-[#0D2A6C] dark:text-blue-200">
+                  Non-cash store credit only: redeemable solely as service-charge discounts on eligible invoices.
+                </div>
+                {crmRewardsLoading ? (
+                  <div className="p-6 text-center text-slate-500">Loading reward wallet...</div>
+                ) : crmRewardsError ? (
+                  <div className="p-6 text-center text-red-600">{crmRewardsError}</div>
+                ) : !crmRewards ? (
+                  <div className="p-6 text-center text-slate-500">No reward summary loaded yet.</div>
+                ) : (
+                  <div className="space-y-4">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-[#F4F6FA]/70 dark:bg-[#070D1F]/50">
+                        <div className="text-slate-500">Scratch Credit</div>
+                        <div className="text-lg font-bold font-mono text-[#0D2A6C] dark:text-blue-300">
+                          ₹{crmRewards.scratchWallet.availableBalance.toFixed(2)}
+                        </div>
+                      </div>
+                      <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-[#F4F6FA]/70 dark:bg-[#070D1F]/50">
+                        <div className="text-slate-500">Referral Credit</div>
+                        <div className="text-lg font-bold font-mono text-emerald-600">
+                          ₹{crmRewards.referralWallet.availableBalance.toFixed(2)}
+                        </div>
+                        <div className="text-[11px] font-mono text-slate-500 mt-0.5">
+                          Code: {crmRewards.referralCode} ({crmRewards.referredCustomersCount} referred)
+                        </div>
+                      </div>
+                      <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-[#F4F6FA]/70 dark:bg-[#070D1F]/50">
+                        <div className="text-slate-500">Combined Available</div>
+                        <div className="text-lg font-bold font-mono text-[#0B132B] dark:text-white">
+                          ₹{crmRewards.combinedAvailableBalance.toFixed(2)}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
+                      <div className="px-3 py-2 bg-slate-50 dark:bg-[#070D1F] font-semibold">
+                        Scratch Cards ({crmRewards.scratchCards.length})
+                      </div>
+                      <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-48 overflow-y-auto">
+                        {crmRewards.scratchCards.length === 0 ? (
+                          <div className="p-3 text-slate-500">No scratch cards issued.</div>
+                        ) : (
+                          crmRewards.scratchCards.map((c) => (
+                            <div key={c.cardId} className="px-3 py-2 flex items-center justify-between font-mono">
+                              <span>{c.cardId} · {c.status}</span>
+                              <span>
+                                {c.unrevealed || (c.status === 'UNSCRATCHED' && typeof c.prizeAmount !== 'number')
+                                  ? 'Scratch to reveal'
+                                  : c.outcome === 'WON'
+                                    ? `₹${Number(c.prizeAmount ?? 0).toFixed(2)} (rem ₹${Number(c.remainingAmount ?? 0).toFixed(2)})`
+                                    : 'Consolation'}
+                              </span>
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
