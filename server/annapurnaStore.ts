@@ -2,6 +2,8 @@ import {
   AnnapurnaAuditLogEntrySeed,
   AnnapurnaCalendarEngine,
 } from './annapurnaCalendar.js';
+import type { DocumentSequenceGenerator } from './phase03Store.js';
+import { parseUniversalRef } from '../shared/referenceRegistry.js';
 import {
   AnnapurnaCaseAuditEntry,
   AnnapurnaCaseRecord,
@@ -59,6 +61,19 @@ export class AnnapurnaStore {
   private caseCounter = 0;
   private fyCounters: Record<string, number> = {};
   private atomicMutex: Promise<void> = Promise.resolve();
+  private docSequenceRef: DocumentSequenceGenerator | null = null;
+
+  public setDocumentSequence(seq: DocumentSequenceGenerator | null): void {
+    this.docSequenceRef = seq;
+  }
+
+  public getDocumentSequence(): DocumentSequenceGenerator | null {
+    return this.docSequenceRef;
+  }
+
+  public isUniversalCaseRefEnabled(): boolean {
+    return Boolean(this.docSequenceRef?.universal?.isNewReferenceEnabled('AN'));
+  }
 
   public async runAtomic<T>(fn: () => Promise<T> | T): Promise<T> {
     const prev = this.atomicMutex;
@@ -93,6 +108,15 @@ export class AnnapurnaStore {
    * Resets sequence automatically when Financial Year changes (2026-27 -> 2027-28).
    */
   public nextCaseId(date = new Date()): string {
+    if (this.docSequenceRef?.universal?.isNewReferenceEnabled('AN')) {
+      for (const c of this.cases) {
+        const parsed = parseUniversalRef(c.caseId);
+        if (parsed && parsed.prefix === 'AN') {
+          this.docSequenceRef.universal.seedCounter('AN', parsed.serialNumber);
+        }
+      }
+      return this.docSequenceRef.universal.allocateSync('AN', { date }).referenceNo;
+    }
     const fy = getCurrentFinancialYearIst(date);
     const existingIds = new Set(this.cases.map((c) => c.caseId));
     const fyPrefix = `ANN-${fy}-`;
@@ -264,6 +288,11 @@ export class AnnapurnaStore {
     if (Array.isArray(snap.cases)) {
       this.cases = JSON.parse(JSON.stringify(snap.cases)) as AnnapurnaCaseRecord[];
       for (const c of this.cases) {
+        const parsed = parseUniversalRef(c.caseId);
+        if (parsed && parsed.prefix === 'AN') {
+          this.docSequenceRef?.universal?.seedCounter('AN', parsed.serialNumber);
+          continue;
+        }
         const m = /^ANN-(\d{4}-\d{2})-(\d+)$/.exec(String(c.caseId || ''));
         if (m) this.seedFyCounter(m[1], Number(m[2]));
       }

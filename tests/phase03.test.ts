@@ -396,9 +396,9 @@ test('P3-5. Atomic Financial-Year Sequential Numbers (MCR/MCI/MCA) under Concurr
     assert.equal(new Set(invoiceNums).size, 3);
     assert.equal(new Set(appNums).size, 3);
 
-    receiptNums.forEach((n) => assert.match(n, /^MCR-\d{4}-\d{2}-\d{6}$/));
-    invoiceNums.forEach((n) => assert.match(n, /^MCI-\d{4}-\d{2}-\d{6}$/));
-    appNums.forEach((n) => assert.match(n, /^MCA-\d{4}-\d{2}-\d{6}$/));
+    receiptNums.forEach((n) => assert.match(n, /^MC-RC-\d{9,}$/));
+    invoiceNums.forEach((n) => assert.match(n, /^MC-IN-\d{9,}$/));
+    appNums.forEach((n) => assert.match(n, /^MC-AP-\d{9,}$/));
   });
 });
 

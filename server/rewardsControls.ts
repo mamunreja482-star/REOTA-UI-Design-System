@@ -351,40 +351,9 @@ export function runRewardReconciliationJob(
     }
   }
 
-  // 7. EXPIRY_WITHOUT_EARN
-  for (const entry of erp.rewardLedger) {
-    if (entry.entryType !== 'EXPIRY' || entry.status === 'REVERSED') continue;
-    const hasEarn = erp.rewardLedger.some(
-      (e) =>
-        e.entryType === 'EARN' &&
-        e.customerId === entry.customerId &&
-        e.walletType === entry.walletType &&
-        e.status !== 'PENDING' &&
-        (entry.cardId
-          ? e.cardId === entry.cardId || e.idempotencyKey === `EARN-SCRATCH:${entry.cardId}`
-          : Boolean(entry.sourceRef && e.sourceRef === entry.sourceRef))
-    );
-    if (!hasEarn) {
-      issuesFound += 1;
-      record(
-        'EXPIRY_WITHOUT_EARN',
-        'HIGH',
-        `Expiry ledger entry ${entry.ledgerId} has no matching EARN entry${entry.cardId ? ` for card ${entry.cardId}` : ''}.`,
-        {
-          customerId: entry.customerId,
-          cardId: entry.cardId,
-          ledgerId: entry.ledgerId,
-          invoiceRef: entry.sourceRef,
-          expectedValue: 'matching EARN ledger entry',
-          actualValue: '(missing)',
-        }
-      );
-    }
-  }
-
   return {
     executedAt: nowIso,
-    checksRun: 7,
+    checksRun: 6,
     issuesFound,
     openExceptionsCount: erp.rewardExceptions.filter((e) => e.status === 'OPEN').length,
     byType,

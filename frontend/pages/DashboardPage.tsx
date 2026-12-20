@@ -8,6 +8,7 @@ import {
   FolderClock,
   PauseCircle,
   Printer,
+  RefreshCw,
   Sparkles,
 } from 'lucide-react';
 import {
@@ -168,10 +169,12 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   onNavigate,
   onOpenApplicationScope,
   onOpenApplicationBill,
+  onRefreshErp,
   onSelectApplication,
   onShowToast,
 }) => {
   const [cscKpis, setCscKpis] = useState<CscAdminDashboardKpis | null>(null);
+  const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [recentAppsLimit, setRecentAppsLimit] = useState<number>(10);
   const [recentTxnsLimit, setRecentTxnsLimit] = useState<number>(10);
 
@@ -202,6 +205,28 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   useEffect(() => {
     void loadCscKpis({ notifyOnError: false });
   }, [loadCscKpis]);
+
+  const handleRefresh = useCallback(async () => {
+    setIsRefreshing(true);
+    try {
+      const results = await Promise.allSettled([
+        Promise.resolve().then(() => onRefreshErp?.()),
+        loadCscKpis({ notifyOnError: false }),
+      ]);
+      const rejectedReasons = results
+        .filter((r): r is PromiseRejectedResult => r.status === 'rejected')
+        .map((r) => extractFriendlyErrorMessage(r.reason, 'Refresh failed.'));
+      if (rejectedReasons.length > 0) {
+        onShowToast(
+          'error',
+          'Dashboard Refresh Partial Error',
+          rejectedReasons.join(' ')
+        );
+      }
+    } finally {
+      setIsRefreshing(false);
+    }
+  }, [onRefreshErp, loadCscKpis, onShowToast]);
 
   useEffect(() => {
     if (typeof window === 'undefined' || role === 'CUSTOMER') return;
@@ -598,6 +623,18 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                   ))}
                 </select>
               </label>
+
+              <button
+                type="button"
+                onClick={() => void handleRefresh()}
+                disabled={isRefreshing}
+                aria-label="Refresh dashboard data"
+                title="Refresh dashboard data"
+                className="inline-flex items-center gap-1 text-[12px] font-semibold text-slate-600 dark:text-slate-300 hover:text-blue-600 dark:hover:text-blue-400 cursor-pointer whitespace-nowrap disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
+                Refresh
+              </button>
 
               <button
                 type="button"

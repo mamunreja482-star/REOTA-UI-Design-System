@@ -190,7 +190,7 @@ test('Q1-Q12: Customer CRM duplicate checks, OTP verification, 7 consents, bulk 
       staffCookies
     );
     assert.equal(c1.status, 201);
-    assert.match(c1.body.data.customerId, /^MCC-\d{4}-\d{2}-\d{6}$/);
+    assert.match(c1.body.data.customerId, /^MC-CU-\d{9,}$/);
     assert.equal(c1.body.data.aadhaarMasked, 'XXXX-XXXX-8899');
     assert.equal(c1.body.data.aadhaarEncrypted, undefined);
 
@@ -451,7 +451,7 @@ test('Q13-Q35: Dynamic Form Versioning, Private Docs, 12-Status State Machine, S
     );
     assert.equal(app1Res.status, 201);
     const app1No = app1Res.body.data.applicationNo;
-    assert.match(app1No, /^MCA-\d{4}-\d{2}-\d{6}$/);
+    assert.match(app1No, /^MC-AP-\d{9,}$/);
     const v1Count = app1Res.body.data.serviceSnapshot.appliedFormVersion;
 
     const v2Res = await requestApi(
@@ -841,7 +841,7 @@ test('Q36-Q51: Delivery Handover, Payments/UPI Verification, Refunds Guard, Note
       adminCookies
     );
     assert.equal(validRefund.status, 201);
-    assert.match(validRefund.body.data.refundId, /^MCRF-\d{4}-\d{2}-\d{6}$/);
+    assert.match(validRefund.body.data.refundId, /^MC-RF-\d{9,}$/);
 
     // Second refund on same payment exceeding 0 remaining -> 422
     const doubleRefund = await requestApi(
@@ -1951,7 +1951,7 @@ test('Multi-Service Intake, Combined Total Payment + MCR Receipt Persistence & D
 
     assert.equal(createRes.status, 201);
     const created = createRes.body.data;
-    assert.match(created.applicationNo, /^MCA-\d{4}-\d{2}-\d{6}$/);
+    assert.match(created.applicationNo, /^MC-AP-\d{9,}$/);
     assert.equal(created.status, 'Submitted');
     assert.ok(created.checklistSummary.requiredDocuments >= 1);
     assert.equal(created.checklistSummary.missingCount, created.checklistSummary.requiredDocuments);
@@ -1962,7 +1962,7 @@ test('Multi-Service Intake, Combined Total Payment + MCR Receipt Persistence & D
     assert.equal(created.financialSummary.balanceDue, 0);
     assert.equal(created.financialSummary.paymentStatus, 'Fully Paid');
     assert.equal(created.payments.length, 1);
-    assert.match(created.payments[0].receiptNo, /^MCR-\d{4}-\d{2}-\d{6}$/);
+    assert.match(created.payments[0].receiptNo, /^MC-RC-\d{9,}$/);
     assert.equal(created.payments[0].amount, expectedTotal);
     assert.equal(created.payments[0].paymentMethod, 'Cash');
 
@@ -2056,7 +2056,7 @@ test('Multi-Service Intake, Combined Total Payment + MCR Receipt Persistence & D
     assert.equal(customApp.financialSummary.serviceCharge, expectedCustomTotal);
     assert.equal(customApp.payments.length, 1);
     assert.equal(customApp.payments[0].amount, expectedCustomTotal);
-    assert.match(customApp.payments[0].receiptNo, /^MCR-\d{4}-\d{2}-\d{6}$/);
+    assert.match(customApp.payments[0].receiptNo, /^MC-RC-\d{9,}$/);
 
     const customGet = await requestApi(
       baseUrl,
@@ -2281,6 +2281,7 @@ test('Phase 1 & 10: Admin, Manager, and Staff changed passwords persist across r
     }));
     securityStore.hydrateAuthSnapshot({ users: snapshotUsers });
 
+    let latestAdminCookies: Record<string, string> = {};
     for (const [uid, pwd] of [
       ['MC2627110001', adminNewPwd],
       [createdMgr.userId, mgrNewPwd],
@@ -2291,13 +2292,18 @@ test('Phase 1 & 10: Admin, Manager, and Staff changed passwords persist across r
       assert.equal(userRec.mustChangePassword, false, `${uid} mustChangePassword must remain false`);
       assert.equal(userRec.passwordChanged, true, `${uid} passwordChanged must remain true`);
       const verified = await loginAs(baseUrl, securityStore, uid, pwd);
+      if (uid === 'MC2627110001') {
+        latestAdminCookies = verified;
+      }
       const statusRes = await requestApi(baseUrl, 'GET', '/api/auth/session-status', undefined, verified);
       assert.equal(statusRes.status, 200);
       assert.equal(statusRes.body.data.user.mustChangePassword, false);
     }
 
-    // Confirm Admin session created earlier still lists accounts cleanly
-    const usersList = await requestApi(baseUrl, 'GET', '/api/users', undefined, adminFreshCookies);
+    // Strict single-session policy revoked the earlier admin session; fresh admin session lists accounts cleanly
+    const evictedList = await requestApi(baseUrl, 'GET', '/api/users', undefined, adminFreshCookies);
+    assert.equal(evictedList.status, 401);
+    const usersList = await requestApi(baseUrl, 'GET', '/api/users', undefined, latestAdminCookies);
     assert.equal(usersList.status, 200);
   } finally {
     server.close();

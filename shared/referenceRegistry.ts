@@ -308,7 +308,7 @@ export const REF_PREFIX_REGISTRY: readonly RefPrefixEntry[] = [
     module: 'erp',
     generatorType: 'universal_sequence',
     status: 'active',
-    useNewReference: false,
+    useNewReference: true,
     gapless: false,
     cutoverDate: null,
     legacyPrefix: 'MCC',

@@ -1,9 +1,15 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Download, Lock, Printer } from 'lucide-react';
+import { Download, Lock, PackageCheck, Plus, Printer, RotateCcw } from 'lucide-react';
 import type { LpgCrmConsumerSnapshot, LpgOverviewPayload } from '../../services/lpgApi';
 import { lpgApi } from '../../services/lpgApi';
 import { resolveLpgCustomerName, type LpgTabKey } from './LpgSubPanelsA';
-import type { LpgComplaintRecord, LpgPaymentCategory, LpgPaymentMode } from '../../../shared/lpgTypes';
+import {
+  istTodayIso,
+  type LpgComplaintRecord,
+  type LpgCylinderVariant,
+  type LpgPaymentCategory,
+  type LpgPaymentMode,
+} from '../../../shared/lpgTypes';
 
 interface PanelsBProps {
   tab: LpgTabKey;
@@ -13,6 +19,17 @@ interface PanelsBProps {
   canManage: boolean;
   onRefresh: (msg?: string) => Promise<void>;
   onError: (msg: string) => void;
+  onOpenAddDistributor?: () => void;
+}
+
+function stockVarianceBadge(status: string): string {
+  if (status === 'Balanced') {
+    return 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800';
+  }
+  if (status === 'Variance Alert') {
+    return 'bg-red-100 text-red-800 dark:bg-red-950/50 dark:text-red-300 border-red-200 dark:border-red-800';
+  }
+  return 'bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300 border-amber-200 dark:border-amber-800';
 }
 
 export const LpgSubPanelsB: React.FC<PanelsBProps> = ({
@@ -23,6 +40,7 @@ export const LpgSubPanelsB: React.FC<PanelsBProps> = ({
   canManage,
   onRefresh,
   onError,
+  onOpenAddDistributor,
 }) => {
   // Follow-up
   const [fuConnId, setFuConnId] = useState('');
@@ -67,10 +85,29 @@ export const LpgSubPanelsB: React.FC<PanelsBProps> = ({
     setCashActual(String(data.cashRegister.expectedClosingCash));
   }, [data.cashRegister.date, data.cashRegister.updatedAt, data.cashRegister.expectedClosingCash]);
 
+  // Stock forms (Daily Cash & Stock)
+  const [stRecvVariant, setStRecvVariant] = useState<LpgCylinderVariant>('14.2 kg');
+  const [stRecvQty, setStRecvQty] = useState('1');
+  const [stRecvRef, setStRecvRef] = useState('');
+  const [stRecvReason, setStRecvReason] = useState('Filled cylinder lot received');
+
+  const [stRetVariant, setStRetVariant] = useState<LpgCylinderVariant>('14.2 kg');
+  const [stRetQty, setStRetQty] = useState('1');
+  const [stRetRef, setStRetRef] = useState('');
+  const [stRetReason, setStRetReason] = useState('Empty cylinders returned to distributor');
+
+  const [stVerVariant, setStVerVariant] = useState<LpgCylinderVariant>('14.2 kg');
+  const [stVerFilled, setStVerFilled] = useState('0');
+  const [stVerEmpty, setStVerEmpty] = useState('0');
+  const [stVerNotes, setStVerNotes] = useState('');
+
+  const [revMoveId, setRevMoveId] = useState('');
+  const [revReason, setRevReason] = useState('');
+
   // Passbook
   const [pbCustId, setPbCustId] = useState('');
 
-  // Distributor
+  // Distributor quick inline fallback
   const [dName, setDName] = useState('');
   const [dCode, setDCode] = useState('');
   const [dPhone, setDPhone] = useState('');
@@ -121,7 +158,7 @@ export const LpgSubPanelsB: React.FC<PanelsBProps> = ({
                 void lpgApi.createFollowUp({
                   connectionId: fuConnId || data.connections[0]?.connectionId || '',
                   channel: fuChannel,
-                  scheduledDate: new Date().toISOString().slice(0, 10),
+                  scheduledDate: istTodayIso(),
                   outcome: 'Open',
                   note: fuNote,
                 }).then(() => { setFuNote(''); return onRefresh('Follow-up logged.'); }).catch((err) => onError((err as Error).message));
@@ -312,28 +349,282 @@ export const LpgSubPanelsB: React.FC<PanelsBProps> = ({
       )}
 
       {tab === 'cash-register' && (
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-5 space-y-4 text-xs">
-          <div>
-            <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Daily Cash Register ({data.cashRegister.date})</h2>
-            <p className="font-mono text-slate-500">Closing = Opening + Cash Received + Other Receipts − Expenses − Refunds − Bank Deposits</p>
+        <div className="space-y-5">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-5 space-y-4 text-xs">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Daily Cash Register ({data.cashRegister.date})</h2>
+              <p className="font-mono text-slate-500">Closing = Opening + Cash Received + Other Receipts − Expenses − Refunds − Bank Deposits</p>
+            </div>
+            <div className="grid grid-cols-2 lg:grid-cols-3 gap-3">
+              <div><label className="block font-semibold mb-1">Opening Balance</label><input disabled={!canManage} type="number" value={cashOpen} onChange={(e) => setCashOpen(e.target.value)} className="w-full px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono" /></div>
+              <div><label className="block font-semibold mb-1">Cash Received (Auto)</label><div className="px-3 py-2 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800 font-mono font-semibold">₹{data.cashRegister.cashReceived}</div></div>
+              <div><label className="block font-semibold mb-1">Other Receipts</label><input disabled={!canManage} type="number" value={cashOther} onChange={(e) => setCashOther(e.target.value)} className="w-full px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono" /></div>
+              <div><label className="block font-semibold mb-1">Expenses</label><input disabled={!canManage} type="number" value={cashExp} onChange={(e) => setCashExp(e.target.value)} className="w-full px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono" /></div>
+              <div><label className="block font-semibold mb-1">Refunds</label><input disabled={!canManage} type="number" value={cashRef} onChange={(e) => setCashRef(e.target.value)} className="w-full px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono" /></div>
+              <div><label className="block font-semibold mb-1">Bank Deposits</label><input disabled={!canManage} type="number" value={cashDep} onChange={(e) => setCashDep(e.target.value)} className="w-full px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono" /></div>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-200 dark:border-slate-800">
+              <div className="text-lg font-bold font-mono tabular-nums">Expected Closing: ₹{data.cashRegister.expectedClosingCash.toLocaleString('en-IN')}</div>
+              {canManage && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <button type="button" onClick={() => void lpgApi.updateCashRegister({ date: data.cashRegister.date, openingBalance: Number(cashOpen) || 0, otherReceipts: Number(cashOther) || 0, expenses: Number(cashExp) || 0, refunds: Number(cashRef) || 0, bankDeposits: Number(cashDep) || 0, notes: '' }).then(() => onRefresh('Cash register updated.')).catch((err) => onError((err as Error).message))} className="px-3 py-2 rounded bg-[#0D2A6C] text-white font-semibold cursor-pointer">Save Register</button>
+                  <input type="number" value={cashActual} onChange={(e) => setCashActual(e.target.value)} placeholder="Counted ₹" className="w-28 px-2 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono" />
+                  <button type="button" onClick={() => void lpgApi.closeCashRegister({ date: data.cashRegister.date, actualCountedCash: Number(cashActual) || 0, notes: 'Daily closing' }).then(() => onRefresh('Immutable cash closing locked.')).catch((err) => onError((err as Error).message))} className="px-3 py-2 rounded bg-emerald-700 text-white font-semibold cursor-pointer">Close Day</button>
+                </div>
+              )}
+            </div>
           </div>
-          <div className="grid grid-cols-2 lg:grid-cols-3 gap-3">
-            <div><label className="block font-semibold mb-1">Opening Balance</label><input disabled={!canManage} type="number" value={cashOpen} onChange={(e) => setCashOpen(e.target.value)} className="w-full px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono" /></div>
-            <div><label className="block font-semibold mb-1">Cash Received (Auto)</label><div className="px-3 py-2 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800 font-mono font-semibold">₹{data.cashRegister.cashReceived}</div></div>
-            <div><label className="block font-semibold mb-1">Other Receipts</label><input disabled={!canManage} type="number" value={cashOther} onChange={(e) => setCashOther(e.target.value)} className="w-full px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono" /></div>
-            <div><label className="block font-semibold mb-1">Expenses</label><input disabled={!canManage} type="number" value={cashExp} onChange={(e) => setCashExp(e.target.value)} className="w-full px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono" /></div>
-            <div><label className="block font-semibold mb-1">Refunds</label><input disabled={!canManage} type="number" value={cashRef} onChange={(e) => setCashRef(e.target.value)} className="w-full px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono" /></div>
-            <div><label className="block font-semibold mb-1">Bank Deposits</label><input disabled={!canManage} type="number" value={cashDep} onChange={(e) => setCashDep(e.target.value)} className="w-full px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono" /></div>
-          </div>
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-200 dark:border-slate-800">
-            <div className="text-lg font-bold font-mono tabular-nums">Expected Closing: ₹{data.cashRegister.expectedClosingCash.toLocaleString('en-IN')}</div>
-            {canManage && (
-              <div className="flex flex-wrap items-center gap-2">
-                <button type="button" onClick={() => void lpgApi.updateCashRegister({ date: data.cashRegister.date, openingBalance: Number(cashOpen) || 0, otherReceipts: Number(cashOther) || 0, expenses: Number(cashExp) || 0, refunds: Number(cashRef) || 0, bankDeposits: Number(cashDep) || 0, notes: '' }).then(() => onRefresh('Cash register updated.')).catch((err) => onError((err as Error).message))} className="px-3 py-2 rounded bg-[#0D2A6C] text-white font-semibold cursor-pointer">Save Register</button>
-                <input type="number" value={cashActual} onChange={(e) => setCashActual(e.target.value)} placeholder="Counted ₹" className="w-28 px-2 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono" />
-                <button type="button" onClick={() => void lpgApi.closeCashRegister({ date: data.cashRegister.date, actualCountedCash: Number(cashActual) || 0, notes: 'Daily closing' }).then(() => onRefresh('Immutable cash closing locked.')).catch((err) => onError((err as Error).message))} className="px-3 py-2 rounded bg-emerald-700 text-white font-semibold cursor-pointer">Close Day</button>
+
+          {/* Cylinder Stock Ledger & Physical Verification */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-5 space-y-4 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
+                  <PackageCheck className="h-4 w-4 text-[#0D2A6C] dark:text-blue-400" />
+                  Cylinder Stock Ledger &amp; Physical Verification
+                </h2>
+                <p className="text-slate-500">As of IST date {data.stock?.asOfDate ?? data.cashRegister.date}</p>
+              </div>
+              <span className={`px-2.5 py-1 rounded border text-[11px] font-bold ${stockVarianceBadge(data.stock?.overallStatus ?? 'Not verified')}`}>
+                {data.stock?.overallStatus ?? 'Not verified'}
+              </span>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800">
+                  <tr>
+                    <th className="px-3 py-2">Variant</th>
+                    <th className="px-3 py-2 text-right">Filled</th>
+                    <th className="px-3 py-2 text-right">Empty</th>
+                    <th className="px-3 py-2 text-right">Total</th>
+                    <th className="px-3 py-2 text-right">Today (In / Deliv / Emp Ret)</th>
+                    <th className="px-3 py-2 text-right">Last Physical Variance</th>
+                    <th className="px-3 py-2 text-right">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {(data.stock?.variants ?? []).map((v) => (
+                    <tr key={v.variant}>
+                      <td className="px-3 py-2 font-mono font-semibold">{v.variant}</td>
+                      <td className="px-3 py-2 text-right font-mono tabular-nums font-bold">{v.filled}</td>
+                      <td className="px-3 py-2 text-right font-mono tabular-nums">{v.empty}</td>
+                      <td className="px-3 py-2 text-right font-mono tabular-nums">{v.total}</td>
+                      <td className="px-3 py-2 text-right font-mono tabular-nums text-slate-500">
+                        +{v.receivedFilledToday} / -{v.deliveredFilledToday} / -{v.emptiesReturnedToday}
+                      </td>
+                      <td className="px-3 py-2 text-right font-mono tabular-nums">
+                        {v.lastVerification
+                          ? `F: ${v.lastVerification.varianceFilled >= 0 ? '+' : ''}${v.lastVerification.varianceFilled}, E: ${v.lastVerification.varianceEmpty >= 0 ? '+' : ''}${v.lastVerification.varianceEmpty}`
+                          : '—'}
+                      </td>
+                      <td className="px-3 py-2 text-right">
+                        <span className={`inline-block px-2 py-0.5 rounded border text-[10px] font-semibold ${stockVarianceBadge(v.varianceStatus)}`}>
+                          {v.varianceStatus}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            {canOperate && (
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 pt-2">
+                {/* (a) Record Received Filled */}
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void lpgApi
+                      .recordStockMovement({
+                        variant: stRecvVariant,
+                        bucket: 'FILLED',
+                        movementType: 'RECEIVED_FILLED',
+                        quantity: Number(stRecvQty) || 0,
+                        referenceId: stRecvRef,
+                        reason: stRecvReason,
+                      })
+                      .then(() => {
+                        setStRecvQty('1');
+                        setStRecvRef('');
+                        return onRefresh(`Recorded received filled ${stRecvVariant} cylinders.`);
+                      })
+                      .catch((err) => onError((err as Error).message));
+                  }}
+                  className="rounded-md border border-slate-200 dark:border-slate-800 p-3 space-y-2"
+                >
+                  <p className="font-bold text-slate-900 dark:text-white">(a) Record Received Filled</p>
+                  <div className="grid grid-cols-2 gap-2">
+                    <select value={stRecvVariant} onChange={(e) => setStRecvVariant(e.target.value as LpgCylinderVariant)} className="px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950">
+                      <option value="14.2 kg">14.2 kg</option>
+                      <option value="5.0 kg">5.0 kg</option>
+                      <option value="19 kg">19 kg</option>
+                    </select>
+                    <input type="number" min={1} value={stRecvQty} onChange={(e) => setStRecvQty(e.target.value)} placeholder="Qty" className="px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono" />
+                  </div>
+                  <input value={stRecvRef} onChange={(e) => setStRecvRef(e.target.value)} placeholder="Challan / Invoice ref (optional)" className="w-full px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono" />
+                  <input value={stRecvReason} onChange={(e) => setStRecvReason(e.target.value)} placeholder="Reason *" className="w-full px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950" required />
+                  <button type="submit" className="w-full px-3 py-1.5 rounded bg-[#0D2A6C] text-white font-semibold cursor-pointer">Add Filled Stock</button>
+                </form>
+
+                {/* (b) Record Empties Sent Back */}
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void lpgApi
+                      .recordStockMovement({
+                        variant: stRetVariant,
+                        bucket: 'EMPTY',
+                        movementType: 'EMPTY_RETURNED',
+                        quantity: Number(stRetQty) || 0,
+                        referenceId: stRetRef,
+                        reason: stRetReason,
+                      })
+                      .then(() => {
+                        setStRetQty('1');
+                        setStRetRef('');
+                        return onRefresh(`Recorded empty ${stRetVariant} cylinders sent back.`);
+                      })
+                      .catch((err) => onError((err as Error).message));
+                  }}
+                  className="rounded-md border border-slate-200 dark:border-slate-800 p-3 space-y-2"
+                >
+                  <p className="font-bold text-slate-900 dark:text-white">(b) Empties Sent Back</p>
+                  <div className="grid grid-cols-2 gap-2">
+                    <select value={stRetVariant} onChange={(e) => setStRetVariant(e.target.value as LpgCylinderVariant)} className="px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950">
+                      <option value="14.2 kg">14.2 kg</option>
+                      <option value="5.0 kg">5.0 kg</option>
+                      <option value="19 kg">19 kg</option>
+                    </select>
+                    <input type="number" min={1} value={stRetQty} onChange={(e) => setStRetQty(e.target.value)} placeholder="Qty" className="px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono" />
+                  </div>
+                  <input value={stRetRef} onChange={(e) => setStRetRef(e.target.value)} placeholder="Return challan ref (optional)" className="w-full px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono" />
+                  <input value={stRetReason} onChange={(e) => setStRetReason(e.target.value)} placeholder="Reason *" className="w-full px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950" required />
+                  <button type="submit" className="w-full px-3 py-1.5 rounded bg-slate-800 dark:bg-slate-700 text-white font-semibold cursor-pointer">Return Empties</button>
+                </form>
+
+                {/* (c) Enter Physical Count per Variant */}
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void lpgApi
+                      .verifyStock({
+                        variant: stVerVariant,
+                        countedFilled: Number(stVerFilled) || 0,
+                        countedEmpty: Number(stVerEmpty) || 0,
+                        notes: stVerNotes,
+                      })
+                      .then((rec) => {
+                        setStVerNotes('');
+                        return onRefresh(`Physical verification ${rec.variant}: ${rec.status}`);
+                      })
+                      .catch((err) => onError((err as Error).message));
+                  }}
+                  className="rounded-md border border-slate-200 dark:border-slate-800 p-3 space-y-2"
+                >
+                  <p className="font-bold text-slate-900 dark:text-white">(c) Physical Count Verify</p>
+                  <select value={stVerVariant} onChange={(e) => setStVerVariant(e.target.value as LpgCylinderVariant)} className="w-full px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950">
+                    <option value="14.2 kg">14.2 kg</option>
+                    <option value="5.0 kg">5.0 kg</option>
+                    <option value="19 kg">19 kg</option>
+                  </select>
+                  <div className="grid grid-cols-2 gap-2">
+                    <input type="number" min={0} value={stVerFilled} onChange={(e) => setStVerFilled(e.target.value)} placeholder="Counted Filled" className="px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono" />
+                    <input type="number" min={0} value={stVerEmpty} onChange={(e) => setStVerEmpty(e.target.value)} placeholder="Counted Empty" className="px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono" />
+                  </div>
+                  <input value={stVerNotes} onChange={(e) => setStVerNotes(e.target.value)} placeholder="Verification note (optional)" className="w-full px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950" />
+                  <button type="submit" className="w-full px-3 py-1.5 rounded bg-emerald-700 text-white font-semibold cursor-pointer">Verify Stock</button>
+                </form>
               </div>
             )}
+
+            {/* (d) Reverse a Movement with Mandatory Reason */}
+            {canOperate && (data.stock?.movements ?? []).length > 0 && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const idToReverse = revMoveId || data.stock.movements.find((m) => m.movementType !== 'REVERSAL' && !m.reversedByMovementId)?.movementId || '';
+                  if (!idToReverse) {
+                    onError('Select a non-reversed stock movement first.');
+                    return;
+                  }
+                  if (!revReason.trim()) {
+                    onError('Enter a mandatory reason to reverse a stock movement.');
+                    return;
+                  }
+                  void lpgApi
+                    .reverseStockMovement(idToReverse, revReason.trim())
+                    .then(() => {
+                      setRevMoveId('');
+                      setRevReason('');
+                      return onRefresh(`Reversed stock movement ${idToReverse}.`);
+                    })
+                    .catch((err) => onError((err as Error).message));
+                }}
+                className="rounded-md border border-amber-200 dark:border-amber-900/60 bg-amber-50/50 dark:bg-amber-950/20 p-3 flex flex-wrap items-center gap-2"
+              >
+                <span className="font-bold flex items-center gap-1 text-amber-900 dark:text-amber-200">
+                  <RotateCcw className="h-3.5 w-3.5" /> (d) Reverse Movement:
+                </span>
+                <select
+                  value={revMoveId}
+                  onChange={(e) => setRevMoveId(e.target.value)}
+                  className="px-2 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono"
+                >
+                  <option value="">Select movement...</option>
+                  {data.stock.movements
+                    .filter((m) => m.movementType !== 'REVERSAL' && !m.reversedByMovementId)
+                    .map((m) => (
+                      <option key={m.movementId} value={m.movementId}>
+                        {m.movementId} · {m.variant} {m.bucket} {m.quantityDelta > 0 ? `+${m.quantityDelta}` : m.quantityDelta} ({m.movementType})
+                      </option>
+                    ))}
+                </select>
+                <input
+                  value={revReason}
+                  onChange={(e) => setRevReason(e.target.value)}
+                  placeholder="Mandatory reversal reason *"
+                  className="flex-1 min-w-[200px] px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                  required
+                />
+                <button type="submit" className="px-3 py-1.5 rounded bg-amber-700 text-white font-semibold cursor-pointer">
+                  Reverse Entry
+                </button>
+              </form>
+            )}
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800">
+                  <tr>
+                    <th className="px-3 py-2">Movement ID</th>
+                    <th className="px-3 py-2">IST Time</th>
+                    <th className="px-3 py-2">Variant / Bucket</th>
+                    <th className="px-3 py-2">Type</th>
+                    <th className="px-3 py-2 text-right">Delta</th>
+                    <th className="px-3 py-2">Reason</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {(data.stock?.movements ?? []).length === 0 ? (
+                    <tr><td colSpan={6} className="px-3 py-5 text-center text-slate-500">No cylinder stock movements recorded yet.</td></tr>
+                  ) : (
+                    data.stock.movements.slice(0, 25).map((m) => (
+                      <tr key={m.movementId} className={m.reversedByMovementId ? 'opacity-60 line-through' : ''}>
+                        <td className="px-3 py-2 font-mono">{m.movementId}</td>
+                        <td className="px-3 py-2 font-mono text-slate-500">{m.istTimestamp.slice(0, 19).replace('T', ' ')}</td>
+                        <td className="px-3 py-2 font-mono">{m.variant} · {m.bucket}</td>
+                        <td className="px-3 py-2">{m.movementType}</td>
+                        <td className={`px-3 py-2 text-right font-mono font-bold tabular-nums ${m.quantityDelta > 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-red-700 dark:text-red-400'}`}>
+                          {m.quantityDelta > 0 ? `+${m.quantityDelta}` : m.quantityDelta}
+                        </td>
+                        <td className="px-3 py-2">{m.reason}</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       )}
@@ -362,29 +653,55 @@ export const LpgSubPanelsB: React.FC<PanelsBProps> = ({
 
       {tab === 'distributors' && (
         <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-white">LPG Distributors ({data.distributors.length})</h2>
+            {canManage && onOpenAddDistributor && (
+              <button
+                type="button"
+                onClick={onOpenAddDistributor}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded bg-[#0D2A6C] text-white text-xs font-semibold cursor-pointer"
+              >
+                <Plus className="h-3.5 w-3.5" /> Add Distributor
+              </button>
+            )}
+          </div>
           {canManage && (
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                void lpgApi.createDistributor({ name: dName, code: dCode, contactPerson: '', phone: dPhone, areaCovered: dArea, serviceWindow: '', notes: '' }).then(() => { setDName(''); setDCode(''); setDPhone(''); setDArea(''); return onRefresh('Distributor saved.'); }).catch((err) => onError((err as Error).message));
+                void lpgApi.createDistributor({ name: dName, code: dCode, agencyType: 'IOCL', status: 'Active', contactPerson: '', phone: dPhone, areaCovered: dArea, serviceWindow: '', notes: '' }).then(() => { setDName(''); setDCode(''); setDPhone(''); setDArea(''); return onRefresh('Distributor saved.'); }).catch((err) => onError((err as Error).message));
               }}
               className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-4 grid grid-cols-1 md:grid-cols-5 gap-2 text-xs"
             >
               <input value={dName} onChange={(e) => setDName(e.target.value)} placeholder="Distributor name *" className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950" />
-              <input value={dCode} onChange={(e) => setDCode(e.target.value)} placeholder="Code" className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono" />
+              <input value={dCode} onChange={(e) => setDCode(e.target.value.toUpperCase())} placeholder="Code (e.g. IOCL-001)" className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono" />
               <input value={dPhone} onChange={(e) => setDPhone(e.target.value)} placeholder="Phone" className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono" />
-              <input value={dArea} onChange={(e) => setDArea(e.target.value)} placeholder="Area covered" className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950" />
-              <button type="submit" className="px-4 py-2 rounded bg-[#0D2A6C] text-white font-semibold cursor-pointer">Add Distributor</button>
+              <input value={dArea} onChange={(e) => setDArea(e.target.value)} placeholder="Area / Block" className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950" />
+              <button type="submit" className="px-4 py-2 rounded bg-[#0D2A6C] text-white font-semibold cursor-pointer">Quick Add</button>
             </form>
           )}
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800">
-                <tr><th className="px-4 py-2.5">ID</th><th className="px-4 py-2.5">Name</th><th className="px-4 py-2.5">Code</th><th className="px-4 py-2.5">Phone</th><th className="px-4 py-2.5">Area</th></tr>
+                <tr>
+                  <th className="px-4 py-2.5">Code / ID</th>
+                  <th className="px-4 py-2.5">Name</th>
+                  <th className="px-4 py-2.5">Agency Type</th>
+                  <th className="px-4 py-2.5">Phone</th>
+                  <th className="px-4 py-2.5">Area / Block</th>
+                  <th className="px-4 py-2.5">Status</th>
+                </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {data.distributors.length === 0 ? <tr><td colSpan={5} className="px-4 py-8 text-center text-slate-500">No distributors configured yet.</td></tr> : data.distributors.map((d) => (
-                  <tr key={d.distributorId}><td className="px-4 py-2.5 font-mono">{d.distributorId}</td><td className="px-4 py-2.5 font-medium">{d.name}</td><td className="px-4 py-2.5 font-mono">{d.code}</td><td className="px-4 py-2.5 font-mono">{d.phone}</td><td className="px-4 py-2.5">{d.areaCovered}</td></tr>
+                {data.distributors.length === 0 ? <tr><td colSpan={6} className="px-4 py-8 text-center text-slate-500">No distributors configured yet.</td></tr> : data.distributors.map((d) => (
+                  <tr key={d.distributorId}>
+                    <td className="px-4 py-2.5 font-mono font-semibold">{d.code || d.distributorId}</td>
+                    <td className="px-4 py-2.5 font-medium">{d.name}</td>
+                    <td className="px-4 py-2.5">{d.agencyType ?? 'IOCL'}</td>
+                    <td className="px-4 py-2.5 font-mono">{d.phone || '—'}</td>
+                    <td className="px-4 py-2.5">{d.areaCovered || '—'}</td>
+                    <td className="px-4 py-2.5 font-semibold">{d.status ?? (d.active ? 'Active' : 'Inactive')}</td>
+                  </tr>
                 ))}
               </tbody>
             </table>
@@ -490,16 +807,21 @@ export const LpgSubPanelsB: React.FC<PanelsBProps> = ({
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800">
-              <tr><th className="px-4 py-2.5">Timestamp</th><th className="px-4 py-2.5">Actor / Role</th><th className="px-4 py-2.5">Action</th><th className="px-4 py-2.5">Entity</th><th className="px-4 py-2.5">Summary</th></tr>
+              <tr><th className="px-4 py-2.5">IST Timestamp</th><th className="px-4 py-2.5">Actor / Role</th><th className="px-4 py-2.5">Action</th><th className="px-4 py-2.5">Entity</th><th className="px-4 py-2.5">Summary</th><th className="px-4 py-2.5">Before / After</th></tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {data.auditLogs.length === 0 ? <tr><td colSpan={5} className="px-4 py-8 text-center text-slate-500">No audit entries visible for your role.</td></tr> : data.auditLogs.map((l) => (
+              {data.auditLogs.length === 0 ? <tr><td colSpan={6} className="px-4 py-8 text-center text-slate-500">No audit entries visible for your role.</td></tr> : data.auditLogs.map((l) => (
                 <tr key={l.auditId}>
-                  <td className="px-4 py-2.5 font-mono tabular-nums text-slate-500">{l.timestamp.slice(0, 19).replace('T', ' ')}</td>
+                  <td className="px-4 py-2.5 font-mono tabular-nums text-slate-500">{(l.istTimestamp || l.timestamp).slice(0, 19).replace('T', ' ')}</td>
                   <td className="px-4 py-2.5">{l.actor} · {l.role}</td>
                   <td className="px-4 py-2.5 font-mono">{l.action}</td>
                   <td className="px-4 py-2.5 font-mono">{l.entity}</td>
                   <td className="px-4 py-2.5">{l.summary}</td>
+                  <td className="px-4 py-2.5 font-mono text-[10px] text-slate-500">
+                    {l.before || l.after
+                      ? `${l.before ? `B:${JSON.stringify(l.before)}` : ''}${l.before && l.after ? ' → ' : ''}${l.after ? `A:${JSON.stringify(l.after)}` : ''}`
+                      : '—'}
+                  </td>
                 </tr>
               ))}
             </tbody>

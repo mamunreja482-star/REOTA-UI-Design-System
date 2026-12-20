@@ -21,6 +21,8 @@ import { UniversalReferenceEngine } from '../server/referenceEngine.js';
 import { ErpStore } from '../server/erpStore.js';
 import { SecurityStore } from '../server/securityStore.js';
 import { FinanceStore } from '../server/finance/financeStore.js';
+import { CscStore } from '../server/cscStore.js';
+import { AnnapurnaStore } from '../server/annapurnaStore.js';
 import { generateCustomerReferralCode } from '../server/rewardsService.js';
 
 test('Universal Reference System v2 — single canonical parser rejects legacy vouchers & accepts new format', () => {
@@ -52,28 +54,28 @@ test('Universal Reference System v2 — single canonical parser rejects legacy v
   assert.equal(pBig.serialNumber, 1000000000n);
 });
 
-test('Universal Reference System v2 — Acceptance Test 1, 2 & 10: existing IDs untouched & switch-off restores legacy generator', async () => {
+test('Universal Reference System v2 — Acceptance Test 1, 2 & 10: active by default & switch-off restores legacy generator', async () => {
   const p3 = new Phase03Store();
-  assert.equal(p3.docSequence.universal.isNewReferenceEnabled('APPLICATION'), false);
-  assert.equal(p3.docSequence.universal.isNewReferenceEnabled('CUSTOMER'), false);
+  assert.equal(p3.docSequence.universal.isNewReferenceEnabled('APPLICATION'), true);
+  assert.equal(p3.docSequence.universal.isNewReferenceEnabled('CUSTOMER'), true);
 
-  const legacyApp1 = await p3.docSequence.allocateNext('APPLICATION', 'MCA', new Date('2026-11-15T10:00:00+05:30'));
-  assert.match(legacyApp1, /^MCA-2026-27-\d{6}$/);
-
-  const emptyP3 = new Phase03Store();
-  assert.equal('universal' in emptyP3.docSequence.exportState(), false);
-
-  // Switch ON for APPLICATION -> allocates MC-AP-000000001
-  p3.docSequence.universal.setPrefixSwitch('AP', true);
   const newApp1 = await p3.docSequence.allocateNext('APPLICATION', 'MCA', new Date('2026-11-15T10:00:00+05:30'));
   assert.equal(newApp1, 'MC-AP-000000001');
   assert.ok(newApp1.length <= 16);
 
+  const emptyP3 = new Phase03Store();
+  assert.equal('universal' in emptyP3.docSequence.exportState(), false);
+
   // Switch OFF -> restores legacy generator immediately
   p3.docSequence.universal.setPrefixSwitch('AP', false);
-  const legacyApp2 = await p3.docSequence.allocateNext('APPLICATION', 'MCA', new Date('2026-11-15T10:00:00+05:30'));
-  assert.match(legacyApp2, /^MCA-2026-27-\d{6}$/);
-  assert.notEqual(legacyApp2, legacyApp1);
+  const legacyApp1 = await p3.docSequence.allocateNext('APPLICATION', 'MCA', new Date('2026-11-15T10:00:00+05:30'));
+  assert.match(legacyApp1, /^MCA-2026-27-\d{6}$/);
+
+  // Switch back ON -> resumes universal counter without collision
+  p3.docSequence.universal.setPrefixSwitch('AP', true);
+  const newApp2 = await p3.docSequence.allocateNext('APPLICATION', 'MCA', new Date('2026-11-15T10:00:00+05:30'));
+  assert.equal(newApp2, 'MC-AP-000000002');
+  assert.notEqual(newApp2, newApp1);
 });
 
 test('Universal Reference System v2 — Acceptance Test 3 & 4: Customer CU reference, referral code & dual-format lookup', async () => {
@@ -86,8 +88,7 @@ test('Universal Reference System v2 — Acceptance Test 3 & 4: Customer CU refer
   assert.equal(deriveCustomerReferralCode(legacyCustId), 'REF-2026-27-000042');
   assert.equal(generateCustomerReferralCode(legacyCustId), 'REF-2026-27-000042');
 
-  // Switch ON CU -> new customers get MC-CU-000000001; reference_no = MC-CU-000000001; referral = REF-000000001
-  p3.docSequence.universal.setPrefixSwitch('CU', true);
+  // CU is ON by default -> new customers get MC-CU-000000001; reference_no = MC-CU-000000001; referral = REF-000000001
   const newCustId = await p3.docSequence.allocateNext('CUSTOMER', 'MCC');
   assert.equal(newCustId, 'MC-CU-000000001');
   assert.equal(isAnyCustomerId(newCustId), true);
@@ -190,23 +191,24 @@ test('Universal Reference System v2 — Acceptance Test 7: date across 31 Mar / 
   assert.equal(engine.isCutoverActive('RV', new Date('2027-03-31T23:59:00+05:30')), false);
   assert.equal(engine.isCutoverActive('RV', new Date('2027-04-01T00:00:00+05:30')), true);
 
-  // Finance voucher generator: dynamic Asia/Kolkata year before cutover, universal MC-RV-000000001 when switched ON
+  // Finance voucher generator: universal MC-RV-000000001 active by default; switch-off restores legacy year format
   const sec = new SecurityStore();
   const p3 = new Phase03Store();
   const erp = new ErpStore(sec, p3);
   const finance = new FinanceStore(sec, p3, erp);
 
+  const vUniv = finance.nextVoucherNo('Receipt', new Date('2027-04-01T00:05:00+05:30'));
+  assert.equal(vUniv, 'MC-RV-000000001');
+
+  p3.docSequence.universal.setPrefixSwitch('RV', false);
   const v2026 = finance.nextVoucherNo('Receipt', new Date('2026-12-31T23:55:00+05:30'));
   const v2027 = finance.nextVoucherNo('Receipt', new Date('2027-01-01T00:05:00+05:30'));
   assert.match(v2026, /^MC-RV-2026-\d{5}$/);
   assert.match(v2027, /^MC-RV-2027-\d{5}$/);
 
   p3.docSequence.universal.setPrefixSwitch('RV', true);
-  const vUniv = finance.nextVoucherNo('Receipt', new Date('2027-04-01T00:05:00+05:30'));
-  assert.equal(vUniv, 'MC-RV-000000001');
-  p3.docSequence.universal.setPrefixSwitch('RV', false);
-  const vLegacyAgain = finance.nextVoucherNo('Receipt', new Date('2027-04-02T00:05:00+05:30'));
-  assert.match(vLegacyAgain, /^MC-RV-2027-\d{5}$/);
+  const vUniv2 = finance.nextVoucherNo('Receipt', new Date('2027-04-02T00:05:00+05:30'));
+  assert.equal(vUniv2, 'MC-RV-000000002');
 
   assert.equal(getAsiaKolkataTimestampParts(new Date('2027-03-31T20:00:00Z')).fy, '2027-28');
 });
@@ -264,4 +266,26 @@ test('Universal Reference System v2 — Acceptance Test 9 & 11: auth untouched, 
   assert.ok(rules.includes('match /ref_prefix_registry/{docId} { allow read, write: if false; }'));
   assert.ok(rules.includes('match /ref_counters/{docId} { allow read, write: if false; }'));
   assert.ok(rules.includes('match /ref_idempotency_keys/{docId} { allow read, write: if false; }'));
+
+  // All 31 active registry entries have useNewReference === true
+  assert.ok(REF_PREFIX_REGISTRY.every((entry) => entry.useNewReference === true));
+});
+
+test('Universal Reference System v2 — CSC, Annapurna, Feedback, Reassignment & Cancellation emit MC-<PREFIX>-000000001 when attached', () => {
+  const p3 = new Phase03Store();
+  const csc = new CscStore();
+  csc.setDocumentSequence(p3.docSequence);
+  assert.equal(csc.nextOrderId(), formatUniversalRef('CO', 1));
+  assert.equal(csc.nextPvcOrderId(), formatUniversalRef('PO', 1));
+  assert.equal(csc.nextGrievanceId(), formatUniversalRef('GR', 1));
+  assert.equal(csc.nextReceiptNo(), formatUniversalRef('CR', 1));
+
+  const ann = new AnnapurnaStore();
+  ann.setDocumentSequence(p3.docSequence);
+  assert.equal(ann.isUniversalCaseRefEnabled(), true);
+  assert.equal(ann.nextCaseId(), formatUniversalRef('AN', 1));
+
+  assert.equal(p3.docSequence.universal.allocateSync('FD').referenceNo, formatUniversalRef('FD', 1));
+  assert.equal(p3.docSequence.universal.allocateSync('RA').referenceNo, formatUniversalRef('RA', 1));
+  assert.equal(p3.docSequence.universal.allocateSync('CN').referenceNo, formatUniversalRef('CN', 1));
 });

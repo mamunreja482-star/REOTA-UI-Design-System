@@ -3206,12 +3206,7 @@ export function registerAppointmentRoutes(
     }
 
     return ok(res, {
-      appointment: {
-        ...sanitizePublicAppointment(record),
-        mobile: record.mobile,
-        existingCustomerId: record.existingCustomerId || '',
-        referenceNumber: record.referenceNumber || '',
-      },
+      appointment: sanitizePublicAppointment(record),
       slip: buildPublicConfirmationSlip(record, p3, { revealVerifiedFields: true }),
     });
   });

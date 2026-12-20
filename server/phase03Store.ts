@@ -1,15 +1,5 @@
 import crypto from 'node:crypto';
 import {
-  cloneWbsedclSlabs,
-  createDefaultWbsedclSlabConfig,
-  normalizeWbsedclConfig,
-  normalizeWbsedclOverflowRule,
-  normalizeWbsedclSlab,
-  type WbsedclChargeSlab,
-  type WbsedclOverflowRule,
-  type WbsedclSlabConfig,
-} from '../shared/wbsedclConfig.js';
-import {
   ApiIntegrationItem,
   BackupRecord,
   BranchItem,
@@ -768,63 +758,6 @@ export class Phase03Store {
   private blockMunicipalityNextSeq = BLOCK_MUNICIPALITY_INITIAL_NEXT_SEQ;
   public wardMaster: WardRecord[] = [];
   public wardMasterSeeded = false;
-  public wbsedclSlabConfig: WbsedclSlabConfig = createDefaultWbsedclSlabConfig();
-
-  public updateWbsedclSlabConfig(params: {
-    slabs: WbsedclChargeSlab[];
-    overflowRule?: Partial<WbsedclOverflowRule>;
-    receiptCharge?: number;
-    effectiveDate?: string;
-    reason?: string;
-    actorUserId: string;
-    now?: string;
-  }): WbsedclSlabConfig {
-    const now = params.now ?? new Date().toISOString();
-    const actor = params.actorUserId || 'ADMIN';
-    const nextVersion = Math.max(1, Number(this.wbsedclSlabConfig.currentVersion || 1)) + 1;
-    const normalizedSlabs = params.slabs
-      .map((s, idx) => normalizeWbsedclSlab(s, idx + 1, now))
-      .filter((s): s is WbsedclChargeSlab => s !== null);
-    if (normalizedSlabs.length === 0) {
-      throw new Error('At least one valid WBSEDCL slab is required.');
-    }
-    const overflowRule = normalizeWbsedclOverflowRule(
-      params.overflowRule ?? this.wbsedclSlabConfig.overflowRule
-    );
-    const receiptCharge =
-      typeof params.receiptCharge === 'number' && Number.isFinite(params.receiptCharge) && params.receiptCharge >= 0
-        ? Math.round(params.receiptCharge * 100) / 100
-        : this.wbsedclSlabConfig.receiptCharge;
-    const effectiveDate =
-      typeof params.effectiveDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(params.effectiveDate.trim())
-        ? params.effectiveDate.trim()
-        : now.slice(0, 10);
-    const reason = (params.reason || 'WBSEDCL slab configuration updated').trim().slice(0, 300);
-    const historyEntry = {
-      version: nextVersion,
-      effectiveDate,
-      slabs: cloneWbsedclSlabs(normalizedSlabs),
-      overflowRule: { ...overflowRule },
-      receiptCharge,
-      changedBy: actor,
-      changedAt: now,
-      reason,
-    };
-    const nextHistory = [historyEntry, ...(this.wbsedclSlabConfig.history || [])].slice(0, 200);
-    this.wbsedclSlabConfig = {
-      configId: 'WBSEDCL_SLAB_CONFIG',
-      serviceId: this.wbsedclSlabConfig.serviceId,
-      currentVersion: nextVersion,
-      effectiveDate,
-      slabs: cloneWbsedclSlabs(normalizedSlabs),
-      overflowRule,
-      receiptCharge,
-      updatedAt: now,
-      updatedBy: actor,
-      history: nextHistory,
-    };
-    return this.wbsedclSlabConfig;
-  }
 
   public ensureDomkalWardsSeeded(): void {
     const domkalM = this.blockMunicipalityMaster.find(
@@ -1229,7 +1162,6 @@ export class Phase03Store {
       nextRateId: this.nextRateId,
       nextBackupId: this.nextBackupId,
       nextClosingId: this.nextClosingId,
-      wbsedclSlabConfig: this.wbsedclSlabConfig,
     };
   }
 
@@ -1341,9 +1273,6 @@ export class Phase03Store {
       this.wardMasterSeeded = snapshot.wardMasterSeeded === true || this.wardMaster.length > 0;
     } else if (snapshot.wardMasterSeeded === true) {
       this.wardMasterSeeded = true;
-    }
-    if (snapshot.wbsedclSlabConfig && typeof snapshot.wbsedclSlabConfig === 'object') {
-      this.wbsedclSlabConfig = normalizeWbsedclConfig(snapshot.wbsedclSlabConfig);
     }
   }
 }

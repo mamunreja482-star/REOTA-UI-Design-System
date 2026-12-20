@@ -2,8 +2,6 @@ import type {
   AppointmentHolidayRecord,
   ServiceAppointmentSetting,
 } from '../../shared/appointmentHelpers';
-import type { WbsedclApplicationSnapshot } from '../../shared/wbsedclConfig';
-export type { WbsedclApplicationSnapshot };
 export type { AppointmentHolidayRecord, ServiceAppointmentSetting };
 export type {
   CanonicalPaymentStatus,
@@ -1241,9 +1239,7 @@ export interface ErpApplicationItem {
     wholesaleShopId?: string;
     wholesaleShopName?: string;
     serviceItems?: ApplicationServiceLineItem[];
-    wbsedclSnapshot?: WbsedclApplicationSnapshot;
   };
-  wbsedclSnapshot?: WbsedclApplicationSnapshot;
   subtotalAmount?: number;
   govtFeeAmount?: number;
   otherChargesAmount?: number;

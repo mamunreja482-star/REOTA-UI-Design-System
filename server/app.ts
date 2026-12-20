@@ -360,8 +360,10 @@ export function createApp(
   const financeStore = options.financeStore ?? new FinanceStore(store, phase03Store, erpStore);
   const reportStore = options.reportStore ?? new ReportStore();
   const cscStore = options.cscStore ?? new CscStore();
+  cscStore.setDocumentSequence(phase03Store.docSequence);
   financeStore.setCscStore(cscStore);
   const annapurnaStore = options.annapurnaStore ?? new AnnapurnaStore();
+  annapurnaStore.setDocumentSequence(phase03Store.docSequence);
   const lpgStore = options.lpgStore ?? new LpgStore();
   const reportDataEngine = new ReportDataEngine(
     store,

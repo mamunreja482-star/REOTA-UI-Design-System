@@ -39070,637 +39070,6 @@ function normalizeCustomerMaskedAadhaar(aadhaarMasked, aadhaarFallback) {
   return "";
 }
 
-// shared/billingDiscount.ts
-function toPaise(amount) {
-  if (typeof amount !== "number" || !Number.isFinite(amount)) return 0;
-  return Math.round((amount + Number.EPSILON) * 100);
-}
-function fromPaise(paise) {
-  if (typeof paise !== "number" || !Number.isFinite(paise)) return 0;
-  return Math.round(paise) / 100;
-}
-function roundCurrency2(amount) {
-  if (typeof amount !== "number" || !Number.isFinite(amount)) return 0;
-  return fromPaise(toPaise(amount));
-}
-function calculateLineTotalPaise(unitCharge, quantity) {
-  const unitPaise = toPaise(Number(unitCharge || 0));
-  const qty = Math.max(0, Math.round(Number(quantity || 0)));
-  return Math.max(0, unitPaise * qty);
-}
-function calculateDiscountedBilling(input) {
-  const subtotalPaise = Math.max(0, toPaise(Number(input.subtotal || 0)));
-  const subtotal = fromPaise(subtotalPaise);
-  const maxAllowedPercent = input.maxDiscountPercent !== void 0 && Number.isFinite(Number(input.maxDiscountPercent)) ? Math.max(0, Math.min(100, Number(input.maxDiscountPercent))) : 100;
-  const maxAllowedDiscountPaise = Math.round(subtotalPaise * maxAllowedPercent / 100);
-  const maxAllowedDiscountAmount = fromPaise(maxAllowedDiscountPaise);
-  let discountType = input.discountType === "PERCENT" ? "PERCENT" : "FLAT";
-  let rawValue = input.discountValue !== void 0 && Number.isFinite(Number(input.discountValue)) ? Math.max(0, Number(input.discountValue)) : void 0;
-  if (rawValue === void 0 && input.flatDiscountAmount !== void 0) {
-    discountType = "FLAT";
-    rawValue = Math.max(0, Number(input.flatDiscountAmount) || 0);
-  }
-  rawValue = rawValue ?? 0;
-  let discountValue = 0;
-  let computedDiscountPaise = 0;
-  if (discountType === "PERCENT") {
-    discountValue = roundCurrency2(Math.min(100, rawValue));
-    computedDiscountPaise = Math.round(subtotalPaise * discountValue / 100);
-  } else {
-    const rawFlatPaise = toPaise(rawValue);
-    const clampedFlatPaise = Math.min(subtotalPaise, rawFlatPaise);
-    discountValue = fromPaise(clampedFlatPaise);
-    computedDiscountPaise = clampedFlatPaise;
-  }
-  const exceedsMaxCap = subtotalPaise > 0 && maxAllowedPercent < 100 && computedDiscountPaise > maxAllowedDiscountPaise;
-  const discountPaise = Math.max(0, Math.min(subtotalPaise, computedDiscountPaise));
-  const netPayablePaise = Math.max(0, subtotalPaise - discountPaise);
-  const discountAmount = fromPaise(discountPaise);
-  const netPayable = fromPaise(netPayablePaise);
-  const effectiveDiscountPercent = subtotalPaise > 0 ? roundCurrency2(discountPaise / subtotalPaise * 100) : 0;
-  return {
-    subtotal,
-    discountType,
-    discountValue,
-    discountAmount,
-    effectiveDiscountPercent,
-    netPayable,
-    exceedsMaxCap,
-    maxAllowedPercent,
-    maxAllowedDiscountAmount
-  };
-}
-function validateAndCalculateBillingPaise(input) {
-  const rawSub = Number(input.subtotal);
-  if (!Number.isFinite(rawSub) || rawSub < 0) {
-    return {
-      ok: false,
-      code: "INVALID_SUBTOTAL",
-      error: "Subtotal must be a valid non-negative number."
-    };
-  }
-  const subtotalPaise = toPaise(rawSub);
-  const subtotal = fromPaise(subtotalPaise);
-  const rawType = input.discountType;
-  if (rawType !== void 0 && rawType !== null && rawType !== "" && rawType !== "FLAT" && rawType !== "PERCENT") {
-    return {
-      ok: false,
-      code: "INVALID_DISCOUNT_TYPE",
-      error: "Discount mode must be FLAT or PERCENT."
-    };
-  }
-  const discountType = rawType === "PERCENT" ? "PERCENT" : "FLAT";
-  let rawVal;
-  if (input.discountValue !== void 0 && input.discountValue !== null && String(input.discountValue) !== "") {
-    rawVal = Number(input.discountValue);
-  } else if (input.flatDiscountAmount !== void 0 && input.flatDiscountAmount !== null && String(input.flatDiscountAmount) !== "") {
-    rawVal = Number(input.flatDiscountAmount);
-  } else {
-    rawVal = 0;
-  }
-  if (!Number.isFinite(rawVal)) {
-    return {
-      ok: false,
-      code: "INVALID_DISCOUNT_VALUE",
-      error: "Discount value must be a valid number."
-    };
-  }
-  if (rawVal < 0) {
-    return {
-      ok: false,
-      code: "NEGATIVE_DISCOUNT",
-      error: "Discount cannot be negative."
-    };
-  }
-  const maxAllowedPercent = input.maxDiscountPercent !== void 0 && Number.isFinite(Number(input.maxDiscountPercent)) ? Math.max(0, Math.min(100, Number(input.maxDiscountPercent))) : 100;
-  const maxAllowedDiscountPaise = Math.round(subtotalPaise * maxAllowedPercent / 100);
-  const maxAllowedDiscountAmount = fromPaise(maxAllowedDiscountPaise);
-  let discountValue;
-  let discountPaise;
-  if (discountType === "PERCENT") {
-    if (rawVal > 100) {
-      return {
-        ok: false,
-        code: "PERCENT_EXCEEDS_100",
-        error: "Percent discount cannot exceed 100%."
-      };
-    }
-    discountValue = roundCurrency2(rawVal);
-    discountPaise = Math.round(subtotalPaise * discountValue / 100);
-  } else {
-    discountPaise = toPaise(rawVal);
-    discountValue = fromPaise(discountPaise);
-    if (discountPaise > subtotalPaise) {
-      return {
-        ok: false,
-        code: "DISCOUNT_EXCEEDS_SUBTOTAL",
-        error: `Flat discount (\u20B9${discountValue.toFixed(2)}) cannot exceed Subtotal (\u20B9${subtotal.toFixed(2)}).`
-      };
-    }
-  }
-  if (discountPaise > subtotalPaise) {
-    return {
-      ok: false,
-      code: "NEGATIVE_NET_PAYABLE",
-      error: "Discount cannot make Net Payable negative."
-    };
-  }
-  const exceedsMaxCap = subtotalPaise > 0 && maxAllowedPercent < 100 && discountPaise > maxAllowedDiscountPaise;
-  if (exceedsMaxCap) {
-    return {
-      ok: false,
-      code: "EXCEEDS_MAX_CAP",
-      error: `Discount exceeds configured cap of ${maxAllowedPercent}% (max \u20B9${maxAllowedDiscountAmount.toFixed(2)}).`
-    };
-  }
-  const netPayablePaise = subtotalPaise - discountPaise;
-  if (netPayablePaise < 0) {
-    return {
-      ok: false,
-      code: "NEGATIVE_NET_PAYABLE",
-      error: "Net Payable cannot be negative."
-    };
-  }
-  const discountAmount = fromPaise(discountPaise);
-  const netPayable = fromPaise(netPayablePaise);
-  const effectiveDiscountPercent = subtotalPaise > 0 ? roundCurrency2(discountPaise / subtotalPaise * 100) : 0;
-  return {
-    ok: true,
-    subtotal,
-    discountType,
-    discountValue,
-    discountAmount,
-    effectiveDiscountPercent,
-    netPayable,
-    exceedsMaxCap: false,
-    maxAllowedPercent,
-    maxAllowedDiscountAmount,
-    subtotalPaise,
-    discountPaise,
-    netPayablePaise
-  };
-}
-
-// shared/wbsedclConfig.ts
-var WBSEDCL_SERVICE_ID = "MCS-2026-27-000328";
-var WBSEDCL_SERVICE_NAME = "WBSEDCL Bill Payment";
-var WBSEDCL_RECEIPT_CHARGE_DEFAULT = 5;
-var WBSEDCL_DEFAULT_OVERFLOW_RULE = {
-  stepAmount: 1e3,
-  chargePerStep: 10,
-  description: "\u20B910 per \u20B91,000 or part thereof above highest active slab"
-};
-var WBSEDCL_SERVICE_FORM_FIELDS = [
-  {
-    fieldKey: "consumerId",
-    label: "Consumer ID (9-digit)",
-    fieldType: "short_text",
-    required: true,
-    enabled: true,
-    displayOrder: 1,
-    colSpan: 1,
-    placeholder: "e.g. 123456789",
-    helpText: "Enter exact 9-digit WBSEDCL Consumer ID.",
-    validationRule: "^\\d{9}$"
-  },
-  {
-    fieldKey: "installationNo",
-    label: "Installation No (8-digit, Optional)",
-    fieldType: "short_text",
-    required: false,
-    enabled: true,
-    displayOrder: 2,
-    colSpan: 1,
-    placeholder: "e.g. 12345678",
-    helpText: "Optional 8-digit Installation Number.",
-    validationRule: "^\\d{8}$"
-  },
-  {
-    fieldKey: "erpCustomerId",
-    label: "ERP Customer ID (Optional)",
-    fieldType: "short_text",
-    required: false,
-    enabled: true,
-    displayOrder: 3,
-    colSpan: 1,
-    placeholder: "Auto-linked MCC-... ID",
-    helpText: "Optional link to the active MCC-... ERP customer record.",
-    validationRule: "NONE"
-  },
-  {
-    fieldKey: "billDate",
-    label: "Bill Date",
-    fieldType: "date",
-    required: true,
-    enabled: true,
-    displayOrder: 4,
-    colSpan: 1,
-    placeholder: "YYYY-MM-DD",
-    helpText: "Electricity bill issue date.",
-    validationRule: "^\\d{4}-\\d{2}-\\d{2}$"
-  },
-  {
-    fieldKey: "installmentId",
-    label: "Installment / Bill ID",
-    fieldType: "short_text",
-    required: true,
-    enabled: true,
-    displayOrder: 5,
-    colSpan: 1,
-    placeholder: "Enter WBSEDCL Installment or Bill ID",
-    helpText: "Unique WBSEDCL bill/installment reference printed on the bill.",
-    validationRule: "NONE"
-  },
-  {
-    fieldKey: "billAmount",
-    label: "Bill Amount (\u20B9)",
-    fieldType: "number",
-    required: true,
-    enabled: true,
-    displayOrder: 6,
-    colSpan: 1,
-    placeholder: "0.00",
-    helpText: "Actual electricity bill amount before service & receipt charges.",
-    validationRule: "NUMERIC_NON_NEGATIVE",
-    minValue: 0
-  },
-  {
-    fieldKey: "applicant_name",
-    label: "Customer / Applicant Name",
-    fieldType: "short_text",
-    required: true,
-    enabled: true,
-    displayOrder: 7,
-    colSpan: 1,
-    placeholder: "Full name",
-    helpText: "Auto-populated from selected customer.",
-    validationRule: "NONE"
-  },
-  {
-    fieldKey: "applicant_mobile",
-    label: "Mobile Number",
-    fieldType: "mobile",
-    required: true,
-    enabled: true,
-    displayOrder: 8,
-    colSpan: 1,
-    placeholder: "10-digit mobile number",
-    helpText: "Auto-populated from selected customer.",
-    validationRule: "MOBILE_10"
-  },
-  {
-    fieldKey: "service_notes",
-    label: "Additional Notes",
-    fieldType: "long_text",
-    required: false,
-    enabled: true,
-    displayOrder: 9,
-    colSpan: 2,
-    placeholder: "Optional remarks or reference notes",
-    helpText: "Any counter notes for this WBSEDCL bill payment.",
-    validationRule: "NONE"
-  }
-];
-function isWbsedclService(serviceId) {
-  return String(serviceId || "").trim() === WBSEDCL_SERVICE_ID;
-}
-function buildDefaultWbsedclSlabs(now = (/* @__PURE__ */ new Date()).toISOString()) {
-  return [
-    {
-      slabId: "SLAB-1",
-      fromAmount: 0,
-      toAmount: 1e3,
-      charge: 10,
-      status: "active",
-      version: 1,
-      createdAt: now,
-      updatedAt: now,
-      updatedBy: "SYSTEM"
-    },
-    {
-      slabId: "SLAB-2",
-      fromAmount: 1001,
-      toAmount: 2e3,
-      charge: 20,
-      status: "active",
-      version: 1,
-      createdAt: now,
-      updatedAt: now,
-      updatedBy: "SYSTEM"
-    },
-    {
-      slabId: "SLAB-3",
-      fromAmount: 2001,
-      toAmount: 3499,
-      charge: 30,
-      status: "active",
-      version: 1,
-      createdAt: now,
-      updatedAt: now,
-      updatedBy: "SYSTEM"
-    },
-    {
-      slabId: "SLAB-4",
-      fromAmount: 3500,
-      toAmount: 1e4,
-      charge: 40,
-      status: "active",
-      version: 1,
-      createdAt: now,
-      updatedAt: now,
-      updatedBy: "SYSTEM"
-    }
-  ];
-}
-function cloneWbsedclSlabs(slabs) {
-  return slabs.map((s2) => ({ ...s2 }));
-}
-function createDefaultWbsedclSlabConfig(now = (/* @__PURE__ */ new Date()).toISOString()) {
-  const slabs = buildDefaultWbsedclSlabs(now);
-  const effectiveDate = now.slice(0, 10);
-  const overflowRule = { ...WBSEDCL_DEFAULT_OVERFLOW_RULE };
-  return {
-    configId: "WBSEDCL_SLAB_CONFIG",
-    serviceId: WBSEDCL_SERVICE_ID,
-    currentVersion: 1,
-    effectiveDate,
-    slabs,
-    overflowRule,
-    receiptCharge: WBSEDCL_RECEIPT_CHARGE_DEFAULT,
-    updatedAt: now,
-    updatedBy: "SYSTEM",
-    history: [
-      {
-        version: 1,
-        effectiveDate,
-        slabs: cloneWbsedclSlabs(slabs),
-        overflowRule: { ...overflowRule },
-        receiptCharge: WBSEDCL_RECEIPT_CHARGE_DEFAULT,
-        changedBy: "SYSTEM",
-        changedAt: now,
-        reason: "Initial WBSEDCL slab configuration seeded"
-      }
-    ]
-  };
-}
-function normalizeWbsedclOverflowRule(raw) {
-  const obj = raw && typeof raw === "object" ? raw : {};
-  const stepAmount = Number(obj.stepAmount);
-  const chargePerStep = Number(obj.chargePerStep);
-  const safeStep = Number.isFinite(stepAmount) && stepAmount > 0 ? Math.round(stepAmount) : WBSEDCL_DEFAULT_OVERFLOW_RULE.stepAmount;
-  const safeCharge = Number.isFinite(chargePerStep) && chargePerStep >= 0 ? fromPaise(toPaise(chargePerStep)) : WBSEDCL_DEFAULT_OVERFLOW_RULE.chargePerStep;
-  const description = typeof obj.description === "string" && obj.description.trim() ? obj.description.trim().slice(0, 240) : `\u20B9${safeCharge} per \u20B9${safeStep.toLocaleString("en-IN")} or part thereof above highest active slab`;
-  return { stepAmount: safeStep, chargePerStep: safeCharge, description };
-}
-function normalizeWbsedclSlab(raw, fallbackIndex = 1, now = (/* @__PURE__ */ new Date()).toISOString()) {
-  if (!raw || typeof raw !== "object") return null;
-  const obj = raw;
-  const fromAmount = Number(obj.fromAmount);
-  const toAmount = Number(obj.toAmount);
-  const charge = Number(obj.charge);
-  if (!Number.isFinite(fromAmount) || !Number.isFinite(toAmount) || !Number.isFinite(charge)) {
-    return null;
-  }
-  if (fromAmount < 0 || toAmount < fromAmount || charge < 0) return null;
-  const slabId = String(obj.slabId || `SLAB-${fallbackIndex}`).trim().slice(0, 40) || `SLAB-${fallbackIndex}`;
-  const version = Number(obj.version);
-  return {
-    slabId,
-    fromAmount: fromPaise(toPaise(fromAmount)),
-    toAmount: fromPaise(toPaise(toAmount)),
-    charge: fromPaise(toPaise(charge)),
-    status: obj.status === "inactive" ? "inactive" : "active",
-    version: Number.isFinite(version) && version >= 1 ? Math.floor(version) : 1,
-    createdAt: typeof obj.createdAt === "string" && obj.createdAt ? obj.createdAt : now,
-    updatedAt: typeof obj.updatedAt === "string" && obj.updatedAt ? obj.updatedAt : now,
-    updatedBy: typeof obj.updatedBy === "string" && obj.updatedBy ? obj.updatedBy : "SYSTEM"
-  };
-}
-function normalizeWbsedclConfig(raw, now = (/* @__PURE__ */ new Date()).toISOString()) {
-  const defaults = createDefaultWbsedclSlabConfig(now);
-  if (!raw || typeof raw !== "object") return defaults;
-  const obj = raw;
-  const rawSlabs = Array.isArray(obj.slabs) ? obj.slabs.map((s2, idx) => normalizeWbsedclSlab(s2, idx + 1, now)).filter((s2) => s2 !== null) : defaults.slabs;
-  const slabs = rawSlabs.length > 0 ? rawSlabs : defaults.slabs;
-  const overflowRule = normalizeWbsedclOverflowRule(obj.overflowRule);
-  const rawReceipt = Number(obj.receiptCharge);
-  const receiptCharge = Number.isFinite(rawReceipt) && rawReceipt >= 0 ? fromPaise(toPaise(rawReceipt)) : WBSEDCL_RECEIPT_CHARGE_DEFAULT;
-  const rawVersion = Number(obj.currentVersion);
-  const currentVersion = Number.isFinite(rawVersion) && rawVersion >= 1 ? Math.floor(rawVersion) : 1;
-  const effectiveDate = typeof obj.effectiveDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(obj.effectiveDate.trim()) ? obj.effectiveDate.trim() : now.slice(0, 10);
-  const updatedAt = typeof obj.updatedAt === "string" && obj.updatedAt ? obj.updatedAt : now;
-  const updatedBy = typeof obj.updatedBy === "string" && obj.updatedBy ? obj.updatedBy : "SYSTEM";
-  const rawHistory = Array.isArray(obj.history) ? obj.history : [];
-  const history = rawHistory.map((entry) => {
-    if (!entry || typeof entry !== "object") return null;
-    const e = entry;
-    const ver = Number(e.version);
-    if (!Number.isFinite(ver) || ver < 1) return null;
-    const entrySlabs = Array.isArray(e.slabs) ? e.slabs.map((s2, idx) => normalizeWbsedclSlab(s2, idx + 1, now)).filter((s2) => s2 !== null) : [];
-    const entryReceipt = Number(e.receiptCharge);
-    return {
-      version: Math.floor(ver),
-      effectiveDate: typeof e.effectiveDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(e.effectiveDate.trim()) ? e.effectiveDate.trim() : effectiveDate,
-      slabs: entrySlabs.length > 0 ? entrySlabs : cloneWbsedclSlabs(slabs),
-      overflowRule: normalizeWbsedclOverflowRule(e.overflowRule ?? overflowRule),
-      receiptCharge: Number.isFinite(entryReceipt) && entryReceipt >= 0 ? fromPaise(toPaise(entryReceipt)) : receiptCharge,
-      changedBy: typeof e.changedBy === "string" && e.changedBy ? e.changedBy : "SYSTEM",
-      changedAt: typeof e.changedAt === "string" && e.changedAt ? e.changedAt : updatedAt,
-      reason: typeof e.reason === "string" && e.reason ? e.reason.slice(0, 300) : "Configuration update"
-    };
-  }).filter((entry) => entry !== null);
-  return {
-    configId: "WBSEDCL_SLAB_CONFIG",
-    serviceId: WBSEDCL_SERVICE_ID,
-    currentVersion,
-    effectiveDate,
-    slabs,
-    overflowRule,
-    receiptCharge,
-    updatedAt,
-    updatedBy,
-    history: history.length > 0 ? history : [
-      {
-        version: currentVersion,
-        effectiveDate,
-        slabs: cloneWbsedclSlabs(slabs),
-        overflowRule: { ...overflowRule },
-        receiptCharge,
-        changedBy: updatedBy,
-        changedAt: updatedAt,
-        reason: "Initial configuration snapshot"
-      }
-    ]
-  };
-}
-function computeWbsedclPricing(configInput, rawBillAmount) {
-  const billPaise = Number.isFinite(rawBillAmount) && rawBillAmount >= 0 ? Math.max(0, toPaise(rawBillAmount)) : 0;
-  const billAmount = fromPaise(billPaise);
-  const receiptChargePaise = Math.max(
-    0,
-    toPaise(
-      Number.isFinite(configInput.receiptCharge) && configInput.receiptCharge >= 0 ? configInput.receiptCharge : WBSEDCL_RECEIPT_CHARGE_DEFAULT
-    )
-  );
-  const receiptCharge = fromPaise(receiptChargePaise);
-  const overflowRule = normalizeWbsedclOverflowRule(configInput.overflowRule);
-  const slabConfigVersion = Number.isFinite(configInput.currentVersion) && configInput.currentVersion >= 1 ? Math.floor(configInput.currentVersion) : 1;
-  const effectiveDate = configInput.effectiveDate || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
-  const activeSlabs = (Array.isArray(configInput.slabs) ? configInput.slabs : []).filter((s2) => s2 && s2.status === "active").slice().sort((a, b) => a.fromAmount - b.fromAmount);
-  const matched = activeSlabs.find(
-    (s2) => billPaise >= toPaise(s2.fromAmount) && billPaise <= toPaise(s2.toAmount)
-  );
-  if (matched) {
-    const serviceChargePaise = Math.max(0, toPaise(matched.charge));
-    const netPayablePaise2 = billPaise + serviceChargePaise + receiptChargePaise;
-    return {
-      billAmount,
-      serviceCharge: fromPaise(serviceChargePaise),
-      receiptCharge,
-      netPayable: fromPaise(netPayablePaise2),
-      totalAmount: fromPaise(netPayablePaise2),
-      slabId: matched.slabId,
-      slabVersion: matched.version,
-      slabConfigVersion,
-      effectiveDate,
-      overflowApplied: false,
-      overflowSteps: 0,
-      overflowAmount: 0,
-      overflowRule
-    };
-  }
-  const lastSlab = activeSlabs[activeSlabs.length - 1];
-  if (lastSlab && billPaise > toPaise(lastSlab.toAmount)) {
-    const extraPaise = billPaise - toPaise(lastSlab.toAmount);
-    const stepPaise2 = Math.max(100, toPaise(overflowRule.stepAmount));
-    const overflowSteps = Math.ceil(extraPaise / stepPaise2);
-    const overflowAmountPaise = overflowSteps * Math.max(0, toPaise(overflowRule.chargePerStep));
-    const serviceChargePaise = Math.max(0, toPaise(lastSlab.charge)) + overflowAmountPaise;
-    const netPayablePaise2 = billPaise + serviceChargePaise + receiptChargePaise;
-    return {
-      billAmount,
-      serviceCharge: fromPaise(serviceChargePaise),
-      receiptCharge,
-      netPayable: fromPaise(netPayablePaise2),
-      totalAmount: fromPaise(netPayablePaise2),
-      slabId: lastSlab.slabId,
-      slabVersion: lastSlab.version,
-      slabConfigVersion,
-      effectiveDate,
-      overflowApplied: overflowSteps > 0,
-      overflowSteps,
-      overflowAmount: fromPaise(overflowAmountPaise),
-      overflowRule
-    };
-  }
-  const stepPaise = Math.max(100, toPaise(overflowRule.stepAmount));
-  const fallbackSteps = billPaise > 0 ? Math.ceil(billPaise / stepPaise) : 1;
-  const fallbackServicePaise = Math.max(
-    toPaise(overflowRule.chargePerStep),
-    fallbackSteps * toPaise(overflowRule.chargePerStep)
-  );
-  const netPayablePaise = billPaise + fallbackServicePaise + receiptChargePaise;
-  return {
-    billAmount,
-    serviceCharge: fromPaise(fallbackServicePaise),
-    receiptCharge,
-    netPayable: fromPaise(netPayablePaise),
-    totalAmount: fromPaise(netPayablePaise),
-    slabId: "DEFAULT",
-    slabVersion: slabConfigVersion,
-    slabConfigVersion,
-    effectiveDate,
-    overflowApplied: billPaise > 0,
-    overflowSteps: fallbackSteps,
-    overflowAmount: fromPaise(fallbackServicePaise),
-    overflowRule
-  };
-}
-function validateWbsedclFormFields(formData, requireComplete) {
-  const safe = formData && typeof formData === "object" ? formData : {};
-  const errors = {};
-  const rawConsumerId = String(safe.consumerId ?? "").replace(/\s+/g, "");
-  if (!rawConsumerId) {
-    if (requireComplete) {
-      errors.consumerId = "Consumer ID (9-digit) is required.";
-    }
-  } else if (!/^\d{9}$/.test(rawConsumerId)) {
-    errors.consumerId = "Consumer ID must be exactly 9 digits.";
-  }
-  const rawInstallationNo = String(safe.installationNo ?? "").replace(/\s+/g, "");
-  if (rawInstallationNo && !/^\d{8}$/.test(rawInstallationNo)) {
-    errors.installationNo = "Installation No must be exactly 8 digits when provided.";
-  }
-  const rawErpCustomerId = String(safe.erpCustomerId ?? "").trim().slice(0, 64);
-  const rawBillDate = String(safe.billDate ?? "").trim();
-  if (!rawBillDate) {
-    if (requireComplete) {
-      errors.billDate = "Bill Date is required.";
-    }
-  } else if (!/^\d{4}-\d{2}-\d{2}$/.test(rawBillDate)) {
-    errors.billDate = "Bill Date must be in YYYY-MM-DD format.";
-  }
-  const rawInstallmentId = String(safe.installmentId ?? "").trim().slice(0, 80);
-  if (!rawInstallmentId && requireComplete) {
-    errors.installmentId = "Installment / Bill ID is required.";
-  }
-  const rawBillAmountStr = String(safe.billAmount ?? "").trim();
-  let billAmount = null;
-  if (!rawBillAmountStr) {
-    if (requireComplete) {
-      errors.billAmount = "Bill Amount (\u20B9) is required.";
-    }
-  } else {
-    const parsed = Number(rawBillAmountStr);
-    if (!Number.isFinite(parsed) || parsed < 0) {
-      errors.billAmount = "Bill Amount (\u20B9) must be a valid non-negative number.";
-    } else if (parsed > 1e8) {
-      errors.billAmount = "Bill Amount (\u20B9) exceeds maximum allowed limit.";
-    } else {
-      billAmount = fromPaise(toPaise(parsed));
-    }
-  }
-  return {
-    valid: Object.keys(errors).length === 0,
-    errors,
-    cleaned: {
-      consumerId: rawConsumerId,
-      installationNo: rawInstallationNo,
-      erpCustomerId: rawErpCustomerId,
-      billDate: rawBillDate,
-      installmentId: rawInstallmentId,
-      billAmount
-    }
-  };
-}
-function buildWbsedclApplicationSnapshot(params) {
-  const now = params.now ?? (/* @__PURE__ */ new Date()).toISOString();
-  return {
-    serviceId: WBSEDCL_SERVICE_ID,
-    consumerId: params.cleaned.consumerId,
-    ...params.cleaned.installationNo ? { installationNo: params.cleaned.installationNo } : {},
-    ...params.cleaned.erpCustomerId ? { erpCustomerId: params.cleaned.erpCustomerId } : {},
-    billDate: params.cleaned.billDate,
-    installmentId: params.cleaned.installmentId,
-    billAmount: params.pricing.billAmount,
-    serviceCharge: params.pricing.serviceCharge,
-    receiptCharge: params.pricing.receiptCharge,
-    netPayable: params.pricing.netPayable,
-    slabId: params.pricing.slabId,
-    slabVersion: params.pricing.slabVersion,
-    slabConfigVersion: params.pricing.slabConfigVersion,
-    effectiveDate: params.pricing.effectiveDate,
-    overflowApplied: params.pricing.overflowApplied,
-    overflowSteps: params.pricing.overflowSteps,
-    overflowAmount: params.pricing.overflowAmount,
-    overflowRule: { ...params.pricing.overflowRule },
-    locked: params.locked,
-    lockedAt: params.locked ? now : null,
-    receiptNo: params.receiptNo ?? null,
-    computedAt: now
-  };
-}
-
 // shared/appointmentHelpers.ts
 var DEFAULT_OFFICE_START_TIME = "09:30";
 var DEFAULT_OFFICE_END_TIME = "16:00";
@@ -40153,6 +39522,7 @@ var ErpStore = class {
     this.serviceCategories = [];
     this.serviceSubcategories = [];
     this.services = [];
+    this.wbsedclChargeSlabs = [];
     this.wbsedclTransactions = [];
     this.referenceFields = [];
     this.applications = [];
@@ -40251,19 +39621,6 @@ var ErpStore = class {
     };
     this.slaDueMsCache = /* @__PURE__ */ new Map();
     this.seedEnterpriseBaseline();
-    this.ensureWbsedclServiceSchemaConfigured("SYSTEM");
-  }
-  get wbsedclChargeSlabs() {
-    if (!this.phase03Store.wbsedclSlabConfig) {
-      this.phase03Store.wbsedclSlabConfig = createDefaultWbsedclSlabConfig();
-    }
-    return this.phase03Store.wbsedclSlabConfig.slabs;
-  }
-  set wbsedclChargeSlabs(nextSlabs) {
-    if (!this.phase03Store.wbsedclSlabConfig) {
-      this.phase03Store.wbsedclSlabConfig = createDefaultWbsedclSlabConfig();
-    }
-    this.phase03Store.wbsedclSlabConfig.slabs = nextSlabs;
   }
   nextNumericId(key) {
     return this.nextIds[key]++;
@@ -40749,8 +40106,7 @@ var ErpStore = class {
       customerPromises: this.customerPromises,
       recoveryFollowUps: this.recoveryFollowUps,
       reminderEvents: this.reminderEvents,
-      paymentAuditLogs: this.paymentAuditLogs,
-      wbsedclTransactions: this.wbsedclTransactions
+      paymentAuditLogs: this.paymentAuditLogs
     };
   }
   hydrateSnapshot(snapshot, opts) {
@@ -40974,13 +40330,7 @@ var ErpStore = class {
         }
       }
     }
-    if (Array.isArray(snapshot.wbsedclTransactions)) {
-      this.wbsedclTransactions = snapshot.wbsedclTransactions.filter(
-        (t) => t && typeof t.transactionId === "string"
-      );
-    }
     this.deduplicateServicesByName();
-    this.ensureWbsedclServiceSchemaConfigured("SYSTEM");
     this.reindexServiceDisplayOrder();
     this.syncSequencesFromCollections();
   }
@@ -41721,7 +41071,6 @@ var ErpStore = class {
     );
     this.phase03Store.docSequence.seed("SERVICE", "MCS", "2026-27", MAX_SEEDED_SERVICE_NUM);
     this.backfillPvcServiceMappings();
-    this.ensureWbsedclServiceSchemaConfigured("SYSTEM");
     this.reindexServiceDisplayOrder();
     this.syncSequencesFromCollections();
   }
@@ -41811,56 +41160,33 @@ var ErpStore = class {
       svc.updatedAt = now;
     }
   }
-  ensureWbsedclServiceSchemaConfigured(actorUserId = "SYSTEM") {
-    const svc = this.services.find(
-      (s2) => !s2.deletedAt && s2.serviceId === WBSEDCL_SERVICE_ID
-    );
-    if (!svc) return false;
-    const activeVer = svc.formVersions.find((v) => v.versionNo === svc.currentFormVersion) ?? svc.formVersions[svc.formVersions.length - 1];
-    const activeFields = activeVer?.fields ?? [];
-    const schemaMatches = activeFields.length === WBSEDCL_SERVICE_FORM_FIELDS.length && WBSEDCL_SERVICE_FORM_FIELDS.every((target, idx) => {
-      const cur = activeFields[idx];
-      if (!cur) return false;
-      return cur.fieldKey === target.fieldKey && cur.label === target.label && cur.fieldType === target.fieldType && Boolean(cur.required) === Boolean(target.required) && (cur.displayOrder ?? idx + 1) === target.displayOrder && (cur.colSpan ?? 2) === target.colSpan && cur.enabled !== false === target.enabled && String(cur.validationRule || "NONE") === target.validationRule;
-    });
-    if (schemaMatches) return false;
-    const now = (/* @__PURE__ */ new Date()).toISOString();
-    for (const v of svc.formVersions) {
-      if (v.status === "published") v.status = "archived";
-    }
-    const nextVerNo = Math.max(0, ...svc.formVersions.map((v) => v.versionNo)) + 1;
-    svc.formVersions.push({
-      versionNo: nextVerNo,
-      publishedAt: now,
-      publishedBy: actorUserId,
-      status: "published",
-      fields: WBSEDCL_SERVICE_FORM_FIELDS.map((f) => ({ ...f }))
-    });
-    svc.currentFormVersion = nextVerNo;
-    svc.updatedBy = actorUserId;
-    svc.updatedAt = now;
-    return true;
-  }
   ensureWbsedclSlabsSeeded() {
-    if (!this.phase03Store.wbsedclSlabConfig || !Array.isArray(this.phase03Store.wbsedclSlabConfig.slabs) || this.phase03Store.wbsedclSlabConfig.slabs.length === 0) {
-      this.phase03Store.wbsedclSlabConfig = createDefaultWbsedclSlabConfig();
+    if (this.wbsedclChargeSlabs.length === 0) {
+      const now = (/* @__PURE__ */ new Date()).toISOString();
+      this.wbsedclChargeSlabs = [
+        { slabId: "SLAB-1", fromAmount: 0, toAmount: 1e3, charge: 10, status: "active", version: 1, createdAt: now, updatedAt: now, updatedBy: "SYSTEM" },
+        { slabId: "SLAB-2", fromAmount: 1001, toAmount: 2e3, charge: 20, status: "active", version: 1, createdAt: now, updatedAt: now, updatedBy: "SYSTEM" },
+        { slabId: "SLAB-3", fromAmount: 2001, toAmount: 3499, charge: 30, status: "active", version: 1, createdAt: now, updatedAt: now, updatedBy: "SYSTEM" },
+        { slabId: "SLAB-4", fromAmount: 3500, toAmount: 1e4, charge: 40, status: "active", version: 1, createdAt: now, updatedAt: now, updatedBy: "SYSTEM" }
+      ];
     }
   }
   computeWbsedclCharge(billAmount) {
     this.ensureWbsedclSlabsSeeded();
-    const breakdown = computeWbsedclPricing(this.phase03Store.wbsedclSlabConfig, billAmount);
-    return {
-      serviceCharge: breakdown.serviceCharge,
-      slabId: breakdown.slabId,
-      slabVersion: breakdown.slabVersion,
-      slabConfigVersion: breakdown.slabConfigVersion,
-      receiptCharge: breakdown.receiptCharge,
-      netPayable: breakdown.netPayable,
-      effectiveDate: breakdown.effectiveDate,
-      overflowApplied: breakdown.overflowApplied,
-      overflowSteps: breakdown.overflowSteps,
-      overflowAmount: breakdown.overflowAmount
-    };
+    const activeSlabs = this.wbsedclChargeSlabs.filter((s2) => s2.status === "active").sort((a, b) => a.fromAmount - b.fromAmount);
+    const matched = activeSlabs.find((s2) => billAmount >= s2.fromAmount && billAmount <= s2.toAmount);
+    if (matched) {
+      return { serviceCharge: matched.charge, slabId: matched.slabId, slabVersion: matched.version };
+    }
+    const lastSlab = activeSlabs[activeSlabs.length - 1];
+    if (lastSlab && billAmount > lastSlab.toAmount) {
+      const extra = billAmount - lastSlab.toAmount;
+      const extraSteps = Math.ceil(extra / 1e3);
+      const charge2 = lastSlab.charge + extraSteps * 10;
+      return { serviceCharge: charge2, slabId: lastSlab.slabId, slabVersion: lastSlab.version };
+    }
+    const charge = Math.max(10, Math.ceil(billAmount / 1e3) * 10);
+    return { serviceCharge: charge, slabId: "DEFAULT", slabVersion: 1 };
   }
 };
 
@@ -51234,8 +50560,7 @@ function buildDomainOps(domain, stores) {
           seeded: p3.blockMunicipalityMasterSeeded,
           nextSeq: p3.exportCounters().blockMunicipalityNextSeq
         }
-      ],
-      ["wbsedclSlabConfig", p3.wbsedclSlabConfig]
+      ]
     ];
     for (const [docId, docData] of masterDocs) {
       ops.push({ collection: "masterSettings", id: docId, data: { ...docData, docId } });
@@ -51426,7 +50751,6 @@ function buildDomainOps(domain, stores) {
           recoveryFollowUps: erp.recoveryFollowUps,
           reminderEvents: erp.reminderEvents,
           paymentAuditLogs: erp.paymentAuditLogs,
-          wbsedclTransactions: erp.wbsedclTransactions,
           activities: erp.activities,
           exportLogs: erp.exportLogs,
           deletedCategoryCodes: Array.from(erp.deletedCategoryCodes),
@@ -52848,7 +52172,6 @@ async function hydrateAllStoresFromFirestore(stores, opts) {
     ...Array.isArray(bmMasterDoc?.items) ? { blockMunicipalityMaster: bmMasterDoc.items } : {},
     ...typeof bmMasterDoc?.seeded === "boolean" ? { blockMunicipalityMasterSeeded: bmMasterDoc.seeded } : {},
     ...typeof bmMasterDoc?.nextSeq === "number" ? { blockMunicipalityNextSeq: bmMasterDoc.nextSeq } : {},
-    ...masterMap.get("wbsedclSlabConfig") ? { wbsedclSlabConfig: masterMap.get("wbsedclSlabConfig") } : {},
     ...serviceRates.length > 0 ? { serviceRates: serviceRates.map((d) => d.data) } : {},
     ...branches.length > 0 ? { branches: branches.map((d) => d.data) } : {},
     ...counters.length > 0 ? { counters: counters.map((d) => d.data) } : {},
@@ -53053,7 +52376,6 @@ async function hydrateAllStoresFromFirestore(stores, opts) {
         ...paymentAuditLogs.length > 0 ? { paymentAuditLogs } : {}
       };
     })(),
-    ...Array.isArray(erpAux.wbsedclTransactions) ? { wbsedclTransactions: erpAux.wbsedclTransactions } : {},
     ...Array.isArray(erpAux.activities) ? { activities: erpAux.activities } : {},
     ...Array.isArray(erpAux.exportLogs) ? { exportLogs: erpAux.exportLogs } : {},
     ...Array.isArray(erpAux.deletedCategoryCodes) ? { deletedCategoryCodes: erpAux.deletedCategoryCodes } : {},
@@ -53716,9 +53038,6 @@ function resolveDomainsForApiPath(method, reqPath) {
   }
   if (clean.startsWith("/api/erp/services") || clean.startsWith("/api/services")) {
     return ["erp", "phase03", "csc", "phase08"];
-  }
-  if (clean.startsWith("/api/wbsedcl")) {
-    return ["phase03", "erp", "phase08"];
   }
   if (clean === "/api/erp/payments" || clean.startsWith("/api/erp/payments/") || clean.startsWith("/api/erp/recovery/") || clean === "/api/erp/refunds" || clean.startsWith("/api/erp/refunds/") || clean === "/api/erp/expenses" || clean.startsWith("/api/erp/expenses/") || clean === "/api/erp/income" || clean.startsWith("/api/erp/income/")) {
     return ["finance", "erp", "phase08"];
@@ -59089,7 +58408,6 @@ var Phase03Store = class {
     this.blockMunicipalityNextSeq = BLOCK_MUNICIPALITY_INITIAL_NEXT_SEQ;
     this.wardMaster = [];
     this.wardMasterSeeded = false;
-    this.wbsedclSlabConfig = createDefaultWbsedclSlabConfig();
     this.nextHistoryId = 2;
     this.nextProposalNum = 1;
     this.nextRateId = 4;
@@ -59104,45 +58422,6 @@ var Phase03Store = class {
     this.docSequence.seed("REFUND", "MCRF", "2026-27", 0);
     this.docSequence.seed("APPOINTMENT", "MAP", "2026-27", 0);
     this.docSequence.seed("PAYMENT_CORRECTION", "MCPC", "2026-27", 0);
-  }
-  updateWbsedclSlabConfig(params) {
-    const now = params.now ?? (/* @__PURE__ */ new Date()).toISOString();
-    const actor = params.actorUserId || "ADMIN";
-    const nextVersion = Math.max(1, Number(this.wbsedclSlabConfig.currentVersion || 1)) + 1;
-    const normalizedSlabs = params.slabs.map((s2, idx) => normalizeWbsedclSlab(s2, idx + 1, now)).filter((s2) => s2 !== null);
-    if (normalizedSlabs.length === 0) {
-      throw new Error("At least one valid WBSEDCL slab is required.");
-    }
-    const overflowRule = normalizeWbsedclOverflowRule(
-      params.overflowRule ?? this.wbsedclSlabConfig.overflowRule
-    );
-    const receiptCharge = typeof params.receiptCharge === "number" && Number.isFinite(params.receiptCharge) && params.receiptCharge >= 0 ? Math.round(params.receiptCharge * 100) / 100 : this.wbsedclSlabConfig.receiptCharge;
-    const effectiveDate = typeof params.effectiveDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(params.effectiveDate.trim()) ? params.effectiveDate.trim() : now.slice(0, 10);
-    const reason = (params.reason || "WBSEDCL slab configuration updated").trim().slice(0, 300);
-    const historyEntry = {
-      version: nextVersion,
-      effectiveDate,
-      slabs: cloneWbsedclSlabs(normalizedSlabs),
-      overflowRule: { ...overflowRule },
-      receiptCharge,
-      changedBy: actor,
-      changedAt: now,
-      reason
-    };
-    const nextHistory = [historyEntry, ...this.wbsedclSlabConfig.history || []].slice(0, 200);
-    this.wbsedclSlabConfig = {
-      configId: "WBSEDCL_SLAB_CONFIG",
-      serviceId: this.wbsedclSlabConfig.serviceId,
-      currentVersion: nextVersion,
-      effectiveDate,
-      slabs: cloneWbsedclSlabs(normalizedSlabs),
-      overflowRule,
-      receiptCharge,
-      updatedAt: now,
-      updatedBy: actor,
-      history: nextHistory
-    };
-    return this.wbsedclSlabConfig;
   }
   ensureDomkalWardsSeeded() {
     const domkalM = this.blockMunicipalityMaster.find(
@@ -59425,8 +58704,7 @@ var Phase03Store = class {
       nextProposalNum: this.nextProposalNum,
       nextRateId: this.nextRateId,
       nextBackupId: this.nextBackupId,
-      nextClosingId: this.nextClosingId,
-      wbsedclSlabConfig: this.wbsedclSlabConfig
+      nextClosingId: this.nextClosingId
     };
   }
   hydrateSnapshot(snapshot, opts) {
@@ -59532,9 +58810,6 @@ var Phase03Store = class {
       this.wardMasterSeeded = snapshot.wardMasterSeeded === true || this.wardMaster.length > 0;
     } else if (snapshot.wardMasterSeeded === true) {
       this.wardMasterSeeded = true;
-    }
-    if (snapshot.wbsedclSlabConfig && typeof snapshot.wbsedclSlabConfig === "object") {
-      this.wbsedclSlabConfig = normalizeWbsedclConfig(snapshot.wbsedclSlabConfig);
     }
   }
 };
@@ -63043,7 +62318,7 @@ function fromPaiseInt(p) {
   if (!Number.isFinite(p)) return 0;
   return Math.round(p) / 100;
 }
-function roundCurrency22(n) {
+function roundCurrency2(n) {
   return fromPaiseInt(toPaiseInt(Number(n) || 0));
 }
 function formatPaymentStatusLabel(rawStatus) {
@@ -63299,12 +62574,183 @@ function computeCustomerBalanceSummary(params) {
     totalApplications: applications.length,
     activeApplications,
     applicationsWithDue,
-    totalBilled: roundCurrency22(totalBilled),
-    totalPaid: roundCurrency22(totalPaid),
-    totalVoided: roundCurrency22(totalVoided),
-    totalRefunded: roundCurrency22(totalRefunded),
-    netCollected: roundCurrency22(netCollected),
-    balanceDue: roundCurrency22(balanceDue)
+    totalBilled: roundCurrency2(totalBilled),
+    totalPaid: roundCurrency2(totalPaid),
+    totalVoided: roundCurrency2(totalVoided),
+    totalRefunded: roundCurrency2(totalRefunded),
+    netCollected: roundCurrency2(netCollected),
+    balanceDue: roundCurrency2(balanceDue)
+  };
+}
+
+// shared/billingDiscount.ts
+function toPaise(amount) {
+  if (typeof amount !== "number" || !Number.isFinite(amount)) return 0;
+  return Math.round((amount + Number.EPSILON) * 100);
+}
+function fromPaise(paise) {
+  if (typeof paise !== "number" || !Number.isFinite(paise)) return 0;
+  return Math.round(paise) / 100;
+}
+function roundCurrency22(amount) {
+  if (typeof amount !== "number" || !Number.isFinite(amount)) return 0;
+  return fromPaise(toPaise(amount));
+}
+function calculateLineTotalPaise(unitCharge, quantity) {
+  const unitPaise = toPaise(Number(unitCharge || 0));
+  const qty = Math.max(0, Math.round(Number(quantity || 0)));
+  return Math.max(0, unitPaise * qty);
+}
+function calculateDiscountedBilling(input) {
+  const subtotalPaise = Math.max(0, toPaise(Number(input.subtotal || 0)));
+  const subtotal = fromPaise(subtotalPaise);
+  const maxAllowedPercent = input.maxDiscountPercent !== void 0 && Number.isFinite(Number(input.maxDiscountPercent)) ? Math.max(0, Math.min(100, Number(input.maxDiscountPercent))) : 100;
+  const maxAllowedDiscountPaise = Math.round(subtotalPaise * maxAllowedPercent / 100);
+  const maxAllowedDiscountAmount = fromPaise(maxAllowedDiscountPaise);
+  let discountType = input.discountType === "PERCENT" ? "PERCENT" : "FLAT";
+  let rawValue = input.discountValue !== void 0 && Number.isFinite(Number(input.discountValue)) ? Math.max(0, Number(input.discountValue)) : void 0;
+  if (rawValue === void 0 && input.flatDiscountAmount !== void 0) {
+    discountType = "FLAT";
+    rawValue = Math.max(0, Number(input.flatDiscountAmount) || 0);
+  }
+  rawValue = rawValue ?? 0;
+  let discountValue = 0;
+  let computedDiscountPaise = 0;
+  if (discountType === "PERCENT") {
+    discountValue = roundCurrency22(Math.min(100, rawValue));
+    computedDiscountPaise = Math.round(subtotalPaise * discountValue / 100);
+  } else {
+    const rawFlatPaise = toPaise(rawValue);
+    const clampedFlatPaise = Math.min(subtotalPaise, rawFlatPaise);
+    discountValue = fromPaise(clampedFlatPaise);
+    computedDiscountPaise = clampedFlatPaise;
+  }
+  const exceedsMaxCap = subtotalPaise > 0 && maxAllowedPercent < 100 && computedDiscountPaise > maxAllowedDiscountPaise;
+  const discountPaise = Math.max(0, Math.min(subtotalPaise, computedDiscountPaise));
+  const netPayablePaise = Math.max(0, subtotalPaise - discountPaise);
+  const discountAmount = fromPaise(discountPaise);
+  const netPayable = fromPaise(netPayablePaise);
+  const effectiveDiscountPercent = subtotalPaise > 0 ? roundCurrency22(discountPaise / subtotalPaise * 100) : 0;
+  return {
+    subtotal,
+    discountType,
+    discountValue,
+    discountAmount,
+    effectiveDiscountPercent,
+    netPayable,
+    exceedsMaxCap,
+    maxAllowedPercent,
+    maxAllowedDiscountAmount
+  };
+}
+function validateAndCalculateBillingPaise(input) {
+  const rawSub = Number(input.subtotal);
+  if (!Number.isFinite(rawSub) || rawSub < 0) {
+    return {
+      ok: false,
+      code: "INVALID_SUBTOTAL",
+      error: "Subtotal must be a valid non-negative number."
+    };
+  }
+  const subtotalPaise = toPaise(rawSub);
+  const subtotal = fromPaise(subtotalPaise);
+  const rawType = input.discountType;
+  if (rawType !== void 0 && rawType !== null && rawType !== "" && rawType !== "FLAT" && rawType !== "PERCENT") {
+    return {
+      ok: false,
+      code: "INVALID_DISCOUNT_TYPE",
+      error: "Discount mode must be FLAT or PERCENT."
+    };
+  }
+  const discountType = rawType === "PERCENT" ? "PERCENT" : "FLAT";
+  let rawVal;
+  if (input.discountValue !== void 0 && input.discountValue !== null && String(input.discountValue) !== "") {
+    rawVal = Number(input.discountValue);
+  } else if (input.flatDiscountAmount !== void 0 && input.flatDiscountAmount !== null && String(input.flatDiscountAmount) !== "") {
+    rawVal = Number(input.flatDiscountAmount);
+  } else {
+    rawVal = 0;
+  }
+  if (!Number.isFinite(rawVal)) {
+    return {
+      ok: false,
+      code: "INVALID_DISCOUNT_VALUE",
+      error: "Discount value must be a valid number."
+    };
+  }
+  if (rawVal < 0) {
+    return {
+      ok: false,
+      code: "NEGATIVE_DISCOUNT",
+      error: "Discount cannot be negative."
+    };
+  }
+  const maxAllowedPercent = input.maxDiscountPercent !== void 0 && Number.isFinite(Number(input.maxDiscountPercent)) ? Math.max(0, Math.min(100, Number(input.maxDiscountPercent))) : 100;
+  const maxAllowedDiscountPaise = Math.round(subtotalPaise * maxAllowedPercent / 100);
+  const maxAllowedDiscountAmount = fromPaise(maxAllowedDiscountPaise);
+  let discountValue;
+  let discountPaise;
+  if (discountType === "PERCENT") {
+    if (rawVal > 100) {
+      return {
+        ok: false,
+        code: "PERCENT_EXCEEDS_100",
+        error: "Percent discount cannot exceed 100%."
+      };
+    }
+    discountValue = roundCurrency22(rawVal);
+    discountPaise = Math.round(subtotalPaise * discountValue / 100);
+  } else {
+    discountPaise = toPaise(rawVal);
+    discountValue = fromPaise(discountPaise);
+    if (discountPaise > subtotalPaise) {
+      return {
+        ok: false,
+        code: "DISCOUNT_EXCEEDS_SUBTOTAL",
+        error: `Flat discount (\u20B9${discountValue.toFixed(2)}) cannot exceed Subtotal (\u20B9${subtotal.toFixed(2)}).`
+      };
+    }
+  }
+  if (discountPaise > subtotalPaise) {
+    return {
+      ok: false,
+      code: "NEGATIVE_NET_PAYABLE",
+      error: "Discount cannot make Net Payable negative."
+    };
+  }
+  const exceedsMaxCap = subtotalPaise > 0 && maxAllowedPercent < 100 && discountPaise > maxAllowedDiscountPaise;
+  if (exceedsMaxCap) {
+    return {
+      ok: false,
+      code: "EXCEEDS_MAX_CAP",
+      error: `Discount exceeds configured cap of ${maxAllowedPercent}% (max \u20B9${maxAllowedDiscountAmount.toFixed(2)}).`
+    };
+  }
+  const netPayablePaise = subtotalPaise - discountPaise;
+  if (netPayablePaise < 0) {
+    return {
+      ok: false,
+      code: "NEGATIVE_NET_PAYABLE",
+      error: "Net Payable cannot be negative."
+    };
+  }
+  const discountAmount = fromPaise(discountPaise);
+  const netPayable = fromPaise(netPayablePaise);
+  const effectiveDiscountPercent = subtotalPaise > 0 ? roundCurrency22(discountPaise / subtotalPaise * 100) : 0;
+  return {
+    ok: true,
+    subtotal,
+    discountType,
+    discountValue,
+    discountAmount,
+    effectiveDiscountPercent,
+    netPayable,
+    exceedsMaxCap: false,
+    maxAllowedPercent,
+    maxAllowedDiscountAmount,
+    subtotalPaise,
+    discountPaise,
+    netPayablePaise
   };
 }
 
@@ -63983,48 +63429,42 @@ function expireDueScratchCardsForCustomer(erp, customerId, nowIso = (/* @__PURE_
     const remaining = fromPaiseInt2(remainingPaisa);
     const ownerUid = card.customerUid || resolveCustomerFirebaseUid(erp, card.customerId);
     if (ownerUid && !card.customerUid) card.customerUid = ownerUid;
-    const prevStatus = card.status;
     card.status = "EXPIRED";
     let createdExpiryLedger = null;
     if (card.outcome === "WON" && remainingPaisa > 0) {
       card.redemptionStatus = "EXPIRED";
-      if (prevStatus === "SCRATCHED") {
-        const hasMatchingEarn = erp.rewardLedger.some(
-          (e) => e.entryType === "EARN" && e.walletType === "SCRATCH" && e.customerId === card.customerId && e.status !== "PENDING" && (e.cardId === card.cardId || e.idempotencyKey === `EARN-SCRATCH:${card.cardId}`)
-        );
-        const idemKey = `EXPIRY:${card.cardId}`;
-        if (hasMatchingEarn && !erp.rewardLedger.some((e) => e.idempotencyKey === idemKey)) {
-          const currentBalPaisa = toPaiseInt2(getWalletBalanceFromLedger(erp, card.customerId, "SCRATCH"));
-          const nextBalPaisa = Math.max(0, currentBalPaisa - remainingPaisa);
-          const ledgerId = deterministicRewardDocId("LED", idemKey);
-          createdExpiryLedger = {
-            ledgerId,
-            customerId: card.customerId,
-            ...ownerUid ? { customerUid: ownerUid } : {},
-            walletType: "SCRATCH",
-            entryType: "EXPIRY",
-            amount: remaining,
-            amountPaisa: remainingPaisa,
-            signedAmount: -remaining,
-            signedAmountPaisa: -remainingPaisa,
-            balanceAfter: fromPaiseInt2(nextBalPaisa),
-            balanceAfterPaisa: nextBalPaisa,
-            remainingAmount: 0,
-            remainingAmountPaisa: 0,
-            sourceRef: card.invoiceNo || card.applicationNo || card.cardId,
-            invoiceNo: card.invoiceNo,
-            applicationNo: card.applicationNo,
-            cardId: card.cardId,
-            status: "EXPIRED",
-            expiresAt: card.expiresAt,
-            reason: `Scratch card ${card.cardId} expired after validity window`,
-            actorUserId,
-            idempotencyKey: idemKey,
-            createdAt: nowIso
-          };
-          erp.rewardLedger.unshift(createdExpiryLedger);
-          updateWalletGuardInMemory(erp, card.customerId, ledgerId, "EXPIRY", nowIso);
-        }
+      const idemKey = `EXPIRY:${card.cardId}`;
+      if (!erp.rewardLedger.some((e) => e.idempotencyKey === idemKey)) {
+        const currentBalPaisa = toPaiseInt2(getWalletBalanceFromLedger(erp, card.customerId, "SCRATCH"));
+        const nextBalPaisa = Math.max(0, currentBalPaisa - remainingPaisa);
+        const ledgerId = deterministicRewardDocId("LED", idemKey);
+        createdExpiryLedger = {
+          ledgerId,
+          customerId: card.customerId,
+          ...ownerUid ? { customerUid: ownerUid } : {},
+          walletType: "SCRATCH",
+          entryType: "EXPIRY",
+          amount: remaining,
+          amountPaisa: remainingPaisa,
+          signedAmount: -remaining,
+          signedAmountPaisa: -remainingPaisa,
+          balanceAfter: fromPaiseInt2(nextBalPaisa),
+          balanceAfterPaisa: nextBalPaisa,
+          remainingAmount: 0,
+          remainingAmountPaisa: 0,
+          sourceRef: card.invoiceNo || card.applicationNo || card.cardId,
+          invoiceNo: card.invoiceNo,
+          applicationNo: card.applicationNo,
+          cardId: card.cardId,
+          status: "EXPIRED",
+          expiresAt: card.expiresAt,
+          reason: `Scratch card ${card.cardId} expired after validity window`,
+          actorUserId,
+          idempotencyKey: idemKey,
+          createdAt: nowIso
+        };
+        erp.rewardLedger.unshift(createdExpiryLedger);
+        updateWalletGuardInMemory(erp, card.customerId, ledgerId, "EXPIRY", nowIso);
       }
       expiredCount += 1;
     } else if (card.outcome === "CONSOLATION") {
@@ -64332,7 +63772,6 @@ async function redeemRewardsForInvoice(erp, params) {
           );
         }
       }
-      const cardAllocations = [];
       for (const card of activeCards.slice(0, MAX_CARDS_PER_REDEEM_TX)) {
         if (remainingNeedPaisa <= 0) break;
         const cardRemPaisa = readPaisaField(card.remainingAmountPaisa, card.remainingAmount);
@@ -64355,11 +63794,6 @@ async function redeemRewardsForInvoice(erp, params) {
         card.remainingAmountPaisa = nextRemPaisa;
         card.remainingAmount = fromPaiseInt2(nextRemPaisa);
         card.redemptionStatus = nextRemPaisa <= 0 ? "REDEEMED" : "PARTIALLY_REDEEMED";
-        cardAllocations.push({
-          cardId: card.cardId,
-          amount: fromPaiseInt2(deductPaisa),
-          amountPaisa: deductPaisa
-        });
         remainingNeedPaisa -= deductPaisa;
         scratchRedeemedPaisa += deductPaisa;
       }
@@ -64383,7 +63817,6 @@ async function redeemRewardsForInvoice(erp, params) {
           sourceRef: params.invoiceRef,
           invoiceNo: params.invoiceNo,
           applicationNo: params.applicationNo,
-          cardAllocations,
           status: "POSTED",
           reason: `Redeemed Scratch Card reward on invoice ${params.invoiceNo || params.invoiceRef}`,
           actorUserId: params.actorUserId,
@@ -64896,8 +64329,6 @@ async function reverseRewardsForInvoice(erp, params) {
     let reversedRedemptions = 0;
     let reversedReferralEarnings = 0;
     let reversedCards = 0;
-    let recoveryDueCount = 0;
-    let recoveryDuePaisa = 0;
     const touchedCards = [];
     const touchedEarnings = [];
     const createdLedgerEntries = [];
@@ -64911,128 +64342,26 @@ async function reverseRewardsForInvoice(erp, params) {
       const revAmount = fromPaiseInt2(revAmountPaisa);
       if (revAmountPaisa <= 0) continue;
       const ownerUid = entry.customerUid || resolveCustomerFirebaseUid(erp, entry.customerId);
-      let effectiveRevPaisa = revAmountPaisa;
       if (entry.walletType === "SCRATCH") {
-        const pushEx = (type, severity, message2, extra) => {
-          const dedupeKey = [type, entry.customerId, extra.cardId || "", entry.ledgerId, params.invoiceRef, ""].join("|");
-          const exceptionId = deterministicRewardDocId("REX", dedupeKey);
-          const existingEx = erp.rewardExceptions.find((x) => x.exceptionId === exceptionId);
-          if (existingEx) {
-            existingEx.lastSeenAt = nowIso;
-            existingEx.occurrenceCount = (existingEx.occurrenceCount || 1) + 1;
-            existingEx.message = message2;
-            if (existingEx.status === "RESOLVED") {
-              existingEx.status = "OPEN";
-              existingEx.resolvedAt = null;
-              existingEx.resolvedBy = null;
-            }
-            return;
-          }
-          erp.rewardExceptions.unshift({
-            exceptionId,
-            type,
-            severity,
-            status: "OPEN",
-            customerId: entry.customerId,
-            cardId: extra.cardId,
-            ledgerId: entry.ledgerId,
-            invoiceRef: params.invoiceRef,
-            expectedValue: extra.expectedValue,
-            actualValue: extra.actualValue,
-            delta: extra.delta,
-            message: message2,
-            detectedAt: nowIso,
-            lastSeenAt: nowIso,
-            occurrenceCount: 1,
-            resolvedBy: null,
-            resolvedAt: null,
-            resolutionNotes: null
-          });
-          if (erp.rewardExceptions.length > 500) erp.rewardExceptions.length = 500;
-        };
-        if (Array.isArray(entry.cardAllocations) && entry.cardAllocations.length > 0) {
-          let restoredPaisa = 0;
-          const nowMs = Date.parse(nowIso) || Date.now();
-          for (const alloc of entry.cardAllocations) {
-            const allocPaisa = Math.max(0, readPaisaField(alloc.amountPaisa, alloc.amount));
-            if (allocPaisa <= 0) continue;
-            const card = erp.scratchCards.find(
-              (c) => c.cardId === alloc.cardId && c.customerId === entry.customerId
-            );
-            if (!card) {
-              pushEx(
-                "REVERSAL_CARD_EXPIRED",
-                "HIGH",
-                `Cannot restore \u20B9${fromPaiseInt2(allocPaisa)} from invoice ${params.invoiceRef}: original card ${alloc.cardId} not found.`,
-                { cardId: alloc.cardId, expectedValue: fromPaiseInt2(allocPaisa), actualValue: 0, delta: fromPaiseInt2(allocPaisa) }
-              );
-              continue;
-            }
-            const expMs = Date.parse(card.expiresAt);
-            const isExpired = card.status === "EXPIRED" || Number.isFinite(expMs) && expMs <= nowMs;
-            if (isExpired || card.status === "REVERSED") {
-              pushEx(
-                "REVERSAL_CARD_EXPIRED",
-                "HIGH",
-                `Refund for ${params.invoiceRef} did not reactivate ${card.status === "REVERSED" ? "reversed" : "expired"} card ${card.cardId} (\u20B9${fromPaiseInt2(allocPaisa)}). Manual admin review required.`,
-                { cardId: card.cardId, expectedValue: fromPaiseInt2(allocPaisa), actualValue: 0, delta: fromPaiseInt2(allocPaisa) }
-              );
-              continue;
-            }
-            const cardRedPaisa = readPaisaField(card.redeemedAmountPaisa, card.redeemedAmount);
-            const cardRemPaisa = readPaisaField(card.remainingAmountPaisa, card.remainingAmount);
-            const restorePaisa = Math.min(allocPaisa, cardRedPaisa);
-            if (restorePaisa < allocPaisa) {
-              const shortPaisa = allocPaisa - restorePaisa;
-              pushEx(
-                "RECONCILIATION_ERROR",
-                "HIGH",
-                `Partial restore on card ${card.cardId} for ${params.invoiceRef}: allocated \u20B9${fromPaiseInt2(allocPaisa)} but only \u20B9${fromPaiseInt2(cardRedPaisa)} remained marked redeemed.`,
-                { cardId: card.cardId, expectedValue: fromPaiseInt2(allocPaisa), actualValue: fromPaiseInt2(restorePaisa), delta: fromPaiseInt2(shortPaisa) }
-              );
-            }
-            if (restorePaisa <= 0) continue;
-            const nextRedPaisa = Math.max(0, cardRedPaisa - restorePaisa);
-            const nextRemPaisa = cardRemPaisa + restorePaisa;
-            card.redeemedAmountPaisa = nextRedPaisa;
-            card.redeemedAmount = fromPaiseInt2(nextRedPaisa);
-            card.remainingAmountPaisa = nextRemPaisa;
-            card.remainingAmount = fromPaiseInt2(nextRemPaisa);
-            card.redemptionStatus = nextRedPaisa > 0 ? "PARTIALLY_REDEEMED" : "AVAILABLE";
-            if (ownerUid && !card.customerUid) card.customerUid = ownerUid;
-            touchedCards.push(card);
-            restoredPaisa += restorePaisa;
-          }
-          effectiveRevPaisa = restoredPaisa;
-        } else {
-          let leftPaisa = revAmountPaisa;
-          const candidateCards = erp.scratchCards.filter((c) => c.customerId === entry.customerId && c.outcome === "WON" && readPaisaField(c.redeemedAmountPaisa, c.redeemedAmount) > 0 && c.status !== "REVERSED").sort((a, b) => Date.parse(b.expiresAt) - Date.parse(a.expiresAt));
-          for (const card of candidateCards) {
-            if (leftPaisa <= 0) break;
-            const cardRedPaisa = readPaisaField(card.redeemedAmountPaisa, card.redeemedAmount);
-            const cardRemPaisa = readPaisaField(card.remainingAmountPaisa, card.remainingAmount);
-            const restorePaisa = Math.min(leftPaisa, cardRedPaisa);
-            const nextRedPaisa = Math.max(0, cardRedPaisa - restorePaisa);
-            const nextRemPaisa = cardRemPaisa + restorePaisa;
-            card.redeemedAmountPaisa = nextRedPaisa;
-            card.redeemedAmount = fromPaiseInt2(nextRedPaisa);
-            card.remainingAmountPaisa = nextRemPaisa;
-            card.remainingAmount = fromPaiseInt2(nextRemPaisa);
-            card.redemptionStatus = Date.parse(card.expiresAt) <= Date.parse(nowIso) ? "EXPIRED" : nextRedPaisa > 0 ? "PARTIALLY_REDEEMED" : "AVAILABLE";
-            if (ownerUid && !card.customerUid) card.customerUid = ownerUid;
-            touchedCards.push(card);
-            leftPaisa -= restorePaisa;
-          }
-          pushEx(
-            "LEGACY_REVERSAL_FALLBACK",
-            "MEDIUM",
-            `Legacy REDEEM entry ${entry.ledgerId} on ${params.invoiceRef} had no cardAllocations; used fallback restoration of \u20B9${revAmount}. Please review card balances.`,
-            { expectedValue: revAmount, actualValue: fromPaiseInt2(revAmountPaisa - leftPaisa), delta: fromPaiseInt2(leftPaisa) }
-          );
+        let leftPaisa = revAmountPaisa;
+        const candidateCards = erp.scratchCards.filter((c) => c.customerId === entry.customerId && c.outcome === "WON" && readPaisaField(c.redeemedAmountPaisa, c.redeemedAmount) > 0 && c.status !== "REVERSED").sort((a, b) => Date.parse(b.expiresAt) - Date.parse(a.expiresAt));
+        for (const card of candidateCards) {
+          if (leftPaisa <= 0) break;
+          const cardRedPaisa = readPaisaField(card.redeemedAmountPaisa, card.redeemedAmount);
+          const cardRemPaisa = readPaisaField(card.remainingAmountPaisa, card.remainingAmount);
+          const restorePaisa = Math.min(leftPaisa, cardRedPaisa);
+          const nextRedPaisa = Math.max(0, cardRedPaisa - restorePaisa);
+          const nextRemPaisa = cardRemPaisa + restorePaisa;
+          card.redeemedAmountPaisa = nextRedPaisa;
+          card.redeemedAmount = fromPaiseInt2(nextRedPaisa);
+          card.remainingAmountPaisa = nextRemPaisa;
+          card.remainingAmount = fromPaiseInt2(nextRemPaisa);
+          card.redemptionStatus = Date.parse(card.expiresAt) <= Date.parse(nowIso) ? "EXPIRED" : nextRedPaisa > 0 ? "PARTIALLY_REDEEMED" : "AVAILABLE";
+          if (ownerUid && !card.customerUid) card.customerUid = ownerUid;
+          touchedCards.push(card);
+          leftPaisa -= restorePaisa;
         }
       }
-      if (effectiveRevPaisa <= 0) continue;
-      const effectiveRevAmt = fromPaiseInt2(effectiveRevPaisa);
       const currBalPaisa = toPaiseInt2(getWalletBalanceFromLedger(erp, entry.customerId, entry.walletType));
       const revLedgerId = deterministicRewardDocId("LED", idemKey);
       const revLedger = {
@@ -65041,12 +64370,12 @@ async function reverseRewardsForInvoice(erp, params) {
         ...ownerUid ? { customerUid: ownerUid } : {},
         walletType: entry.walletType,
         entryType: "REVERSAL",
-        amount: effectiveRevAmt,
-        amountPaisa: effectiveRevPaisa,
-        signedAmount: effectiveRevAmt,
-        signedAmountPaisa: effectiveRevPaisa,
-        balanceAfter: fromPaiseInt2(currBalPaisa + effectiveRevPaisa),
-        balanceAfterPaisa: currBalPaisa + effectiveRevPaisa,
+        amount: revAmount,
+        amountPaisa: revAmountPaisa,
+        signedAmount: revAmount,
+        signedAmountPaisa: revAmountPaisa,
+        balanceAfter: fromPaiseInt2(currBalPaisa + revAmountPaisa),
+        balanceAfterPaisa: currBalPaisa + revAmountPaisa,
         sourceRef: params.invoiceRef,
         invoiceNo: entry.invoiceNo,
         applicationNo: entry.applicationNo,
@@ -65059,7 +64388,7 @@ async function reverseRewardsForInvoice(erp, params) {
       erp.rewardLedger.unshift(revLedger);
       createdLedgerEntries.push(revLedger);
       updateWalletGuardInMemory(erp, entry.customerId, revLedgerId, "REVERSE", nowIso);
-      reversedRedemptions = round22(reversedRedemptions + effectiveRevAmt);
+      reversedRedemptions = round22(reversedRedemptions + revAmount);
     }
     const refEarnings = erp.referralEarnings.filter(
       (r) => r.status === "CREDITED" && (r.applicationNo === params.invoiceRef || r.cscOrderId === params.invoiceRef || r.invoiceNo === params.invoiceRef || r.idempotencyKey === `REFERRAL-EARN:${params.invoiceRef}`)
@@ -65075,105 +64404,44 @@ async function reverseRewardsForInvoice(erp, params) {
       }
       touchedEarnings.push(earning);
       const earnedPaisa = readPaisaField(earning.earnedAmountPaisa, earning.earnedAmount);
+      const earnedAmt = fromPaiseInt2(earnedPaisa);
       const currBalPaisa = toPaiseInt2(getWalletBalanceFromLedger(erp, earning.referrerCustomerId, "REFERRAL"));
-      const debitPaisa = Math.min(currBalPaisa, earnedPaisa);
-      const shortfallPaisa = Math.max(0, earnedPaisa - debitPaisa);
-      const nextBalPaisa = Math.max(0, currBalPaisa - debitPaisa);
-      if (debitPaisa > 0) {
-        const debitAmt = fromPaiseInt2(debitPaisa);
-        const revLedgerId = deterministicRewardDocId("LED", idemKey);
-        const revLedger = {
-          ledgerId: revLedgerId,
-          customerId: earning.referrerCustomerId,
-          ...referrerUid ? { customerUid: referrerUid } : {},
-          walletType: "REFERRAL",
-          entryType: "REVERSAL",
-          amount: debitAmt,
-          amountPaisa: debitPaisa,
-          signedAmount: -debitAmt,
-          signedAmountPaisa: -debitPaisa,
-          balanceAfter: fromPaiseInt2(nextBalPaisa),
-          balanceAfterPaisa: nextBalPaisa,
-          sourceRef: params.invoiceRef,
-          invoiceNo: earning.invoiceNo,
-          applicationNo: earning.applicationNo,
-          relatedCustomerId: earning.referredCustomerId,
-          status: "REVERSED",
-          reason: `Referral income reversed due to cancellation/refund (${params.reason})`,
-          actorUserId: params.actorUserId,
-          idempotencyKey: idemKey,
-          createdAt: nowIso
-        };
-        erp.rewardLedger.unshift(revLedger);
-        createdLedgerEntries.push(revLedger);
-        updateWalletGuardInMemory(erp, earning.referrerCustomerId, revLedgerId, "REVERSE", nowIso);
-        reversedReferralEarnings = round22(reversedReferralEarnings + debitAmt);
-      }
-      if (shortfallPaisa > 0) {
-        const recIdemKey = `RECOVERY-DUE-REFERRAL:${earning.earningId}`;
-        if (!erp.rewardLedger.some((x) => x.idempotencyKey === recIdemKey)) {
-          const recAmt = fromPaiseInt2(shortfallPaisa);
-          const recLedgerId = deterministicRewardDocId("LED", recIdemKey);
-          const recEntry = {
-            ledgerId: recLedgerId,
-            customerId: earning.referrerCustomerId,
-            ...referrerUid ? { customerUid: referrerUid } : {},
-            walletType: "REFERRAL",
-            entryType: "RECOVERY_DUE",
-            amount: recAmt,
-            amountPaisa: shortfallPaisa,
-            signedAmount: 0,
-            signedAmountPaisa: 0,
-            balanceAfter: fromPaiseInt2(nextBalPaisa),
-            balanceAfterPaisa: nextBalPaisa,
-            sourceRef: params.invoiceRef,
-            invoiceNo: earning.invoiceNo,
-            applicationNo: earning.applicationNo,
-            relatedCustomerId: earning.referredCustomerId,
-            status: "PENDING",
-            reason: `Recovery due for already-spent referral earning ${earning.earningId} on refunded invoice ${params.invoiceRef} (${params.reason}). Admin maker-checker approval required.`,
-            actorUserId: params.actorUserId,
-            idempotencyKey: recIdemKey,
-            createdAt: nowIso
-          };
-          erp.rewardLedger.unshift(recEntry);
-          createdLedgerEntries.push(recEntry);
-          recoveryDueCount += 1;
-          recoveryDuePaisa += shortfallPaisa;
-          const exDedupe = ["SPENT_PRIZE_RECOVERY_DUE", earning.referrerCustomerId, "", recLedgerId, params.invoiceRef, ""].join("|");
-          const exId = deterministicRewardDocId("REX", exDedupe);
-          if (!erp.rewardExceptions.some((x) => x.exceptionId === exId)) {
-            erp.rewardExceptions.unshift({
-              exceptionId: exId,
-              type: "SPENT_PRIZE_RECOVERY_DUE",
-              severity: "HIGH",
-              status: "OPEN",
-              customerId: earning.referrerCustomerId,
-              ledgerId: recLedgerId,
-              invoiceRef: params.invoiceRef,
-              expectedValue: recAmt,
-              actualValue: 0,
-              delta: recAmt,
-              message: `Refunded invoice ${params.invoiceRef} had \u20B9${recAmt} referral income already spent. RECOVERY_DUE logged; recover only via maker-checker approval.`,
-              detectedAt: nowIso,
-              lastSeenAt: nowIso,
-              occurrenceCount: 1,
-              resolvedBy: null,
-              resolvedAt: null,
-              resolutionNotes: null
-            });
-            if (erp.rewardExceptions.length > 500) erp.rewardExceptions.length = 500;
-          }
-        }
-      }
+      const nextBalPaisa = Math.max(0, currBalPaisa - earnedPaisa);
+      const revLedgerId = deterministicRewardDocId("LED", idemKey);
+      const revLedger = {
+        ledgerId: revLedgerId,
+        customerId: earning.referrerCustomerId,
+        ...referrerUid ? { customerUid: referrerUid } : {},
+        walletType: "REFERRAL",
+        entryType: "REVERSAL",
+        amount: earnedAmt,
+        amountPaisa: earnedPaisa,
+        signedAmount: -earnedAmt,
+        signedAmountPaisa: -earnedPaisa,
+        balanceAfter: fromPaiseInt2(nextBalPaisa),
+        balanceAfterPaisa: nextBalPaisa,
+        sourceRef: params.invoiceRef,
+        invoiceNo: earning.invoiceNo,
+        applicationNo: earning.applicationNo,
+        relatedCustomerId: earning.referredCustomerId,
+        status: "REVERSED",
+        reason: `Referral income reversed due to cancellation/refund (${params.reason})`,
+        actorUserId: params.actorUserId,
+        idempotencyKey: idemKey,
+        createdAt: nowIso
+      };
+      erp.rewardLedger.unshift(revLedger);
+      createdLedgerEntries.push(revLedger);
+      updateWalletGuardInMemory(erp, earning.referrerCustomerId, revLedgerId, "REVERSE", nowIso);
+      reversedReferralEarnings = round22(reversedReferralEarnings + earnedAmt);
     }
     const issuedCards = erp.scratchCards.filter(
       (c) => c.status !== "REVERSED" && (c.applicationNo === params.invoiceRef || c.cscOrderId === params.invoiceRef || c.invoiceNo === params.invoiceRef || c.idempotencyKey === `SCRATCH-CARD:${params.invoiceRef}`)
     );
     for (const card of issuedCards) {
       const prevStatus = card.status;
-      const unspentPaisa = Math.max(0, readPaisaField(card.remainingAmountPaisa, card.remainingAmount));
-      const spentPaisa = Math.max(0, readPaisaField(card.redeemedAmountPaisa, card.redeemedAmount));
+      const revAmtPaisa = readPaisaField(card.remainingAmountPaisa, card.remainingAmount);
+      const revAmt = fromPaiseInt2(revAmtPaisa);
       const ownerUid = card.customerUid || resolveCustomerFirebaseUid(erp, card.customerId);
       if (ownerUid && !card.customerUid) card.customerUid = ownerUid;
       card.status = "REVERSED";
@@ -65181,102 +64449,37 @@ async function reverseRewardsForInvoice(erp, params) {
       card.remainingAmount = 0;
       card.remainingAmountPaisa = 0;
       touchedCards.push(card);
-      if (prevStatus === "SCRATCHED" && card.outcome === "WON") {
-        const currBalPaisa = toPaiseInt2(getWalletBalanceFromLedger(erp, card.customerId, "SCRATCH"));
-        const safeDebitPaisa = Math.min(currBalPaisa, unspentPaisa);
-        const shortfallPaisa = Math.max(0, unspentPaisa - safeDebitPaisa);
-        const totalRecoveryPaisa = spentPaisa + shortfallPaisa;
-        let nextBalPaisa = currBalPaisa;
-        if (safeDebitPaisa > 0) {
-          const idemKey = `SCRATCH-CARD-REV:${card.cardId}`;
-          if (!erp.rewardLedger.some((x) => x.idempotencyKey === idemKey)) {
-            nextBalPaisa = Math.max(0, currBalPaisa - safeDebitPaisa);
-            const safeDebitAmt = fromPaiseInt2(safeDebitPaisa);
-            const revLedgerId = deterministicRewardDocId("LED", idemKey);
-            const revLedger = {
-              ledgerId: revLedgerId,
-              customerId: card.customerId,
-              ...ownerUid ? { customerUid: ownerUid } : {},
-              walletType: "SCRATCH",
-              entryType: "REVERSAL",
-              amount: safeDebitAmt,
-              amountPaisa: safeDebitPaisa,
-              signedAmount: -safeDebitAmt,
-              signedAmountPaisa: -safeDebitPaisa,
-              balanceAfter: fromPaiseInt2(nextBalPaisa),
-              balanceAfterPaisa: nextBalPaisa,
-              sourceRef: params.invoiceRef,
-              invoiceNo: card.invoiceNo,
-              applicationNo: card.applicationNo,
-              cardId: card.cardId,
-              status: "REVERSED",
-              reason: `Scratch card ${card.cardId} unspent balance reversed due to cancellation/refund (${params.reason})`,
-              actorUserId: params.actorUserId,
-              idempotencyKey: idemKey,
-              createdAt: nowIso
-            };
-            erp.rewardLedger.unshift(revLedger);
-            createdLedgerEntries.push(revLedger);
-            updateWalletGuardInMemory(erp, card.customerId, revLedgerId, "REVERSE", nowIso);
-          }
-        }
-        if (totalRecoveryPaisa > 0) {
-          const recIdemKey = `RECOVERY-DUE-SCRATCH:${card.cardId}`;
-          if (!erp.rewardLedger.some((x) => x.idempotencyKey === recIdemKey)) {
-            const recAmt = fromPaiseInt2(totalRecoveryPaisa);
-            const recLedgerId = deterministicRewardDocId("LED", recIdemKey);
-            const recEntry = {
-              ledgerId: recLedgerId,
-              customerId: card.customerId,
-              ...ownerUid ? { customerUid: ownerUid } : {},
-              walletType: "SCRATCH",
-              entryType: "RECOVERY_DUE",
-              amount: recAmt,
-              amountPaisa: totalRecoveryPaisa,
-              signedAmount: 0,
-              signedAmountPaisa: 0,
-              balanceAfter: fromPaiseInt2(nextBalPaisa),
-              balanceAfterPaisa: nextBalPaisa,
-              sourceRef: params.invoiceRef,
-              invoiceNo: card.invoiceNo,
-              applicationNo: card.applicationNo,
-              cardId: card.cardId,
-              status: "PENDING",
-              reason: `Recovery due for already-spent scratch prize on card ${card.cardId} (${params.reason}). Admin maker-checker approval required.`,
-              actorUserId: params.actorUserId,
-              idempotencyKey: recIdemKey,
-              createdAt: nowIso
-            };
-            erp.rewardLedger.unshift(recEntry);
-            createdLedgerEntries.push(recEntry);
-            recoveryDueCount += 1;
-            recoveryDuePaisa += totalRecoveryPaisa;
-            const exDedupe = ["SPENT_PRIZE_RECOVERY_DUE", card.customerId, card.cardId, recLedgerId, params.invoiceRef, ""].join("|");
-            const exId = deterministicRewardDocId("REX", exDedupe);
-            if (!erp.rewardExceptions.some((x) => x.exceptionId === exId)) {
-              erp.rewardExceptions.unshift({
-                exceptionId: exId,
-                type: "SPENT_PRIZE_RECOVERY_DUE",
-                severity: "HIGH",
-                status: "OPEN",
-                customerId: card.customerId,
-                cardId: card.cardId,
-                ledgerId: recLedgerId,
-                invoiceRef: params.invoiceRef,
-                expectedValue: recAmt,
-                actualValue: 0,
-                delta: recAmt,
-                message: `Refunded invoice ${params.invoiceRef} had \u20B9${recAmt} scratch prize already spent (card ${card.cardId}). RECOVERY_DUE logged; recover only via maker-checker approval.`,
-                detectedAt: nowIso,
-                lastSeenAt: nowIso,
-                occurrenceCount: 1,
-                resolvedBy: null,
-                resolvedAt: null,
-                resolutionNotes: null
-              });
-              if (erp.rewardExceptions.length > 500) erp.rewardExceptions.length = 500;
-            }
-          }
+      if (prevStatus === "SCRATCHED" && card.outcome === "WON" && revAmtPaisa > 0) {
+        const idemKey = `SCRATCH-CARD-REV:${card.cardId}`;
+        if (!erp.rewardLedger.some((x) => x.idempotencyKey === idemKey)) {
+          const currBalPaisa = toPaiseInt2(getWalletBalanceFromLedger(erp, card.customerId, "SCRATCH"));
+          const nextBalPaisa = Math.max(0, currBalPaisa - revAmtPaisa);
+          const revLedgerId = deterministicRewardDocId("LED", idemKey);
+          const revLedger = {
+            ledgerId: revLedgerId,
+            customerId: card.customerId,
+            ...ownerUid ? { customerUid: ownerUid } : {},
+            walletType: "SCRATCH",
+            entryType: "REVERSAL",
+            amount: revAmt,
+            amountPaisa: revAmtPaisa,
+            signedAmount: -revAmt,
+            signedAmountPaisa: -revAmtPaisa,
+            balanceAfter: fromPaiseInt2(nextBalPaisa),
+            balanceAfterPaisa: nextBalPaisa,
+            sourceRef: params.invoiceRef,
+            invoiceNo: card.invoiceNo,
+            applicationNo: card.applicationNo,
+            cardId: card.cardId,
+            status: "REVERSED",
+            reason: `Scratch card ${card.cardId} reversed due to cancellation/refund (${params.reason})`,
+            actorUserId: params.actorUserId,
+            idempotencyKey: idemKey,
+            createdAt: nowIso
+          };
+          erp.rewardLedger.unshift(revLedger);
+          createdLedgerEntries.push(revLedger);
+          updateWalletGuardInMemory(erp, card.customerId, revLedgerId, "REVERSE", nowIso);
         }
       }
       reversedCards += 1;
@@ -65323,9 +64526,7 @@ async function reverseRewardsForInvoice(erp, params) {
     return {
       reversedRedemptions,
       reversedReferralEarnings,
-      reversedCards,
-      recoveryDueCount,
-      recoveryDueAmount: fromPaiseInt2(recoveryDuePaisa)
+      reversedCards
     };
   });
 }
@@ -65821,12 +65022,6 @@ function resolveApplicationPaymentAndRewardsHooks(params) {
   })();
 }
 function resolveLinkedErpCustomerForActor(erp, actor) {
-  const explicitCustomerId = String(actor.customerId || "").trim();
-  if (explicitCustomerId) {
-    return erp.customers.find(
-      (c) => !c.deletedAt && !c.isArchived && c.customerId === explicitCustomerId
-    );
-  }
   const normActorMob = String(actor.mobile || "").replace(/\D/g, "").slice(-10);
   return erp.customers.find((c) => {
     if (c.deletedAt || c.isArchived) return false;
@@ -66154,31 +65349,9 @@ function runRewardReconciliationJob(erp, options) {
       );
     }
   }
-  for (const entry of erp.rewardLedger) {
-    if (entry.entryType !== "EXPIRY" || entry.status === "REVERSED") continue;
-    const hasEarn = erp.rewardLedger.some(
-      (e) => e.entryType === "EARN" && e.customerId === entry.customerId && e.walletType === entry.walletType && e.status !== "PENDING" && (entry.cardId ? e.cardId === entry.cardId || e.idempotencyKey === `EARN-SCRATCH:${entry.cardId}` : Boolean(entry.sourceRef && e.sourceRef === entry.sourceRef))
-    );
-    if (!hasEarn) {
-      issuesFound += 1;
-      record(
-        "EXPIRY_WITHOUT_EARN",
-        "HIGH",
-        `Expiry ledger entry ${entry.ledgerId} has no matching EARN entry${entry.cardId ? ` for card ${entry.cardId}` : ""}.`,
-        {
-          customerId: entry.customerId,
-          cardId: entry.cardId,
-          ledgerId: entry.ledgerId,
-          invoiceRef: entry.sourceRef,
-          expectedValue: "matching EARN ledger entry",
-          actualValue: "(missing)"
-        }
-      );
-    }
-  }
   return {
     executedAt: nowIso,
-    checksRun: 7,
+    checksRun: 6,
     issuesFound,
     openExceptionsCount: erp.rewardExceptions.filter((e) => e.status === "OPEN").length,
     byType
@@ -71336,24 +70509,6 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
       return fail(res, "Valid active Service is required.", 422);
     }
     const hasPvcSelected = validRawLines.some((l) => l.isPvc);
-    const hasWbsedclSelected = validRawLines.some((l) => isWbsedclService(l.service.serviceId));
-    const modeEarly = b.submitMode === "Draft" ? "Draft" : "Submitted";
-    const wbsedclValidation = hasWbsedclSelected ? validateWbsedclFormFields(
-      b.formData && typeof b.formData === "object" ? b.formData : {},
-      modeEarly === "Submitted"
-    ) : null;
-    if (wbsedclValidation && !wbsedclValidation.valid) {
-      const errorBag = {};
-      for (const [k, v] of Object.entries(wbsedclValidation.errors)) errorBag[k] = [v];
-      return fail(res, "WBSEDCL form validation failed.", 422, errorBag);
-    }
-    const wbsedclPricing = hasWbsedclSelected ? (() => {
-      erp.ensureWbsedclSlabsSeeded();
-      return computeWbsedclPricing(
-        p3.wbsedclSlabConfig,
-        wbsedclValidation?.cleaned.billAmount ?? 0
-      );
-    })() : null;
     const requestedShopId = typeof b.wholesaleShopId === "string" && b.wholesaleShopId.trim() ? sanitizeText(b.wholesaleShopId.trim()) : void 0;
     let pvcQuote = null;
     if (hasPvcSelected) {
@@ -71400,14 +70555,6 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
           appliedRate: quotedLine.unitCharge,
           rateSource: quotedLine.rateSource,
           quotedAt: pvcQuote?.quotedAt
-        });
-      } else if (isWbsedclService(svc.serviceId) && wbsedclPricing) {
-        resolvedItems.push({
-          service: svc,
-          quantity: 1,
-          unitCharge: wbsedclPricing.serviceCharge,
-          formVersion: formVer,
-          isPvc: false
         });
       } else {
         const unifiedMatch = req.app?.locals?.unifiedServicesStore?.getServiceById?.(svc.serviceId);
@@ -71512,8 +70659,8 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
       (sum, item) => sum + toPaise(item.lineTotal),
       0
     );
-    const rawGovtFee = wbsedclPricing ? wbsedclPricing.billAmount : b.govtFeeAmount !== void 0 && b.govtFeeAmount !== null && String(b.govtFeeAmount) !== "" ? Number(b.govtFeeAmount) : 0;
-    const rawOtherCharges = wbsedclPricing ? wbsedclPricing.receiptCharge : b.otherChargesAmount !== void 0 && b.otherChargesAmount !== null && String(b.otherChargesAmount) !== "" ? Number(b.otherChargesAmount) : 0;
+    const rawGovtFee = b.govtFeeAmount !== void 0 && b.govtFeeAmount !== null && String(b.govtFeeAmount) !== "" ? Number(b.govtFeeAmount) : 0;
+    const rawOtherCharges = b.otherChargesAmount !== void 0 && b.otherChargesAmount !== null && String(b.otherChargesAmount) !== "" ? Number(b.otherChargesAmount) : 0;
     if (!Number.isFinite(rawGovtFee) || rawGovtFee < 0) {
       return fail(res, "Government fee amount must be a valid non-negative number.", 422);
     }
@@ -71773,16 +70920,6 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
               createdAt: now
             };
           }
-          const wbsedclAppSnapshot = wbsedclValidation && wbsedclPricing ? buildWbsedclApplicationSnapshot({
-            cleaned: {
-              ...wbsedclValidation.cleaned,
-              erpCustomerId: wbsedclValidation.cleaned.erpCustomerId || customer.customerId
-            },
-            pricing: wbsedclPricing,
-            locked: mode === "Submitted",
-            receiptNo: null,
-            now
-          }) : void 0;
           const newApp = {
             id: erp.nextNumericId("app"),
             applicationNo,
@@ -71816,10 +70953,8 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
               ...pvcQuote?.wholesaleShop ? {
                 wholesaleShopId: pvcQuote.wholesaleShop.id,
                 wholesaleShopName: pvcQuote.wholesaleShop.shopName
-              } : {},
-              ...wbsedclAppSnapshot ? { wbsedclSnapshot: wbsedclAppSnapshot } : {}
+              } : {}
             },
-            ...wbsedclAppSnapshot ? { wbsedclSnapshot: wbsedclAppSnapshot } : {},
             subtotalAmount: grossBillAmount,
             govtFeeAmount,
             otherChargesAmount,
@@ -72011,50 +71146,6 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
               docId: `paymentAuditLog:${payAudit.auditId}`,
               record: payAudit,
               requireExpectedIfExisting: false
-            });
-            if (newApp.wbsedclSnapshot) {
-              newApp.wbsedclSnapshot.receiptNo = receiptNo;
-              if (newApp.serviceSnapshot.wbsedclSnapshot) {
-                newApp.serviceSnapshot.wbsedclSnapshot.receiptNo = receiptNo;
-              }
-              erp.wbsedclTransactions.unshift({
-                transactionId: initialPaymentRecord.transactionId,
-                receiptNo,
-                applicationNo,
-                customerId: customer.customerId,
-                consumerId: newApp.wbsedclSnapshot.consumerId,
-                ...newApp.wbsedclSnapshot.installationNo ? { installationNo: newApp.wbsedclSnapshot.installationNo } : {},
-                billDate: newApp.wbsedclSnapshot.billDate,
-                installmentId: newApp.wbsedclSnapshot.installmentId,
-                billAmount: newApp.wbsedclSnapshot.billAmount,
-                serviceCharge: newApp.wbsedclSnapshot.serviceCharge,
-                receiptCharge: newApp.wbsedclSnapshot.receiptCharge,
-                amount: newApp.wbsedclSnapshot.netPayable,
-                slabId: newApp.wbsedclSnapshot.slabId,
-                slabVersion: newApp.wbsedclSnapshot.slabVersion,
-                slabConfigVersion: newApp.wbsedclSnapshot.slabConfigVersion,
-                effectiveDate: newApp.wbsedclSnapshot.effectiveDate,
-                overflowApplied: newApp.wbsedclSnapshot.overflowApplied,
-                overflowSteps: newApp.wbsedclSnapshot.overflowSteps,
-                overflowAmount: newApp.wbsedclSnapshot.overflowAmount,
-                paymentMethod: method,
-                verificationStatus: initialPaymentRecord.verificationStatus,
-                serviceId: WBSEDCL_SERVICE_ID,
-                serviceName: WBSEDCL_SERVICE_NAME,
-                customerName: customer.fullName,
-                recordedBy: actor.userId,
-                createdAt: now
-              });
-            }
-          }
-          if (newApp.wbsedclSnapshot) {
-            erp.addActivity({
-              actorUserId: actor.userId,
-              actorRole: actor.role,
-              action: mode === "Submitted" ? "WBSEDCL_APPLICATION_SUBMITTED" : "WBSEDCL_APPLICATION_DRAFT",
-              applicationNo,
-              newValue: `WBSEDCL ${mode} \xB7 Customer ${customer.customerId} \xB7 Consumer ${newApp.wbsedclSnapshot.consumerId || "-"} \xB7 Bill \u20B9${newApp.wbsedclSnapshot.billAmount} + Svc \u20B9${newApp.wbsedclSnapshot.serviceCharge} + Rcpt \u20B9${newApp.wbsedclSnapshot.receiptCharge} = \u20B9${newApp.wbsedclSnapshot.netPayable} \xB7 Slab v${newApp.wbsedclSnapshot.slabConfigVersion}${newApp.wbsedclSnapshot.receiptNo ? ` \xB7 Receipt ${newApp.wbsedclSnapshot.receiptNo}` : ""}`,
-              ipAddress: getClientIp(req)
             });
           }
           if (mode === "Submitted" && expectedBalanceDuePaise > 0 && resolvedPromisedDate) {
@@ -72608,40 +71699,6 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
           const makeRecId = (prefix) => `${prefix}-${Date.now().toString(36).toUpperCase()}-${import_node_crypto12.default.randomBytes(3).toString("hex").toUpperCase()}`;
           if (isDraftSubmit) {
             application.submissionDate = now;
-            if ((isWbsedclService(application.serviceId) || application.wbsedclSnapshot) && !application.wbsedclSnapshot?.locked) {
-              const wbVal = validateWbsedclFormFields(
-                application.formData && typeof application.formData === "object" ? application.formData : {},
-                true
-              );
-              if (!wbVal.valid) {
-                throw new HttpValidationError(
-                  Object.values(wbVal.errors)[0] || "WBSEDCL required fields must be valid before submitting.",
-                  422
-                );
-              }
-              erp.ensureWbsedclSlabsSeeded();
-              const wbPricing = computeWbsedclPricing(
-                p3.wbsedclSlabConfig,
-                wbVal.cleaned.billAmount ?? 0
-              );
-              const lockedSnap = buildWbsedclApplicationSnapshot({
-                cleaned: {
-                  ...wbVal.cleaned,
-                  erpCustomerId: wbVal.cleaned.erpCustomerId || application.customerId
-                },
-                pricing: wbPricing,
-                locked: true,
-                receiptNo: application.wbsedclSnapshot?.receiptNo ?? null,
-                now
-              });
-              application.wbsedclSnapshot = lockedSnap;
-              application.serviceSnapshot.wbsedclSnapshot = lockedSnap;
-              application.govtFeeAmount = wbPricing.billAmount;
-              application.otherChargesAmount = wbPricing.receiptCharge;
-              application.grossBillAmount = wbPricing.netPayable;
-              application.subtotalAmount = wbPricing.netPayable;
-              application.serviceSnapshot.customerChargeSnapshot = wbPricing.serviceCharge;
-            }
           }
           application.status = targetStatus;
           if (targetStatus === "Completed" || targetStatus === "Approved") {
@@ -72750,46 +71807,6 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
                     requireExpectedIfExisting: false
                   });
                 }
-              }
-              if (application.wbsedclSnapshot && createdPaymentRecord.receiptNo) {
-                application.wbsedclSnapshot.receiptNo = createdPaymentRecord.receiptNo;
-                application.wbsedclSnapshot.locked = true;
-                if (!application.wbsedclSnapshot.lockedAt) {
-                  application.wbsedclSnapshot.lockedAt = now;
-                }
-                if (application.serviceSnapshot.wbsedclSnapshot) {
-                  application.serviceSnapshot.wbsedclSnapshot.receiptNo = createdPaymentRecord.receiptNo;
-                  application.serviceSnapshot.wbsedclSnapshot.locked = true;
-                  application.serviceSnapshot.wbsedclSnapshot.lockedAt = application.wbsedclSnapshot.lockedAt;
-                }
-                erp.wbsedclTransactions.unshift({
-                  transactionId: createdPaymentRecord.transactionId,
-                  receiptNo: createdPaymentRecord.receiptNo,
-                  applicationNo: application.applicationNo,
-                  customerId: application.customerId,
-                  consumerId: application.wbsedclSnapshot.consumerId,
-                  ...application.wbsedclSnapshot.installationNo ? { installationNo: application.wbsedclSnapshot.installationNo } : {},
-                  billDate: application.wbsedclSnapshot.billDate,
-                  installmentId: application.wbsedclSnapshot.installmentId,
-                  billAmount: application.wbsedclSnapshot.billAmount,
-                  serviceCharge: application.wbsedclSnapshot.serviceCharge,
-                  receiptCharge: application.wbsedclSnapshot.receiptCharge,
-                  amount: application.wbsedclSnapshot.netPayable,
-                  slabId: application.wbsedclSnapshot.slabId,
-                  slabVersion: application.wbsedclSnapshot.slabVersion,
-                  slabConfigVersion: application.wbsedclSnapshot.slabConfigVersion,
-                  effectiveDate: application.wbsedclSnapshot.effectiveDate,
-                  overflowApplied: application.wbsedclSnapshot.overflowApplied,
-                  overflowSteps: application.wbsedclSnapshot.overflowSteps,
-                  overflowAmount: application.wbsedclSnapshot.overflowAmount,
-                  paymentMethod: createdPaymentRecord.paymentMethod,
-                  verificationStatus: createdPaymentRecord.verificationStatus,
-                  serviceId: WBSEDCL_SERVICE_ID,
-                  serviceName: WBSEDCL_SERVICE_NAME,
-                  customerName: application.customerSnapshot.fullName,
-                  recordedBy: actor.userId,
-                  createdAt: now
-                });
               }
               if (cscStore && createdPaymentRecord.verificationStatus === "Confirmed") {
                 mirroredPvc = cscStore.mirrorApplicationPaymentToPvcOrder({
@@ -73110,23 +72127,6 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
       return fail(res, "Form data validation failed.", 422, errorBag);
     }
     const prevApp = fastCloneSnapshotValue(application);
-    if (application.wbsedclSnapshot?.locked) {
-      const incoming = req.body?.formData && typeof req.body.formData === "object" ? req.body.formData : {};
-      if (incoming.billAmount !== void 0 && toPaise(Number(incoming.billAmount)) !== toPaise(application.wbsedclSnapshot.billAmount)) {
-        return fail(
-          res,
-          "WBSEDCL submitted bill snapshot is locked and cannot be modified after submission.",
-          409
-        );
-      }
-      validation.cleaned.consumerId = application.wbsedclSnapshot.consumerId;
-      if (application.wbsedclSnapshot.installationNo) {
-        validation.cleaned.installationNo = application.wbsedclSnapshot.installationNo;
-      }
-      validation.cleaned.billDate = application.wbsedclSnapshot.billDate;
-      validation.cleaned.installmentId = application.wbsedclSnapshot.installmentId;
-      validation.cleaned.billAmount = application.wbsedclSnapshot.billAmount;
-    }
     try {
       const snapshotKeys = new Set(application.serviceSnapshot.formFieldsSnapshot.map((f) => f.fieldKey));
       const preservedHistorical = {};
@@ -76912,116 +75912,34 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
     const applicationNo = b.applicationNo ? sanitizeText(String(b.applicationNo)).trim() : void 0;
     const invoiceNo = b.invoiceNo ? sanitizeText(String(b.invoiceNo)).trim() : void 0;
     const cscOrderId = b.cscOrderId ? sanitizeText(String(b.cscOrderId)).trim() : void 0;
+    if (actor.role === "CUSTOMER" && applicationNo) {
+      const appObj = erp.applications.find((a) => a.applicationNo === applicationNo);
+      if (appObj && linkedCustomer && appObj.customerId !== linkedCustomer.customerId) {
+        return fail(res, "Forbidden: customers can only submit feedback for their own invoices.", 403);
+      }
+    }
     const invoiceKey = invoiceNo || applicationNo || cscOrderId;
-    if (actor.role === "CUSTOMER" && invoiceKey && !linkedCustomer) {
-      return fail(
-        res,
-        "Forbidden: customer account must be linked to a verified customer profile to submit feedback for an invoice/application/order.",
-        403
-      );
-    }
-    let appRef = void 0;
-    let cscOrderRef = void 0;
-    let verifiedRefOwnerId = void 0;
-    let isCompletedInvoice = false;
-    const verifyOwner = (ownerId, label) => {
-      if (!ownerId) return false;
-      if (actor.role === "CUSTOMER" && ownerId !== linkedCustomer.customerId) {
-        fail(res, "Forbidden: customers can only submit feedback for their own invoices.", 403);
-        return false;
-      }
-      if (linkedCustomer && ownerId !== linkedCustomer.customerId) {
-        fail(res, `Forbidden: ${label} belongs to a different customer.`, 403);
-        return false;
-      }
-      if (verifiedRefOwnerId && verifiedRefOwnerId !== ownerId) {
-        fail(res, `Provided ${label} does not belong to the same customer as the other reference.`, 422);
-        return false;
-      }
-      verifiedRefOwnerId = ownerId;
-      return true;
-    };
-    if (applicationNo) {
-      appRef = erp.applications.find(
-        (a) => a.applicationNo === applicationNo && !a.archivedAt && !a.deletedAt
-      );
-      if (!appRef) {
-        return fail(res, `Application ${applicationNo} not found.`, 404);
-      }
-      if (!verifyOwner(appRef.customerId, `application ${applicationNo}`)) return;
-      if (appRef.status !== "Completed") {
-        return fail(res, "Feedback can only be submitted for Completed applications.", 422);
-      }
-      isCompletedInvoice = true;
-    }
-    if (invoiceNo) {
-      const activePay = erp.payments.find(
-        (p) => p.invoiceNo === invoiceNo && !p.isVoided && !p.isReversed && p.verificationStatus !== "Voided" && p.verificationStatus !== "Reversed" && p.verificationStatus !== "Rejected"
-      );
-      if (activePay) {
-        const payApp = erp.applications.find(
-          (a) => a.applicationNo === activePay.applicationNo && !a.archivedAt && !a.deletedAt
-        );
-        if (!payApp) {
-          return fail(res, `Application for invoice ${invoiceNo} not found.`, 404);
-        }
-        if (applicationNo && payApp.applicationNo !== applicationNo) {
-          return fail(res, `invoiceNo ${invoiceNo} does not match applicationNo ${applicationNo}.`, 422);
-        }
-        if (!verifyOwner(activePay.customerId || payApp.customerId, `invoice ${invoiceNo}`)) return;
-        if (payApp.customerId && payApp.customerId !== (activePay.customerId || payApp.customerId)) {
-          return fail(res, `Invoice ${invoiceNo} ownership mismatch.`, 403);
-        }
-        if (payApp.status !== "Completed") {
-          return fail(res, "Feedback can only be submitted for Completed invoices.", 422);
-        }
-        if (!appRef) appRef = payApp;
-        isCompletedInvoice = true;
-      } else {
-        const anyVoidedPay = erp.payments.find((p) => p.invoiceNo === invoiceNo);
-        if (anyVoidedPay) {
-          return fail(res, `Invoice ${invoiceNo} is voided, reversed, or rejected.`, 422);
-        }
-        const syntheticApp = erp.applications.find(
-          (a) => `INV-${a.applicationNo}` === invoiceNo && !a.archivedAt && !a.deletedAt
-        );
-        if (!syntheticApp) {
-          return fail(res, `Invoice ${invoiceNo} not found.`, 404);
-        }
-        if (applicationNo && syntheticApp.applicationNo !== applicationNo) {
-          return fail(res, `invoiceNo ${invoiceNo} does not match applicationNo ${applicationNo}.`, 422);
-        }
-        if (!verifyOwner(syntheticApp.customerId, `invoice ${invoiceNo}`)) return;
-        if (syntheticApp.status !== "Completed") {
-          return fail(res, "Feedback can only be submitted for Completed invoices.", 422);
-        }
-        if (!appRef) appRef = syntheticApp;
-        isCompletedInvoice = true;
-      }
-    }
-    if (cscOrderId) {
-      const cscOrders = cscStore?.orders ?? req.app?.locals?.cscStore?.orders ?? [];
-      cscOrderRef = cscOrders.find(
-        (o) => o.orderId === cscOrderId || o.id === cscOrderId
-      );
-      if (!cscOrderRef) {
-        return fail(res, `CSC order ${cscOrderId} not found.`, 404);
-      }
-      if (!verifyOwner(cscOrderRef.customerId, `CSC order ${cscOrderId}`)) return;
-      if (cscOrderRef.applicationStatus !== "Completed") {
-        return fail(res, "Feedback can only be submitted for Completed CSC orders.", 422);
-      }
-      isCompletedInvoice = true;
-    }
     const now = (/* @__PURE__ */ new Date()).toISOString();
     if (invoiceKey) {
       const existing = erp.feedbacks.find(
         (f) => invoiceNo && f.invoiceNo === invoiceNo || applicationNo && f.applicationNo === applicationNo || cscOrderId && f.cscOrderId === cscOrderId
       );
       if (existing) {
+        if (existing.allowAdminEdit || securityStore.isMasterAdminUser(actor) || securityStore.hasPermission(actor, "customers", "MANAGE")) {
+          existing.rating = ratingNum;
+          existing.comments = comments;
+          existing.serviceName = sanitizeText(String(b.serviceName || existing.serviceName || "General Service"));
+          if (b.serviceId) existing.serviceId = sanitizeText(String(b.serviceId));
+          if (b.serviceCompletionDate) {
+            existing.serviceCompletionDate = sanitizeText(String(b.serviceCompletionDate)).slice(0, 24);
+          }
+          existing.allowAdminEdit = false;
+          existing.updatedAt = now;
+          return ok(res, existing, `Feedback ${existing.feedbackNo} updated.`);
+        }
         return fail(
           res,
-          `Feedback (${existing.feedbackNo}) already exists for invoice/reference ${invoiceKey}. Edits are allowed only via PATCH /api/erp/feedback/${existing.feedbackNo}.`,
+          `Feedback (${existing.feedbackNo}) has already been submitted for invoice/reference ${invoiceKey}. Ask Admin to permit an update if changes are needed.`,
           409
         );
       }
@@ -77040,6 +75958,10 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
       return Object.keys(out).length > 0 ? out : void 0;
     };
     const ratingBreakdown = sanitizeRatingBreakdown(b.ratingBreakdown);
+    const appRef = applicationNo ? erp.applications.find((a) => a.applicationNo === applicationNo) : void 0;
+    const isCompletedInvoice = Boolean(
+      appRef && appRef.status === "Completed" && !appRef.archivedAt && !appRef.deletedAt
+    );
     const selfRewardBlocked = actor.role !== "CUSTOMER" && isStaffSelfFeedback(erp, actor, mobileRes.normalized, linkedCustomer?.customerId);
     const rewardStatus = !invoiceKey ? "INELIGIBLE" : selfRewardBlocked ? "BLOCKED_SELF_REWARD" : !isCompletedInvoice ? "INELIGIBLE" : "INELIGIBLE";
     if (selfRewardBlocked) {
@@ -77379,7 +76301,7 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
     const canModerateFeedback = actor.role !== "CUSTOMER" && (securityStore.hasPermission(actor, "applications", "APPROVE") || securityStore.hasPermission(actor, "customers", "EDIT"));
     if (actor.role === "CUSTOMER") {
       const linked = resolveLinkedErpCustomerForActor(erp, actor);
-      const isOwner = target.customerId ? Boolean(linked && target.customerId === linked.customerId) : target.submittedBy === actor.userId || Boolean(actor.mobile && normalizePhone(target.mobile) === normalizePhone(actor.mobile));
+      const isOwner = target.submittedBy === actor.userId || linked && target.customerId === linked.customerId || normalizePhone(target.mobile) === normalizePhone(actor.mobile);
       if (!isOwner) return fail(res, "Forbidden: cannot modify another customer feedback.", 403);
       if (!target.allowAdminEdit) {
         return fail(res, "Feedback updates require Admin permission once submitted.", 403);
@@ -77388,37 +76310,6 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
       return fail(res, "Forbidden: Missing permission to modify feedback records.", 403);
     }
     const b = req.body ?? {};
-    const immutableKeys = [
-      "customerId",
-      "invoiceNo",
-      "applicationNo",
-      "cscOrderId",
-      "invoiceId",
-      "feedbackNo",
-      "submittedBy",
-      "rewardStatus",
-      "scratchCardId"
-    ];
-    for (const key of immutableKeys) {
-      if (b[key] !== void 0 && String(b[key] ?? "") !== String(target[key] ?? "")) {
-        return fail(res, `Identity/reference field "${key}" cannot be changed on an existing feedback record.`, 422);
-      }
-    }
-    if (b.rating !== void 0) {
-      const ratingRaw = Number(b.rating);
-      if (!Number.isFinite(ratingRaw) || ratingRaw < 1 || ratingRaw > 10) {
-        return fail(res, "Rating must be between 1 and 10 stars.", 422);
-      }
-    }
-    const beforeSnapshot = {
-      rating: target.rating,
-      isNegative: target.isNegative,
-      comments: target.comments,
-      allowAdminEdit: target.allowAdminEdit,
-      internalRemarks: target.internalRemarks,
-      reviewed: target.reviewed,
-      status: target.status
-    };
     if (b.rating !== void 0) {
       const r = Math.min(10, Math.max(1, Math.round(Number(b.rating))));
       target.rating = r;
@@ -77448,31 +76339,6 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
       target.allowAdminEdit = false;
     }
     target.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
-    const afterSnapshot = {
-      rating: target.rating,
-      isNegative: target.isNegative,
-      comments: target.comments,
-      allowAdminEdit: target.allowAdminEdit,
-      internalRemarks: target.internalRemarks,
-      reviewed: target.reviewed,
-      status: target.status
-    };
-    erp.addActivity({
-      actorUserId: actor.userId,
-      actorRole: actor.role,
-      action: "UPDATE_CUSTOMER_FEEDBACK",
-      previousValue: JSON.stringify(beforeSnapshot),
-      newValue: JSON.stringify(afterSnapshot),
-      ipAddress: getClientIp(req)
-    });
-    securityStore.addAuditLog({
-      actorUserId: actor.userId,
-      action: "UPDATE_CUSTOMER_FEEDBACK",
-      targetType: "feedback",
-      targetId: target.feedbackNo,
-      details: JSON.stringify({ before: beforeSnapshot, after: afterSnapshot }),
-      ipAddress: getClientIp(req)
-    });
     return ok(res, target, `Feedback ${target.feedbackNo} updated.`);
   });
   app.patch("/api/erp/feedback/:id/reviewed", requireAuth, (req, res) => {
@@ -78066,215 +76932,59 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
 }
 
 // server/wbsedclRoutes.ts
-var round24 = (n) => fromPaise(toPaise(n));
 function registerWbsedclRoutes(app, erpStore, requireAuth) {
   const requireAdmin = (req, res, next) => {
-    const role = String(req.authUser?.role ?? "").toUpperCase();
-    if (role !== "ADMIN") {
+    const user = req.authUser;
+    if (!user || user.role !== "Master Admin" && user.role !== "Admin") {
       return res.status(403).json({
         success: false,
         message: "Access denied: Admin role required for WBSEDCL slab management.",
         data: null
       });
     }
-    return next();
+    next();
   };
-  const recordSettingsHistory = (params) => {
-    const p3 = erpStore.phase03Store;
-    const nextId = p3.settingsHistory.length > 0 ? Math.max(...p3.settingsHistory.map((h) => Number(h.id) || 0)) + 1 : 1;
-    p3.settingsHistory.unshift({
-      id: nextId,
-      settingModule: "WBSEDCL Bill Payment",
-      settingName: params.settingName,
-      oldValue: params.oldValue,
-      newValue: params.newValue,
-      changeReason: params.reason,
-      changedBy: params.actorUserId,
-      approvedBy: params.actorUserId,
-      createdAt: params.now
-    });
-  };
-  const buildConfigPayload = () => {
-    erpStore.ensureWbsedclSlabsSeeded();
-    const cfg = erpStore.phase03Store.wbsedclSlabConfig;
-    const svc = erpStore.services.find((s2) => !s2.deletedAt && s2.serviceId === WBSEDCL_SERVICE_ID);
-    const activeVer = svc ? svc.formVersions.find((v) => v.versionNo === svc.currentFormVersion) ?? svc.formVersions[svc.formVersions.length - 1] : void 0;
-    return {
-      serviceId: WBSEDCL_SERVICE_ID,
-      serviceName: svc?.name || WBSEDCL_SERVICE_NAME,
-      formVersion: svc?.currentFormVersion ?? 1,
-      formSchema: activeVer?.fields ?? WBSEDCL_SERVICE_FORM_FIELDS,
-      config: {
-        configId: cfg.configId,
-        serviceId: cfg.serviceId,
-        currentVersion: cfg.currentVersion,
-        effectiveDate: cfg.effectiveDate,
-        slabs: cfg.slabs,
-        overflowRule: cfg.overflowRule,
-        receiptCharge: cfg.receiptCharge,
-        updatedAt: cfg.updatedAt,
-        updatedBy: cfg.updatedBy
-      },
-      history: cfg.history || []
-    };
-  };
-  app.get("/api/wbsedcl/config", requireAuth, (_req, res) => {
-    return res.json({
-      success: true,
-      data: buildConfigPayload()
-    });
-  });
-  app.put("/api/wbsedcl/config", requireAuth, requireAdmin, (req, res) => {
-    erpStore.ensureWbsedclSlabsSeeded();
-    const p3 = erpStore.phase03Store;
-    const prev = p3.wbsedclSlabConfig;
-    const body = req.body || {};
-    const now = (/* @__PURE__ */ new Date()).toISOString();
-    const actor = req.authUser?.userId || "ADMIN";
-    const rawSlabs = Array.isArray(body.slabs) ? body.slabs : prev.slabs;
-    const normalizedSlabs = [];
-    for (let i = 0; i < rawSlabs.length; i++) {
-      const normalized = normalizeWbsedclSlab(rawSlabs[i], i + 1, now);
-      if (!normalized) {
-        return res.status(422).json({
-          success: false,
-          message: `Invalid slab at index ${i + 1}: check fromAmount, toAmount (>= fromAmount), and charge (>= 0).`,
-          data: null
-        });
-      }
-      normalizedSlabs.push({ ...normalized, updatedAt: now, updatedBy: actor });
-    }
-    if (normalizedSlabs.length === 0) {
-      return res.status(422).json({
-        success: false,
-        message: "At least one valid WBSEDCL slab is required.",
-        data: null
-      });
-    }
-    const overflowInput = body.overflowRule !== void 0 ? body.overflowRule : prev.overflowRule;
-    if (overflowInput && typeof overflowInput === "object") {
-      const step = Number(overflowInput.stepAmount);
-      const chg = Number(overflowInput.chargePerStep);
-      if (overflowInput.stepAmount !== void 0 && (!Number.isFinite(step) || step <= 0)) {
-        return res.status(422).json({
-          success: false,
-          message: "Overflow step amount must be a positive number.",
-          data: null
-        });
-      }
-      if (overflowInput.chargePerStep !== void 0 && (!Number.isFinite(chg) || chg < 0)) {
-        return res.status(422).json({
-          success: false,
-          message: "Overflow charge per step must be a non-negative number.",
-          data: null
-        });
-      }
-    }
-    const overflowRule = normalizeWbsedclOverflowRule(overflowInput);
-    const receiptCharge = body.receiptCharge !== void 0 && body.receiptCharge !== null && String(body.receiptCharge) !== "" ? Number(body.receiptCharge) : prev.receiptCharge;
-    if (!Number.isFinite(receiptCharge) || receiptCharge < 0) {
-      return res.status(422).json({
-        success: false,
-        message: "Receipt charge must be a valid non-negative number.",
-        data: null
-      });
-    }
-    const effectiveDate = typeof body.effectiveDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(body.effectiveDate.trim()) ? body.effectiveDate.trim() : now.slice(0, 10);
-    const reason = String(body.reason || "Master Settings WBSEDCL slab update").trim().slice(0, 300);
-    const updated = p3.updateWbsedclSlabConfig({
-      slabs: normalizedSlabs,
-      overflowRule,
-      receiptCharge: round24(receiptCharge),
-      effectiveDate,
-      reason,
-      actorUserId: actor,
-      now
-    });
-    recordSettingsHistory({
-      settingName: `Slab Rules & Overflow (v${updated.currentVersion})`,
-      oldValue: `v${prev.currentVersion} \xB7 ${prev.slabs.length} slabs \xB7 Overflow \u20B9${prev.overflowRule.chargePerStep}/\u20B9${prev.overflowRule.stepAmount} \xB7 Rcpt \u20B9${prev.receiptCharge}`,
-      newValue: `v${updated.currentVersion} \xB7 ${updated.slabs.length} slabs \xB7 Overflow \u20B9${updated.overflowRule.chargePerStep}/\u20B9${updated.overflowRule.stepAmount} \xB7 Rcpt \u20B9${updated.receiptCharge} (Eff. ${updated.effectiveDate})`,
-      reason,
-      actorUserId: actor,
-      now
-    });
-    erpStore.activities.unshift({
-      id: erpStore.nextNumericId("activity"),
-      actorUserId: actor,
-      actorRole: req.authUser?.role || "ADMIN",
-      action: "WBSEDCL_SLAB_CONFIG_UPDATE",
-      newValue: `Updated WBSEDCL slab config to v${updated.currentVersion} (effective ${updated.effectiveDate}) \xB7 ${updated.slabs.length} slabs \xB7 Overflow \u20B9${updated.overflowRule.chargePerStep}/\u20B9${updated.overflowRule.stepAmount} \xB7 Rcpt \u20B9${updated.receiptCharge}`,
-      ipAddress: req.ip || "127.0.0.1",
-      createdAt: now
-    });
-    return res.json({
-      success: true,
-      message: `WBSEDCL slab configuration saved as v${updated.currentVersion} (effective ${updated.effectiveDate}).`,
-      data: buildConfigPayload()
-    });
-  });
   app.get("/api/wbsedcl/slabs", requireAuth, (_req, res) => {
     erpStore.ensureWbsedclSlabsSeeded();
     return res.json({
       success: true,
-      data: erpStore.phase03Store.wbsedclSlabConfig.slabs
+      message: "OK",
+      data: erpStore.wbsedclChargeSlabs
     });
   });
   app.post("/api/wbsedcl/slabs", requireAuth, requireAdmin, (req, res) => {
     erpStore.ensureWbsedclSlabsSeeded();
-    const p3 = erpStore.phase03Store;
-    const prev = p3.wbsedclSlabConfig;
-    const { fromAmount, toAmount, charge, effectiveDate, reason } = req.body || {};
+    const { fromAmount, toAmount, charge } = req.body || {};
     const from = Number(fromAmount);
     const to = Number(toAmount);
     const chg = Number(charge);
-    if (!Number.isFinite(from) || !Number.isFinite(to) || !Number.isFinite(chg)) {
-      return res.status(422).json({ success: false, message: "fromAmount, toAmount, and charge must be valid numbers.", data: null });
-    }
-    if (from < 0 || to < from || chg < 0) {
-      return res.status(422).json({ success: false, message: "Invalid slab bounds or charge amount.", data: null });
+    if (!Number.isFinite(from) || !Number.isFinite(to) || !Number.isFinite(chg) || from < 0 || to < from || chg < 0) {
+      return res.status(422).json({
+        success: false,
+        message: "Invalid slab amounts or charge values.",
+        data: null
+      });
     }
     const now = (/* @__PURE__ */ new Date()).toISOString();
-    const actor = req.authUser?.userId || "ADMIN";
-    const nextNum = prev.slabs.length + 1;
-    let slabId = `SLAB-${nextNum}`;
-    let suffix = nextNum;
-    while (prev.slabs.some((s2) => s2.slabId === slabId)) {
-      suffix += 1;
-      slabId = `SLAB-${suffix}`;
-    }
+    const nextNum = erpStore.wbsedclChargeSlabs.length + 1;
     const newSlab = {
-      slabId,
-      fromAmount: round24(from),
-      toAmount: round24(to),
-      charge: round24(chg),
+      slabId: `SLAB-${nextNum}-${Date.now().toString().slice(-4)}`,
+      fromAmount: from,
+      toAmount: to,
+      charge: chg,
       status: "active",
-      version: prev.currentVersion + 1,
+      version: 1,
       createdAt: now,
       updatedAt: now,
-      updatedBy: actor
+      updatedBy: req.authUser?.userId || "ADMIN"
     };
-    const updated = p3.updateWbsedclSlabConfig({
-      slabs: [...prev.slabs, newSlab],
-      effectiveDate: typeof effectiveDate === "string" ? effectiveDate : void 0,
-      reason: String(reason || `Added slab ${newSlab.slabId} (${from}-${to} -> \u20B9${chg})`),
-      actorUserId: actor,
-      now
-    });
-    recordSettingsHistory({
-      settingName: `Slab Added (${newSlab.slabId})`,
-      oldValue: `v${prev.currentVersion} (${prev.slabs.length} slabs)`,
-      newValue: `v${updated.currentVersion} \xB7 ${newSlab.slabId}: \u20B9${from}\u2013\u20B9${to} -> \u20B9${chg}`,
-      reason: String(reason || "WBSEDCL slab added"),
-      actorUserId: actor,
-      now
-    });
+    erpStore.wbsedclChargeSlabs.push(newSlab);
     erpStore.activities.unshift({
       id: erpStore.nextNumericId("activity"),
-      actorUserId: actor,
+      actorUserId: req.authUser?.userId || "ADMIN",
       actorRole: req.authUser?.role || "ADMIN",
       action: "WBSEDCL_SLAB_ADD",
-      newValue: `Added WBSEDCL slab ${newSlab.slabId} (${from}-${to} -> \u20B9${chg}) \xB7 Config v${updated.currentVersion}`,
+      newValue: `Added WBSEDCL slab ${newSlab.slabId} (${from}-${to} -> \u20B9${chg})`,
       ipAddress: req.ip || "127.0.0.1",
       createdAt: now
     });
@@ -78286,109 +76996,60 @@ function registerWbsedclRoutes(app, erpStore, requireAuth) {
   });
   app.put("/api/wbsedcl/slabs/:slabId", requireAuth, requireAdmin, (req, res) => {
     erpStore.ensureWbsedclSlabsSeeded();
-    const p3 = erpStore.phase03Store;
-    const prev = p3.wbsedclSlabConfig;
     const { slabId } = req.params;
-    const existing = prev.slabs.find((s2) => s2.slabId === slabId);
-    if (!existing) {
+    const slab = erpStore.wbsedclChargeSlabs.find((s2) => s2.slabId === slabId);
+    if (!slab) {
       return res.status(404).json({ success: false, message: "Slab not found.", data: null });
     }
-    const { fromAmount, toAmount, charge, status, effectiveDate, reason } = req.body || {};
+    const { fromAmount, toAmount, charge, status } = req.body || {};
     const now = (/* @__PURE__ */ new Date()).toISOString();
-    const actor = req.authUser?.userId || "ADMIN";
-    const nextFrom = fromAmount !== void 0 ? Number(fromAmount) : existing.fromAmount;
-    const nextTo = toAmount !== void 0 ? Number(toAmount) : existing.toAmount;
-    const nextCharge = charge !== void 0 ? Number(charge) : existing.charge;
-    if (!Number.isFinite(nextFrom) || !Number.isFinite(nextTo) || !Number.isFinite(nextCharge) || nextFrom < 0 || nextTo < nextFrom || nextCharge < 0) {
-      return res.status(422).json({ success: false, message: "Invalid slab bounds or charge amount.", data: null });
-    }
-    const updatedSlab = {
-      ...existing,
-      fromAmount: round24(nextFrom),
-      toAmount: round24(nextTo),
-      charge: round24(nextCharge),
-      status: status === "active" || status === "inactive" ? status : existing.status,
-      version: existing.version + 1,
-      updatedAt: now,
-      updatedBy: actor
-    };
-    const nextSlabs = prev.slabs.map((s2) => s2.slabId === slabId ? updatedSlab : s2);
-    const updatedCfg = p3.updateWbsedclSlabConfig({
-      slabs: nextSlabs,
-      effectiveDate: typeof effectiveDate === "string" ? effectiveDate : void 0,
-      reason: String(reason || `Edited slab ${slabId} (slab v${updatedSlab.version})`),
-      actorUserId: actor,
-      now
-    });
-    recordSettingsHistory({
-      settingName: `Slab Edited (${slabId})`,
-      oldValue: `\u20B9${existing.fromAmount}\u2013\u20B9${existing.toAmount} -> \u20B9${existing.charge} (${existing.status})`,
-      newValue: `v${updatedCfg.currentVersion} \xB7 \u20B9${updatedSlab.fromAmount}\u2013\u20B9${updatedSlab.toAmount} -> \u20B9${updatedSlab.charge} (${updatedSlab.status})`,
-      reason: String(reason || "WBSEDCL slab edited"),
-      actorUserId: actor,
-      now
-    });
+    if (fromAmount !== void 0) slab.fromAmount = Number(fromAmount);
+    if (toAmount !== void 0) slab.toAmount = Number(toAmount);
+    if (charge !== void 0) slab.charge = Number(charge);
+    if (status === "active" || status === "inactive") slab.status = status;
+    slab.version += 1;
+    slab.updatedAt = now;
+    slab.updatedBy = req.authUser?.userId || "ADMIN";
     erpStore.activities.unshift({
       id: erpStore.nextNumericId("activity"),
-      actorUserId: actor,
+      actorUserId: req.authUser?.userId || "ADMIN",
       actorRole: req.authUser?.role || "ADMIN",
       action: "WBSEDCL_SLAB_EDIT",
-      newValue: `Edited WBSEDCL slab ${updatedSlab.slabId} (v${updatedSlab.version}) \xB7 Config v${updatedCfg.currentVersion}`,
+      newValue: `Edited WBSEDCL slab ${slab.slabId} (v${slab.version})`,
       ipAddress: req.ip || "127.0.0.1",
       createdAt: now
     });
     return res.json({
       success: true,
       message: "WBSEDCL slab updated successfully.",
-      data: updatedSlab
+      data: slab
     });
   });
   app.patch("/api/wbsedcl/slabs/:slabId/disable", requireAuth, requireAdmin, (req, res) => {
     erpStore.ensureWbsedclSlabsSeeded();
-    const p3 = erpStore.phase03Store;
-    const prev = p3.wbsedclSlabConfig;
     const { slabId } = req.params;
-    const existing = prev.slabs.find((s2) => s2.slabId === slabId);
-    if (!existing) {
+    const slab = erpStore.wbsedclChargeSlabs.find((s2) => s2.slabId === slabId);
+    if (!slab) {
       return res.status(404).json({ success: false, message: "Slab not found.", data: null });
     }
     const now = (/* @__PURE__ */ new Date()).toISOString();
-    const actor = req.authUser?.userId || "ADMIN";
-    const disabledSlab = {
-      ...existing,
-      status: "inactive",
-      version: existing.version + 1,
-      updatedAt: now,
-      updatedBy: actor
-    };
-    const nextSlabs = prev.slabs.map((s2) => s2.slabId === slabId ? disabledSlab : s2);
-    const updatedCfg = p3.updateWbsedclSlabConfig({
-      slabs: nextSlabs,
-      reason: `Disabled slab ${slabId}`,
-      actorUserId: actor,
-      now
-    });
-    recordSettingsHistory({
-      settingName: `Slab Disabled (${slabId})`,
-      oldValue: `active (v${existing.version})`,
-      newValue: `inactive (v${disabledSlab.version}) \xB7 Config v${updatedCfg.currentVersion}`,
-      reason: `Disabled WBSEDCL slab ${slabId}`,
-      actorUserId: actor,
-      now
-    });
+    slab.status = "inactive";
+    slab.version += 1;
+    slab.updatedAt = now;
+    slab.updatedBy = req.authUser?.userId || "ADMIN";
     erpStore.activities.unshift({
       id: erpStore.nextNumericId("activity"),
-      actorUserId: actor,
+      actorUserId: req.authUser?.userId || "ADMIN",
       actorRole: req.authUser?.role || "ADMIN",
       action: "WBSEDCL_SLAB_DISABLE",
-      newValue: `Disabled WBSEDCL slab ${disabledSlab.slabId} \xB7 Config v${updatedCfg.currentVersion}`,
+      newValue: `Disabled WBSEDCL slab ${slab.slabId}`,
       ipAddress: req.ip || "127.0.0.1",
       createdAt: now
     });
     return res.json({
       success: true,
       message: "WBSEDCL slab disabled successfully.",
-      data: disabledSlab
+      data: slab
     });
   });
   app.post("/api/wbsedcl/pay", requireAuth, (req, res) => {
@@ -78437,7 +77098,7 @@ function registerWbsedclRoutes(app, erpStore, requireAuth) {
     }
     const nowMs = Date.now();
     const recentDup = erpStore.wbsedclTransactions.find(
-      (t) => t.customerId === cleanCustId && t.installmentId === cleanInstId && t.billAmount === round24(bill) && nowMs - new Date(t.createdAt).getTime() < 1e4
+      (t) => t.customerId === cleanCustId && t.installmentId === cleanInstId && t.billAmount === bill && nowMs - new Date(t.createdAt).getTime() < 1e4
     );
     if (recentDup) {
       return res.json({
@@ -78446,12 +77107,13 @@ function registerWbsedclRoutes(app, erpStore, requireAuth) {
         data: recentDup
       });
     }
-    const pricing = computeWbsedclPricing(erpStore.phase03Store.wbsedclSlabConfig, bill);
+    const { serviceCharge, slabId, slabVersion } = erpStore.computeWbsedclCharge(bill);
+    const receiptCharge = 5;
+    const totalAmount = round2(bill + serviceCharge + receiptCharge);
     const now = (/* @__PURE__ */ new Date()).toISOString();
     const p3Seq = erpStore.phase03Store.docSequence;
     const transactionId = p3Seq.allocateAtomicTransactionIdSync();
     const receiptNo = p3Seq.allocateNextSync("RECEIPT", erpStore.phase03Store.globalConfig.prefixes.RECEIPT);
-    const actor = req.authUser?.userId || "SYSTEM";
     const txRecord = {
       transactionId,
       receiptNo,
@@ -78460,23 +77122,18 @@ function registerWbsedclRoutes(app, erpStore, requireAuth) {
       ...cleanInstallationNo ? { installationNo: cleanInstallationNo } : {},
       ...cleanBillDate ? { billDate: cleanBillDate } : {},
       installmentId: cleanInstId,
-      billAmount: pricing.billAmount,
-      serviceCharge: pricing.serviceCharge,
-      receiptCharge: pricing.receiptCharge,
-      amount: pricing.netPayable,
-      slabId: pricing.slabId,
-      slabVersion: pricing.slabVersion,
-      slabConfigVersion: pricing.slabConfigVersion,
-      effectiveDate: pricing.effectiveDate,
-      overflowApplied: pricing.overflowApplied,
-      overflowSteps: pricing.overflowSteps,
-      overflowAmount: pricing.overflowAmount,
+      billAmount: round2(bill),
+      serviceCharge: round2(serviceCharge),
+      receiptCharge: round2(receiptCharge),
+      amount: totalAmount,
+      slabId,
+      slabVersion,
       paymentMethod: paymentMethod === "UPI" || paymentMethod === "Card" || paymentMethod === "Bank Transfer" ? paymentMethod : "Cash",
       verificationStatus: "Confirmed",
-      serviceId: WBSEDCL_SERVICE_ID,
-      serviceName: WBSEDCL_SERVICE_NAME,
+      serviceId: "WBSEDCL-BILL",
+      serviceName: "WBSEDCL Bill Payment",
       customerName: `Customer ${cleanCustId}`,
-      recordedBy: actor,
+      recordedBy: req.authUser?.userId || "SYSTEM",
       createdAt: now,
       idempotencyKey: cleanKey || void 0
     };
@@ -78488,29 +77145,20 @@ function registerWbsedclRoutes(app, erpStore, requireAuth) {
       applicationNo: `WBSEDCL-${cleanInstId}`,
       customerId: cleanCustId,
       customerName: `Customer ${cleanCustId}`,
-      serviceId: WBSEDCL_SERVICE_ID,
-      serviceName: WBSEDCL_SERVICE_NAME,
+      serviceId: "WBSEDCL-BILL",
+      serviceName: "WBSEDCL Bill Payment",
       counterCode: "COUNTER-1",
-      collectedBy: actor,
+      collectedBy: req.authUser?.userId || "SYSTEM",
       paymentType: "Full",
       paymentMethod: txRecord.paymentMethod,
-      amount: pricing.netPayable,
+      amount: totalAmount,
       verificationStatus: "Confirmed",
-      verifiedBy: actor,
+      verifiedBy: req.authUser?.userId || "SYSTEM",
       verifiedAt: now,
       recordedAt: now,
-      notes: `WBSEDCL Bill Payment \xB7 Customer ID: ${cleanCustId}${cleanConsumerId ? ` \xB7 Consumer: ${cleanConsumerId}` : ""}${cleanInstallationNo ? ` \xB7 InstNo: ${cleanInstallationNo}` : ""}${cleanBillDate ? ` \xB7 Bill Date: ${cleanBillDate}` : ""} \xB7 Installment ID: ${cleanInstId} \xB7 Bill: \u20B9${pricing.billAmount} + Svc: \u20B9${pricing.serviceCharge} + Rcpt: \u20B9${pricing.receiptCharge} (Slab v${pricing.slabConfigVersion})`
+      notes: `WBSEDCL Bill Payment \xB7 Customer ID: ${cleanCustId}${cleanConsumerId ? ` \xB7 Consumer: ${cleanConsumerId}` : ""}${cleanInstallationNo ? ` \xB7 InstNo: ${cleanInstallationNo}` : ""}${cleanBillDate ? ` \xB7 Bill Date: ${cleanBillDate}` : ""} \xB7 Installment ID: ${cleanInstId} \xB7 Bill: \u20B9${bill} + Svc: \u20B9${serviceCharge} + Rcpt: \u20B9${receiptCharge}`
     };
     erpStore.payments.unshift(paymentRecord);
-    erpStore.activities.unshift({
-      id: erpStore.nextNumericId("activity"),
-      actorUserId: actor,
-      actorRole: req.authUser?.role || "STAFF",
-      action: "WBSEDCL_BILL_PAYMENT",
-      newValue: `Collected WBSEDCL bill ${receiptNo} for ${cleanCustId} \xB7 Installment ${cleanInstId} \xB7 Bill \u20B9${pricing.billAmount} + Svc \u20B9${pricing.serviceCharge} + Rcpt \u20B9${pricing.receiptCharge} = \u20B9${pricing.netPayable} (Slab v${pricing.slabConfigVersion})`,
-      ipAddress: req.ip || "127.0.0.1",
-      createdAt: now
-    });
     return res.status(201).json({
       success: true,
       message: "WBSEDCL bill payment processed successfully.",
@@ -80402,7 +79050,7 @@ function fail3(res, message2, status = 400) {
     meta: { timestamp: (/* @__PURE__ */ new Date()).toISOString() }
   });
 }
-function round25(n) {
+function round24(n) {
   return fromPaiseInt2(toPaiseInt2(n));
 }
 function extractRewardIdempotencyKey(req) {
@@ -80455,17 +79103,17 @@ function registerRewardsRoutes(app, securityStore, p3, erp, requireAuth, onPersi
     const visibleWonCards = erp.scratchCards.filter(
       (c) => c.outcome === "WON" && c.status !== "REVERSED" && (isMasterAdmin || c.status !== "UNSCRATCHED")
     );
-    const totalScratchWonAmount = round25(visibleWonCards.reduce((s2, c) => s2 + c.prizeAmount, 0));
-    const totalScratchRedeemedAmount = round25(
+    const totalScratchWonAmount = round24(visibleWonCards.reduce((s2, c) => s2 + c.prizeAmount, 0));
+    const totalScratchRedeemedAmount = round24(
       erp.rewardLedger.filter((e) => e.walletType === "SCRATCH" && e.entryType === "REDEEM").reduce((s2, e) => s2 + Math.abs(e.signedAmount), 0)
     );
-    const totalScratchExpiredAmount = round25(
+    const totalScratchExpiredAmount = round24(
       erp.rewardLedger.filter((e) => e.walletType === "SCRATCH" && e.entryType === "EXPIRY").reduce((s2, e) => s2 + Math.abs(e.signedAmount), 0)
     );
-    const totalReferralEarnedAmount = round25(
+    const totalReferralEarnedAmount = round24(
       erp.referralEarnings.filter((r) => r.status === "CREDITED").reduce((s2, r) => s2 + r.earnedAmount, 0)
     );
-    const totalReferralRedeemedAmount = round25(
+    const totalReferralRedeemedAmount = round24(
       erp.rewardLedger.filter((e) => e.walletType === "REFERRAL" && e.entryType === "REDEEM").reduce((s2, e) => s2 + Math.abs(e.signedAmount), 0)
     );
     const totalReferredCustomers = erp.customers.filter(
@@ -80917,14 +79565,14 @@ function registerRewardsRoutes(app, securityStore, p3, erp, requireAuth, onPersi
         earningEvents: 0
       };
       if (r.status === "CREDITED") {
-        cur.totalCredited = round25(cur.totalCredited + r.earnedAmount);
+        cur.totalCredited = round24(cur.totalCredited + r.earnedAmount);
         cur.earningEvents += 1;
       } else if (r.status === "REVERSED") {
-        cur.totalReversed = round25(cur.totalReversed + r.earnedAmount);
+        cur.totalReversed = round24(cur.totalReversed + r.earnedAmount);
       }
       referrerMap.set(r.referrerCustomerId, cur);
     }
-    const totalRewardDiscountGranted = round25(
+    const totalRewardDiscountGranted = round24(
       discountedApps.reduce((s2, a) => s2 + Number(a.totalRewardDiscountAmount ?? 0), 0) + discountedCscOrders.reduce((s2, o) => s2 + Number(o.totalRewardDiscountAmount ?? 0), 0)
     );
     return ok3(res, {
@@ -80937,27 +79585,27 @@ function registerRewardsRoutes(app, securityStore, p3, erp, requireAuth, onPersi
         unscratchedCount: cards.filter((c) => c.status === "UNSCRATCHED").length,
         expiredCount: cards.filter((c) => c.status === "EXPIRED").length,
         reversedCount: cards.filter((c) => c.status === "REVERSED").length,
-        totalWonAmount: round25(
+        totalWonAmount: round24(
           visibleCards.filter((c) => c.outcome === "WON" && c.status !== "REVERSED").reduce((s2, c) => s2 + c.prizeAmount, 0)
         ),
-        totalRedeemedAmount: round25(visibleCards.reduce((s2, c) => s2 + c.redeemedAmount, 0)),
-        totalRemainingAmount: round25(
+        totalRedeemedAmount: round24(visibleCards.reduce((s2, c) => s2 + c.redeemedAmount, 0)),
+        totalRemainingAmount: round24(
           visibleCards.filter((c) => c.status === "SCRATCHED" && c.outcome === "WON").reduce((s2, c) => s2 + c.remainingAmount, 0)
         )
       },
       referralSummary: {
         totalEarningEvents: referrals.length,
-        totalCreditedAmount: round25(referrals.filter((r) => r.status === "CREDITED").reduce((s2, r) => s2 + r.earnedAmount, 0)),
-        totalReversedAmount: round25(referrals.filter((r) => r.status === "REVERSED").reduce((s2, r) => s2 + r.earnedAmount, 0)),
+        totalCreditedAmount: round24(referrals.filter((r) => r.status === "CREDITED").reduce((s2, r) => s2 + r.earnedAmount, 0)),
+        totalReversedAmount: round24(referrals.filter((r) => r.status === "REVERSED").reduce((s2, r) => s2 + r.earnedAmount, 0)),
         referrers: Array.from(referrerMap.values()).sort((a, b) => b.totalCredited - a.totalCredited)
       },
       discountSummary: {
         discountedInvoicesCount: discountedApps.length + discountedCscOrders.length,
         totalRewardDiscountGranted,
-        totalScratchDiscountGranted: round25(
+        totalScratchDiscountGranted: round24(
           discountedApps.reduce((s2, a) => s2 + Number(a.scratchDiscountAmount ?? 0), 0) + discountedCscOrders.reduce((s2, o) => s2 + Number(o.scratchDiscountAmount ?? 0), 0)
         ),
-        totalReferralDiscountGranted: round25(
+        totalReferralDiscountGranted: round24(
           discountedApps.reduce((s2, a) => s2 + Number(a.referralDiscountAmount ?? 0), 0) + discountedCscOrders.reduce((s2, o) => s2 + Number(o.referralDiscountAmount ?? 0), 0)
         )
       },
@@ -90135,12 +88783,7 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
       }
     }
     return ok4(res, {
-      appointment: {
-        ...sanitizePublicAppointment(record),
-        mobile: record.mobile,
-        existingCustomerId: record.existingCustomerId || "",
-        referenceNumber: record.referenceNumber || ""
-      },
+      appointment: sanitizePublicAppointment(record),
       slip: buildPublicConfirmationSlip(record, p3, { revealVerifiedFields: true })
     });
   });
@@ -116604,17 +115247,54 @@ function calculateLpgReminders(params) {
     };
   });
 }
+var LPG_CYLINDER_VARIANTS = ["14.2 kg", "5.0 kg", "19 kg"];
+function istTodayIso(date = /* @__PURE__ */ new Date()) {
+  const istMs = date.getTime() + 330 * 6e4;
+  return new Date(istMs).toISOString().slice(0, 10);
+}
+function istTimestamp(date = /* @__PURE__ */ new Date()) {
+  const istMs = date.getTime() + 330 * 6e4;
+  return `${new Date(istMs).toISOString().slice(0, 19)}+05:30`;
+}
 function getFinancialYearLabel(date = /* @__PURE__ */ new Date()) {
-  const year = date.getUTCFullYear();
-  const month = date.getUTCMonth() + 1;
+  const iso = istTodayIso(date);
+  const year = Number(iso.slice(0, 4));
+  const month = Number(iso.slice(5, 7));
   const start = month >= 4 ? year : year - 1;
   return `${start}-${String((start + 1) % 100).padStart(2, "0")}`;
+}
+function formatLpgConsumerId(seq, date = /* @__PURE__ */ new Date()) {
+  return `LPG-${getFinancialYearLabel(date)}-${String(Math.max(1, Math.floor(seq))).padStart(6, "0")}`;
+}
+function mapConnectionTypeToVariant(connectionType) {
+  if (connectionType === "Commercial 19 kg") return "19 kg";
+  if (connectionType === "Domestic 5 kg") return "5.0 kg";
+  return "14.2 kg";
+}
+function validateAadhaarLast4(raw) {
+  if (raw === void 0 || raw === null) return "";
+  const str = String(raw).trim();
+  if (!str) return "";
+  const digitsOnly = str.replace(/\D/g, "");
+  if (digitsOnly.length > 4) {
+    const err = new Error("Only the last 4 digits of Aadhaar are allowed. Never submit or store a full Aadhaar number.");
+    err.statusCode = 400;
+    err.code = "FULL_AADHAAR_FORBIDDEN";
+    throw err;
+  }
+  if (!/^\d{4}$/.test(str)) {
+    const err = new Error("Aadhaar last 4 field must be exactly 4 numeric digits (or left blank).");
+    err.statusCode = 400;
+    err.code = "INVALID_AADHAAR_LAST4";
+    throw err;
+  }
+  return str;
 }
 
 // server/lpgStore.ts
 function createInitialState() {
   const now = (/* @__PURE__ */ new Date()).toISOString();
-  const today = now.slice(0, 10);
+  const today = istTodayIso(new Date(now));
   return {
     distributors: [],
     connections: [],
@@ -116649,6 +115329,8 @@ function createInitialState() {
     complaints: [],
     aiAuditLogs: [],
     auditLogs: [],
+    stockMovements: [],
+    stockVerifications: [],
     settings: {
       moduleEnabled: true,
       officialChargeDisclaimer: "Local shop assistance fees are configurable and separate from official IndianOil cylinder charges.",
@@ -116662,6 +115344,7 @@ function createInitialState() {
     },
     sequences: {
       connection: 0,
+      lpgConsumer: 0,
       booking: 0,
       event: 0,
       followUp: 0,
@@ -116677,7 +115360,9 @@ function createInitialState() {
       complaint: 0,
       aiLog: 0,
       audit: 0,
-      distributor: 0
+      distributor: 0,
+      stockMovement: 0,
+      stockVerification: 0
     }
   };
 }
@@ -116699,6 +115384,8 @@ var LpgStore = class {
       this.state = {
         ...base,
         ...raw,
+        stockMovements: Array.isArray(raw.stockMovements) ? raw.stockMovements : [],
+        stockVerifications: Array.isArray(raw.stockVerifications) ? raw.stockVerifications : [],
         settings: { ...base.settings, ...raw.settings ?? {} },
         sequences: { ...base.sequences, ...raw.sequences ?? {} }
       };
@@ -116829,6 +115516,9 @@ var LpgStore = class {
     s2.sequences.complaint = Math.max(s2.sequences.complaint, s2.complaints.length);
     s2.sequences.aiLog = Math.max(s2.sequences.aiLog, s2.aiAuditLogs.length);
     s2.sequences.audit = Math.max(s2.sequences.audit, s2.auditLogs.length);
+    s2.sequences.lpgConsumer = Math.max(s2.sequences.lpgConsumer ?? 0, s2.connections.length);
+    s2.sequences.stockMovement = Math.max(s2.sequences.stockMovement ?? 0, s2.stockMovements.length);
+    s2.sequences.stockVerification = Math.max(s2.sequences.stockVerification ?? 0, s2.stockVerifications.length);
   }
   getSnapshot() {
     return {
@@ -116842,16 +115532,20 @@ var LpgStore = class {
       }
     };
   }
-  appendAudit(actor, role, action, entity, summary) {
+  appendAudit(actor, role, action, entity, summary, diff) {
     this.state.sequences.audit += 1;
+    const nowDate = /* @__PURE__ */ new Date();
     const record = {
       auditId: `LPGAUD-${String(this.state.sequences.audit).padStart(6, "0")}`,
-      timestamp: (/* @__PURE__ */ new Date()).toISOString(),
+      timestamp: nowDate.toISOString(),
+      istTimestamp: istTimestamp(nowDate),
       actor,
       role,
       action,
       entity,
       summary,
+      before: diff?.before ?? null,
+      after: diff?.after ?? null,
       immutableLock: true
     };
     this.state.auditLogs.unshift(record);
@@ -116872,19 +115566,35 @@ var LpgStore = class {
     return record;
   }
   createDistributor(input, actor, role) {
+    const cleanCode = String(input.code || "").trim().toUpperCase();
+    if (cleanCode && this.state.distributors.some((d) => d.code.trim().toUpperCase() === cleanCode)) {
+      throw this.httpError(409, "DUPLICATE_DISTRIBUTOR_CODE", `Distributor code "${cleanCode}" is already registered.`);
+    }
+    const agencyType = input.agencyType === "Indane" ? "Indane" : "IOCL";
+    const status = input.status === "Inactive" ? "Inactive" : "Active";
     this.state.sequences.distributor += 1;
     const now = (/* @__PURE__ */ new Date()).toISOString();
     const record = {
       ...input,
+      code: cleanCode,
+      agencyType,
+      status,
       distributorId: `DIST-${String(this.state.sequences.distributor).padStart(4, "0")}`,
-      active: true,
+      active: status === "Active",
       createdAt: now,
       updatedAt: now
     };
     this.state.distributors.unshift(record);
     this.saveToDisk();
     this.syncDoc("lpg_distributors", record.distributorId, record);
-    this.appendAudit(actor, role, "DISTRIBUTOR_CREATED", record.distributorId, `Added distributor ${record.name}`);
+    this.appendAudit(
+      actor,
+      role,
+      "DISTRIBUTOR_CREATED",
+      record.distributorId,
+      `Added distributor ${record.name}${record.code ? ` (${record.code})` : ""}`,
+      { before: null, after: { distributorId: record.distributorId, code: record.code, name: record.name, agencyType, status } }
+    );
     return record;
   }
   createConnection(input, actor, role) {
@@ -116904,13 +115614,35 @@ var LpgStore = class {
         throw this.httpError(409, "DUPLICATE_LPG_ID", `LPG ID "${cleanLpgId}" is already registered.`);
       }
     }
+    const safeAadhaarLast4 = validateAadhaarLast4(input.aadhaarLast4);
     this.state.sequences.connection += 1;
-    const now = (/* @__PURE__ */ new Date()).toISOString();
+    this.state.sequences.lpgConsumer = (this.state.sequences.lpgConsumer ?? 0) + 1;
+    const nowDate = /* @__PURE__ */ new Date();
+    const now = nowDate.toISOString();
+    const lpgConsumerId = formatLpgConsumerId(this.state.sequences.lpgConsumer, nowDate);
+    const portalRefs = Array.isArray(input.portalReferences) ? input.portalReferences.filter((r) => r && String(r.referenceValue || "").trim()).map((r, idx) => ({
+      id: String(r.id || `REF-${idx + 1}`),
+      label: String(r.label || (idx === 0 ? "Primary Portal Ref" : `Secondary Ref ${idx}`)).trim(),
+      referenceValue: String(r.referenceValue).trim(),
+      refType: r.refType === "PRIMARY" || idx === 0 ? "PRIMARY" : "SECONDARY",
+      notes: r.notes ? String(r.notes).trim() : ""
+    })) : [];
     const record = {
       ...input,
       connectionId: `LPGC-${String(this.state.sequences.connection).padStart(6, "0")}`,
+      lpgConsumerId,
       consumerNumber: consumerUpper,
       lpgId: cleanLpgId,
+      connectionDate: input.connectionDate || istTodayIso(nowDate),
+      cscFee: Math.max(0, Number(input.cscFee) || 0),
+      govtFee: Math.max(0, Number(input.govtFee) || 0),
+      portalReferences: portalRefs,
+      followUpSlot: input.followUpSlot ? String(input.followUpSlot).trim() : "",
+      nextRefillDueDate: input.nextRefillDueDate ? String(input.nextRefillDueDate).trim() : null,
+      aadhaarLast4: safeAadhaarLast4,
+      remarks: input.remarks ? String(input.remarks).trim() : "",
+      smsConsent: Boolean(input.smsConsent),
+      whatsappConsent: Boolean(input.whatsappConsent),
       activeStatus: "Active",
       lastDeliveredDate: null,
       createdBy: actor,
@@ -116920,7 +115652,25 @@ var LpgStore = class {
     this.state.connections.unshift(record);
     this.saveToDisk();
     this.syncDoc("lpg_connections", record.connectionId, record);
-    this.appendAudit(actor, role, "CONNECTION_CREATED", record.connectionId, `Linked ${record.consumerNumber} (${record.connectionType}) to CRM customer ${record.customerId}.`);
+    this.appendAudit(
+      actor,
+      role,
+      "CONNECTION_CREATED",
+      record.connectionId,
+      `Linked ${record.consumerNumber} (${record.lpgConsumerId}) to CRM customer ${record.customerId}.`,
+      {
+        before: null,
+        after: {
+          connectionId: record.connectionId,
+          lpgConsumerId: record.lpgConsumerId,
+          consumerNumber: record.consumerNumber,
+          customerId: record.customerId,
+          connectionType: record.connectionType,
+          category: record.category,
+          aadhaarLast4: record.aadhaarLast4 ? `XXXX-XXXX-${record.aadhaarLast4}` : ""
+        }
+      }
+    );
     return record;
   }
   getConnectionById(connectionId) {
@@ -116967,8 +115717,8 @@ var LpgStore = class {
       connectionId: conn.connectionId,
       customerId: conn.customerId,
       cylinderType: input.cylinderType,
-      bookingDate: input.bookingDate || now.slice(0, 10),
-      deliveryDate: input.status === "Delivered" ? now.slice(0, 10) : null,
+      bookingDate: input.bookingDate || istTodayIso(new Date(now)),
+      deliveryDate: input.status === "Delivered" ? istTodayIso(new Date(now)) : null,
       status: input.status,
       cylinderAmount: cylAmt,
       serviceFee: feeAmt,
@@ -117027,13 +115777,14 @@ var LpgStore = class {
     if (deliveryDate !== void 0) {
       booking.deliveryDate = deliveryDate;
     } else if (status === "Delivered" && !booking.deliveryDate) {
-      booking.deliveryDate = now.slice(0, 10);
+      booking.deliveryDate = istTodayIso(new Date(now));
     }
     booking.updatedAt = now;
     if (status === "Delivered" && booking.deliveryDate) {
       const conn = this.getConnectionById(booking.connectionId);
       if (conn) {
         conn.lastDeliveredDate = booking.deliveryDate;
+        conn.nextRefillDueDate = addIsoDays(booking.deliveryDate, 25);
         conn.updatedAt = now;
         this.syncDoc("lpg_connections", conn.connectionId, conn);
       }
@@ -117100,10 +115851,70 @@ var LpgStore = class {
     this.appendAudit(actor, role, "FOLLOWUP_CREATED", rec.followUpId, `${rec.channel} \xB7 ${rec.outcome}`);
     return rec;
   }
+  applyDeliverySideEffects(delivery, actor, role) {
+    if (delivery.status !== "Delivered" || delivery.stockApplied) return;
+    const conn = this.getConnectionById(delivery.connectionId);
+    const variant = conn ? mapConnectionTypeToVariant(conn.connectionType) : "14.2 kg";
+    const deliveryDate = delivery.deliveryDate || istTodayIso();
+    const nowDate = /* @__PURE__ */ new Date();
+    const now = nowDate.toISOString();
+    const istNow = istTimestamp(nowDate);
+    this.state.sequences.stockMovement = (this.state.sequences.stockMovement ?? 0) + 1;
+    const outMove = {
+      movementId: `LPGSM-${String(this.state.sequences.stockMovement).padStart(6, "0")}`,
+      date: deliveryDate,
+      variant,
+      bucket: "FILLED",
+      movementType: "DELIVERY_OUT",
+      quantityDelta: -1,
+      referenceId: delivery.deliveryId,
+      reason: `Delivered to ${delivery.consumerNumber}`,
+      actor,
+      role,
+      createdAt: now,
+      istTimestamp: istNow,
+      immutableLock: true
+    };
+    this.state.stockMovements.unshift(outMove);
+    this.state.sequences.stockMovement += 1;
+    const inMove = {
+      movementId: `LPGSM-${String(this.state.sequences.stockMovement).padStart(6, "0")}`,
+      date: deliveryDate,
+      variant,
+      bucket: "EMPTY",
+      movementType: "DELIVERY_EMPTY_IN",
+      quantityDelta: 1,
+      referenceId: delivery.deliveryId,
+      reason: `Empty collected from ${delivery.consumerNumber}`,
+      actor,
+      role,
+      createdAt: now,
+      istTimestamp: istNow,
+      immutableLock: true
+    };
+    this.state.stockMovements.unshift(inMove);
+    delivery.stockApplied = true;
+    if (conn) {
+      const before = { lastDeliveredDate: conn.lastDeliveredDate, nextRefillDueDate: conn.nextRefillDueDate ?? null };
+      conn.lastDeliveredDate = deliveryDate;
+      conn.nextRefillDueDate = addIsoDays(deliveryDate, 25);
+      conn.updatedAt = now;
+      this.syncDoc("lpg_connections", conn.connectionId, conn);
+      this.appendAudit(
+        actor,
+        role,
+        "REFILL_CYCLE_UPDATED",
+        conn.connectionId,
+        `Delivered ${deliveryDate}; next refill due ${conn.nextRefillDueDate} (+25d).`,
+        { before, after: { lastDeliveredDate: conn.lastDeliveredDate, nextRefillDueDate: conn.nextRefillDueDate } }
+      );
+    }
+  }
   createOrUpdateDelivery(input, actor, role) {
     const now = (/* @__PURE__ */ new Date()).toISOString();
     const existing = input.deliveryId ? this.state.deliveries.find((d) => d.deliveryId === input.deliveryId) : void 0;
     if (existing) {
+      const before = { status: existing.status, deliveryDate: existing.deliveryDate, stockApplied: Boolean(existing.stockApplied) };
       existing.deliveryDate = input.deliveryDate || existing.deliveryDate;
       existing.cylinderSerialOut = input.cylinderSerialOut;
       existing.cylinderSerialIn = input.cylinderSerialIn;
@@ -117112,9 +115923,13 @@ var LpgStore = class {
       existing.receiverNote = input.receiverNote;
       existing.updatedBy = actor;
       existing.updatedAt = now;
+      this.applyDeliverySideEffects(existing, actor, role);
       this.saveToDisk();
       this.syncDoc("lpg_deliveries", existing.deliveryId, existing);
-      this.appendAudit(actor, role, "DELIVERY_UPDATED", existing.deliveryId, `Status ${existing.status}`);
+      this.appendAudit(actor, role, "DELIVERY_UPDATED", existing.deliveryId, `Status ${existing.status}`, {
+        before,
+        after: { status: existing.status, deliveryDate: existing.deliveryDate, stockApplied: Boolean(existing.stockApplied) }
+      });
       return existing;
     }
     this.state.sequences.delivery += 1;
@@ -117125,19 +115940,228 @@ var LpgStore = class {
       customerId: input.customerId,
       customerName: input.customerName,
       consumerNumber: input.consumerNumber,
-      deliveryDate: input.deliveryDate || now.slice(0, 10),
+      deliveryDate: input.deliveryDate || istTodayIso(new Date(now)),
       cylinderSerialOut: input.cylinderSerialOut,
       cylinderSerialIn: input.cylinderSerialIn,
       deliveryStaff: input.deliveryStaff,
       status: input.status,
       receiverNote: input.receiverNote,
+      stockApplied: false,
       updatedBy: actor,
       updatedAt: now
     };
     this.state.deliveries.unshift(rec);
+    this.applyDeliverySideEffects(rec, actor, role);
     this.saveToDisk();
     this.syncDoc("lpg_deliveries", rec.deliveryId, rec);
-    this.appendAudit(actor, role, "DELIVERY_CREATED", rec.deliveryId, `Status ${rec.status} for ${rec.consumerNumber}`);
+    this.appendAudit(actor, role, "DELIVERY_CREATED", rec.deliveryId, `Status ${rec.status} for ${rec.consumerNumber}`, {
+      before: null,
+      after: { deliveryId: rec.deliveryId, status: rec.status, deliveryDate: rec.deliveryDate, stockApplied: Boolean(rec.stockApplied) }
+    });
+    return rec;
+  }
+  computeVariantBalances(variant, asOfDate) {
+    let filled = 0;
+    let empty = 0;
+    let receivedFilledToday = 0;
+    let deliveredFilledToday = 0;
+    let emptiesInToday = 0;
+    let emptiesReturnedToday = 0;
+    for (const m of this.state.stockMovements) {
+      if (m.variant !== variant) continue;
+      if (m.bucket === "FILLED") filled += m.quantityDelta;
+      else empty += m.quantityDelta;
+      if (m.date === asOfDate) {
+        if (m.movementType === "RECEIVED_FILLED") receivedFilledToday += m.quantityDelta;
+        if (m.movementType === "DELIVERY_OUT") deliveredFilledToday += Math.abs(m.quantityDelta);
+        if (m.movementType === "DELIVERY_EMPTY_IN") emptiesInToday += m.quantityDelta;
+        if (m.movementType === "EMPTY_RETURNED") emptiesReturnedToday += Math.abs(m.quantityDelta);
+      }
+    }
+    return {
+      variant,
+      filled,
+      empty,
+      total: filled + empty,
+      receivedFilledToday,
+      deliveredFilledToday,
+      emptiesInToday,
+      emptiesReturnedToday
+    };
+  }
+  getStockSummary(asOfDate = istTodayIso()) {
+    const variants = LPG_CYLINDER_VARIANTS.map((variant) => {
+      const bal = this.computeVariantBalances(variant, asOfDate);
+      const lastVerification = this.state.stockVerifications.find((v) => v.variant === variant) ?? null;
+      const varianceStatus = lastVerification ? lastVerification.status : "Not verified";
+      return { ...bal, lastVerification, varianceStatus };
+    });
+    const totals = variants.reduce(
+      (acc, v) => ({
+        filled: acc.filled + v.filled,
+        empty: acc.empty + v.empty,
+        total: acc.total + v.total
+      }),
+      { filled: 0, empty: 0, total: 0 }
+    );
+    let overallStatus = "Not verified";
+    if (variants.some((v) => v.varianceStatus === "Variance Alert")) {
+      overallStatus = "Variance Alert";
+    } else if (variants.some((v) => v.varianceStatus === "Balanced")) {
+      overallStatus = "Balanced";
+    }
+    return {
+      asOfDate,
+      variants,
+      totals,
+      overallStatus,
+      movements: this.state.stockMovements.slice(0, 200),
+      verifications: this.state.stockVerifications.slice(0, 100)
+    };
+  }
+  recordStockMovement(input, actor, role) {
+    const qty = Math.abs(Math.round(Number(input.quantity) || 0));
+    if (qty <= 0) {
+      throw this.httpError(400, "INVALID_QUANTITY", "Quantity must be a positive whole number.");
+    }
+    if (!LPG_CYLINDER_VARIANTS.includes(input.variant)) {
+      throw this.httpError(400, "INVALID_VARIANT", "Cylinder variant must be 14.2 kg, 5.0 kg, or 19 kg.");
+    }
+    const cleanReason = String(input.reason || "").trim();
+    if (!cleanReason) {
+      throw this.httpError(400, "REASON_REQUIRED", "A reason is required for stock movements.");
+    }
+    const isOut = input.movementType === "EMPTY_RETURNED" || input.movementType === "DELIVERY_OUT";
+    const quantityDelta = input.movementType === "ADJUSTMENT" ? Math.round(Number(input.quantity) || 0) : isOut ? -qty : qty;
+    const beforeBal = this.computeVariantBalances(input.variant, input.date || istTodayIso());
+    this.state.sequences.stockMovement = (this.state.sequences.stockMovement ?? 0) + 1;
+    const nowDate = /* @__PURE__ */ new Date();
+    const rec = {
+      movementId: `LPGSM-${String(this.state.sequences.stockMovement).padStart(6, "0")}`,
+      date: input.date || istTodayIso(nowDate),
+      variant: input.variant,
+      bucket: input.bucket,
+      movementType: input.movementType,
+      quantityDelta,
+      referenceId: String(input.referenceId || "").trim(),
+      reason: cleanReason,
+      actor,
+      role,
+      createdAt: nowDate.toISOString(),
+      istTimestamp: istTimestamp(nowDate),
+      immutableLock: true
+    };
+    this.state.stockMovements.unshift(rec);
+    const afterBal = this.computeVariantBalances(input.variant, rec.date);
+    this.saveToDisk();
+    this.appendAudit(
+      actor,
+      role,
+      "STOCK_MOVEMENT_RECORDED",
+      rec.movementId,
+      `${rec.movementType} ${rec.variant} (${rec.bucket}) ${rec.quantityDelta > 0 ? `+${rec.quantityDelta}` : rec.quantityDelta}: ${rec.reason}`,
+      {
+        before: { filled: beforeBal.filled, empty: beforeBal.empty },
+        after: { filled: afterBal.filled, empty: afterBal.empty }
+      }
+    );
+    return rec;
+  }
+  reverseStockMovement(movementId, reason, actor, role) {
+    const cleanReason = String(reason || "").trim();
+    if (!cleanReason) {
+      throw this.httpError(400, "REASON_REQUIRED", "A mandatory reason is required to reverse a stock movement.");
+    }
+    const target = this.state.stockMovements.find((m) => m.movementId === movementId);
+    if (!target) {
+      throw this.httpError(404, "MOVEMENT_NOT_FOUND", "Stock movement not found.");
+    }
+    if (target.movementType === "REVERSAL") {
+      throw this.httpError(400, "CANNOT_REVERSE_REVERSAL", "A reversal entry cannot itself be reversed.");
+    }
+    if (target.reversedByMovementId) {
+      throw this.httpError(409, "ALREADY_REVERSED", `Movement ${movementId} was already reversed by ${target.reversedByMovementId}.`);
+    }
+    const beforeBal = this.computeVariantBalances(target.variant, istTodayIso());
+    this.state.sequences.stockMovement = (this.state.sequences.stockMovement ?? 0) + 1;
+    const nowDate = /* @__PURE__ */ new Date();
+    const rev = {
+      movementId: `LPGSM-${String(this.state.sequences.stockMovement).padStart(6, "0")}`,
+      date: istTodayIso(nowDate),
+      variant: target.variant,
+      bucket: target.bucket,
+      movementType: "REVERSAL",
+      quantityDelta: -target.quantityDelta,
+      referenceId: target.movementId,
+      reversesMovementId: target.movementId,
+      reason: cleanReason,
+      actor,
+      role,
+      createdAt: nowDate.toISOString(),
+      istTimestamp: istTimestamp(nowDate),
+      immutableLock: true
+    };
+    target.reversedByMovementId = rev.movementId;
+    this.state.stockMovements.unshift(rev);
+    const afterBal = this.computeVariantBalances(target.variant, rev.date);
+    this.saveToDisk();
+    this.appendAudit(
+      actor,
+      role,
+      "STOCK_MOVEMENT_REVERSED",
+      rev.movementId,
+      `Reversed ${target.movementId} (${target.variant} ${target.bucket} ${rev.quantityDelta > 0 ? `+${rev.quantityDelta}` : rev.quantityDelta}): ${cleanReason}`,
+      {
+        before: { filled: beforeBal.filled, empty: beforeBal.empty, reversed: target.movementId },
+        after: { filled: afterBal.filled, empty: afterBal.empty, reversalId: rev.movementId }
+      }
+    );
+    return rev;
+  }
+  verifyPhysicalStock(input, actor, role) {
+    if (!LPG_CYLINDER_VARIANTS.includes(input.variant)) {
+      throw this.httpError(400, "INVALID_VARIANT", "Cylinder variant must be 14.2 kg, 5.0 kg, or 19 kg.");
+    }
+    const date = input.date || istTodayIso();
+    const countedFilled = Math.max(0, Math.round(Number(input.countedFilled) || 0));
+    const countedEmpty = Math.max(0, Math.round(Number(input.countedEmpty) || 0));
+    const expected = this.computeVariantBalances(input.variant, date);
+    const varianceFilled = countedFilled - expected.filled;
+    const varianceEmpty = countedEmpty - expected.empty;
+    const status = varianceFilled === 0 && varianceEmpty === 0 ? "Balanced" : "Variance Alert";
+    this.state.sequences.stockVerification = (this.state.sequences.stockVerification ?? 0) + 1;
+    const nowDate = /* @__PURE__ */ new Date();
+    const rec = {
+      verificationId: `LPGSV-${String(this.state.sequences.stockVerification).padStart(6, "0")}`,
+      date,
+      variant: input.variant,
+      expectedFilled: expected.filled,
+      expectedEmpty: expected.empty,
+      countedFilled,
+      countedEmpty,
+      varianceFilled,
+      varianceEmpty,
+      status,
+      notes: String(input.notes || "").trim(),
+      verifiedBy: actor,
+      role,
+      createdAt: nowDate.toISOString(),
+      istTimestamp: istTimestamp(nowDate),
+      immutableLock: true
+    };
+    this.state.stockVerifications.unshift(rec);
+    this.saveToDisk();
+    this.appendAudit(
+      actor,
+      role,
+      "STOCK_VERIFIED",
+      rec.verificationId,
+      `${rec.variant} physical verify: ${status} (Filled \u0394${varianceFilled}, Empty \u0394${varianceEmpty})`,
+      {
+        before: { expectedFilled: expected.filled, expectedEmpty: expected.empty },
+        after: { countedFilled, countedEmpty, varianceFilled, varianceEmpty, status }
+      }
+    );
     return rec;
   }
   createService(input, actor, role) {
@@ -117600,10 +116624,12 @@ function registerLpgRoutes(app, lpgStore, erpStore, requireAuth) {
       connections: snap.connections,
       bookings: snap.bookings,
       customerNamesById: nameMap,
-      rule: activeRule
+      rule: activeRule,
+      todayIso: istTodayIso()
     });
-    const today = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+    const today = istTodayIso();
     const cashRegister = lpgStore.getOrBuildCashRegister(today);
+    const stock = lpgStore.getStockSummary(today);
     sendOk(res, {
       role,
       distributors: snap.distributors,
@@ -117621,6 +116647,7 @@ function registerLpgRoutes(app, lpgStore, erpStore, requireAuth) {
       paymentTransactions: snap.paymentTransactions,
       cashRegister,
       cashClosings: snap.cashClosings,
+      stock,
       expenses: snap.expenses,
       notifications: snap.notifications,
       complaints: snap.complaints,
@@ -117628,6 +116655,47 @@ function registerLpgRoutes(app, lpgStore, erpStore, requireAuth) {
       auditLogs: role === "STAFF" ? [] : snap.auditLogs.slice(0, 300),
       settings: snap.settings
     });
+  });
+  app.get("/api/v1/lpg/distributors", requireAuth, canRead, ensureHydrated, (_req, res) => {
+    sendOk(res, lpgStore.getSnapshot().distributors);
+  });
+  app.get("/api/v1/lpg/connections", requireAuth, canRead, ensureHydrated, (_req, res) => {
+    sendOk(res, lpgStore.getSnapshot().connections);
+  });
+  app.get("/api/v1/lpg/bookings", requireAuth, canRead, ensureHydrated, (_req, res) => {
+    sendOk(res, lpgStore.getSnapshot().bookings);
+  });
+  app.get("/api/v1/lpg/booking-ref", requireAuth, canRead, ensureHydrated, (_req, res) => {
+    const snap = lpgStore.getSnapshot();
+    const rows = snap.bookings.map((b) => ({
+      bookingId: b.bookingId,
+      internalErpRef: b.internalErpRef,
+      officialBookingRef: b.officialBookingRef,
+      refVerificationStatus: b.refVerificationStatus,
+      connectionId: b.connectionId,
+      customerId: b.customerId,
+      bookingDate: b.bookingDate,
+      status: b.status
+    }));
+    sendOk(res, rows);
+  });
+  app.get("/api/v1/lpg/deliveries", requireAuth, canRead, ensureHydrated, (_req, res) => {
+    sendOk(res, lpgStore.getSnapshot().deliveries);
+  });
+  app.get("/api/v1/lpg/cash-register", requireAuth, canRead, ensureHydrated, (req, res) => {
+    const date = String(req.query.date || istTodayIso());
+    sendOk(res, {
+      cashRegister: lpgStore.getOrBuildCashRegister(date),
+      cashClosings: lpgStore.getSnapshot().cashClosings,
+      stock: lpgStore.getStockSummary(date)
+    });
+  });
+  app.get("/api/v1/lpg/stock", requireAuth, canRead, ensureHydrated, (req, res) => {
+    const date = String(req.query.date || istTodayIso());
+    sendOk(res, lpgStore.getStockSummary(date));
+  });
+  app.get("/api/v1/lpg/complaints", requireAuth, canRead, ensureHydrated, (_req, res) => {
+    sendOk(res, lpgStore.getSnapshot().complaints);
   });
   app.get("/api/v1/lpg/consumers", requireAuth, canRead, (req, res) => {
     const q = String(req.query.q || "").trim().toLowerCase();
@@ -117655,7 +116723,7 @@ function registerLpgRoutes(app, lpgStore, erpStore, requireAuth) {
   app.post("/api/v1/lpg/distributors", requireAuth, canManage, rejectCredentials, (req, res) => {
     try {
       const { actor, role } = actorOf(req);
-      const { name, code, contactPerson, phone, areaCovered, serviceWindow, notes } = req.body ?? {};
+      const { name, code, agencyType, status, contactPerson, phone, areaCovered, serviceWindow, notes } = req.body ?? {};
       if (!String(name || "").trim()) {
         sendErr(res, 400, "NAME_REQUIRED", "Distributor name is required.");
         return;
@@ -117664,6 +116732,8 @@ function registerLpgRoutes(app, lpgStore, erpStore, requireAuth) {
         {
           name: String(name).trim(),
           code: String(code || "").trim(),
+          agencyType: agencyType === "Indane" ? "Indane" : "IOCL",
+          status: status === "Inactive" ? "Inactive" : "Active",
           contactPerson: String(contactPerson || "").trim(),
           phone: String(phone || "").trim(),
           areaCovered: String(areaCovered || "").trim(),
@@ -117682,6 +116752,18 @@ function registerLpgRoutes(app, lpgStore, erpStore, requireAuth) {
     try {
       const { actor, role } = actorOf(req);
       const b = req.body ?? {};
+      for (const forbiddenAadhaarKey of ["aadhaar", "aadhaarNumber", "fullAadhaar", "aadhaarNo", "aadhar", "aadharNumber"]) {
+        if (b[forbiddenAadhaarKey] !== void 0 && String(b[forbiddenAadhaarKey]).trim() !== "") {
+          sendErr(
+            res,
+            400,
+            "FULL_AADHAAR_FORBIDDEN",
+            `Field "${forbiddenAadhaarKey}" is forbidden. Submit only the last 4 digits via "aadhaarLast4".`
+          );
+          return;
+        }
+      }
+      const aadhaarLast4 = validateAadhaarLast4(b.aadhaarLast4);
       const customer = findCrmCustomer(erpStore, String(b.customerId || ""));
       if (!customer) {
         sendErr(
@@ -117692,6 +116774,7 @@ function registerLpgRoutes(app, lpgStore, erpStore, requireAuth) {
         );
         return;
       }
+      const portalReferences = Array.isArray(b.portalReferences) ? b.portalReferences : [];
       const record = lpgStore.createConnection(
         {
           customerId: customer.customerId,
@@ -117701,10 +116784,19 @@ function registerLpgRoutes(app, lpgStore, erpStore, requireAuth) {
           category: b.category || "General",
           distributorId: String(b.distributorId || ""),
           svNumber: String(b.svNumber || "").trim(),
-          connectionDate: String(b.connectionDate || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10)),
+          connectionDate: String(b.connectionDate || istTodayIso()),
           kycStatus: b.kycStatus === "Verified" || b.kycStatus === "Incomplete" ? b.kycStatus : "Pending",
           appRegistrationStatus: b.appRegistrationStatus === "Registered" || b.appRegistrationStatus === "Assisted Setup Pending" ? b.appRegistrationStatus : "Not Using App",
-          appRegistrationNote: String(b.appRegistrationNote || "").trim()
+          appRegistrationNote: String(b.appRegistrationNote || "").trim(),
+          cscFee: b.cscFee !== void 0 ? Number(b.cscFee) || 0 : 0,
+          govtFee: b.govtFee !== void 0 ? Number(b.govtFee) || 0 : 0,
+          portalReferences,
+          followUpSlot: String(b.followUpSlot || "").trim(),
+          nextRefillDueDate: b.nextRefillDueDate ? String(b.nextRefillDueDate).trim() : null,
+          aadhaarLast4,
+          remarks: String(b.remarks || "").trim(),
+          smsConsent: Boolean(b.smsConsent ?? false),
+          whatsappConsent: Boolean(b.whatsappConsent ?? false)
         },
         actor,
         role
@@ -117725,7 +116817,7 @@ function registerLpgRoutes(app, lpgStore, erpStore, requireAuth) {
           connectionId: String(b.connectionId || ""),
           customerId: String(b.customerId || ""),
           cylinderType: b.cylinderType || "14.2 kg Domestic",
-          bookingDate: String(b.bookingDate || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10)),
+          bookingDate: String(b.bookingDate || istTodayIso()),
           status,
           officialBookingRef: String(b.officialBookingRef || ""),
           cylinderAmount: Number(b.cylinderAmount) || 0,
@@ -117791,7 +116883,7 @@ function registerLpgRoutes(app, lpgStore, erpStore, requireAuth) {
           intervalDays: Number(b.intervalDays),
           advanceDays: Number(b.advanceDays),
           scope: b.scope || "All Domestic",
-          effectiveDate: String(b.effectiveDate || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10)),
+          effectiveDate: String(b.effectiveDate || istTodayIso()),
           reason: String(b.reason || "")
         },
         actor,
@@ -117834,7 +116926,7 @@ function registerLpgRoutes(app, lpgStore, erpStore, requireAuth) {
           customerId: conn.customerId,
           customerName: customer?.fullName || customer?.name || conn.customerId,
           channel: b.channel || "Phone Call",
-          scheduledDate: String(b.scheduledDate || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10)),
+          scheduledDate: String(b.scheduledDate || istTodayIso()),
           outcome: b.outcome || "Open",
           note: String(b.note || "").trim()
         },
@@ -117869,7 +116961,7 @@ function registerLpgRoutes(app, lpgStore, erpStore, requireAuth) {
           customerId: conn.customerId,
           customerName: customer?.fullName || customer?.name || conn.customerId,
           consumerNumber: conn.consumerNumber,
-          deliveryDate: String(b.deliveryDate || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10)),
+          deliveryDate: String(b.deliveryDate || istTodayIso()),
           cylinderSerialOut: String(b.cylinderSerialOut || "").trim(),
           cylinderSerialIn: String(b.cylinderSerialIn || "").trim(),
           deliveryStaff: String(b.deliveryStaff || "").trim(),
@@ -118043,7 +117135,7 @@ function registerLpgRoutes(app, lpgStore, erpStore, requireAuth) {
     try {
       const { actor, role } = actorOf(req);
       const b = req.body ?? {};
-      const date = String(b.date || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10));
+      const date = String(b.date || istTodayIso());
       const updated = lpgStore.updateCashRegister(
         {
           date,
@@ -118066,7 +117158,7 @@ function registerLpgRoutes(app, lpgStore, erpStore, requireAuth) {
     try {
       const { actor, role } = actorOf(req);
       const b = req.body ?? {};
-      const date = String(b.date || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10));
+      const date = String(b.date || istTodayIso());
       const closing = lpgStore.closeCashRegister(
         date,
         Number(b.actualCountedCash) || 0,
@@ -118079,6 +117171,87 @@ function registerLpgRoutes(app, lpgStore, erpStore, requireAuth) {
       handleErr(res, err);
     }
   });
+  app.post("/api/v1/lpg/stock/movements", requireAuth, canOperate, rejectCredentials, (req, res) => {
+    try {
+      const { actor, role } = actorOf(req);
+      const b = req.body ?? {};
+      const allowedTypes = [
+        "OPENING",
+        "RECEIVED_FILLED",
+        "EMPTY_RETURNED",
+        "DELIVERY_OUT",
+        "DELIVERY_EMPTY_IN",
+        "ADJUSTMENT"
+      ];
+      const movementType = allowedTypes.includes(b.movementType) ? b.movementType : "RECEIVED_FILLED";
+      const bucket = b.bucket === "EMPTY" ? "EMPTY" : "FILLED";
+      const rec = lpgStore.recordStockMovement(
+        {
+          date: b.date ? String(b.date) : istTodayIso(),
+          variant: b.variant || "14.2 kg",
+          bucket,
+          movementType,
+          quantity: Number(b.quantity) || 0,
+          referenceId: String(b.referenceId || "").trim(),
+          reason: String(b.reason || "").trim()
+        },
+        actor,
+        role
+      );
+      sendOk(res, rec, "Stock movement recorded", 201);
+    } catch (err) {
+      handleErr(res, err);
+    }
+  });
+  app.post("/api/v1/lpg/stock/verify", requireAuth, canOperate, rejectCredentials, (req, res) => {
+    try {
+      const { actor, role } = actorOf(req);
+      const b = req.body ?? {};
+      const rec = lpgStore.verifyPhysicalStock(
+        {
+          date: b.date ? String(b.date) : istTodayIso(),
+          variant: b.variant || "14.2 kg",
+          countedFilled: Number(b.countedFilled) || 0,
+          countedEmpty: Number(b.countedEmpty) || 0,
+          notes: String(b.notes || "").trim()
+        },
+        actor,
+        role
+      );
+      sendOk(res, rec, `Stock verification recorded: ${rec.status}`, 201);
+    } catch (err) {
+      handleErr(res, err);
+    }
+  });
+  app.post("/api/v1/lpg/stock/movements/:movementId/reverse", requireAuth, canOperate, rejectCredentials, (req, res) => {
+    try {
+      const { actor, role } = actorOf(req);
+      const b = req.body ?? {};
+      const rec = lpgStore.reverseStockMovement(
+        String(req.params.movementId),
+        String(b.reason || "").trim(),
+        actor,
+        role
+      );
+      sendOk(res, rec, "Stock movement reversed", 201);
+    } catch (err) {
+      handleErr(res, err);
+    }
+  });
+  const denyHardDelete = (_req, res) => {
+    sendErr(
+      res,
+      403,
+      "IMMUTABLE_RECORD",
+      "LPG operational records are immutable and cannot be hard-deleted. Use status updates or reversal entries with a reason."
+    );
+  };
+  app.delete("/api/v1/lpg/distributors/:id", requireAuth, canRead, denyHardDelete);
+  app.delete("/api/v1/lpg/connections/:id", requireAuth, canRead, denyHardDelete);
+  app.delete("/api/v1/lpg/bookings/:id", requireAuth, canRead, denyHardDelete);
+  app.delete("/api/v1/lpg/deliveries/:id", requireAuth, canRead, denyHardDelete);
+  app.delete("/api/v1/lpg/stock/movements/:id", requireAuth, canRead, denyHardDelete);
+  app.delete("/api/v1/lpg/complaints/:id", requireAuth, canRead, denyHardDelete);
   app.post("/api/v1/lpg/notifications/send", requireAuth, canOperate, rejectCredentials, (req, res) => {
     try {
       const { actor, role } = actorOf(req);

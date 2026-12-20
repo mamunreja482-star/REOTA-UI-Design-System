@@ -410,8 +410,8 @@ test('Customer CRM Server API: strict validation, photo reference retention, and
       authHeaders
     );
     assert.equal(resReserve.status, 200);
-    assert.match(resReserve.body.data.customerId, /^MCC-\d{4}-\d{2}-\d{6}$/);
-    assert.match(resReserve.body.data.referenceNo, /^MCR-\d{4}-\d{2}-\d{6}$/);
+    assert.match(resReserve.body.data.customerId, /^MC-CU-\d{9,}$/);
+    assert.match(resReserve.body.data.referenceNo, /^MC-CU-\d{9,}$/);
     const allocatedId = resReserve.body.data.customerId;
     const allocatedRef = resReserve.body.data.referenceNo;
 
@@ -477,8 +477,8 @@ test('Customer CRM Server API: strict validation, photo reference retention, and
     );
     assert.equal(resMinSeq.status, 200);
     assert.ok(
-      resMinSeq.body.data.customerId.endsWith('-000026'),
-      `Expected -000026 after minSequence=25, got ${resMinSeq.body.data.customerId}`
+      resMinSeq.body.data.customerId.endsWith('-000000026'),
+      `Expected -000000026 after minSequence=25, got ${resMinSeq.body.data.customerId}`
     );
 
     // 9. POST /api/erp/customers accepts a well-formed Firestore-synchronized ID across serverless cold starts
@@ -650,8 +650,8 @@ test('Customer Cold-Start Rehydration API: /api/erp/customers/sync restores cust
     );
     assert.equal(resCreate.status, 201);
     createdCustomer = resCreate.body.data;
-    assert.ok(createdCustomer.customerId.startsWith('MCC-'));
-    assert.ok(createdCustomer.referenceNo?.startsWith('MCR-'));
+    assert.ok(createdCustomer.customerId.startsWith('MC-CU-'));
+    assert.ok(createdCustomer.referenceNo?.startsWith('MC-CU-'));
     assert.equal(createdCustomer.aadhaarMasked, 'XXXX-XXXX-9012');
   } finally {
     await new Promise<void>((resolve) => srv1.close(() => resolve()));
@@ -744,7 +744,7 @@ test('Customer Cold-Start Rehydration API: /api/erp/customers/sync restores cust
     );
     assert.equal(bulkProfileRes.status, 200);
     const bulkProfileJson = (await bulkProfileRes.json()) as { data: { customer: ErpCustomerItem } };
-    assert.ok(bulkProfileJson.data.customer.referenceNo?.startsWith('MCR-'));
+    assert.ok(bulkProfileJson.data.customer.referenceNo?.startsWith('MC-CU-'));
 
     // Permanent delete creates a server tombstone; subsequent /sync MUST NOT resurrect deleted record
     const delRes = await fetch(

@@ -18,10 +18,34 @@ export type LpgPaymentCategory =
   | 'Refund';
 export type LpgPaymentMode = 'Cash' | 'UPI' | 'Bank Transfer';
 
+export type LpgAgencyType = 'Indane' | 'IOCL';
+export type LpgDistributorStatus = 'Active' | 'Inactive';
+export type LpgCylinderVariant = '14.2 kg' | '5.0 kg' | '19 kg';
+export type LpgStockBucket = 'FILLED' | 'EMPTY';
+export type LpgStockMovementType =
+  | 'OPENING'
+  | 'RECEIVED_FILLED'
+  | 'EMPTY_RETURNED'
+  | 'DELIVERY_OUT'
+  | 'DELIVERY_EMPTY_IN'
+  | 'ADJUSTMENT'
+  | 'REVERSAL';
+export type LpgStockVerificationStatus = 'Balanced' | 'Variance Alert' | 'Not verified';
+
+export interface LpgPortalReference {
+  id: string;
+  label: string;
+  referenceValue: string;
+  refType: 'PRIMARY' | 'SECONDARY';
+  notes?: string;
+}
+
 export interface LpgDistributorRecord {
   distributorId: string;
   name: string;
   code: string;
+  agencyType?: LpgAgencyType;
+  status?: LpgDistributorStatus;
   contactPerson: string;
   phone: string;
   areaCovered: string;
@@ -47,6 +71,16 @@ export interface LpgConnectionRecord {
   appRegistrationNote: string; // Never contains passwords, OTPs, MPIN, PIN, or tokens
   activeStatus: 'Active' | 'Suspended' | 'Transferred';
   lastDeliveredDate: string | null;
+  lpgConsumerId?: string; // Atomic LPG-YYYY-YY-###### (IST financial year)
+  cscFee?: number;
+  govtFee?: number;
+  portalReferences?: LpgPortalReference[];
+  followUpSlot?: string;
+  nextRefillDueDate?: string | null;
+  aadhaarLast4?: string; // Strictly last 4 digits only — never full Aadhaar
+  remarks?: string;
+  smsConsent?: boolean;
+  whatsappConsent?: boolean;
   createdBy: string;
   createdAt: string;
   updatedAt: string;
@@ -148,6 +182,7 @@ export interface LpgDeliveryRecord {
   deliveryStaff: string;
   status: LpgDeliveryStatus;
   receiverNote: string;
+  stockApplied?: boolean;
   updatedBy: string;
   updatedAt: string;
 }
@@ -304,14 +339,80 @@ export interface LpgAiAuditLogRecord {
   createdAt: string;
 }
 
+export interface LpgStockMovementRecord {
+  movementId: string;
+  date: string; // IST YYYY-MM-DD
+  variant: LpgCylinderVariant;
+  bucket: LpgStockBucket;
+  movementType: LpgStockMovementType;
+  quantityDelta: number; // signed (+in / -out)
+  referenceId: string; // deliveryId / reversal target / manual ref
+  reason: string;
+  reversedByMovementId?: string;
+  reversesMovementId?: string;
+  actor: string;
+  role: string;
+  createdAt: string;
+  istTimestamp: string;
+  immutableLock: true;
+}
+
+export interface LpgStockVerificationRecord {
+  verificationId: string;
+  date: string; // IST YYYY-MM-DD
+  variant: LpgCylinderVariant;
+  expectedFilled: number;
+  expectedEmpty: number;
+  countedFilled: number;
+  countedEmpty: number;
+  varianceFilled: number;
+  varianceEmpty: number;
+  status: LpgStockVerificationStatus;
+  notes: string;
+  verifiedBy: string;
+  role: string;
+  createdAt: string;
+  istTimestamp: string;
+  immutableLock: true;
+}
+
+export interface LpgStockVariantSummary {
+  variant: LpgCylinderVariant;
+  filled: number;
+  empty: number;
+  total: number;
+  receivedFilledToday: number;
+  deliveredFilledToday: number;
+  emptiesInToday: number;
+  emptiesReturnedToday: number;
+  lastVerification: LpgStockVerificationRecord | null;
+  varianceStatus: LpgStockVerificationStatus;
+}
+
+export interface LpgStockSummaryPayload {
+  asOfDate: string;
+  variants: LpgStockVariantSummary[];
+  totals: {
+    filled: number;
+    empty: number;
+    total: number;
+  };
+  overallStatus: LpgStockVerificationStatus;
+  movements: LpgStockMovementRecord[];
+  verifications: LpgStockVerificationRecord[];
+}
+
 export interface LpgAuditLogRecord {
   auditId: string;
   timestamp: string;
+  istTimestamp?: string;
   actor: string;
   role: string;
   action: string;
   entity: string;
   summary: string;
+  before?: Record<string, unknown> | null;
+  after?: Record<string, unknown> | null;
   immutableLock: true;
 }
 
@@ -345,9 +446,12 @@ export interface LpgStateSnapshot {
   complaints: LpgComplaintRecord[];
   aiAuditLogs: LpgAiAuditLogRecord[];
   auditLogs: LpgAuditLogRecord[];
+  stockMovements: LpgStockMovementRecord[];
+  stockVerifications: LpgStockVerificationRecord[];
   settings: LpgSettingsRecord;
   sequences: {
     connection: number;
+    lpgConsumer?: number;
     booking: number;
     event: number;
     followUp: number;
@@ -364,6 +468,8 @@ export interface LpgStateSnapshot {
     aiLog: number;
     audit: number;
     distributor: number;
+    stockMovement?: number;
+    stockVerification?: number;
   };
 }
 
@@ -506,9 +612,59 @@ export function calculateLpgReminders(params: {
   });
 }
 
+export const LPG_CYLINDER_VARIANTS: readonly LpgCylinderVariant[] = ['14.2 kg', '5.0 kg', '19 kg'] as const;
+
+export function istTodayIso(date = new Date()): string {
+  const istMs = date.getTime() + 330 * 60_000;
+  return new Date(istMs).toISOString().slice(0, 10);
+}
+
+export function istTimestamp(date = new Date()): string {
+  const istMs = date.getTime() + 330 * 60_000;
+  return `${new Date(istMs).toISOString().slice(0, 19)}+05:30`;
+}
+
 export function getFinancialYearLabel(date = new Date()): string {
-  const year = date.getUTCFullYear();
-  const month = date.getUTCMonth() + 1;
+  const iso = istTodayIso(date);
+  const year = Number(iso.slice(0, 4));
+  const month = Number(iso.slice(5, 7));
   const start = month >= 4 ? year : year - 1;
   return `${start}-${String((start + 1) % 100).padStart(2, '0')}`;
+}
+
+export function formatLpgConsumerId(seq: number, date = new Date()): string {
+  return `LPG-${getFinancialYearLabel(date)}-${String(Math.max(1, Math.floor(seq))).padStart(6, '0')}`;
+}
+
+export function mapConnectionTypeToVariant(connectionType: LpgConnectionType): LpgCylinderVariant {
+  if (connectionType === 'Commercial 19 kg') return '19 kg';
+  if (connectionType === 'Domestic 5 kg') return '5.0 kg';
+  return '14.2 kg';
+}
+
+export function buildLpgWhatsAppUrl(phone: string, message: string): string {
+  const digits = String(phone || '').replace(/\D/g, '');
+  if (digits.length < 10) return '';
+  const normalized = digits.length === 10 ? `91${digits}` : digits;
+  return `https://wa.me/${normalized}?text=${encodeURIComponent(String(message || '').trim())}`;
+}
+
+export function validateAadhaarLast4(raw: unknown): string {
+  if (raw === undefined || raw === null) return '';
+  const str = String(raw).trim();
+  if (!str) return '';
+  const digitsOnly = str.replace(/\D/g, '');
+  if (digitsOnly.length > 4) {
+    const err = new Error('Only the last 4 digits of Aadhaar are allowed. Never submit or store a full Aadhaar number.');
+    (err as Error & { statusCode?: number; code?: string }).statusCode = 400;
+    (err as Error & { statusCode?: number; code?: string }).code = 'FULL_AADHAAR_FORBIDDEN';
+    throw err;
+  }
+  if (!/^\d{4}$/.test(str)) {
+    const err = new Error('Aadhaar last 4 field must be exactly 4 numeric digits (or left blank).');
+    (err as Error & { statusCode?: number; code?: string }).statusCode = 400;
+    (err as Error & { statusCode?: number; code?: string }).code = 'INVALID_AADHAAR_LAST4';
+    throw err;
+  }
+  return str;
 }

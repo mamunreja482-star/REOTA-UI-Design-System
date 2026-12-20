@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  LPG_CYLINDER_VARIANTS,
+  LpgAgencyType,
   LpgAiAuditLogRecord,
   LpgAuditLogRecord,
   LpgBookingEventRecord,
@@ -11,8 +13,10 @@ import {
   LpgCollectionRecord,
   LpgComplaintRecord,
   LpgConnectionRecord,
+  LpgCylinderVariant,
   LpgDeliveryRecord,
   LpgDistributorRecord,
+  LpgDistributorStatus,
   LpgExpenseRecord,
   LpgFollowUpRecord,
   LpgNotificationRecord,
@@ -24,8 +28,21 @@ import {
   LpgServiceRecord,
   LpgSettingsRecord,
   LpgStateSnapshot,
+  LpgStockBucket,
+  LpgStockMovementRecord,
+  LpgStockMovementType,
+  LpgStockSummaryPayload,
+  LpgStockVariantSummary,
+  LpgStockVerificationRecord,
+  LpgStockVerificationStatus,
+  addIsoDays,
   computeLpgExpectedClosingCash,
+  formatLpgConsumerId,
   getFinancialYearLabel,
+  istTimestamp,
+  istTodayIso,
+  mapConnectionTypeToVariant,
+  validateAadhaarLast4,
 } from '../shared/lpgTypes.js';
 import {
   getFirebaseAdminFirestore,
@@ -36,7 +53,7 @@ import {
 
 function createInitialState(): LpgStateSnapshot {
   const now = new Date().toISOString();
-  const today = now.slice(0, 10);
+  const today = istTodayIso(new Date(now));
   return {
     distributors: [],
     connections: [],
@@ -71,6 +88,8 @@ function createInitialState(): LpgStateSnapshot {
     complaints: [],
     aiAuditLogs: [],
     auditLogs: [],
+    stockMovements: [],
+    stockVerifications: [],
     settings: {
       moduleEnabled: true,
       officialChargeDisclaimer:
@@ -85,6 +104,7 @@ function createInitialState(): LpgStateSnapshot {
     },
     sequences: {
       connection: 0,
+      lpgConsumer: 0,
       booking: 0,
       event: 0,
       followUp: 0,
@@ -101,6 +121,8 @@ function createInitialState(): LpgStateSnapshot {
       aiLog: 0,
       audit: 0,
       distributor: 0,
+      stockMovement: 0,
+      stockVerification: 0,
     },
   };
 }
@@ -138,6 +160,8 @@ export class LpgStore {
       this.state = {
         ...base,
         ...raw,
+        stockMovements: Array.isArray(raw.stockMovements) ? raw.stockMovements : [],
+        stockVerifications: Array.isArray(raw.stockVerifications) ? raw.stockVerifications : [],
         settings: { ...base.settings, ...(raw.settings ?? {}) },
         sequences: { ...base.sequences, ...(raw.sequences ?? {}) },
       };
@@ -277,6 +301,9 @@ export class LpgStore {
     s.sequences.complaint = Math.max(s.sequences.complaint, s.complaints.length);
     s.sequences.aiLog = Math.max(s.sequences.aiLog, s.aiAuditLogs.length);
     s.sequences.audit = Math.max(s.sequences.audit, s.auditLogs.length);
+    s.sequences.lpgConsumer = Math.max(s.sequences.lpgConsumer ?? 0, s.connections.length);
+    s.sequences.stockMovement = Math.max(s.sequences.stockMovement ?? 0, s.stockMovements.length);
+    s.sequences.stockVerification = Math.max(s.sequences.stockVerification ?? 0, s.stockVerifications.length);
   }
 
   getSnapshot(): LpgStateSnapshot {
@@ -292,16 +319,27 @@ export class LpgStore {
     };
   }
 
-  appendAudit(actor: string, role: string, action: string, entity: string, summary: string): LpgAuditLogRecord {
+  appendAudit(
+    actor: string,
+    role: string,
+    action: string,
+    entity: string,
+    summary: string,
+    diff?: { before?: Record<string, unknown> | null; after?: Record<string, unknown> | null }
+  ): LpgAuditLogRecord {
     this.state.sequences.audit += 1;
+    const nowDate = new Date();
     const record: LpgAuditLogRecord = {
       auditId: `LPGAUD-${String(this.state.sequences.audit).padStart(6, '0')}`,
-      timestamp: new Date().toISOString(),
+      timestamp: nowDate.toISOString(),
+      istTimestamp: istTimestamp(nowDate),
       actor,
       role,
       action,
       entity,
       summary,
+      before: diff?.before ?? null,
+      after: diff?.after ?? null,
       immutableLock: true,
     };
     this.state.auditLogs.unshift(record);
@@ -328,19 +366,36 @@ export class LpgStore {
     actor: string,
     role: string
   ): LpgDistributorRecord {
+    const cleanCode = String(input.code || '').trim().toUpperCase();
+    if (cleanCode && this.state.distributors.some((d) => d.code.trim().toUpperCase() === cleanCode)) {
+      throw this.httpError(409, 'DUPLICATE_DISTRIBUTOR_CODE', `Distributor code "${cleanCode}" is already registered.`);
+    }
+    const agencyType: LpgAgencyType = input.agencyType === 'Indane' ? 'Indane' : 'IOCL';
+    const status: LpgDistributorStatus = input.status === 'Inactive' ? 'Inactive' : 'Active';
+
     this.state.sequences.distributor += 1;
     const now = new Date().toISOString();
     const record: LpgDistributorRecord = {
       ...input,
+      code: cleanCode,
+      agencyType,
+      status,
       distributorId: `DIST-${String(this.state.sequences.distributor).padStart(4, '0')}`,
-      active: true,
+      active: status === 'Active',
       createdAt: now,
       updatedAt: now,
     };
     this.state.distributors.unshift(record);
     this.saveToDisk();
     this.syncDoc('lpg_distributors', record.distributorId, record);
-    this.appendAudit(actor, role, 'DISTRIBUTOR_CREATED', record.distributorId, `Added distributor ${record.name}`);
+    this.appendAudit(
+      actor,
+      role,
+      'DISTRIBUTOR_CREATED',
+      record.distributorId,
+      `Added distributor ${record.name}${record.code ? ` (${record.code})` : ''}`,
+      { before: null, after: { distributorId: record.distributorId, code: record.code, name: record.name, agencyType, status } }
+    );
     return record;
   }
 
@@ -365,14 +420,41 @@ export class LpgStore {
         throw this.httpError(409, 'DUPLICATE_LPG_ID', `LPG ID "${cleanLpgId}" is already registered.`);
       }
     }
+    const safeAadhaarLast4 = validateAadhaarLast4(input.aadhaarLast4);
 
     this.state.sequences.connection += 1;
-    const now = new Date().toISOString();
+    this.state.sequences.lpgConsumer = (this.state.sequences.lpgConsumer ?? 0) + 1;
+    const nowDate = new Date();
+    const now = nowDate.toISOString();
+    const lpgConsumerId = formatLpgConsumerId(this.state.sequences.lpgConsumer, nowDate);
+    const portalRefs = Array.isArray(input.portalReferences)
+      ? input.portalReferences
+          .filter((r) => r && String(r.referenceValue || '').trim())
+          .map((r, idx) => ({
+            id: String(r.id || `REF-${idx + 1}`),
+            label: String(r.label || (idx === 0 ? 'Primary Portal Ref' : `Secondary Ref ${idx}`)).trim(),
+            referenceValue: String(r.referenceValue).trim(),
+            refType: (r.refType === 'PRIMARY' || idx === 0 ? 'PRIMARY' : 'SECONDARY') as 'PRIMARY' | 'SECONDARY',
+            notes: r.notes ? String(r.notes).trim() : '',
+          }))
+      : [];
+
     const record: LpgConnectionRecord = {
       ...input,
       connectionId: `LPGC-${String(this.state.sequences.connection).padStart(6, '0')}`,
+      lpgConsumerId,
       consumerNumber: consumerUpper,
       lpgId: cleanLpgId,
+      connectionDate: input.connectionDate || istTodayIso(nowDate),
+      cscFee: Math.max(0, Number(input.cscFee) || 0),
+      govtFee: Math.max(0, Number(input.govtFee) || 0),
+      portalReferences: portalRefs,
+      followUpSlot: input.followUpSlot ? String(input.followUpSlot).trim() : '',
+      nextRefillDueDate: input.nextRefillDueDate ? String(input.nextRefillDueDate).trim() : null,
+      aadhaarLast4: safeAadhaarLast4,
+      remarks: input.remarks ? String(input.remarks).trim() : '',
+      smsConsent: Boolean(input.smsConsent),
+      whatsappConsent: Boolean(input.whatsappConsent),
       activeStatus: 'Active',
       lastDeliveredDate: null,
       createdBy: actor,
@@ -382,7 +464,25 @@ export class LpgStore {
     this.state.connections.unshift(record);
     this.saveToDisk();
     this.syncDoc('lpg_connections', record.connectionId, record);
-    this.appendAudit(actor, role, 'CONNECTION_CREATED', record.connectionId, `Linked ${record.consumerNumber} (${record.connectionType}) to CRM customer ${record.customerId}.`);
+    this.appendAudit(
+      actor,
+      role,
+      'CONNECTION_CREATED',
+      record.connectionId,
+      `Linked ${record.consumerNumber} (${record.lpgConsumerId}) to CRM customer ${record.customerId}.`,
+      {
+        before: null,
+        after: {
+          connectionId: record.connectionId,
+          lpgConsumerId: record.lpgConsumerId,
+          consumerNumber: record.consumerNumber,
+          customerId: record.customerId,
+          connectionType: record.connectionType,
+          category: record.category,
+          aadhaarLast4: record.aadhaarLast4 ? `XXXX-XXXX-${record.aadhaarLast4}` : '',
+        },
+      }
+    );
     return record;
   }
 
@@ -462,8 +562,8 @@ export class LpgStore {
       connectionId: conn.connectionId,
       customerId: conn.customerId,
       cylinderType: input.cylinderType,
-      bookingDate: input.bookingDate || now.slice(0, 10),
-      deliveryDate: input.status === 'Delivered' ? now.slice(0, 10) : null,
+      bookingDate: input.bookingDate || istTodayIso(new Date(now)),
+      deliveryDate: input.status === 'Delivered' ? istTodayIso(new Date(now)) : null,
       status: input.status,
       cylinderAmount: cylAmt,
       serviceFee: feeAmt,
@@ -547,7 +647,7 @@ export class LpgStore {
     if (deliveryDate !== undefined) {
       booking.deliveryDate = deliveryDate;
     } else if (status === 'Delivered' && !booking.deliveryDate) {
-      booking.deliveryDate = now.slice(0, 10);
+      booking.deliveryDate = istTodayIso(new Date(now));
     }
     booking.updatedAt = now;
 
@@ -555,6 +655,7 @@ export class LpgStore {
       const conn = this.getConnectionById(booking.connectionId);
       if (conn) {
         conn.lastDeliveredDate = booking.deliveryDate;
+        conn.nextRefillDueDate = addIsoDays(booking.deliveryDate, 25);
         conn.updatedAt = now;
         this.syncDoc('lpg_connections', conn.connectionId, conn);
       }
@@ -641,6 +742,71 @@ export class LpgStore {
     return rec;
   }
 
+  private applyDeliverySideEffects(delivery: LpgDeliveryRecord, actor: string, role: string): void {
+    if (delivery.status !== 'Delivered' || delivery.stockApplied) return;
+    const conn = this.getConnectionById(delivery.connectionId);
+    const variant: LpgCylinderVariant = conn ? mapConnectionTypeToVariant(conn.connectionType) : '14.2 kg';
+    const deliveryDate = delivery.deliveryDate || istTodayIso();
+    const nowDate = new Date();
+    const now = nowDate.toISOString();
+    const istNow = istTimestamp(nowDate);
+
+    // Append filled -1
+    this.state.sequences.stockMovement = (this.state.sequences.stockMovement ?? 0) + 1;
+    const outMove: LpgStockMovementRecord = {
+      movementId: `LPGSM-${String(this.state.sequences.stockMovement).padStart(6, '0')}`,
+      date: deliveryDate,
+      variant,
+      bucket: 'FILLED',
+      movementType: 'DELIVERY_OUT',
+      quantityDelta: -1,
+      referenceId: delivery.deliveryId,
+      reason: `Delivered to ${delivery.consumerNumber}`,
+      actor,
+      role,
+      createdAt: now,
+      istTimestamp: istNow,
+      immutableLock: true,
+    };
+    this.state.stockMovements.unshift(outMove);
+
+    // Append empty +1
+    this.state.sequences.stockMovement += 1;
+    const inMove: LpgStockMovementRecord = {
+      movementId: `LPGSM-${String(this.state.sequences.stockMovement).padStart(6, '0')}`,
+      date: deliveryDate,
+      variant,
+      bucket: 'EMPTY',
+      movementType: 'DELIVERY_EMPTY_IN',
+      quantityDelta: 1,
+      referenceId: delivery.deliveryId,
+      reason: `Empty collected from ${delivery.consumerNumber}`,
+      actor,
+      role,
+      createdAt: now,
+      istTimestamp: istNow,
+      immutableLock: true,
+    };
+    this.state.stockMovements.unshift(inMove);
+
+    delivery.stockApplied = true;
+    if (conn) {
+      const before = { lastDeliveredDate: conn.lastDeliveredDate, nextRefillDueDate: conn.nextRefillDueDate ?? null };
+      conn.lastDeliveredDate = deliveryDate;
+      conn.nextRefillDueDate = addIsoDays(deliveryDate, 25);
+      conn.updatedAt = now;
+      this.syncDoc('lpg_connections', conn.connectionId, conn);
+      this.appendAudit(
+        actor,
+        role,
+        'REFILL_CYCLE_UPDATED',
+        conn.connectionId,
+        `Delivered ${deliveryDate}; next refill due ${conn.nextRefillDueDate} (+25d).`,
+        { before, after: { lastDeliveredDate: conn.lastDeliveredDate, nextRefillDueDate: conn.nextRefillDueDate } }
+      );
+    }
+  }
+
   createOrUpdateDelivery(
     input: {
       deliveryId?: string;
@@ -664,6 +830,7 @@ export class LpgStore {
       ? this.state.deliveries.find((d) => d.deliveryId === input.deliveryId)
       : undefined;
     if (existing) {
+      const before = { status: existing.status, deliveryDate: existing.deliveryDate, stockApplied: Boolean(existing.stockApplied) };
       existing.deliveryDate = input.deliveryDate || existing.deliveryDate;
       existing.cylinderSerialOut = input.cylinderSerialOut;
       existing.cylinderSerialIn = input.cylinderSerialIn;
@@ -672,9 +839,13 @@ export class LpgStore {
       existing.receiverNote = input.receiverNote;
       existing.updatedBy = actor;
       existing.updatedAt = now;
+      this.applyDeliverySideEffects(existing, actor, role);
       this.saveToDisk();
       this.syncDoc('lpg_deliveries', existing.deliveryId, existing);
-      this.appendAudit(actor, role, 'DELIVERY_UPDATED', existing.deliveryId, `Status ${existing.status}`);
+      this.appendAudit(actor, role, 'DELIVERY_UPDATED', existing.deliveryId, `Status ${existing.status}`, {
+        before,
+        after: { status: existing.status, deliveryDate: existing.deliveryDate, stockApplied: Boolean(existing.stockApplied) },
+      });
       return existing;
     }
 
@@ -686,19 +857,267 @@ export class LpgStore {
       customerId: input.customerId,
       customerName: input.customerName,
       consumerNumber: input.consumerNumber,
-      deliveryDate: input.deliveryDate || now.slice(0, 10),
+      deliveryDate: input.deliveryDate || istTodayIso(new Date(now)),
       cylinderSerialOut: input.cylinderSerialOut,
       cylinderSerialIn: input.cylinderSerialIn,
       deliveryStaff: input.deliveryStaff,
       status: input.status,
       receiverNote: input.receiverNote,
+      stockApplied: false,
       updatedBy: actor,
       updatedAt: now,
     };
     this.state.deliveries.unshift(rec);
+    this.applyDeliverySideEffects(rec, actor, role);
     this.saveToDisk();
     this.syncDoc('lpg_deliveries', rec.deliveryId, rec);
-    this.appendAudit(actor, role, 'DELIVERY_CREATED', rec.deliveryId, `Status ${rec.status} for ${rec.consumerNumber}`);
+    this.appendAudit(actor, role, 'DELIVERY_CREATED', rec.deliveryId, `Status ${rec.status} for ${rec.consumerNumber}`, {
+      before: null,
+      after: { deliveryId: rec.deliveryId, status: rec.status, deliveryDate: rec.deliveryDate, stockApplied: Boolean(rec.stockApplied) },
+    });
+    return rec;
+  }
+
+  private computeVariantBalances(variant: LpgCylinderVariant, asOfDate: string): Omit<LpgStockVariantSummary, 'lastVerification' | 'varianceStatus'> {
+    let filled = 0;
+    let empty = 0;
+    let receivedFilledToday = 0;
+    let deliveredFilledToday = 0;
+    let emptiesInToday = 0;
+    let emptiesReturnedToday = 0;
+    for (const m of this.state.stockMovements) {
+      if (m.variant !== variant) continue;
+      if (m.bucket === 'FILLED') filled += m.quantityDelta;
+      else empty += m.quantityDelta;
+      if (m.date === asOfDate) {
+        if (m.movementType === 'RECEIVED_FILLED') receivedFilledToday += m.quantityDelta;
+        if (m.movementType === 'DELIVERY_OUT') deliveredFilledToday += Math.abs(m.quantityDelta);
+        if (m.movementType === 'DELIVERY_EMPTY_IN') emptiesInToday += m.quantityDelta;
+        if (m.movementType === 'EMPTY_RETURNED') emptiesReturnedToday += Math.abs(m.quantityDelta);
+      }
+    }
+    return {
+      variant,
+      filled,
+      empty,
+      total: filled + empty,
+      receivedFilledToday,
+      deliveredFilledToday,
+      emptiesInToday,
+      emptiesReturnedToday,
+    };
+  }
+
+  getStockSummary(asOfDate = istTodayIso()): LpgStockSummaryPayload {
+    const variants: LpgStockVariantSummary[] = LPG_CYLINDER_VARIANTS.map((variant) => {
+      const bal = this.computeVariantBalances(variant, asOfDate);
+      const lastVerification =
+        this.state.stockVerifications.find((v) => v.variant === variant) ?? null;
+      const varianceStatus: LpgStockVerificationStatus = lastVerification
+        ? lastVerification.status
+        : 'Not verified';
+      return { ...bal, lastVerification, varianceStatus };
+    });
+
+    const totals = variants.reduce(
+      (acc, v) => ({
+        filled: acc.filled + v.filled,
+        empty: acc.empty + v.empty,
+        total: acc.total + v.total,
+      }),
+      { filled: 0, empty: 0, total: 0 }
+    );
+
+    let overallStatus: LpgStockVerificationStatus = 'Not verified';
+    if (variants.some((v) => v.varianceStatus === 'Variance Alert')) {
+      overallStatus = 'Variance Alert';
+    } else if (variants.some((v) => v.varianceStatus === 'Balanced')) {
+      overallStatus = 'Balanced';
+    }
+
+    return {
+      asOfDate,
+      variants,
+      totals,
+      overallStatus,
+      movements: this.state.stockMovements.slice(0, 200),
+      verifications: this.state.stockVerifications.slice(0, 100),
+    };
+  }
+
+  recordStockMovement(
+    input: {
+      date?: string;
+      variant: LpgCylinderVariant;
+      bucket: LpgStockBucket;
+      movementType: LpgStockMovementType;
+      quantity: number;
+      referenceId?: string;
+      reason: string;
+    },
+    actor: string,
+    role: string
+  ): LpgStockMovementRecord {
+    const qty = Math.abs(Math.round(Number(input.quantity) || 0));
+    if (qty <= 0) {
+      throw this.httpError(400, 'INVALID_QUANTITY', 'Quantity must be a positive whole number.');
+    }
+    if (!LPG_CYLINDER_VARIANTS.includes(input.variant)) {
+      throw this.httpError(400, 'INVALID_VARIANT', 'Cylinder variant must be 14.2 kg, 5.0 kg, or 19 kg.');
+    }
+    const cleanReason = String(input.reason || '').trim();
+    if (!cleanReason) {
+      throw this.httpError(400, 'REASON_REQUIRED', 'A reason is required for stock movements.');
+    }
+
+    const isOut = input.movementType === 'EMPTY_RETURNED' || input.movementType === 'DELIVERY_OUT';
+    const quantityDelta =
+      input.movementType === 'ADJUSTMENT' ? Math.round(Number(input.quantity) || 0) : isOut ? -qty : qty;
+
+    const beforeBal = this.computeVariantBalances(input.variant, input.date || istTodayIso());
+    this.state.sequences.stockMovement = (this.state.sequences.stockMovement ?? 0) + 1;
+    const nowDate = new Date();
+    const rec: LpgStockMovementRecord = {
+      movementId: `LPGSM-${String(this.state.sequences.stockMovement).padStart(6, '0')}`,
+      date: input.date || istTodayIso(nowDate),
+      variant: input.variant,
+      bucket: input.bucket,
+      movementType: input.movementType,
+      quantityDelta,
+      referenceId: String(input.referenceId || '').trim(),
+      reason: cleanReason,
+      actor,
+      role,
+      createdAt: nowDate.toISOString(),
+      istTimestamp: istTimestamp(nowDate),
+      immutableLock: true,
+    };
+    this.state.stockMovements.unshift(rec);
+    const afterBal = this.computeVariantBalances(input.variant, rec.date);
+    this.saveToDisk();
+    this.appendAudit(
+      actor,
+      role,
+      'STOCK_MOVEMENT_RECORDED',
+      rec.movementId,
+      `${rec.movementType} ${rec.variant} (${rec.bucket}) ${rec.quantityDelta > 0 ? `+${rec.quantityDelta}` : rec.quantityDelta}: ${rec.reason}`,
+      {
+        before: { filled: beforeBal.filled, empty: beforeBal.empty },
+        after: { filled: afterBal.filled, empty: afterBal.empty },
+      }
+    );
+    return rec;
+  }
+
+  reverseStockMovement(movementId: string, reason: string, actor: string, role: string): LpgStockMovementRecord {
+    const cleanReason = String(reason || '').trim();
+    if (!cleanReason) {
+      throw this.httpError(400, 'REASON_REQUIRED', 'A mandatory reason is required to reverse a stock movement.');
+    }
+    const target = this.state.stockMovements.find((m) => m.movementId === movementId);
+    if (!target) {
+      throw this.httpError(404, 'MOVEMENT_NOT_FOUND', 'Stock movement not found.');
+    }
+    if (target.movementType === 'REVERSAL') {
+      throw this.httpError(400, 'CANNOT_REVERSE_REVERSAL', 'A reversal entry cannot itself be reversed.');
+    }
+    if (target.reversedByMovementId) {
+      throw this.httpError(409, 'ALREADY_REVERSED', `Movement ${movementId} was already reversed by ${target.reversedByMovementId}.`);
+    }
+
+    const beforeBal = this.computeVariantBalances(target.variant, istTodayIso());
+    this.state.sequences.stockMovement = (this.state.sequences.stockMovement ?? 0) + 1;
+    const nowDate = new Date();
+    const rev: LpgStockMovementRecord = {
+      movementId: `LPGSM-${String(this.state.sequences.stockMovement).padStart(6, '0')}`,
+      date: istTodayIso(nowDate),
+      variant: target.variant,
+      bucket: target.bucket,
+      movementType: 'REVERSAL',
+      quantityDelta: -target.quantityDelta,
+      referenceId: target.movementId,
+      reversesMovementId: target.movementId,
+      reason: cleanReason,
+      actor,
+      role,
+      createdAt: nowDate.toISOString(),
+      istTimestamp: istTimestamp(nowDate),
+      immutableLock: true,
+    };
+    target.reversedByMovementId = rev.movementId;
+    this.state.stockMovements.unshift(rev);
+    const afterBal = this.computeVariantBalances(target.variant, rev.date);
+    this.saveToDisk();
+    this.appendAudit(
+      actor,
+      role,
+      'STOCK_MOVEMENT_REVERSED',
+      rev.movementId,
+      `Reversed ${target.movementId} (${target.variant} ${target.bucket} ${rev.quantityDelta > 0 ? `+${rev.quantityDelta}` : rev.quantityDelta}): ${cleanReason}`,
+      {
+        before: { filled: beforeBal.filled, empty: beforeBal.empty, reversed: target.movementId },
+        after: { filled: afterBal.filled, empty: afterBal.empty, reversalId: rev.movementId },
+      }
+    );
+    return rev;
+  }
+
+  verifyPhysicalStock(
+    input: {
+      date?: string;
+      variant: LpgCylinderVariant;
+      countedFilled: number;
+      countedEmpty: number;
+      notes?: string;
+    },
+    actor: string,
+    role: string
+  ): LpgStockVerificationRecord {
+    if (!LPG_CYLINDER_VARIANTS.includes(input.variant)) {
+      throw this.httpError(400, 'INVALID_VARIANT', 'Cylinder variant must be 14.2 kg, 5.0 kg, or 19 kg.');
+    }
+    const date = input.date || istTodayIso();
+    const countedFilled = Math.max(0, Math.round(Number(input.countedFilled) || 0));
+    const countedEmpty = Math.max(0, Math.round(Number(input.countedEmpty) || 0));
+    const expected = this.computeVariantBalances(input.variant, date);
+    const varianceFilled = countedFilled - expected.filled;
+    const varianceEmpty = countedEmpty - expected.empty;
+    const status: LpgStockVerificationStatus =
+      varianceFilled === 0 && varianceEmpty === 0 ? 'Balanced' : 'Variance Alert';
+
+    this.state.sequences.stockVerification = (this.state.sequences.stockVerification ?? 0) + 1;
+    const nowDate = new Date();
+    const rec: LpgStockVerificationRecord = {
+      verificationId: `LPGSV-${String(this.state.sequences.stockVerification).padStart(6, '0')}`,
+      date,
+      variant: input.variant,
+      expectedFilled: expected.filled,
+      expectedEmpty: expected.empty,
+      countedFilled,
+      countedEmpty,
+      varianceFilled,
+      varianceEmpty,
+      status,
+      notes: String(input.notes || '').trim(),
+      verifiedBy: actor,
+      role,
+      createdAt: nowDate.toISOString(),
+      istTimestamp: istTimestamp(nowDate),
+      immutableLock: true,
+    };
+    this.state.stockVerifications.unshift(rec);
+    this.saveToDisk();
+    this.appendAudit(
+      actor,
+      role,
+      'STOCK_VERIFIED',
+      rec.verificationId,
+      `${rec.variant} physical verify: ${status} (Filled Δ${varianceFilled}, Empty Δ${varianceEmpty})`,
+      {
+        before: { expectedFilled: expected.filled, expectedEmpty: expected.empty },
+        after: { countedFilled, countedEmpty, varianceFilled, varianceEmpty, status },
+      }
+    );
     return rec;
   }
 

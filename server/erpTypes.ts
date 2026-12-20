@@ -3,8 +3,6 @@ import type {
   AppointmentServiceItem,
   ServiceAppointmentSetting,
 } from '../shared/appointmentHelpers.js';
-import type { WbsedclApplicationSnapshot } from '../shared/wbsedclConfig.js';
-export type { WbsedclApplicationSnapshot };
 export type { AppointmentHolidayRecord, AppointmentServiceItem, ServiceAppointmentSetting };
 export type {
   CanonicalPaymentStatus,
@@ -726,9 +724,7 @@ export interface ErpApplication {
     wholesaleShopId?: string;
     wholesaleShopName?: string;
     serviceItems?: ApplicationServiceLineItem[];
-    wbsedclSnapshot?: WbsedclApplicationSnapshot;
   };
-  wbsedclSnapshot?: WbsedclApplicationSnapshot;
   formData: Record<string, unknown>;
   status: ErpApplicationStatus;
   assignedStaffId: string | null;

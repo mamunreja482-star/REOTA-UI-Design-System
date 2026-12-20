@@ -1,4 +1,4 @@
-import { deriveCustomerReferenceNo, deriveCustomerReferralCode } from '../shared/referenceRegistry.js';
+import { deriveCustomerReferenceNo, deriveCustomerReferralCode, parseUniversalRef } from '../shared/referenceRegistry.js';
 import crypto from 'node:crypto';
 import {
   buildPrivateStorageFileUrl,
@@ -64,14 +64,6 @@ import {
   FARMER_ID_SERVICE_ID,
   normalizeCustomerMaskedAadhaar,
 } from '../shared/farmerFormHelpers.js';
-import {
-  WBSEDCL_SERVICE_FORM_FIELDS,
-  WBSEDCL_SERVICE_ID,
-  computeWbsedclPricing,
-  createDefaultWbsedclSlabConfig,
-  type WbsedclChargeSlab,
-} from '../shared/wbsedclConfig.js';
-export type { WbsedclChargeSlab };
 import {
   buildInitialPvcCardTypeNameMap,
   normalizePvcCardTypeName,
@@ -294,7 +286,6 @@ export interface ErpSnapshot {
   recoveryFollowUps?: PaymentFollowUpRecord[];
   reminderEvents?: ReminderEventRecord[];
   paymentAuditLogs?: PaymentAuditLogRecord[];
-  wbsedclTransactions?: WbsedclTransactionRecord[];
 }
 
 export function createDefaultRewardCampaignSettings(actor = 'MC2627110001'): RewardCampaignSettings {
@@ -329,14 +320,22 @@ export function createDefaultRewardCampaignSettings(actor = 'MC2627110001'): Rew
   };
 }
 
+export interface WbsedclChargeSlab {
+  slabId: string;
+  fromAmount: number;
+  toAmount: number;
+  charge: number;
+  status: 'active' | 'inactive';
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+  updatedBy: string;
+}
+
 export interface WbsedclTransactionRecord {
   transactionId: string;
   receiptNo: string;
-  applicationNo?: string;
   customerId: string;
-  consumerId?: string;
-  installationNo?: string;
-  billDate?: string;
   installmentId: string;
   billAmount: number;
   serviceCharge: number;
@@ -344,11 +343,6 @@ export interface WbsedclTransactionRecord {
   amount: number;
   slabId: string;
   slabVersion: number;
-  slabConfigVersion?: number;
-  effectiveDate?: string;
-  overflowApplied?: boolean;
-  overflowSteps?: number;
-  overflowAmount?: number;
   paymentMethod: string;
   verificationStatus: string;
   serviceId: string;
@@ -364,18 +358,7 @@ export class ErpStore {
   public serviceCategories: ServiceCategory[] = [];
   public serviceSubcategories: ServiceSubcategory[] = [];
   public services: ErpService[] = [];
-  public get wbsedclChargeSlabs(): WbsedclChargeSlab[] {
-    if (!this.phase03Store.wbsedclSlabConfig) {
-      this.phase03Store.wbsedclSlabConfig = createDefaultWbsedclSlabConfig();
-    }
-    return this.phase03Store.wbsedclSlabConfig.slabs;
-  }
-  public set wbsedclChargeSlabs(nextSlabs: WbsedclChargeSlab[]) {
-    if (!this.phase03Store.wbsedclSlabConfig) {
-      this.phase03Store.wbsedclSlabConfig = createDefaultWbsedclSlabConfig();
-    }
-    this.phase03Store.wbsedclSlabConfig.slabs = nextSlabs;
-  }
+  public wbsedclChargeSlabs: WbsedclChargeSlab[] = [];
   public wbsedclTransactions: WbsedclTransactionRecord[] = [];
   public referenceFields: ReferenceFieldDefinition[] = [];
   public applications: ErpApplication[] = [];
@@ -482,7 +465,6 @@ export class ErpStore {
     public readonly phase03Store: Phase03Store
   ) {
     this.seedEnterpriseBaseline();
-    this.ensureWbsedclServiceSchemaConfigured('SYSTEM');
   }
 
   public nextNumericId(key: keyof typeof this.nextIds): number {
@@ -539,7 +521,13 @@ export class ErpStore {
 
   public seedCustomerSequenceFromId(customerId?: string | null): void {
     if (!customerId) return;
-    const match = /^MCC-(\d{4}-\d{2})-(\d{6})$/.exec(String(customerId).trim());
+    const clean = String(customerId).trim();
+    const univ = parseUniversalRef(clean);
+    if (univ && univ.prefix === 'CU') {
+      this.phase03Store.docSequence.universal.seedCounter('CU', univ.serialNumber);
+      return;
+    }
+    const match = /^MCC-(\d{4}-\d{2})-(\d{6})$/.exec(clean);
     if (match) {
       this.phase03Store.docSequence.seed('CUSTOMER', 'MCC', match[1], Number(match[2]));
     }
@@ -1102,7 +1090,6 @@ export class ErpStore {
       recoveryFollowUps: this.recoveryFollowUps,
       reminderEvents: this.reminderEvents,
       paymentAuditLogs: this.paymentAuditLogs,
-      wbsedclTransactions: this.wbsedclTransactions,
     };
   }
 
@@ -1368,13 +1355,7 @@ export class ErpStore {
         }
       }
     }
-    if (Array.isArray(snapshot.wbsedclTransactions)) {
-      this.wbsedclTransactions = snapshot.wbsedclTransactions.filter(
-        (t) => t && typeof t.transactionId === 'string'
-      );
-    }
     this.deduplicateServicesByName();
-    this.ensureWbsedclServiceSchemaConfigured('SYSTEM');
     this.reindexServiceDisplayOrder();
     this.syncSequencesFromCollections();
   }
@@ -1460,6 +1441,32 @@ export class ErpStore {
         );
       }
     }
+
+    // Seed Universal Reference v2 counters monotonically from any existing MC-<PREFIX>-<9+> records
+    const seedUniv = (val: unknown, expectedPrefix: string) => {
+      const parsed = parseUniversalRef(val);
+      if (parsed && parsed.prefix === expectedPrefix) {
+        this.phase03Store.docSequence.universal.seedCounter(expectedPrefix, parsed.serialNumber);
+      }
+    };
+    for (const app of this.applications) seedUniv(app.applicationNo, 'AP');
+    for (const pay of this.payments) {
+      seedUniv(pay.receiptNo, 'RC');
+      seedUniv(pay.invoiceNo, 'IN');
+      seedUniv(pay.transactionId, 'TX');
+    }
+    for (const ref of this.refunds) seedUniv(ref.refundId, 'RF');
+    for (const corr of this.paymentCorrections) seedUniv(corr.correctionId, 'PC');
+    for (const apt of this.appointments) seedUniv(apt.appointmentId, 'AT');
+    for (const fb of this.feedbacks) {
+      seedUniv(fb.feedbackNo, 'FD');
+      const mFb = /^FB-\d{4}-(\d+)$/.exec(String(fb.feedbackNo || '').trim());
+      if (mFb) {
+        this.nextIds.feedback = Math.max(this.nextIds.feedback, Number(mFb[1]) + 1);
+      }
+    }
+    for (const rr of this.reassignmentRequests) seedUniv(rr.requestCode, 'RA');
+    for (const cr of this.cancellationRequests) seedUniv(cr.requestCode, 'CN');
   }
 
   public sanitizePublicDocument(doc: ApplicationDocumentRecord) {
@@ -2233,7 +2240,6 @@ export class ErpStore {
     );
     this.phase03Store.docSequence.seed('SERVICE', 'MCS', '2026-27', MAX_SEEDED_SERVICE_NUM);
     this.backfillPvcServiceMappings();
-    this.ensureWbsedclServiceSchemaConfigured('SYSTEM');
     this.reindexServiceDisplayOrder();
     this.syncSequencesFromCollections();
   }
@@ -2357,86 +2363,33 @@ export class ErpStore {
     }
   }
 
-  public ensureWbsedclServiceSchemaConfigured(actorUserId = 'SYSTEM'): boolean {
-    const svc = this.services.find(
-      (s) => !s.deletedAt && s.serviceId === WBSEDCL_SERVICE_ID
-    );
-    if (!svc) return false;
-    const activeVer =
-      svc.formVersions.find((v) => v.versionNo === svc.currentFormVersion) ??
-      svc.formVersions[svc.formVersions.length - 1];
-    const activeFields = activeVer?.fields ?? [];
-    const schemaMatches =
-      activeFields.length === WBSEDCL_SERVICE_FORM_FIELDS.length &&
-      WBSEDCL_SERVICE_FORM_FIELDS.every((target, idx) => {
-        const cur = activeFields[idx];
-        if (!cur) return false;
-        return (
-          cur.fieldKey === target.fieldKey &&
-          cur.label === target.label &&
-          cur.fieldType === target.fieldType &&
-          Boolean(cur.required) === Boolean(target.required) &&
-          (cur.displayOrder ?? idx + 1) === target.displayOrder &&
-          (cur.colSpan ?? 2) === target.colSpan &&
-          (cur.enabled !== false) === target.enabled &&
-          String((cur as { validationRule?: string }).validationRule || 'NONE') ===
-            target.validationRule
-        );
-      });
-    if (schemaMatches) return false;
-    const now = new Date().toISOString();
-    for (const v of svc.formVersions) {
-      if (v.status === 'published') v.status = 'archived';
-    }
-    const nextVerNo = Math.max(0, ...svc.formVersions.map((v) => v.versionNo)) + 1;
-    svc.formVersions.push({
-      versionNo: nextVerNo,
-      publishedAt: now,
-      publishedBy: actorUserId,
-      status: 'published',
-      fields: WBSEDCL_SERVICE_FORM_FIELDS.map((f) => ({ ...f })) as DynamicFormFieldDef[],
-    });
-    svc.currentFormVersion = nextVerNo;
-    svc.updatedBy = actorUserId;
-    svc.updatedAt = now;
-    return true;
-  }
-
   public ensureWbsedclSlabsSeeded(): void {
-    if (
-      !this.phase03Store.wbsedclSlabConfig ||
-      !Array.isArray(this.phase03Store.wbsedclSlabConfig.slabs) ||
-      this.phase03Store.wbsedclSlabConfig.slabs.length === 0
-    ) {
-      this.phase03Store.wbsedclSlabConfig = createDefaultWbsedclSlabConfig();
+    if (this.wbsedclChargeSlabs.length === 0) {
+      const now = new Date().toISOString();
+      this.wbsedclChargeSlabs = [
+        { slabId: 'SLAB-1', fromAmount: 0, toAmount: 1000, charge: 10, status: 'active', version: 1, createdAt: now, updatedAt: now, updatedBy: 'SYSTEM' },
+        { slabId: 'SLAB-2', fromAmount: 1001, toAmount: 2000, charge: 20, status: 'active', version: 1, createdAt: now, updatedAt: now, updatedBy: 'SYSTEM' },
+        { slabId: 'SLAB-3', fromAmount: 2001, toAmount: 3499, charge: 30, status: 'active', version: 1, createdAt: now, updatedAt: now, updatedBy: 'SYSTEM' },
+        { slabId: 'SLAB-4', fromAmount: 3500, toAmount: 10000, charge: 40, status: 'active', version: 1, createdAt: now, updatedAt: now, updatedBy: 'SYSTEM' },
+      ];
     }
   }
 
-  public computeWbsedclCharge(billAmount: number): {
-    serviceCharge: number;
-    slabId: string;
-    slabVersion: number;
-    slabConfigVersion: number;
-    receiptCharge: number;
-    netPayable: number;
-    effectiveDate: string;
-    overflowApplied: boolean;
-    overflowSteps: number;
-    overflowAmount: number;
-  } {
+  public computeWbsedclCharge(billAmount: number): { serviceCharge: number; slabId: string; slabVersion: number } {
     this.ensureWbsedclSlabsSeeded();
-    const breakdown = computeWbsedclPricing(this.phase03Store.wbsedclSlabConfig, billAmount);
-    return {
-      serviceCharge: breakdown.serviceCharge,
-      slabId: breakdown.slabId,
-      slabVersion: breakdown.slabVersion,
-      slabConfigVersion: breakdown.slabConfigVersion,
-      receiptCharge: breakdown.receiptCharge,
-      netPayable: breakdown.netPayable,
-      effectiveDate: breakdown.effectiveDate,
-      overflowApplied: breakdown.overflowApplied,
-      overflowSteps: breakdown.overflowSteps,
-      overflowAmount: breakdown.overflowAmount,
-    };
+    const activeSlabs = this.wbsedclChargeSlabs.filter((s) => s.status === 'active').sort((a, b) => a.fromAmount - b.fromAmount);
+    const matched = activeSlabs.find((s) => billAmount >= s.fromAmount && billAmount <= s.toAmount);
+    if (matched) {
+      return { serviceCharge: matched.charge, slabId: matched.slabId, slabVersion: matched.version };
+    }
+    const lastSlab = activeSlabs[activeSlabs.length - 1];
+    if (lastSlab && billAmount > lastSlab.toAmount) {
+      const extra = billAmount - lastSlab.toAmount;
+      const extraSteps = Math.ceil(extra / 1000);
+      const charge = lastSlab.charge + extraSteps * 10;
+      return { serviceCharge: charge, slabId: lastSlab.slabId, slabVersion: lastSlab.version };
+    }
+    const charge = Math.max(10, Math.ceil(billAmount / 1000) * 10);
+    return { serviceCharge: charge, slabId: 'DEFAULT', slabVersion: 1 };
   }
 }
