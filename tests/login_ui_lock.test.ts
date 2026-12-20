@@ -45,9 +45,26 @@ test('Phase 2 & 3: Canonical LoginPage UI, branding, single-screen 4-layer layou
   assert.ok(brandLogoTsx.includes('mun-login-logo-frame'));
   assert.ok(loginTsx.includes('<BrandLogo variant="login" />'));
 
-  // Required approved screenshot copy & UI elements
+  // Required approved screenshot copy & UI elements (Official Login Modal)
+  assert.ok(loginTsx.includes('Official Login'));
+  assert.ok(loginTsx.includes('mun-login-modal-backdrop'));
+  assert.ok(loginTsx.includes('Close login modal'));
   assert.ok(loginTsx.includes('{BRAND.name}'));
-  assert.ok(loginTsx.includes('{BRAND.portalSubtitle}'));
+  assert.equal(
+    loginTsx.includes('{BRAND.portalSubtitle}'),
+    false,
+    'Approved Official Login modal must omit the "Business Management System" subtitle'
+  );
+  assert.equal(
+    loginTsx.includes('mun-login-tabs'),
+    false,
+    'Approved Official Login modal must omit the Login / Password Reset tab strip'
+  );
+  assert.equal(
+    loginTsx.includes('mun-login-trust-row'),
+    false,
+    'Approved Official Login modal must omit the bottom security badge bar'
+  );
   assert.ok(loginTsx.includes('{BRAND.portalRestrictedNotice}'));
   assert.ok(loginTsx.includes('User ID'));
   assert.equal(
@@ -59,7 +76,7 @@ test('Phase 2 & 3: Canonical LoginPage UI, branding, single-screen 4-layer layou
   assert.ok(loginTsx.includes('Show password') && loginTsx.includes('Hide password'));
   assert.ok(loginTsx.includes('Security CAPTCHA'));
   assert.ok(loginTsx.includes('Refresh'));
-  assert.ok(loginTsx.includes('Enter 5-character code'));
+  assert.ok(loginTsx.includes('Enter 5-character CAPTCHA'));
   assert.ok(loginTsx.includes('SMS OTP'));
   assert.ok(loginTsx.includes('Send OTP'));
   assert.ok(loginTsx.includes('Enter 6-digit OTP'));
@@ -69,25 +86,22 @@ test('Phase 2 & 3: Canonical LoginPage UI, branding, single-screen 4-layer layou
   assert.ok(loginTsx.includes('Version v{BRAND.baseVersion}'));
   assert.ok(loginTsx.includes('{BRAND.copyrightNotice}'));
 
-  // Single-screen ordering inside JSX render: Header -> Subtitle -> Restricted Notice -> User ID -> Password -> CAPTCHA -> SMS OTP -> Send OTP -> Enter 6-digit OTP -> Session -> Main CTA -> Footer
-  const jsxStart = loginTsx.indexOf('<main className="mun-login-stage">');
-  assert.ok(jsxStart > 0);
-  const idxHeading = loginTsx.indexOf('{BRAND.name}', jsxStart);
-  const idxSubtitle = loginTsx.indexOf('{BRAND.portalSubtitle}', jsxStart);
-  const idxRestricted = loginTsx.indexOf('{BRAND.portalRestrictedNotice}', jsxStart);
-  const idxUser = loginTsx.indexOf('User ID', jsxStart);
-  const idxPwd = loginTsx.indexOf('id="erp-password"', jsxStart);
-  const idxCap = loginTsx.indexOf('Security CAPTCHA', jsxStart);
-  const idxOtp = loginTsx.indexOf('SMS OTP', jsxStart);
-  const idxSendOtp = loginTsx.indexOf('<span>Send OTP</span>', jsxStart);
-  const idxEnterOtp = loginTsx.indexOf('Enter 6-digit OTP', jsxStart);
-  const idxKeep = loginTsx.indexOf('Keep session active (up to 4 hrs)', jsxStart);
-  const idxCta = loginTsx.indexOf("'Continue'", jsxStart);
-  const idxFooter = loginTsx.indexOf('{BRAND.copyrightNotice}', jsxStart);
+  // Exact ordering inside the Official Login modal JSX render
+  const modalStart = loginTsx.indexOf('id="official-login-card"');
+  assert.ok(modalStart > 0);
+  const idxHeading = loginTsx.indexOf('mun-login-heading', modalStart);
+  const idxRestricted = loginTsx.indexOf('{BRAND.portalRestrictedNotice}', modalStart);
+  const idxUser = loginTsx.indexOf('id="erp-user-id"', modalStart);
+  const idxPwd = loginTsx.indexOf('id="erp-password"', modalStart);
+  const idxCap = loginTsx.indexOf('Security CAPTCHA', modalStart);
+  const idxOtp = loginTsx.indexOf('SMS OTP', modalStart);
+  const idxSendOtp = loginTsx.indexOf('<span>Send OTP</span>', modalStart);
+  const idxEnterOtp = loginTsx.indexOf('Enter 6-digit OTP', modalStart);
+  const idxKeep = loginTsx.indexOf('Keep session active (up to 4 hrs)', modalStart);
+  const idxCta = loginTsx.indexOf("'Continue'", modalStart);
   assert.ok(
-    idxHeading > jsxStart &&
-      idxSubtitle > idxHeading &&
-      idxRestricted > idxSubtitle &&
+    idxHeading > modalStart &&
+      idxRestricted > idxHeading &&
       idxUser > idxRestricted &&
       idxPwd > idxUser &&
       idxCap > idxPwd &&
@@ -95,9 +109,8 @@ test('Phase 2 & 3: Canonical LoginPage UI, branding, single-screen 4-layer layou
       idxSendOtp > idxOtp &&
       idxEnterOtp > idxSendOtp &&
       idxKeep > idxEnterOtp &&
-      idxCta > idxKeep &&
-      idxFooter > idxCta,
-    'Approved single-screen Login UI elements must appear in exact visual order (Send OTP before Enter 6-digit OTP)'
+      idxCta > idxKeep,
+    'Approved Official Login modal elements must appear in exact visual order (Send OTP before Enter 6-digit OTP)'
   );
 
   // Forbidden legacy login copy (must fail if older designs ever return)
@@ -163,9 +176,9 @@ test('Phase 4: Permanent CSS Design Token Lock, dark-mode immunity, and responsi
     assert.ok(lockCss.includes(`${token}:`), `login-lock.css must define scoped CSS token ${token}`);
   }
 
-  // Scoped shell isolation, light-blue inputs, logo box sizing, desktop/mobile breakpoints
+  // Scoped shell isolation, modal backdrop, logo box sizing, desktop/mobile breakpoints
   assert.ok(lockCss.includes('.mun-login-shell'));
-  assert.ok(lockCss.includes('.mun-login-subtitle'));
+  assert.ok(lockCss.includes('.mun-login-modal-backdrop'));
   assert.ok(lockCss.includes('.mun-login-restricted'));
   assert.ok(lockCss.includes('color-scheme: light'));
   assert.ok(lockCss.includes('29.375rem') || lockCss.includes('470px'));
@@ -231,7 +244,7 @@ test('Phase 5 & 6: 3-Layer Server Authentication preserved, Auto-Updater guarded
   );
   assert.ok(lockDoc.includes('frontend/pages/LoginPage.tsx'));
   assert.ok(lockDoc.includes('frontend/css/login-lock.css'));
-  assert.ok(lockDoc.includes('Business Management System'));
+  assert.ok(lockDoc.includes('MUN COMPUTER'));
   assert.ok(lockDoc.includes('Restricted — Authorised Personnel Only'));
 
   // Package test script & gitignore lock verification so GitHub clones keep the lock enforced

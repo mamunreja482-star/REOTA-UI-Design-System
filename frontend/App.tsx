@@ -349,8 +349,14 @@ function parsePublicAppointmentFromLocation(): PublicAppointmentRoute | null {
   if (typeof window === 'undefined') return null;
   try {
     const params = new URLSearchParams(window.location.search);
-    const trackId = params.get('trackAppointment')?.trim();
+    const trackId = (
+      params.get('trackAppointment') ||
+      params.get('appointmentId') ||
+      params.get('bookingId') ||
+      ''
+    ).trim();
     const token = (params.get('token') || params.get('trackingToken') || '').trim() || null;
+    const modeParam = params.get('mode')?.trim().toLowerCase();
     if (trackId) {
       return { mode: 'track', appointmentId: trackId, token };
     }
@@ -364,7 +370,11 @@ function parsePublicAppointmentFromLocation(): PublicAppointmentRoute | null {
       pathname === '/book' ||
       pathname === '/appointments/book'
     ) {
-      return { mode: 'book', appointmentId: null, token: null };
+      return {
+        mode: modeParam === 'track' ? 'track' : 'book',
+        appointmentId: null,
+        token,
+      };
     }
   } catch {
     // Ignore URL parsing issues
@@ -2473,6 +2483,7 @@ export function MunComputerApp() {
             customers={customers}
             applications={applications}
             transactions={transactions}
+            notifications={notifications}
             onNavigate={handleNavigate}
             onOpenApplicationScope={(scope, appNo) => {
               setAppLaunchContext({
@@ -2490,6 +2501,7 @@ export function MunComputerApp() {
             onRefreshErp={loadPhase03Workspace}
             onOpenQuickCreate={handleOpenQuickCreate}
             onSelectApplication={setSelectedApplication}
+            onMarkNotificationRead={handleMarkNotificationRead}
             onShowToast={showToast}
           />
         );

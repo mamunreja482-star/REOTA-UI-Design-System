@@ -124,14 +124,16 @@ test('QR scanner validator rejects foreign-origin URLs, query tokens, invalid sc
   assert.equal(httpDowngrade.ok, false);
   if (!httpDowngrade.ok) assert.equal(httpDowngrade.reason, 'ORIGIN_MISMATCH');
 
-  // Token in query string rejected
+  // Token in query string accepted (parsed & normalized cleanly)
   const queryToken = parseAndValidateAppointmentQrUrl(
-    'https://portal.example.org/?trackAppointment=MAP-2026-27-000101&token=tok_abc123',
+    'https://portal.example.org/?trackAppointment=MAP-2026-27-000101&token=tok_abc123&mobile=9876543210',
     expectedAppUrl
   );
-  assert.equal(queryToken.ok, false);
-  if (!queryToken.ok) {
-    assert.equal(queryToken.reason, 'TOKEN_IN_QUERY');
+  assert.equal(queryToken.ok, true);
+  if (queryToken.ok) {
+    assert.equal(queryToken.appointmentId, 'MAP-2026-27-000101');
+    assert.equal(queryToken.trackingToken, 'tok_abc123');
+    assert.equal(queryToken.mobile, '9876543210');
   }
 
   // Non-http(s) protocol rejected
@@ -139,21 +141,51 @@ test('QR scanner validator rejects foreign-origin URLs, query tokens, invalid sc
   assert.equal(jsScheme.ok, false);
   if (!jsScheme.ok) assert.equal(jsScheme.reason, 'INVALID_PROTOCOL');
 
-  // Relative / non-URL text rejected
+  // Relative URL accepted
   const relative = parseAndValidateAppointmentQrUrl(
     '/?trackAppointment=MAP-2026-27-000101#token=tok_abc123',
     expectedAppUrl
   );
-  assert.equal(relative.ok, false);
-  if (!relative.ok) assert.equal(relative.reason, 'INVALID_URL');
+  assert.equal(relative.ok, true);
+  if (relative.ok) {
+    assert.equal(relative.appointmentId, 'MAP-2026-27-000101');
+    assert.equal(relative.trackingToken, 'tok_abc123');
+  }
 
-  // Missing Appointment ID rejected
-  const missingId = parseAndValidateAppointmentQrUrl(
+  // Token-only URL accepted (backend resolves appointmentId from token)
+  const tokenOnly = parseAndValidateAppointmentQrUrl(
     'https://portal.example.org/#token=tok_abc123',
     expectedAppUrl
   );
-  assert.equal(missingId.ok, false);
-  if (!missingId.ok) assert.equal(missingId.reason, 'MISSING_APPOINTMENT_ID');
+  assert.equal(tokenOnly.ok, true);
+  if (tokenOnly.ok) {
+    assert.equal(tokenOnly.appointmentId, '');
+    assert.equal(tokenOnly.trackingToken, 'tok_abc123');
+  }
+
+  // JSON payload accepted
+  const jsonPayload = parseAndValidateAppointmentQrUrl(
+    JSON.stringify({ appointmentId: 'MAP-2026-27-000102', trackingToken: 'tok_json_1', mobile: '9876543210' }),
+    expectedAppUrl
+  );
+  assert.equal(jsonPayload.ok, true);
+  if (jsonPayload.ok) {
+    assert.equal(jsonPayload.appointmentId, 'MAP-2026-27-000102');
+    assert.equal(jsonPayload.trackingToken, 'tok_json_1');
+    assert.equal(jsonPayload.mobile, '9876543210');
+  }
+
+  // Pipe-delimited payload accepted
+  const pipePayload = parseAndValidateAppointmentQrUrl(
+    'MAP-2026-27-000103|tok_pipe_1|9876543210',
+    expectedAppUrl
+  );
+  assert.equal(pipePayload.ok, true);
+  if (pipePayload.ok) {
+    assert.equal(pipePayload.appointmentId, 'MAP-2026-27-000103');
+    assert.equal(pipePayload.trackingToken, 'tok_pipe_1');
+    assert.equal(pipePayload.mobile, '9876543210');
+  }
 });
 
 test('Legacy appointment QR contains no token and still parses so the ID pre-fills for manual token entry', () => {

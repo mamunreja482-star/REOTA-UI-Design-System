@@ -7,6 +7,7 @@ import { Button } from './Button';
 export interface AppointmentQrScanResult {
   appointmentId: string;
   trackingToken: string | null;
+  mobile?: string | null;
 }
 
 interface AppointmentQrScannerModalProps {
@@ -115,6 +116,7 @@ export const AppointmentQrScannerModal: React.FC<AppointmentQrScannerModalProps>
       onScanSuccess({
         appointmentId: parsed.appointmentId,
         trackingToken: parsed.trackingToken,
+        mobile: parsed.mobile,
       });
     },
     [expectedAppUrl, onScanSuccess, stopScanner]
@@ -241,6 +243,7 @@ export const AppointmentQrScannerModal: React.FC<AppointmentQrScannerModalProps>
       onScanSuccess({
         appointmentId: parsed.appointmentId,
         trackingToken: parsed.trackingToken,
+        mobile: parsed.mobile,
       });
     } catch {
       setScanError(

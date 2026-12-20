@@ -1,8 +1,9 @@
 import type {
   AppointmentHolidayRecord,
+  AppointmentServiceItem,
   ServiceAppointmentSetting,
 } from '../shared/appointmentHelpers.js';
-export type { AppointmentHolidayRecord, ServiceAppointmentSetting };
+export type { AppointmentHolidayRecord, AppointmentServiceItem, ServiceAppointmentSetting };
 export type {
   CanonicalPaymentStatus,
   PaymentStatusDisplay,
@@ -963,6 +964,9 @@ export interface AppointmentRecord {
   trackingTokenHash?: string;
   trackingTokenExpiresAt?: string;
   qrPayload?: string;
+  serviceItems?: AppointmentServiceItem[];
+  totalServices?: number;
+  totalFee?: number;
   totalDurationMinutes?: number;
   totalCapacityUnits?: number;
   cancelReason?: string | null;

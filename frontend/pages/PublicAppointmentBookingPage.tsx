@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import QRCode from 'qrcode';
 import {
   AlertCircle,
   ArrowLeft,
@@ -9,7 +8,6 @@ import {
   Check,
   CheckCircle2,
   ClipboardCheck,
-  Clock,
   Download,
   Lock,
   Plus,
@@ -41,6 +39,7 @@ import {
 } from '../../shared/appointmentHelpers';
 import { Button } from '../components/Button';
 import { ShopLogoContainer } from '../components/PrintLayout';
+import { AppointmentConfirmationSlipCard } from '../components/AppointmentConfirmationSlipCard';
 import {
   formatAppointmentDateDDMMYYYY,
   formatINR,
@@ -49,7 +48,10 @@ import {
 } from '../services/formatters';
 import { useServicesStore } from '../services/servicesStore';
 import { API_SYNC_TOPICS } from '../services/realtimeApiSync';
-import { parseTrackingLocationHash } from '../../shared/appointmentQr';
+import {
+  parseAppointmentTrackingFromLocation,
+  parseTrackingLocationHash,
+} from '../../shared/appointmentQr';
 import {
   clearPublicBookingDraft,
   clearPublicOtpProof,
@@ -82,8 +84,8 @@ interface PublicAppointmentBookingPageProps {
 type BookingWizardStep = 1 | 2 | 3 | 4 | 5;
 
 const WIZARD_STEPS: Array<{ step: BookingWizardStep; label: string }> = [
-  { step: 1, label: 'Select Services' },
-  { step: 2, label: 'Applicant & OTP' },
+  { step: 1, label: 'Mobile & OTP' },
+  { step: 2, label: 'Select Services' },
   { step: 3, label: 'Date & Slot' },
   { step: 4, label: 'Review' },
   { step: 5, label: 'Confirm' },
@@ -96,6 +98,12 @@ function addIsoDays(isoDate: string, days: number): string {
   return d.toISOString().slice(0, 10);
 }
 
+function formatCountdown(totalSeconds: number): string {
+  const s = Math.max(0, Math.floor(totalSeconds));
+  const mm = Math.floor(s / 60);
+  const ss = s % 60;
+  return `${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
+}
 
 export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPageProps> = ({
   initialMode = 'book',
@@ -104,74 +112,72 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
   onExitToPortal,
 }) => {
   const [tab, setTab] = useState<'book' | 'track'>(
-    initialTrackAppointmentId ? 'track' : initialMode
+    initialTrackAppointmentId || initialTrackToken ? 'track' : initialMode
   );
   const [config, setConfig] = useState<PublicAppointmentConfig | null>(null);
   const [loadingConfig, setLoadingConfig] = useState(true);
   const [configError, setConfigError] = useState<string | null>(null);
 
-  // 5-Step Wizard state (session-scoped persistence across reloads/query changes)
+  // 5-Step Wizard state (session-scoped draft via shared helper)
   const [bookingSessionId, setBookingSessionId] = useState<string>(() =>
     loadOrCreatePublicBookingSessionId()
   );
   const initialDraftRef = useRef(loadPublicBookingDraft(bookingSessionId));
-  const initialProofStateRef = useRef(loadPublicOtpProof(bookingSessionId));
+  const initialOtpLoadRef = useRef(loadPublicOtpProof(bookingSessionId));
 
   const [currentStep, setCurrentStep] = useState<BookingWizardStep>(
     initialDraftRef.current?.currentStep ?? 1
   );
+
+  // Step 1: Mobile, OTP Login & Applicant Details (no CRM customer list shown)
+  const [mobile, setMobile] = useState<string>(
+    initialOtpLoadRef.current.proof?.verifiedPhone || initialDraftRef.current?.mobile || ''
+  );
+  const [customerName, setCustomerName] = useState('');
+  const [fatherOrHusbandName, setFatherOrHusbandName] = useState('');
+  const [existingCustomerId, setExistingCustomerId] = useState('');
+  const [referenceNumber, setReferenceNumber] = useState('');
+  const [remarks, setRemarks] = useState('');
+
+  // OTP Verification State
+  const [otpProof, setOtpProof] = useState<PublicOtpProof | null>(
+    initialOtpLoadRef.current.proof
+  );
+  const [otpLastInvalidation, setOtpLastInvalidation] = useState<
+    'PHONE_CHANGED' | 'EXPIRED' | null
+  >(initialOtpLoadRef.current.expired ? 'EXPIRED' : null);
+  const [otpChallengeId, setOtpChallengeId] = useState<string | null>(null);
+  const [otpMaskedMobile, setOtpMaskedMobile] = useState<string | null>(null);
+  const [otpCode, setOtpCode] = useState('');
+  const [otpSending, setOtpSending] = useState(false);
+  const [otpVerifying, setOtpVerifying] = useState(false);
+  const [otpError, setOtpError] = useState<string | null>(null);
+  const [otpNotice, setOtpNotice] = useState<string | null>(null);
+  const [resendSeconds, setResendSeconds] = useState(0);
+  const [nowTickMs, setNowTickMs] = useState(() => Date.now());
+
+  // Step 2: Select Services (1 to 4)
   const [serviceSearch, setServiceSearch] = useState('');
   const [selectedServiceIds, setSelectedServiceIds] = useState<string[]>(
     initialDraftRef.current?.selectedServiceIds ?? []
   );
   const [serviceLimitError, setServiceLimitError] = useState<string | null>(null);
 
-  const [customerName, setCustomerName] = useState('');
-  const [fatherOrHusbandName, setFatherOrHusbandName] = useState('');
-  const [mobile, setMobile] = useState<string>(
-    initialDraftRef.current?.mobile || initialProofStateRef.current.proof?.verifiedPhone || ''
-  );
-  const [existingCustomerId, setExistingCustomerId] = useState('');
-  const [referenceNumber, setReferenceNumber] = useState('');
-  const [remarks, setRemarks] = useState('');
-
-  // Mandatory OTP & Slot Session state (SINGLE source of truth: otpProof)
-  const [challengeId, setChallengeId] = useState<string | null>(null);
-  const [maskedMobile, setMaskedMobile] = useState<string>('');
-  const [otpInput, setOtpInput] = useState('');
-  const [otpSending, setOtpSending] = useState(false);
-  const [otpVerifying, setOtpVerifying] = useState(false);
-  const [otpError, setOtpError] = useState<string | null>(null);
-  const [otpSuccessMsg, setOtpSuccessMsg] = useState<string | null>(
-    initialProofStateRef.current.proof
-      ? 'Mobile number verified. You may now continue to Step 3 to view and select available time slots.'
-      : null
-  );
-  const [resendCountdown, setResendCountdown] = useState(0);
-  const [otpProof, setOtpProof] = useState<PublicOtpProof | null>(
-    initialProofStateRef.current.proof
-  );
-  const [otpInvalidationReason, setOtpInvalidationReason] = useState<'PHONE_CHANGED' | 'EXPIRED' | null>(
-    initialProofStateRef.current.expired ? 'EXPIRED' : null
-  );
-  const [otpClockMs, setOtpClockMs] = useState<number>(() => Date.now());
-
-  // Date & slot state
-  const [selectedDate, setSelectedDate] = useState('');
+  // Step 3: Date & IST slot state
+  const [selectedDate, setSelectedDate] = useState(initialDraftRef.current?.selectedDate || '');
   const [slotsData, setSlotsData] = useState<AppointmentSlotsResponse | null>(null);
   const [loadingSlots, setLoadingSlots] = useState(false);
   const [slotsError, setSlotsError] = useState<string | null>(null);
   const [selectedSlotStart, setSelectedSlotStart] = useState<string>('');
   const [slotSessionFilter, setSlotSessionFilter] = useState<'ALL' | AppointmentSlotSession>('ALL');
 
-  // Submission & Confirmed Slip
+  // Step 5: Submission & Confirmed Slip
   const bookingInFlightRef = useRef(false);
   const [bookingSubmitting, setBookingSubmitting] = useState(false);
   const [bookingError, setBookingError] = useState<string | null>(null);
   const [confirmedSlip, setConfirmedSlip] = useState<AppointmentConfirmationSlip | null>(null);
   const [confirmedTrackingToken, setConfirmedTrackingToken] = useState<string | null>(null);
   const [trackingTokenCopied, setTrackingTokenCopied] = useState(false);
-  const [slipQrDataUrl, setSlipQrDataUrl] = useState<string>('');
   const [downloadingPdf, setDownloadingPdf] = useState(false);
 
   // Track Appointment state
@@ -219,6 +225,16 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
     void loadConfig();
   }, [loadConfig]);
 
+  // Countdown tick for OTP resend & verified session expiry
+  useEffect(() => {
+    if (resendSeconds <= 0 && !otpProof) return;
+    const timer = window.setInterval(() => {
+      setNowTickMs(Date.now());
+      setResendSeconds((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [resendSeconds, otpProof]);
+
   // Live catalog / service fee sync across tabs, focus, and periodic background refresh
   useEffect(() => {
     if (typeof window === 'undefined' || confirmedSlip) return;
@@ -255,15 +271,6 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
     };
   }, [loadConfig, confirmedSlip]);
 
-  // Countdown timer for OTP resend
-  useEffect(() => {
-    if (resendCountdown <= 0) return;
-    const t = setInterval(() => {
-      setResendCountdown((prev) => (prev > 0 ? prev - 1 : 0));
-    }, 1000);
-    return () => clearInterval(t);
-  }, [resendCountdown]);
-
   const maxServicesAllowed = useMemo(() => {
     if (!config) return DEFAULT_MAX_SERVICES_PER_APPOINTMENT;
     return resolveMaxServicesPerAppointment({
@@ -271,66 +278,47 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
     });
   }, [config]);
 
+  const otpRequired = Boolean(config?.otpRequired);
   const slotsRequireOtp = useMemo(
-    () => resolvePublicSlotsRequireOtp(config),
+    () => (config ? resolvePublicSlotsRequireOtp(config) : false),
     [config]
   );
 
-  const otpNeededInStep2 = Boolean(config?.otpRequired || slotsRequireOtp);
-
   const cleanMobile10 = normalizeIndianMobile10(mobile);
+
   const otpGate = useMemo(
     () =>
       evaluatePublicOtpGate({
-        otpRequired: Boolean(config?.otpRequired),
+        otpRequired,
         slotsRequireOtp,
         currentMobile: cleanMobile10,
         bookingSessionId,
         proof: otpProof,
-        lastInvalidationReason: otpInvalidationReason,
-        nowMs: otpClockMs,
+        lastInvalidationReason: otpLastInvalidation,
+        nowMs: nowTickMs,
       }),
-    [config?.otpRequired, slotsRequireOtp, cleanMobile10, bookingSessionId, otpProof, otpInvalidationReason, otpClockMs]
+    [otpRequired, slotsRequireOtp, cleanMobile10, bookingSessionId, otpProof, otpLastInvalidation, nowTickMs]
   );
-  const isOtpVerifiedForCurrentMobile = otpGate.unlocked;
-  const bookingToken = otpGate.hasBookingToken ? otpProof?.bookingToken ?? null : null;
-  const slotSessionToken = otpGate.hasSlotSessionToken ? otpProof?.slotSessionToken ?? null : null;
+
+  // Automatically invalidate expired OTP proof from session storage
+  useEffect(() => {
+    if (otpProof && otpGate.reason === 'EXPIRED') {
+      clearPublicOtpProof(bookingSessionId);
+      setOtpProof(null);
+      setOtpLastInvalidation('EXPIRED');
+      setOtpNotice(null);
+      setOtpError('Your OTP verification expired. Please request a new 6-digit OTP to continue.');
+      setSlotsData(null);
+    }
+  }, [otpProof, otpGate.reason, bookingSessionId]);
+
   const canLoadSlots = Boolean(
     config &&
       selectedServiceIds.length > 0 &&
-      otpGate.unlocked
-  );
-  const canConfirmBooking = Boolean(
-    config && (!config.otpRequired || (otpGate.unlocked && Boolean(bookingToken)))
+      (!slotsRequireOtp || otpGate.unlocked)
   );
 
-  // Re-check OTP TTL on tab switches, window focus, and periodic tick
-  useEffect(() => {
-    if (!otpProof) return;
-    const refreshClock = () => setOtpClockMs(Date.now());
-    const timer = window.setInterval(refreshClock, 15_000);
-    window.addEventListener('focus', refreshClock);
-    document.addEventListener('visibilitychange', refreshClock);
-    return () => {
-      window.clearInterval(timer);
-      window.removeEventListener('focus', refreshClock);
-      document.removeEventListener('visibilitychange', refreshClock);
-    };
-  }, [otpProof]);
-
-  // Clear expired proof atomically across Step 2 & Step 3
-  useEffect(() => {
-    if (otpProof && otpGate.proofExpired) {
-      clearPublicOtpProof(bookingSessionId);
-      setOtpProof(null);
-      setOtpSuccessMsg(null);
-      setSlotsData(null);
-      setSelectedSlotStart('');
-      setOtpInvalidationReason('EXPIRED');
-    }
-  }, [otpProof, otpGate.proofExpired, bookingSessionId]);
-
-  // Persist lightweight draft (NO OTP digits) so reloads / ?public=booking query updates keep Step 2->3 state
+  // Persist lightweight draft so reloads / ?public=booking query updates keep wizard state
   useEffect(() => {
     if (confirmedSlip) return;
     savePublicBookingDraft(bookingSessionId, {
@@ -341,24 +329,6 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
       savedAtMs: Date.now(),
     });
   }, [bookingSessionId, cleanMobile10, selectedServiceIds, selectedDate, currentStep, confirmedSlip]);
-
-  // Dev diagnostic explaining why Step 3 lock gate blocked
-  useEffect(() => {
-    if (currentStep === 3 && otpNeededInStep2 && !otpGate.unlocked && import.meta.env.DEV) {
-      console.debug('[PublicBookingOtpGate] Step 3 locked:', {
-        reason: otpGate.reason,
-        hasBookingToken: otpGate.hasBookingToken,
-        hasSlotSessionToken: otpGate.hasSlotSessionToken,
-        mobileMatches: Boolean(
-          otpGate.normalizedVerifiedPhone &&
-            otpGate.normalizedMobile &&
-            otpGate.normalizedVerifiedPhone === otpGate.normalizedMobile
-        ),
-        proofExpired: otpGate.proofExpired,
-        phoneMismatch: otpGate.phoneMismatch,
-      });
-    }
-  }, [currentStep, otpNeededInStep2, otpGate]);
 
   const mergedConfigServices = useMemo<PublicAppointmentServiceItem[]>(() => {
     const base = config?.services ?? [];
@@ -452,6 +422,100 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
       .slice(0, 60);
   }, [mergedConfigServices, serviceSearch]);
 
+  const handleMobileChange = (val: string) => {
+    const digits = normalizeIndianMobile10(val).slice(0, 10);
+    setMobile(digits);
+    setOtpError(null);
+    if (otpProof && otpProof.verifiedPhone !== digits) {
+      clearPublicOtpProof(bookingSessionId);
+      setOtpProof(null);
+      setOtpChallengeId(null);
+      setOtpMaskedMobile(null);
+      setOtpCode('');
+      setOtpNotice(null);
+      setOtpLastInvalidation('PHONE_CHANGED');
+      setSlotsData(null);
+      setSelectedSlotStart('');
+    }
+  };
+
+  const handleSendOtp = async () => {
+    setOtpError(null);
+    setOtpNotice(null);
+    if (!isValidIndianMobile10(cleanMobile10)) {
+      setOtpError('Enter a valid 10-digit Indian mobile number starting with 6-9.');
+      return;
+    }
+    setOtpSending(true);
+    try {
+      const res = await appointmentApi.sendPublicOtp({
+        mobile: cleanMobile10,
+        bookingSessionId,
+      });
+      setOtpChallengeId(res.challengeId);
+      setOtpMaskedMobile(res.maskedMobile);
+      setOtpCode('');
+      setResendSeconds(res.resendAfterSeconds || 45);
+      setOtpLastInvalidation(null);
+      setOtpNotice(
+        `6-digit OTP sent to ${res.maskedMobile}. Valid for ${Math.max(1, Math.round((res.expiresInSeconds || 300) / 60))} minutes.`
+      );
+    } catch (err) {
+      setOtpError(err instanceof Error ? err.message : 'Unable to send OTP right now.');
+    } finally {
+      setOtpSending(false);
+    }
+  };
+
+  const handleVerifyOtp = async () => {
+    setOtpError(null);
+    setOtpNotice(null);
+    if (!otpChallengeId) {
+      setOtpError('Please send an OTP to your mobile number first.');
+      return;
+    }
+    const cleanOtp = otpCode.replace(/\D/g, '').slice(0, 6);
+    if (cleanOtp.length !== 6) {
+      setOtpError('Enter the 6-digit OTP received via SMS.');
+      return;
+    }
+    setOtpVerifying(true);
+    try {
+      const res = await appointmentApi.verifyPublicOtp({
+        challengeId: otpChallengeId,
+        mobile: cleanMobile10,
+        otp: cleanOtp,
+        bookingSessionId,
+      });
+      const now = Date.now();
+      const proof: PublicOtpProof = {
+        bookingSessionId,
+        mobileVerified: true,
+        verifiedPhone: normalizeIndianMobile10(res.mobile || cleanMobile10),
+        bookingToken: res.bookingToken || null,
+        slotSessionToken: res.slotSessionToken || null,
+        verifiedAtMs: now,
+        expiresAtMs:
+          res.expiresAtMs || now + Math.max(60, res.expiresInSeconds || 900) * 1000,
+        slotSessionExpiresAtMs:
+          res.slotSessionExpiresAtMs ||
+          (res.slotSessionExpiresInSeconds
+            ? now + res.slotSessionExpiresInSeconds * 1000
+            : now + 30 * 60 * 1000),
+      };
+      savePublicOtpProof(proof);
+      setOtpProof(proof);
+      setOtpLastInvalidation(null);
+      setOtpCode('');
+      setNowTickMs(now);
+      setOtpNotice(`Mobile number ${proof.verifiedPhone} verified successfully.`);
+    } catch (err) {
+      setOtpError(err instanceof Error ? err.message : 'OTP verification failed.');
+    } finally {
+      setOtpVerifying(false);
+    }
+  };
+
   const handleToggleService = (svc: PublicAppointmentServiceItem) => {
     setServiceLimitError(null);
     if (selectedServiceIds.includes(svc.serviceId)) {
@@ -478,20 +542,15 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
   const loadSlotsForDate = useCallback(
     async (dateVal: string, serviceIds: string[]) => {
       if (!dateVal || !/^\d{4}-\d{2}-\d{2}$/.test(dateVal) || serviceIds.length === 0) return;
-      if (slotsRequireOtp && !otpGate.unlocked) {
-        if (import.meta.env.DEV) {
-          console.debug('[PublicBookingOtpGate] Blocked /slots fetch:', otpGate.reason);
-        }
-        return;
-      }
+      if (slotsRequireOtp && !otpGate.unlocked) return;
       setLoadingSlots(true);
       setSlotsError(null);
       try {
         const data = await appointmentApi.getPublicSlots(dateVal, serviceIds, {
-          mobile: slotsRequireOtp ? cleanMobile10 : undefined,
-          slotSessionToken: slotsRequireOtp ? slotSessionToken || undefined : undefined,
-          bookingToken: slotsRequireOtp ? bookingToken || undefined : undefined,
-          bookingSessionId: slotsRequireOtp ? bookingSessionId : undefined,
+          mobile: cleanMobile10 || undefined,
+          slotSessionToken: otpProof?.slotSessionToken || undefined,
+          bookingToken: otpProof?.bookingToken || undefined,
+          bookingSessionId,
         });
         setSlotsData(data);
         setSelectedSlotStart((prevSlot) => {
@@ -502,25 +561,21 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
           return stillOpen ? prevSlot : '';
         });
       } catch (err) {
-        const status = (err as Error & { status?: number })?.status;
-        if (status === 401) {
-          // Clear ENTIRE proof atomically so Step 2 and Step 3 can never disagree.
+        const status = (err as { status?: number })?.status;
+        if (status === 401 && slotsRequireOtp) {
           clearPublicOtpProof(bookingSessionId);
           setOtpProof(null);
-          setOtpSuccessMsg(null);
-          setOtpInvalidationReason('EXPIRED');
+          setOtpLastInvalidation('EXPIRED');
           setSlotsData(null);
-          setSelectedSlotStart('');
-          if (import.meta.env.DEV) {
-            console.debug('[PublicBookingOtpGate] Server returned 401 on /slots — proof cleared for re-verification.');
-          }
+          setSlotsError('Your OTP session expired. Please verify your mobile number again in Step 1.');
+          return;
         }
         setSlotsError(err instanceof Error ? err.message : 'Unable to load available time slots.');
       } finally {
         setLoadingSlots(false);
       }
     },
-    [slotsRequireOtp, otpGate.unlocked, otpGate.reason, cleanMobile10, slotSessionToken, bookingToken, bookingSessionId]
+    [slotsRequireOtp, otpGate.unlocked, cleanMobile10, otpProof, bookingSessionId]
   );
 
   useEffect(() => {
@@ -544,11 +599,13 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
     async (appointmentId: string, trackingToken: string, mobileOpt?: string) => {
       const cleanedAppId = appointmentId.trim().toUpperCase();
       const cleanedToken = trackingToken.trim();
-      const cleanedMobile = String(mobileOpt || '').trim();
+      const cleanedMobile = normalizeIndianMobile10(String(mobileOpt || '')).slice(0, 10);
       setTrackError(null);
       setTrackNotice(null);
-      if (!cleanedAppId) {
-        setTrackError('Enter your Appointment ID (e.g. MAP-2026-27-000001).');
+      if (!cleanedAppId && !cleanedToken) {
+        setTrackError(
+          'Enter your Tracking Token (and optionally Appointment ID), or scan your appointment QR code.'
+        );
         return;
       }
       if (!cleanedToken) {
@@ -564,10 +621,19 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
       setTrackLoading(true);
       try {
         const res = await appointmentApi.trackPublicAppointment({
-          appointmentId: cleanedAppId,
+          appointmentId: cleanedAppId || undefined,
           trackingToken: cleanedToken,
           mobile: cleanedMobile || undefined,
         });
+        if (res.slip.appointmentId) {
+          setTrackAppId(res.slip.appointmentId.toUpperCase());
+        }
+        const resolvedMobileDigits = normalizeIndianMobile10(
+          res.appointment?.mobile || res.slip.mobile || ''
+        );
+        if (/^[6-9]\d{9}$/.test(resolvedMobileDigits)) {
+          setTrackMobile(resolvedMobileDigits);
+        }
         setConfirmedSlip(res.slip);
         setConfirmedTrackingToken(cleanedToken);
         setTrackingTokenCopied(false);
@@ -580,61 +646,78 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
     []
   );
 
-  // Auto-track when opened via confirmation QR code (?trackAppointment=<id>#token=<token>)
+  // Auto-track when opened via confirmation QR code or URL query/hash parameters
   useEffect(() => {
     if (initialLocationHandledRef.current) return;
     if (typeof window === 'undefined') return;
 
-    const searchParams = new URLSearchParams(window.location.search);
-    const queryAppId = (initialTrackAppointmentId || searchParams.get('trackAppointment') || '')
+    const parsed = parseAppointmentTrackingFromLocation(
+      window.location.search,
+      window.location.hash
+    );
+    const hashOnlyToken = parseTrackingLocationHash(window.location.hash);
+    const resolvedAppId = (initialTrackAppointmentId || parsed.appointmentId || '')
       .trim()
       .toUpperCase();
-    const hashToken = parseTrackingLocationHash(window.location.hash);
-    const hasQueryToken =
-      searchParams.has('token') || searchParams.has('trackingToken');
+    const resolvedToken = (initialTrackToken || hashOnlyToken || parsed.trackingToken || '').trim();
+    const resolvedMobile = parsed.mobile || '';
 
-    if (!queryAppId) return;
+    if (!resolvedAppId && !resolvedToken) return;
     initialLocationHandledRef.current = true;
 
     setTab('track');
-    setTrackAppId(queryAppId);
+    if (resolvedAppId) setTrackAppId(resolvedAppId);
+    if (resolvedMobile) setTrackMobile(resolvedMobile);
 
-    if (hashToken) {
-      // Clear the fragment immediately so the raw token does not remain in address bar or history.
-      window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
-      setTrackToken(hashToken);
-      void executeTrackLookup(queryAppId, hashToken);
-      return;
+    // Strip raw tracking token from address bar/history immediately after reading it
+    const cleanParams = new URLSearchParams(window.location.search);
+    let urlChanged = Boolean(window.location.hash && hashOnlyToken);
+    for (const key of ['token', 'trackingToken', 't']) {
+      if (cleanParams.has(key)) {
+        cleanParams.delete(key);
+        urlChanged = true;
+      }
+    }
+    if (urlChanged) {
+      const nextSearch = cleanParams.toString();
+      window.history.replaceState(
+        null,
+        '',
+        `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}`
+      );
     }
 
-    if (hasQueryToken) {
-      setTrackToken('');
-      setTrackError(
-        'Tracking tokens in the URL query are not accepted for security. Enter your Tracking Token manually or scan the latest appointment QR code.'
-      );
-      window.setTimeout(() => trackTokenInputRef.current?.focus(), 0);
+    if (resolvedToken) {
+      setTrackToken(resolvedToken);
+      void executeTrackLookup(resolvedAppId, resolvedToken, resolvedMobile);
       return;
     }
 
     // Legacy QR without token: pre-fill Appointment ID and focus the Tracking Token field.
     setTrackToken('');
     setTrackNotice(
-      `Appointment ID ${queryAppId} pre-filled. Please enter your Tracking Token to view the slip.`
+      `Appointment ID ${resolvedAppId} pre-filled. Please enter your Tracking Token to view the slip.`
     );
     window.setTimeout(() => trackTokenInputRef.current?.focus(), 0);
-  }, [initialTrackAppointmentId, executeTrackLookup]);
+  }, [initialTrackAppointmentId, initialTrackToken, executeTrackLookup]);
 
   const handleQrScanSuccess = useCallback(
     (result: AppointmentQrScanResult) => {
       setQrScannerOpen(false);
       setTrackError(null);
       setTrackNotice(null);
-      const cleanedAppId = result.appointmentId.trim().toUpperCase();
+      const cleanedAppId = (result.appointmentId || '').trim().toUpperCase();
+      const cleanedMobile = result.mobile
+        ? normalizeIndianMobile10(result.mobile).slice(0, 10)
+        : trackMobile;
       setTrackAppId(cleanedAppId);
+      if (result.mobile) {
+        setTrackMobile(cleanedMobile);
+      }
       if (result.trackingToken) {
         const cleanedToken = result.trackingToken.trim();
         setTrackToken(cleanedToken);
-        void executeTrackLookup(cleanedAppId, cleanedToken, trackMobile);
+        void executeTrackLookup(cleanedAppId, cleanedToken, cleanedMobile);
         return;
       }
       // Legacy QR without token: fill Appointment ID only and focus Tracking Token field.
@@ -647,147 +730,32 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
     [executeTrackLookup, trackMobile]
   );
 
-  // Generate QR preview for confirmation slip
-  useEffect(() => {
-    if (!confirmedSlip) {
-      setSlipQrDataUrl('');
-      return;
-    }
-    const baseOrigin =
-      expectedAppUrl ||
-      (typeof window !== 'undefined' ? window.location.origin : '');
-    const rawPayload = String(confirmedSlip.qrPayload || '');
-    const qrTarget = /^https?:\/\//i.test(rawPayload)
-      ? rawPayload
-      : `${baseOrigin.replace(/\/+$/, '')}${rawPayload.startsWith('/') ? rawPayload : `/${rawPayload}`}`;
-    void QRCode.toDataURL(qrTarget, { width: 180, margin: 1 })
-      .then((url) => setSlipQrDataUrl(url))
-      .catch(() => setSlipQrDataUrl(''));
-  }, [confirmedSlip, expectedAppUrl]);
-
-  const handleMobileChange = (val: string) => {
-    const digits = normalizeIndianMobile10(val).slice(0, 10);
-    setMobile(digits);
-    if (otpProof && otpProof.verifiedPhone !== digits) {
-      clearPublicOtpProof(bookingSessionId);
-      setOtpProof(null);
-      setOtpInvalidationReason('PHONE_CHANGED');
-      setChallengeId(null);
-      setOtpInput('');
-      setOtpSuccessMsg(null);
-      setSlotsData(null);
-      setSelectedSlotStart('');
-    }
-  };
-
-  const handleSendOtp = async () => {
-    setOtpError(null);
-    setOtpSuccessMsg(null);
-    if (selectedServiceIds.length === 0) {
-      setOtpError('Please select at least one service in Step 1 first.');
-      return;
-    }
-    if (!/^[6-9]\d{9}$/.test(cleanMobile10)) {
-      setOtpError('Enter a valid 10-digit Indian mobile number.');
-      return;
-    }
-    setOtpSending(true);
-    try {
-      const res = await appointmentApi.sendPublicOtp({
-        mobile: cleanMobile10,
-        serviceIds: selectedServiceIds,
-        serviceId: selectedServiceIds[0],
-        bookingSessionId,
-      });
-      setChallengeId(res.challengeId);
-      setMaskedMobile(res.maskedMobile);
-      setResendCountdown(res.resendAfterSeconds || 45);
-      setOtpSuccessMsg(`OTP sent via SMS to ${res.maskedMobile}. Valid for 5 minutes.`);
-    } catch (err) {
-      setOtpError(err instanceof Error ? err.message : 'Failed to send SMS OTP.');
-    } finally {
-      setOtpSending(false);
-    }
-  };
-
-  const handleVerifyOtp = async () => {
-    setOtpError(null);
-    if (!challengeId) {
-      setOtpError('Request an OTP first.');
-      return;
-    }
-    if (!/^\d{6}$/.test(otpInput.trim())) {
-      setOtpError('Enter the 6-digit OTP received via SMS.');
-      return;
-    }
-    setOtpVerifying(true);
-    try {
-      const res = await appointmentApi.verifyPublicOtp({
-        challengeId,
-        mobile: cleanMobile10,
-        otp: otpInput.trim(),
-        bookingSessionId,
-      });
-      const verifiedPhone = normalizeIndianMobile10(res.mobile || cleanMobile10);
-      const hasAnyProof = Boolean(res.bookingToken || res.slotSessionToken);
-      if (res.verified === false || !hasAnyProof || !isValidIndianMobile10(verifiedPhone)) {
-        throw new Error('Server did not return a valid mobile verification proof. Please try again.');
-      }
-      const nowMs = Date.now();
-      const parsedVerifiedAt = res.verifiedAt ? Date.parse(res.verifiedAt) : NaN;
-      const verifiedAtMs = Number.isFinite(parsedVerifiedAt) ? parsedVerifiedAt : nowMs;
-      const bookingTtlMs = Math.max(60_000, Number(res.expiresInSeconds || 900) * 1000);
-      const slotTtlMs = Math.max(
-        60_000,
-        Number(res.slotSessionExpiresInSeconds || 1800) * 1000
-      );
-      const expiresAtMs =
-        typeof res.expiresAtMs === 'number' && Number.isFinite(res.expiresAtMs)
-          ? res.expiresAtMs
-          : nowMs + bookingTtlMs;
-      const slotSessionExpiresAtMs = res.slotSessionToken
-        ? typeof res.slotSessionExpiresAtMs === 'number' && Number.isFinite(res.slotSessionExpiresAtMs)
-          ? res.slotSessionExpiresAtMs
-          : nowMs + slotTtlMs
-        : null;
-      const nextProof: PublicOtpProof = {
-        bookingSessionId,
-        mobileVerified: true,
-        verifiedPhone,
-        bookingToken: res.bookingToken || null,
-        slotSessionToken: res.slotSessionToken || null,
-        verifiedAtMs,
-        expiresAtMs,
-        slotSessionExpiresAtMs,
-      };
-      savePublicOtpProof(nextProof);
-      setOtpProof(nextProof);
-      setOtpClockMs(nowMs);
-      setOtpInvalidationReason(null);
-      setSlotsError(null);
-      setOtpSuccessMsg(
-        'Mobile number verified. You may now continue to Step 3 to view and select available time slots.'
-      );
-    } catch (err) {
-      setOtpError(err instanceof Error ? err.message : 'OTP verification failed.');
-    } finally {
-      setOtpVerifying(false);
-    }
-  };
-
   const minDate = config?.todayIst || getTodayIsoIST();
   const effectiveAdvanceDays = Math.max(
     1,
-    Math.min(PUBLIC_MAX_ADVANCE_BOOKING_DAYS, Number(config?.advanceBookingDays ?? PUBLIC_MAX_ADVANCE_BOOKING_DAYS))
+    Math.min(
+      PUBLIC_MAX_ADVANCE_BOOKING_DAYS,
+      Number(config?.advanceBookingDays ?? PUBLIC_MAX_ADVANCE_BOOKING_DAYS)
+    )
   );
   const maxDate = addIsoDays(minDate, effectiveAdvanceDays);
 
-  const selectedSlotInfo = useMemo(
-    () => slotsData?.slots.find((s) => s.slotStartTime === selectedSlotStart) ?? null,
-    [slotsData, selectedSlotStart]
+  const firstAvailableSlot = useMemo(
+    () => slotsData?.slots.find((s) => s.status === 'AVAILABLE') ?? null,
+    [slotsData]
   );
 
-  const classifySlotSession = (slot: { session?: string; slotStartTime: string }): AppointmentSlotSession => {
+  const effectiveSlotStart = selectedSlotStart || firstAvailableSlot?.slotStartTime || '';
+
+  const selectedSlotInfo = useMemo(
+    () => slotsData?.slots.find((s) => s.slotStartTime === effectiveSlotStart) ?? null,
+    [slotsData, effectiveSlotStart]
+  );
+
+  const classifySlotSession = (slot: {
+    session?: string;
+    slotStartTime: string;
+  }): AppointmentSlotSession => {
     if (slot.session === 'MORNING' || slot.session === 'AFTERNOON' || slot.session === 'EVENING') {
       return slot.session;
     }
@@ -818,43 +786,46 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
     if (bookingInFlightRef.current || bookingSubmitting) return;
     setBookingError(null);
 
-    if (selectedServiceIds.length === 0) {
-      setBookingError('Please select at least one service.');
+    if (!isValidIndianMobile10(cleanMobile10)) {
+      setBookingError('Enter a valid 10-digit Indian mobile number in Step 1.');
+      setCurrentStep(1);
+      return;
+    }
+    if (otpRequired && !otpGate.unlocked) {
+      setBookingError('Please complete 6-digit SMS OTP verification in Step 1 first.');
       setCurrentStep(1);
       return;
     }
     if (customerName.trim().length < 2) {
-      setBookingError('Enter applicant full name.');
+      setBookingError('Please enter the Applicant Full Name in Step 1.');
+      setCurrentStep(1);
+      return;
+    }
+    if (selectedServiceIds.length === 0) {
+      setBookingError('Please select at least one service in Step 2.');
       setCurrentStep(2);
       return;
     }
-    if (!/^[6-9]\d{9}$/.test(cleanMobile10)) {
-      setBookingError('Enter a valid 10-digit Indian mobile number.');
-      setCurrentStep(2);
-      return;
-    }
-    if (config?.otpRequired && (!bookingToken || !isOtpVerifiedForCurrentMobile)) {
-      setBookingError('Complete mandatory mobile OTP verification first.');
-      setCurrentStep(2);
-      return;
-    }
-    if (!selectedDate || !/^\d{4}-\d{2}-\d{2}$/.test(selectedDate)) {
+    const effectiveDate = selectedDate || minDate;
+    if (!effectiveDate || !/^\d{4}-\d{2}-\d{2}$/.test(effectiveDate)) {
       setBookingError('Please select a valid appointment date (Asia/Kolkata IST).');
       setCurrentStep(3);
       return;
     }
-    if (minDate && selectedDate < minDate) {
+    if (minDate && effectiveDate < minDate) {
       setBookingError('Cannot book appointments for past dates. Select today or a future date.');
       setCurrentStep(3);
       return;
     }
-    if (maxDate && selectedDate > maxDate) {
-      setBookingError(`Appointments can only be booked up to ${effectiveAdvanceDays} days in advance.`);
+    if (maxDate && effectiveDate > maxDate) {
+      setBookingError(
+        `Appointments can only be booked up to ${effectiveAdvanceDays} days in advance.`
+      );
       setCurrentStep(3);
       return;
     }
-    if (!selectedSlotStart) {
-      setBookingError('Please select an available time slot.');
+    if (!effectiveSlotStart) {
+      setBookingError('Please select an available IST time slot in Step 3.');
       setCurrentStep(3);
       return;
     }
@@ -871,18 +842,20 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
         existingCustomerId: existingCustomerId.trim() || undefined,
         referenceNumber: referenceNumber.trim() || undefined,
         remarks: remarks.trim() || undefined,
-        appointmentDate: selectedDate,
-        slotStartTime: selectedSlotStart,
+        appointmentDate: effectiveDate,
+        slotStartTime: effectiveSlotStart,
         bookingSessionId,
-        bookingToken: bookingToken || '',
+        bookingToken: otpProof?.bookingToken || undefined,
       });
       setConfirmedSlip(res.slip);
       setConfirmedTrackingToken(res.trackingToken);
       setTrackingTokenCopied(false);
+      clearPublicOtpProof(bookingSessionId);
+      clearPublicBookingDraft(bookingSessionId);
     } catch (err) {
       setBookingError(err instanceof Error ? err.message : 'Appointment booking failed.');
-      if (selectedDate && canLoadSlots) {
-        void loadSlotsForDate(selectedDate, selectedServiceIds);
+      if (effectiveDate && canLoadSlots) {
+        void loadSlotsForDate(effectiveDate, selectedServiceIds);
       }
     } finally {
       bookingInFlightRef.current = false;
@@ -898,7 +871,9 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
   const handleDownloadPdf = async () => {
     if (!confirmedSlip) return;
     if (!confirmedTrackingToken) {
-      setBookingError('Tracking token is required to download the PDF slip. Use Track & Print Slip with your tracking token.');
+      setBookingError(
+        'Tracking token is required to download the PDF slip. Use Track & Print Slip with your tracking token.'
+      );
       return;
     }
     setDownloadingPdf(true);
@@ -923,52 +898,34 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
     setServiceLimitError(null);
     setSelectedSlotStart('');
     setSlotsData(null);
+    setCustomerName('');
+    setFatherOrHusbandName('');
+    setExistingCustomerId('');
+    setReferenceNumber('');
+    setRemarks('');
+    setOtpProof(null);
+    setOtpChallengeId(null);
+    setOtpMaskedMobile(null);
+    setOtpCode('');
+    setOtpError(null);
+    setOtpNotice(null);
+    setOtpLastInvalidation(null);
     clearPublicOtpProof(bookingSessionId);
     clearPublicBookingDraft(bookingSessionId);
     const nextSessionId = resetPublicBookingSessionId();
     setBookingSessionId(nextSessionId);
-    setOtpProof(null);
-    setOtpInvalidationReason(null);
-    setChallengeId(null);
-    setOtpInput('');
-    setOtpSuccessMsg(null);
-    setOtpError(null);
     setBookingError(null);
     setTab('book');
     void refreshUnifiedServices();
   };
 
-  const slipServiceItems = useMemo(() => {
-    if (!confirmedSlip) return [];
-    if (Array.isArray(confirmedSlip.serviceItems) && confirmedSlip.serviceItems.length > 0) {
-      return confirmedSlip.serviceItems;
-    }
-    return [
-      {
-        itemId: 'item-1',
-        serviceId: '',
-        serviceCode: confirmedSlip.serviceCode,
-        serviceName: confirmedSlip.serviceName,
-        categoryName: confirmedSlip.categoryName,
-        feeSnapshot: confirmedSlip.estimatedCharge,
-        durationSnapshot: confirmedSlip.slotDurationMinutes,
-        unitsSnapshot: 1,
-        status: 'PENDING' as const,
-      },
-    ];
-  }, [confirmedSlip]);
-
-  const slipTotalFee = Number(confirmedSlip?.totalFee ?? confirmedSlip?.estimatedCharge ?? 0);
-  const slipTotalDuration = Number(
-    confirmedSlip?.totalDurationMinutes ?? confirmedSlip?.slotDurationMinutes ?? 15
-  );
-
-  const step1Done = selectedServiceIds.length > 0;
-  const step2Done =
-    customerName.trim().length >= 2 &&
+  const step1Done =
     isValidIndianMobile10(cleanMobile10) &&
-    otpGate.unlocked;
-  const step3Done = Boolean(selectedDate && selectedSlotStart && otpGate.unlocked);
+    customerName.trim().length >= 2 &&
+    (!otpRequired || otpGate.unlocked);
+  const step2Done = selectedServiceIds.length > 0;
+  const step3Done = Boolean((selectedDate || minDate) && effectiveSlotStart);
+  const canConfirmBooking = Boolean(config && step1Done && step2Done && step3Done);
 
   return (
     <div className="min-h-screen bg-[#F4F6FA] text-[#0B132B] flex flex-col">
@@ -1053,23 +1010,29 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
             </Button>
           </div>
         ) : confirmedSlip ? (
-          /* CONFIRMED PRINTABLE SLIP VIEW */
+          /* UNIFIED CONFIRMED PRINTABLE SLIP VIEW */
           <div className="space-y-4">
             <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 print:hidden">
-              <div className="flex items-start gap-3">
+              <div className="flex items-start gap-3 min-w-0">
                 <CheckCircle2 className="h-5 w-5 text-emerald-700 shrink-0 mt-0.5" />
-                <div>
+                <div className="min-w-0">
                   <div className="text-sm font-bold text-emerald-950">
                     Appointment {confirmedSlip.status} —{' '}
                     <span className="font-mono">{confirmedSlip.appointmentId}</span>
                   </div>
-                  <div className="text-xs text-emerald-800">
-                    Queue Token{' '}
-                    <span className="font-mono font-bold">{confirmedSlip.tokenNumber}</span> ·{' '}
-                    {slipServiceItems.length} service{slipServiceItems.length === 1 ? '' : 's'} ·{' '}
-                    {formatAppointmentDateDDMMYYYY(confirmedSlip.appointmentDate)} ·{' '}
-                    {confirmedSlip.slotRangeIst ||
-                      `${formatTimeIST(confirmedSlip.slotStartTime)} (${confirmedSlip.slotLabel})`}
+                  <div className="text-xs text-emerald-800 flex flex-wrap gap-x-2 gap-y-0.5 mt-0.5">
+                    <span>
+                      Token <strong className="font-mono">{confirmedSlip.tokenNumber}</strong>
+                    </span>
+                    {confirmedSlip.referenceNumber && (
+                      <span>
+                        · REF <strong className="font-mono">{confirmedSlip.referenceNumber}</strong>
+                      </span>
+                    )}
+                    <span>
+                      · {formatAppointmentDateDDMMYYYY(confirmedSlip.appointmentDate)} ·{' '}
+                      {confirmedSlip.slotRangeIst || formatTimeIST(confirmedSlip.slotStartTime)}
+                    </span>
                   </div>
                 </div>
               </div>
@@ -1080,7 +1043,7 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                   onClick={() => window.print()}
                   icon={<Printer className="h-3.5 w-3.5" />}
                 >
-                  Print Slip
+                  Print
                 </Button>
                 <Button
                   variant="primary"
@@ -1096,6 +1059,13 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                 </Button>
               </div>
             </div>
+
+            {bookingError && (
+              <div className="p-3 rounded-lg bg-[#E61C24]/5 border border-[#E61C24]/25 text-xs text-[#E61C24] flex items-start gap-2 print:hidden">
+                <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                <span>{bookingError}</span>
+              </div>
+            )}
 
             {confirmedTrackingToken && (
               <div className="bg-amber-50 border border-amber-200 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-amber-950 print:hidden">
@@ -1122,207 +1092,10 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
               </div>
             )}
 
-            {/* Printable A4 Appointment Slip */}
-            <section className="bg-white border border-slate-300 rounded-xl p-6 sm:p-8 shadow-sm print:shadow-none print:border-[#0B132B]">
-              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 border-b-2 border-[#0B132B] pb-4">
-                <div className="flex items-start gap-3.5">
-                  <ShopLogoContainer
-                    logoUrl={confirmedSlip.company.logoUrl}
-                    alt={confirmedSlip.company.companyName}
-                  />
-                  <div>
-                    <h1 className="text-lg font-bold tracking-tight uppercase text-[#0B132B]">
-                      {confirmedSlip.company.companyName}
-                    </h1>
-                    {confirmedSlip.company.fullAddress && (
-                      <p className="text-xs text-slate-700 mt-0.5">
-                        {confirmedSlip.company.fullAddress}
-                      </p>
-                    )}
-                    <p className="text-xs font-mono text-slate-700 mt-0.5">
-                      {confirmedSlip.company.mobile ? `Mob: ${confirmedSlip.company.mobile}` : ''}
-                      {confirmedSlip.company.email ? ` · Email: ${confirmedSlip.company.email}` : ''}
-                    </p>
-                  </div>
-                </div>
-                <div className="sm:text-right">
-                  <div className="text-xs font-bold uppercase tracking-wider text-slate-700">
-                    Appointment Confirmation Slip
-                  </div>
-                  <div className="text-lg font-mono font-bold text-[#0B132B] mt-0.5">
-                    {confirmedSlip.appointmentId}
-                  </div>
-                  <div className="inline-block mt-1 px-2.5 py-0.5 text-[11px] font-bold uppercase rounded bg-emerald-50 text-emerald-800 border border-emerald-200">
-                    {confirmedSlip.status}
-                  </div>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 my-5 p-4 rounded-lg bg-[#F4F6FA] border border-slate-200">
-                <div>
-                  <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                    Daily Queue Token
-                  </div>
-                  <div className="text-2xl font-mono font-bold text-[#0D2A6C] mt-0.5 tabular-nums">
-                    {confirmedSlip.tokenNumber}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                    Appointment Date (IST)
-                  </div>
-                  <div className="text-base font-bold text-[#0B132B] mt-0.5 tabular-nums">
-                    {formatAppointmentDateDDMMYYYY(confirmedSlip.appointmentDate)}
-                  </div>
-                  <div className="text-xs text-slate-600">{confirmedSlip.bookingSource}</div>
-                </div>
-                <div>
-                  <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                    Scheduled Time (IST)
-                  </div>
-                  <div className="text-base font-bold text-[#0B132B] mt-0.5 tabular-nums">
-                    {confirmedSlip.slotRangeIst ||
-                      `${formatTimeIST(confirmedSlip.slotStartTime)} (${confirmedSlip.slotLabel})`}
-                  </div>
-                  <div className="text-xs text-slate-600">
-                    {slipTotalDuration} mins · {slipServiceItems.length} service
-                    {slipServiceItems.length === 1 ? '' : 's'} ({confirmedSlip.confirmationMode})
-                  </div>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-6 items-start">
-                <div className="md:col-span-2 space-y-4">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                    <div className="p-2.5 rounded border border-slate-200">
-                      <div className="text-slate-500 font-medium">Applicant Name</div>
-                      <div className="font-semibold text-[#0B132B] mt-0.5">
-                        {confirmedSlip.customerName}
-                      </div>
-                    </div>
-                    <div className="p-2.5 rounded border border-slate-200">
-                      <div className="text-slate-500 font-medium">Mobile Number</div>
-                      <div className="font-mono font-semibold text-[#0B132B] mt-0.5">
-                        {confirmedSlip.mobile}
-                      </div>
-                    </div>
-                    {confirmedSlip.fatherOrHusbandName && (
-                      <div className="p-2.5 rounded border border-slate-200">
-                        <div className="text-slate-500 font-medium">Father / Husband Name</div>
-                        <div className="font-semibold text-[#0B132B] mt-0.5">
-                          {confirmedSlip.fatherOrHusbandName}
-                        </div>
-                      </div>
-                    )}
-                    <div className="p-2.5 rounded border border-slate-200">
-                      <div className="text-slate-500 font-medium">Counter / Desk</div>
-                      <div className="font-semibold text-[#0B132B] mt-0.5">
-                        {confirmedSlip.assignedCounterCode}
-                      </div>
-                    </div>
-                    {confirmedSlip.existingCustomerId && (
-                      <div className="p-2.5 rounded border border-slate-200">
-                        <div className="text-slate-500 font-medium">Customer ID</div>
-                        <div className="font-mono font-semibold text-[#0B132B] mt-0.5">
-                          {confirmedSlip.existingCustomerId}
-                        </div>
-                      </div>
-                    )}
-                    {confirmedSlip.referenceNumber && (
-                      <div className="p-2.5 rounded border border-slate-200">
-                        <div className="text-slate-500 font-medium">Customer REF NO</div>
-                        <div className="font-mono font-semibold text-[#0B132B] mt-0.5">
-                          {confirmedSlip.referenceNumber}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* All Services Breakdown Table */}
-                  <div className="border border-slate-200 rounded-lg overflow-hidden text-xs">
-                    <div className="bg-[#F4F6FA] px-3 py-2 border-b border-slate-200 font-bold text-[#0B132B] flex items-center justify-between">
-                      <span>Selected Services ({slipServiceItems.length})</span>
-                      <span className="font-mono">
-                        Total: {formatINR(slipTotalFee)} · {slipTotalDuration} mins
-                      </span>
-                    </div>
-                    <table className="w-full text-left">
-                      <thead className="bg-neutral-50/60 border-b border-slate-200 text-slate-500 text-[11px]">
-                        <tr>
-                          <th className="px-3 py-1.5">#</th>
-                          <th className="px-3 py-1.5">Service Name</th>
-                          <th className="px-3 py-1.5">Code</th>
-                          <th className="px-3 py-1.5 text-right">Duration</th>
-                          <th className="px-3 py-1.5 text-right">Est. Fee</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {slipServiceItems.map((item, idx) => (
-                          <tr key={item.itemId || `${item.serviceCode}-${idx}`}>
-                            <td className="px-3 py-2 font-mono text-slate-500">{idx + 1}</td>
-                            <td className="px-3 py-2 font-semibold text-[#0B132B]">
-                              {item.serviceName}
-                            </td>
-                            <td className="px-3 py-2 font-mono text-slate-600">
-                              {item.serviceCode || '—'}
-                            </td>
-                            <td className="px-3 py-2 text-right font-mono tabular-nums text-slate-700">
-                              {item.durationSnapshot} mins
-                            </td>
-                            <td className="px-3 py-2 text-right font-mono tabular-nums font-semibold text-[#0B132B]">
-                              {formatINR(item.feeSnapshot)}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                      <tfoot className="bg-[#F4F6FA] border-t border-slate-200 font-bold text-[#0B132B]">
-                        <tr>
-                          <td colSpan={3} className="px-3 py-2">
-                            Total ({slipServiceItems.length} service
-                            {slipServiceItems.length === 1 ? '' : 's'})
-                          </td>
-                          <td className="px-3 py-2 text-right font-mono tabular-nums">
-                            {slipTotalDuration} mins
-                          </td>
-                          <td className="px-3 py-2 text-right font-mono tabular-nums">
-                            {formatINR(slipTotalFee)}
-                          </td>
-                        </tr>
-                      </tfoot>
-                    </table>
-                  </div>
-                </div>
-
-                <div className="border border-slate-200 rounded-lg p-4 text-center space-y-2 bg-white">
-                  {slipQrDataUrl ? (
-                    <img
-                      src={slipQrDataUrl}
-                      alt={`QR Code for ${confirmedSlip.appointmentId}`}
-                      className="h-36 w-36 mx-auto"
-                    />
-                  ) : (
-                    <div className="h-36 w-36 mx-auto bg-slate-100 rounded flex items-center justify-center text-xs text-slate-400">
-                      QR Loading...
-                    </div>
-                  )}
-                  <div className="text-[11px] font-bold uppercase tracking-wider text-slate-800">
-                    Scan to Verify Slip
-                  </div>
-                  <div className="text-[11px] font-mono text-slate-500">
-                    {confirmedSlip.appointmentId}
-                  </div>
-                </div>
-              </div>
-
-              <div className="mt-6 pt-4 border-t border-slate-200">
-                <div className="text-xs font-bold text-[#0B132B] mb-2">Visitor Guidelines</div>
-                <ul className="space-y-1 text-xs text-slate-700 list-disc pl-5">
-                  {confirmedSlip.instructions.map((line) => (
-                    <li key={line}>{line}</li>
-                  ))}
-                </ul>
-              </div>
-            </section>
+            <AppointmentConfirmationSlipCard
+              slip={confirmedSlip}
+              expectedAppUrl={expectedAppUrl}
+            />
           </div>
         ) : tab === 'track' ? (
           /* PUBLIC TRACK & DOWNLOAD SLIP */
@@ -1363,11 +1136,10 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
               </div>
               <div>
                 <label className="block text-xs font-semibold text-slate-800 mb-1">
-                  Appointment ID
+                  Appointment ID (Optional if token provided)
                 </label>
                 <input
                   type="text"
-                  required
                   autoComplete="off"
                   spellCheck={false}
                   value={trackAppId}
@@ -1499,12 +1271,219 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
               </div>
             </nav>
 
-            {/* STEP 1: SELECT SERVICES (Multi-select) */}
+            {/* STEP 1: MOBILE NO & OTP LOGIN + APPLICANT FULL NAME */}
             {currentStep === 1 && (
+              <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-5">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <h2 className="text-sm font-bold text-[#0B132B] flex items-center gap-2">
+                    <User className="h-4 w-4 text-[#0D2A6C]" />
+                    1. Mobile No &amp; OTP Login
+                  </h2>
+                  {otpGate.unlocked && otpRequired && (
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-emerald-50 border border-emerald-200 text-[11px] font-semibold text-emerald-800">
+                      <ShieldCheck className="h-3.5 w-3.5" />
+                      Verified · {formatCountdown(otpGate.remainingSeconds)} left
+                    </span>
+                  )}
+                </div>
+
+                {/* Mobile & OTP Box */}
+                <div className="p-4 rounded-lg bg-[#F4F6FA] border border-slate-200 space-y-4">
+                  <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+                    <div className={otpRequired ? 'md:col-span-8' : 'md:col-span-12'}>
+                      <label className="block text-xs font-semibold text-slate-800 mb-1">
+                        Mobile Number (10 digits) <span className="text-[#E61C24]">*</span>
+                      </label>
+                      <div className="relative">
+                        <Smartphone className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="tel"
+                          inputMode="numeric"
+                          required
+                          autoComplete="off"
+                          value={mobile}
+                          onChange={(e) => handleMobileChange(e.target.value)}
+                          placeholder="Enter 10-digit Indian mobile number"
+                          className="w-full h-10 pl-8 pr-3 text-sm font-mono bg-white border border-slate-300 rounded-md focus:outline-none focus:border-[#0D2A6C]"
+                        />
+                      </div>
+                    </div>
+
+                    {otpRequired && (
+                      <div className="md:col-span-4">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          className="w-full justify-center h-10"
+                          loading={otpSending}
+                          disabled={!isValidIndianMobile10(cleanMobile10) || resendSeconds > 0}
+                          onClick={() => void handleSendOtp()}
+                        >
+                          {resendSeconds > 0
+                            ? `Resend in ${resendSeconds}s`
+                            : otpChallengeId
+                              ? 'Resend OTP'
+                              : 'Send SMS OTP'}
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+
+                  {otpRequired && otpChallengeId && !otpGate.unlocked && (
+                    <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end pt-2 border-t border-slate-200">
+                      <div className="md:col-span-8">
+                        <label className="block text-xs font-semibold text-slate-800 mb-1">
+                          Enter 6-Digit SMS OTP{' '}
+                          {otpMaskedMobile ? `(sent to ${otpMaskedMobile})` : ''}{' '}
+                          <span className="text-[#E61C24]">*</span>
+                        </label>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          maxLength={6}
+                          autoComplete="one-time-code"
+                          value={otpCode}
+                          onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                          placeholder="Enter 6-digit OTP"
+                          className="w-full h-10 px-3 text-sm font-mono tracking-[0.25em] bg-white border border-slate-300 rounded-md focus:outline-none focus:border-[#0D2A6C]"
+                        />
+                      </div>
+                      <div className="md:col-span-4">
+                        <Button
+                          type="button"
+                          variant="primary"
+                          className="w-full justify-center h-10"
+                          loading={otpVerifying}
+                          disabled={otpCode.replace(/\D/g, '').length !== 6}
+                          onClick={() => void handleVerifyOtp()}
+                          icon={<ShieldCheck className="h-4 w-4" />}
+                        >
+                          Verify OTP
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+
+                  {!otpRequired && (
+                    <div className="text-xs text-slate-600 flex items-center gap-2">
+                      <CheckCircle2 className="h-4 w-4 text-emerald-700 shrink-0" />
+                      <span>
+                        OTP verification is currently turned off by the center admin. Enter your
+                        mobile number and full name to continue.
+                      </span>
+                    </div>
+                  )}
+
+                  {otpError && (
+                    <div className="p-2.5 rounded-md bg-[#E61C24]/5 border border-[#E61C24]/25 text-xs text-[#E61C24] flex items-start gap-2">
+                      <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                      <span>{otpError}</span>
+                    </div>
+                  )}
+
+                  {otpNotice && !otpError && (
+                    <div className="p-2.5 rounded-md bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex items-start gap-2">
+                      <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5 text-emerald-700" />
+                      <span>{otpNotice}</span>
+                    </div>
+                  )}
+                </div>
+
+                {/* Applicant Details (No CRM auto-create, no customer lists shown) */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-800 mb-1">
+                      Applicant Full Name <span className="text-[#E61C24]">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      autoComplete="off"
+                      value={customerName}
+                      onChange={(e) => setCustomerName(e.target.value)}
+                      placeholder="Enter full name as per Aadhaar / ID"
+                      className="w-full h-9 px-3 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-[#0D2A6C]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-800 mb-1">
+                      Father / Husband Name (Optional)
+                    </label>
+                    <input
+                      type="text"
+                      autoComplete="off"
+                      value={fatherOrHusbandName}
+                      onChange={(e) => setFatherOrHusbandName(e.target.value)}
+                      placeholder="Father or spouse full name"
+                      className="w-full h-9 px-3 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-[#0D2A6C]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-800 mb-1">
+                      Existing Customer ID (Optional)
+                    </label>
+                    <input
+                      type="text"
+                      autoComplete="off"
+                      value={existingCustomerId}
+                      onChange={(e) => setExistingCustomerId(e.target.value)}
+                      placeholder="Enter manually if you already have a CID"
+                      className="w-full h-9 px-3 text-xs font-mono bg-white border border-slate-300 rounded-md focus:outline-none focus:border-[#0D2A6C]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-800 mb-1">
+                      Application / Claim Reference No (Optional)
+                    </label>
+                    <input
+                      type="text"
+                      autoComplete="off"
+                      value={referenceNumber}
+                      onChange={(e) => setReferenceNumber(e.target.value)}
+                      placeholder="Existing application or portal reference"
+                      className="w-full h-9 px-3 text-xs font-mono bg-white border border-slate-300 rounded-md focus:outline-none focus:border-[#0D2A6C]"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-semibold text-slate-800 mb-1">
+                      Remarks / Purpose Note (Optional)
+                    </label>
+                    <input
+                      type="text"
+                      autoComplete="off"
+                      value={remarks}
+                      onChange={(e) => setRemarks(e.target.value)}
+                      placeholder="Any brief note about required documents or work"
+                      className="w-full h-9 px-3 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-[#0D2A6C]"
+                    />
+                  </div>
+                </div>
+
+                <p className="text-[11px] text-slate-500">
+                  Public booking does not create or modify CRM Customer IDs automatically. Existing
+                  Customer ID and Reference No are stored only if entered manually above.
+                </p>
+
+                <div className="pt-2 flex justify-end border-t border-slate-100">
+                  <Button
+                    type="button"
+                    variant="primary"
+                    disabled={!step1Done}
+                    onClick={() => setCurrentStep(2)}
+                    icon={<ArrowRight className="h-4 w-4" />}
+                  >
+                    Next: Select Services
+                  </Button>
+                </div>
+              </section>
+            )}
+
+            {/* STEP 2: SELECT SERVICES (Multi-select 1 to 4) */}
+            {currentStep === 2 && (
               <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <h2 className="text-sm font-bold text-[#0B132B]">
-                    1. Select Services (Up to {maxServicesAllowed})
+                    2. Select Services (1 to {maxServicesAllowed})
                   </h2>
                   <div className="relative w-full sm:w-72">
                     <Search className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -1528,8 +1507,10 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                       </span>
                     </span>
                     <span className="font-mono font-bold text-[#0B132B] tabular-nums">
-                      Total Fee: {formatINR(selectionTotals.totalFee)} · Total Duration:{' '}
-                      {selectionTotals.totalDurationMinutes} mins
+                      Total Fee: {formatINR(selectionTotals.totalFee)} ·{' '}
+                      {selectionTotals.totalDurationMinutes} mins (
+                      {selectionTotals.totalCapacityUnits} unit
+                      {selectionTotals.totalCapacityUnits === 1 ? '' : 's'})
                     </span>
                   </div>
 
@@ -1542,7 +1523,7 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                         >
                           <span className="font-semibold">{svc.name}</span>
                           <span className="font-mono text-[11px] text-[#0D2A6C] tabular-nums">
-                            {formatINR(svc.fee)} · {svc.durationMinutes}m
+                            {formatINR(svc.fee)} · {svc.durationMinutes}m ({svc.units}u)
                           </span>
                           <button
                             type="button"
@@ -1577,7 +1558,10 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                       slotDurationMinutes: config?.slotDurationMinutes,
                       perServiceSettings: config?.perServiceSettings,
                     });
-                    const fee = Number(svc.totalCustomerCharge ?? svc.price ?? svc.customerCharge ?? 0);
+                    const units = calculateCapacityUnits(durationMins, baseSlotMinutes);
+                    const fee = Number(
+                      svc.totalCustomerCharge ?? svc.price ?? svc.customerCharge ?? 0
+                    );
                     return (
                       <button
                         key={svc.serviceId}
@@ -1600,12 +1584,16 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                                 : 'bg-white text-slate-500 border-slate-300'
                             }`}
                           >
-                            {isSelected ? <Check className="h-3 w-3" /> : <Plus className="h-3 w-3" />}
+                            {isSelected ? (
+                              <Check className="h-3 w-3" />
+                            ) : (
+                              <Plus className="h-3 w-3" />
+                            )}
                           </span>
                         </div>
                         <div className="mt-2 flex items-center justify-between text-[11px] text-slate-600">
                           <span className="truncate font-mono">
-                            {svc.serviceCode} · {durationMins}m
+                            {svc.serviceCode} · {durationMins}m ({units}u)
                           </span>
                           <span className="font-mono font-bold text-[#0B132B] shrink-0 ml-2 tabular-nums">
                             {formatINR(fee)}
@@ -1621,179 +1609,6 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                   )}
                 </div>
 
-                <div className="pt-2 flex justify-end border-t border-slate-100">
-                  <Button
-                    type="button"
-                    variant="primary"
-                    disabled={selectedServiceIds.length === 0}
-                    onClick={() => setCurrentStep(2)}
-                    icon={<ArrowRight className="h-4 w-4" />}
-                  >
-                    Next: Applicant Details &amp; Mobile OTP
-                  </Button>
-                </div>
-              </section>
-            )}
-
-            {/* STEP 2: APPLICANT DETAILS + MOBILE OTP */}
-            {currentStep === 2 && (
-              <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-                <h2 className="text-sm font-bold text-[#0B132B] flex items-center gap-2">
-                  <User className="h-4 w-4 text-[#0D2A6C]" />
-                  2. Applicant Details &amp; Mobile OTP Verification
-                </h2>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-800 mb-1">
-                      Applicant Full Name <span className="text-[#E61C24]">*</span>
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={customerName}
-                      onChange={(e) => setCustomerName(e.target.value)}
-                      placeholder="Enter full name as per Aadhaar / ID"
-                      className="w-full h-9 px-3 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-[#0D2A6C]"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-800 mb-1">
-                      Father / Husband Name (Optional)
-                    </label>
-                    <input
-                      type="text"
-                      value={fatherOrHusbandName}
-                      onChange={(e) => setFatherOrHusbandName(e.target.value)}
-                      placeholder="Father or spouse full name"
-                      className="w-full h-9 px-3 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-[#0D2A6C]"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-800 mb-1">
-                      Existing Customer ID (Optional)
-                    </label>
-                    <input
-                      type="text"
-                      value={existingCustomerId}
-                      onChange={(e) => setExistingCustomerId(e.target.value)}
-                      placeholder="e.g. MCC-2026-27-000001"
-                      className="w-full h-9 px-3 text-xs font-mono bg-white border border-slate-300 rounded-md focus:outline-none focus:border-[#0D2A6C]"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-800 mb-1">
-                      Application / Claim Reference No (Optional)
-                    </label>
-                    <input
-                      type="text"
-                      value={referenceNumber}
-                      onChange={(e) => setReferenceNumber(e.target.value)}
-                      placeholder="Existing application or portal reference"
-                      className="w-full h-9 px-3 text-xs font-mono bg-white border border-slate-300 rounded-md focus:outline-none focus:border-[#0D2A6C]"
-                    />
-                  </div>
-                  <div className="sm:col-span-2">
-                    <label className="block text-xs font-semibold text-slate-800 mb-1">
-                      Remarks / Purpose Note (Optional)
-                    </label>
-                    <input
-                      type="text"
-                      value={remarks}
-                      onChange={(e) => setRemarks(e.target.value)}
-                      placeholder="Any brief note about required documents or work"
-                      className="w-full h-9 px-3 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-[#0D2A6C]"
-                    />
-                  </div>
-                </div>
-
-                {/* Mandatory OTP Verification Card */}
-                <div className="p-4 rounded-lg bg-[#F4F6FA] border border-slate-200 space-y-3">
-                  <div className="flex flex-col sm:flex-row sm:items-end gap-3">
-                    <div className="flex-1">
-                      <label className="block text-xs font-semibold text-slate-800 mb-1">
-                        Mobile Number (10 digits) <span className="text-[#E61C24]">*</span>
-                      </label>
-                      <div className="relative">
-                        <Smartphone className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                        <input
-                          type="tel"
-                          inputMode="numeric"
-                          required
-                          value={mobile}
-                          onChange={(e) => handleMobileChange(e.target.value)}
-                          placeholder="Enter 10-digit mobile number"
-                          className="w-full h-9 pl-8 pr-3 text-xs font-mono bg-white border border-slate-300 rounded-md focus:outline-none focus:border-[#0D2A6C]"
-                        />
-                      </div>
-                    </div>
-                    {otpNeededInStep2 && (
-                      <Button
-                        type="button"
-                        variant="primary"
-                        size="sm"
-                        loading={otpSending}
-                        disabled={
-                          resendCountdown > 0 ||
-                          selectedServiceIds.length === 0 ||
-                          cleanMobile10.length !== 10
-                        }
-                        onClick={handleSendOtp}
-                      >
-                        {resendCountdown > 0
-                          ? `Resend OTP (${resendCountdown}s)`
-                          : challengeId
-                            ? 'Resend OTP'
-                            : 'Send 6-Digit OTP'}
-                      </Button>
-                    )}
-                  </div>
-
-                  {otpNeededInStep2 && challengeId && !isOtpVerifiedForCurrentMobile && (
-                    <div className="flex flex-col sm:flex-row sm:items-end gap-3 pt-1">
-                      <div className="flex-1 max-w-xs">
-                        <label className="block text-xs font-semibold text-slate-800 mb-1">
-                          Enter 6-Digit SMS OTP {maskedMobile ? `(${maskedMobile})` : ''}
-                        </label>
-                        <input
-                          type="text"
-                          inputMode="numeric"
-                          maxLength={6}
-                          value={otpInput}
-                          onChange={(e) =>
-                            setOtpInput(e.target.value.replace(/\D/g, '').slice(0, 6))
-                          }
-                          placeholder="6-digit code"
-                          className="w-full h-9 px-3 text-sm font-mono tracking-widest bg-white border border-slate-300 rounded-md focus:outline-none focus:border-[#0D2A6C]"
-                        />
-                      </div>
-                      <Button
-                        type="button"
-                        variant="primary"
-                        size="sm"
-                        loading={otpVerifying}
-                        disabled={otpInput.length !== 6}
-                        onClick={handleVerifyOtp}
-                      >
-                        Verify OTP
-                      </Button>
-                    </div>
-                  )}
-
-                  {otpError && (
-                    <div className="p-2.5 rounded bg-[#E61C24]/5 border border-[#E61C24]/25 text-xs text-[#E61C24] flex items-start gap-2">
-                      <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
-                      <span>{otpError}</span>
-                    </div>
-                  )}
-                  {otpSuccessMsg && (
-                    <div className="p-2.5 rounded bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 flex items-start gap-2">
-                      <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />
-                      <span>{otpSuccessMsg}</span>
-                    </div>
-                  )}
-                </div>
-
                 <div className="pt-2 flex items-center justify-between gap-2 border-t border-slate-100">
                   <Button
                     type="button"
@@ -1801,12 +1616,12 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                     onClick={() => setCurrentStep(1)}
                     icon={<ArrowLeft className="h-4 w-4" />}
                   >
-                    Back: Services
+                    Back: Mobile &amp; OTP
                   </Button>
                   <Button
                     type="button"
                     variant="primary"
-                    disabled={!step2Done}
+                    disabled={selectedServiceIds.length === 0}
                     onClick={() => setCurrentStep(3)}
                     icon={<ArrowRight className="h-4 w-4" />}
                   >
@@ -1816,7 +1631,7 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
               </section>
             )}
 
-            {/* STEP 3: DATE & IST SLOT SELECTION (OTP-GATED) */}
+            {/* STEP 3: DATE & IST SLOT SELECTION */}
             {currentStep === 3 && (
               <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -1831,8 +1646,9 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                         {selectionTotals.totalDurationMinutes} mins
                       </strong>{' '}
                       ({selectionTotals.totalCapacityUnits} unit
-                      {selectionTotals.totalCapacityUnits === 1 ? '' : 's'}) · Window up to{' '}
-                      {effectiveAdvanceDays} day{effectiveAdvanceDays === 1 ? '' : 's'} ahead.
+                      {selectionTotals.totalCapacityUnits === 1 ? '' : 's'} of {baseSlotMinutes}m) ·
+                      Window up to {effectiveAdvanceDays} day
+                      {effectiveAdvanceDays === 1 ? '' : 's'} ahead.
                     </p>
                   </div>
                   {canLoadSlots && (
@@ -1870,39 +1686,34 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                   )}
                 </div>
 
-                {selectedServiceIds.length === 0 ? (
-                  <div className="p-4 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-center justify-between gap-3">
-                    <span>Select at least one service in Step 1 first to check slots.</span>
-                    <Button type="button" variant="outline" size="sm" onClick={() => setCurrentStep(1)}>
-                      Go to Step 1
-                    </Button>
-                  </div>
-                ) : slotsRequireOtp && !otpGate.unlocked ? (
+                {slotsRequireOtp && !otpGate.unlocked ? (
                   <div className="p-4 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-950 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div className="flex items-center gap-2.5">
-                      <Lock className="h-4 w-4 text-amber-700 shrink-0" />
-                      <div>
-                        <div className="font-bold">
-                          {otpGate.reason === 'EXPIRED' || otpGate.reason === 'PHONE_CHANGED'
-                            ? 'Verification expired or phone changed — re-verify in Step 2'
-                            : 'Not verified yet — verify your mobile number first'}
-                        </div>
-                        <div className="text-[11px] text-amber-900/80 mt-0.5">
-                          {otpGate.reason === 'EXPIRED'
-                            ? 'Your OTP verification session has expired. Please request a fresh OTP to view live slots.'
-                            : otpGate.reason === 'PHONE_CHANGED'
-                              ? 'The mobile number changed after verification. Please verify the new number in Step 2.'
-                              : 'Complete 6-digit SMS OTP verification in Step 2 to unlock live 15-minute IST slots.'}
-                        </div>
-                      </div>
+                    <div className="flex items-start gap-2">
+                      <Lock className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" />
+                      <span>
+                        Verify your 10-digit mobile number with SMS OTP in Step 1 to view live
+                        available IST time slots.
+                      </span>
                     </div>
                     <Button
                       type="button"
-                      variant="primary"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setCurrentStep(1)}
+                    >
+                      Go to Step 1
+                    </Button>
+                  </div>
+                ) : selectedServiceIds.length === 0 ? (
+                  <div className="p-4 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-center justify-between gap-3">
+                    <span>Select at least one service in Step 2 first to check slots.</span>
+                    <Button
+                      type="button"
+                      variant="outline"
                       size="sm"
                       onClick={() => setCurrentStep(2)}
                     >
-                      Verify Mobile in Step 2
+                      Go to Step 2
                     </Button>
                   </div>
                 ) : (
@@ -1917,16 +1728,6 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                     {!loadingSlots && slotsError && (
                       <div className="p-3 rounded-lg bg-[#E61C24]/5 border border-[#E61C24]/25 text-xs text-[#E61C24] flex items-center justify-between gap-2">
                         <span>{slotsError}</span>
-                        {slotsRequireOtp && !otpGate.unlocked && (
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            onClick={() => setCurrentStep(2)}
-                          >
-                            Verify OTP
-                          </Button>
-                        )}
                       </div>
                     )}
 
@@ -1993,14 +1794,21 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                           slotsData.bookingEnabled !== false &&
                           slotsData.remainingCapacity >= selectionTotals.totalCapacityUnits && (
                             <div className="space-y-3">
-                              <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter slots by session">
+                              <div
+                                className="flex flex-wrap items-center gap-1.5"
+                                role="group"
+                                aria-label="Filter slots by session"
+                              >
                                 {(
                                   [
                                     { key: 'ALL', label: 'All Sessions' },
                                     { key: 'MORNING', label: 'Morning' },
                                     { key: 'AFTERNOON', label: 'Afternoon' },
                                     { key: 'EVENING', label: 'Evening' },
-                                  ] as Array<{ key: 'ALL' | AppointmentSlotSession; label: string }>
+                                  ] as Array<{
+                                    key: 'ALL' | AppointmentSlotSession;
+                                    label: string;
+                                  }>
                                 ).map((sessionOpt) => {
                                   const active = slotSessionFilter === sessionOpt.key;
                                   const count = slotSessionCounts[sessionOpt.key];
@@ -2016,7 +1824,9 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                                       }`}
                                     >
                                       {sessionOpt.label}{' '}
-                                      <span className="font-mono text-[11px] opacity-80">({count})</span>
+                                      <span className="font-mono text-[11px] opacity-80">
+                                        ({count})
+                                      </span>
                                     </button>
                                   );
                                 })}
@@ -2025,16 +1835,19 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                               {filteredSlots.length === 0 ? (
                                 <div className="p-4 rounded-lg bg-[#F4F6FA] border border-slate-200 text-xs text-slate-600 text-center">
                                   No slots scheduled in the{' '}
-                                  <strong className="capitalize">{slotSessionFilter.toLowerCase()}</strong>{' '}
+                                  <strong className="capitalize">
+                                    {slotSessionFilter.toLowerCase()}
+                                  </strong>{' '}
                                   session for this date. Switch to another session above.
                                 </div>
                               ) : (
                                 <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 gap-2">
                                   {filteredSlots.map((slot) => {
-                                    const isSelected = selectedSlotStart === slot.slotStartTime;
+                                    const isSelected = effectiveSlotStart === slot.slotStartTime;
                                     const isAvailable = slot.status === 'AVAILABLE';
                                     const spanEnd =
-                                      slot.bookingEndTimeDisplay || formatTimeIST(slot.bookingEndTime);
+                                      slot.bookingEndTimeDisplay ||
+                                      formatTimeIST(slot.bookingEndTime);
                                     return (
                                       <button
                                         key={slot.slotStartTime}
@@ -2052,7 +1865,7 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                                           slot.status === 'PAST'
                                             ? 'Past time in IST'
                                             : slot.status === 'BOOKED'
-                                              ? 'Already booked'
+                                              ? 'Unavailable / booked'
                                               : `${formatTimeIST(slot.slotStartTime)} - ${spanEnd}`
                                         }
                                       >
@@ -2079,7 +1892,7 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                     onClick={() => setCurrentStep(2)}
                     icon={<ArrowLeft className="h-4 w-4" />}
                   >
-                    Back: Applicant &amp; OTP
+                    Back: Select Services
                   </Button>
                   <Button
                     type="button"
@@ -2088,13 +1901,13 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                     onClick={() => setCurrentStep(4)}
                     icon={<ArrowRight className="h-4 w-4" />}
                   >
-                    Next: Review Summary
+                    Next: Review Details
                   </Button>
                 </div>
               </section>
             )}
 
-            {/* STEP 4: REVIEW */}
+            {/* STEP 4: REVIEW APPOINTMENT DETAILS */}
             {currentStep === 4 && (
               <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
                 <h2 className="text-sm font-bold text-[#0B132B] flex items-center gap-2">
@@ -2103,28 +1916,45 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                 </h2>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                  <div className="p-3 rounded-lg bg-[#F4F6FA] border border-slate-200">
+                  <div className="p-3 rounded-lg bg-[#F4F6FA] border border-slate-200 space-y-0.5">
                     <div className="text-slate-500">Applicant</div>
-                    <div className="font-bold text-[#0B132B] mt-0.5">
+                    <div className="font-bold text-[#0B132B]">
                       {customerName.trim() || '—'}
                     </div>
-                    <div className="font-mono text-slate-700 mt-0.5">
-                      Mob: {cleanMobile10 || '—'}
-                    </div>
+                    <div className="font-mono text-slate-700">Mob: {cleanMobile10 || '—'}</div>
+                    {fatherOrHusbandName.trim() && (
+                      <div className="text-slate-600">
+                        S/O / W/O: {fatherOrHusbandName.trim()}
+                      </div>
+                    )}
+                    {(existingCustomerId.trim() || referenceNumber.trim()) && (
+                      <div className="font-mono text-[11px] text-slate-600">
+                        {existingCustomerId.trim() ? `CID: ${existingCustomerId.trim()}` : ''}
+                        {existingCustomerId.trim() && referenceNumber.trim() ? ' · ' : ''}
+                        {referenceNumber.trim() ? `REF: ${referenceNumber.trim()}` : ''}
+                      </div>
+                    )}
                   </div>
-                  <div className="p-3 rounded-lg bg-[#F4F6FA] border border-slate-200">
+                  <div className="p-3 rounded-lg bg-[#F4F6FA] border border-slate-200 space-y-0.5">
                     <div className="text-slate-500">Date &amp; Slot (IST)</div>
-                    <div className="font-bold text-[#0B132B] mt-0.5">
-                      {selectedDate ? formatAppointmentDateDDMMYYYY(selectedDate) : '—'}
+                    <div className="font-bold text-[#0B132B]">
+                      {selectedDate || minDate
+                        ? formatAppointmentDateDDMMYYYY(selectedDate || minDate)
+                        : '—'}
                     </div>
-                    <div className="font-mono text-slate-700 mt-0.5">
-                      {selectedSlotStart
-                        ? `${formatTimeIST(selectedSlotStart)}${
+                    <div className="font-mono text-slate-700">
+                      {effectiveSlotStart
+                        ? `${formatTimeIST(effectiveSlotStart)}${
                             selectedSlotInfo?.bookingEndTimeDisplay
                               ? ` - ${selectedSlotInfo.bookingEndTimeDisplay}`
                               : ''
                           }`
-                        : 'No slot selected'}
+                        : '—'}
+                    </div>
+                    <div className="text-[11px] text-slate-600">
+                      {selectionTotals.totalDurationMinutes} min ·{' '}
+                      {selectionTotals.totalCapacityUnits} unit
+                      {selectionTotals.totalCapacityUnits === 1 ? '' : 's'} ({baseSlotMinutes}m/unit)
                     </div>
                   </div>
                 </div>
@@ -2137,7 +1967,7 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                         <th className="px-3 py-2">Service Name</th>
                         <th className="px-3 py-2">Code</th>
                         <th className="px-3 py-2 text-right">Duration</th>
-                        <th className="px-3 py-2 text-right">Fee</th>
+                        <th className="px-3 py-2 text-right">Est. Fee</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
@@ -2149,7 +1979,7 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                             {svc.serviceCode}
                           </td>
                           <td className="px-3 py-2 text-right font-mono tabular-nums">
-                            {svc.durationMinutes} mins
+                            {svc.durationMinutes}m ({svc.units}u)
                           </td>
                           <td className="px-3 py-2 text-right font-mono font-semibold tabular-nums">
                             {formatINR(svc.fee)}
@@ -2171,7 +2001,7 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                           {selectionTotals.totalServices === 1 ? '' : 's'})
                         </td>
                         <td className="px-3 py-2.5 text-right font-mono tabular-nums">
-                          {selectionTotals.totalDurationMinutes} mins
+                          {selectionTotals.totalDurationMinutes}m ({selectionTotals.totalCapacityUnits}u)
                         </td>
                         <td className="px-3 py-2.5 text-right font-mono tabular-nums">
                           {formatINR(selectionTotals.totalFee)}
@@ -2180,6 +2010,12 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                     </tfoot>
                   </table>
                 </div>
+
+                {remarks.trim() && (
+                  <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-700">
+                    <span className="font-semibold text-slate-900">Remarks:</span> {remarks.trim()}
+                  </div>
+                )}
 
                 <div className="pt-2 flex items-center justify-between gap-2 border-t border-slate-100">
                   <Button
@@ -2193,7 +2029,7 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                   <Button
                     type="button"
                     variant="primary"
-                    disabled={!step1Done || !step2Done || !step3Done}
+                    disabled={!canConfirmBooking}
                     onClick={() => setCurrentStep(5)}
                     icon={<ArrowRight className="h-4 w-4" />}
                   >
@@ -2203,12 +2039,12 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
               </section>
             )}
 
-            {/* STEP 5: FINAL CONFIRMATION */}
+            {/* STEP 5: CONFIRM APPOINTMENT & SLIP DOWNLOAD */}
             {currentStep === 5 && (
               <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
                 <h2 className="text-sm font-bold text-[#0B132B] flex items-center gap-2">
                   <CheckCircle2 className="h-4 w-4 text-emerald-700" />
-                  5. Confirm Appointment
+                  5. Confirm Appointment &amp; Slip Download
                 </h2>
 
                 <div className="p-4 rounded-lg bg-[#F4F6FA] border border-slate-200 space-y-2 text-xs">
@@ -2217,14 +2053,19 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                       Applicant: {customerName.trim() || '—'} ({cleanMobile10 || '—'})
                     </span>
                     <span className="font-mono font-bold text-[#0D2A6C]">
-                      {selectedDate ? formatAppointmentDateDDMMYYYY(selectedDate) : '—'} ·{' '}
-                      {selectedSlotStart ? formatTimeIST(selectedSlotStart) : '—'}
+                      {selectedDate || minDate
+                        ? formatAppointmentDateDDMMYYYY(selectedDate || minDate)
+                        : '—'}{' '}
+                      · {effectiveSlotStart ? formatTimeIST(effectiveSlotStart) : '—'}
                     </span>
                   </div>
                   <div className="text-slate-700">
                     {selectionTotals.totalServices} service
                     {selectionTotals.totalServices === 1 ? '' : 's'} · Total Duration:{' '}
-                    <strong className="font-mono">{selectionTotals.totalDurationMinutes} mins</strong>{' '}
+                    <strong className="font-mono">
+                      {selectionTotals.totalDurationMinutes} mins ({selectionTotals.totalCapacityUnits}{' '}
+                      unit{selectionTotals.totalCapacityUnits === 1 ? '' : 's'})
+                    </strong>{' '}
                     · Total Estimated Fee:{' '}
                     <strong className="font-mono">{formatINR(selectionTotals.totalFee)}</strong>
                   </div>
@@ -2244,25 +2085,17 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                     onClick={() => setCurrentStep(4)}
                     icon={<ArrowLeft className="h-4 w-4" />}
                   >
-                    Back: Review Summary
+                    Back: Review Details
                   </Button>
-                  <div className="flex flex-col sm:flex-row sm:items-center gap-3">
-                    {!canConfirmBooking && (
-                      <span className="inline-flex items-center gap-1.5 text-xs text-amber-800 font-medium">
-                        <ShieldCheck className="h-4 w-4 text-amber-600 shrink-0" />
-                        Complete 6-digit OTP verification in Step 2 first.
-                      </span>
-                    )}
-                    <Button
-                      type="submit"
-                      variant="primary"
-                      loading={bookingSubmitting}
-                      disabled={!step1Done || !canConfirmBooking || !step3Done || bookingSubmitting}
-                      icon={<CheckCircle2 className="h-4 w-4" />}
-                    >
-                      Confirm Appointment
-                    </Button>
-                  </div>
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    loading={bookingSubmitting}
+                    disabled={!canConfirmBooking || bookingSubmitting}
+                    icon={<CheckCircle2 className="h-4 w-4" />}
+                  >
+                    Confirm Appointment
+                  </Button>
                 </div>
               </section>
             )}

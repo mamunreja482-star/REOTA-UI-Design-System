@@ -1,24 +1,24 @@
 /* ============================================================================
- * MUN COMPUTER ERP — CANONICAL LOGIN PORTAL STYLESHEET
+ * MUN COMPUTER ERP — CANONICAL HOMEPAGE & OFFICIAL LOGIN MODAL STYLESHEET
  * Canonical Login Stylesheet: frontend/css/login-lock.css
  * Scoped design tokens prevent global dark mode, Tailwind utility updates,
- * and unrelated ERP modules from overriding the Login Page design.
+ * and unrelated ERP modules from overriding the Portal & Login Modal design.
  * ============================================================================ */
 
 .mun-login-shell {
-  --mun-login-bg: #f4f7fc;
+  --mun-login-bg: #ffffff;
   --mun-login-card-bg: #ffffff;
   --mun-login-card-width: 29.375rem; /* ~470px */
   --mun-login-logo-width: 16.25rem; /* ~260px */
   --mun-login-logo-height: 7.1875rem; /* ~115px */
-  --mun-login-input-bg: #eff6ff;
-  --mun-login-input-border: #bfdbfe;
+  --mun-login-input-bg: #f8fbff;
+  --mun-login-input-border: #cbd5e1;
   --mun-login-text: #0f172a;
-  --mun-login-heading: #0a2d67;
-  --mun-login-primary: #dc2626;
+  --mun-login-heading: #082356;
+  --mun-login-primary: #e11d48;
   --mun-login-radius: 1rem;
-  --mun-login-shadow: none;
-  --mun-login-spacing: 1.375rem;
+  --mun-login-shadow: 0 24px 64px rgba(4, 15, 42, 0.38);
+  --mun-login-spacing: 1.75rem;
   --mun-login-footer: #cbd5e1;
 
   color-scheme: light;
@@ -30,99 +30,55 @@
   color: var(--mun-login-text);
   box-sizing: border-box;
   overflow-x: clip;
-}
-
-/* Top Utility Bar */
-.mun-portal-topbar {
-  width: 100%;
-  background-color: #04153d;
-  color: #e2e8f0;
-  font-size: 0.75rem;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+  font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
 }
 
 .mun-portal-container {
   width: 100%;
-  max-width: 82rem;
+  max-width: 78rem;
   margin: 0 auto;
-  padding-left: 1rem;
-  padding-right: 1rem;
+  padding-left: 1.25rem;
+  padding-right: 1.25rem;
   box-sizing: border-box;
 }
 
-.mun-portal-topbar-inner {
-  min-height: 2.25rem;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem 1rem;
-  padding-top: 0.35rem;
-  padding-bottom: 0.35rem;
-}
-
-.mun-portal-topbar-group {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.4rem 1rem;
-}
-
-.mun-portal-topbar-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.375rem;
-  color: #dbeafe;
-  text-decoration: none;
-  white-space: nowrap;
-}
-
-.mun-portal-topbar-item:hover {
-  color: #ffffff;
-}
-
-/* Main White Navigation Bar */
+/* Top Navigation Bar (Clean White Header — No Contact Strip, No Subtitle) */
 .mun-portal-navbar {
   width: 100%;
   background-color: #ffffff;
-  border-bottom: 1px solid #dbe4f0;
+  border-bottom: 1px solid #e2e8f0;
   position: sticky;
   top: 0;
   z-index: 30;
 }
 
 .mun-portal-navbar-inner {
-  min-height: 4.35rem;
+  min-height: 4.5rem;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 0.75rem 1.25rem;
+  gap: 0.75rem 1.5rem;
   padding-top: 0.5rem;
   padding-bottom: 0.5rem;
 }
 
 .mun-portal-brand {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 0.75rem;
+  gap: 0.65rem;
   text-decoration: none;
   min-width: 0;
-}
-
-.mun-portal-brand-logo {
-  height: 2.85rem;
-  width: auto;
-  max-width: 4.25rem;
-  object-fit: contain;
-  display: block;
   flex-shrink: 0;
 }
 
-.mun-portal-brand-text {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
+.mun-portal-brand-logo {
+  height: 2.5rem;
+  width: auto;
+  max-width: 3.75rem;
+  object-fit: contain;
+  display: block;
+  flex-shrink: 0;
 }
 
 .mun-portal-brand-title {
@@ -130,69 +86,87 @@
   line-height: 1.1;
   font-weight: 900;
   letter-spacing: -0.02em;
-  color: #082356;
-}
-
-.mun-portal-brand-tag {
-  font-size: 0.7rem;
-  font-weight: 600;
-  color: #475569;
+  color: #081e3f;
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .mun-portal-nav-links {
   display: none;
   align-items: center;
-  gap: 0.375rem;
+  gap: 1.75rem;
 }
 
 .mun-portal-nav-link {
-  padding: 0.45rem 0.9rem;
-  border-radius: 0.5rem;
-  font-size: 0.85rem;
-  font-weight: 700;
-  color: #0f295c;
+  padding: 0.35rem 0;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: #1e293b;
   text-decoration: none;
-  transition: background-color 0.15s ease, color 0.15s ease;
+  transition: color 0.15s ease;
+  white-space: nowrap;
 }
 
 .mun-portal-nav-link:hover {
-  background-color: #eff6ff;
-  color: #1d4ed8;
+  color: #dc2626;
 }
 
 .mun-portal-nav-link-active {
-  background-color: #dc2626;
-  color: #ffffff;
-  border: 1px solid #b91c1c;
+  color: #dc2626;
+  font-weight: 700;
 }
 
-.mun-portal-nav-link-active:hover {
-  background-color: #b91c1c;
-  color: #ffffff;
+.mun-portal-nav-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.65rem;
+  flex-shrink: 0;
+}
+
+.mun-portal-login-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  height: 2.45rem;
+  padding: 0 1rem;
+  border-radius: 0.5rem;
+  border: 1px solid #cbd5e1;
+  background-color: #ffffff;
+  color: #0f172a;
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+}
+
+.mun-portal-login-trigger:hover {
+  border-color: #082356;
+  background-color: #f8fafc;
+  color: #082356;
 }
 
 .mun-portal-official-btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 0.45rem;
-  height: 2.5rem;
-  padding: 0 1.125rem;
-  border-radius: 0.625rem;
-  border: 1px solid #b91c1c;
-  background-color: #dc2626;
+  height: 2.45rem;
+  padding: 0 1.15rem;
+  border-radius: 0.5rem;
+  border: 1px solid #dc2626;
+  background-color: #e11d48;
   color: #ffffff;
-  font-size: 0.8125rem;
+  font-size: 0.85rem;
   font-weight: 700;
   text-decoration: none;
   cursor: pointer;
+  white-space: nowrap;
   transition: background-color 0.15s ease;
 }
 
 .mun-portal-official-btn:hover {
-  background-color: #b91c1c;
+  background-color: #be123c;
 }
 
 /* Main Stage */
@@ -203,13 +177,23 @@
   flex-direction: column;
 }
 
-/* Hero + Login Split Section */
+/* Hero Section (Dark Navy Split 2-Column Layout with Subtle Circuit Texture) */
 .mun-portal-hero {
   position: relative;
   width: 100%;
-  background-color: #07225e;
-  padding: 2rem 0 3.75rem;
+  background: linear-gradient(125deg, #071934 0%, #0b2447 52%, #111f3f 100%);
+  padding: 3rem 0 3.5rem;
   overflow: hidden;
+}
+
+.mun-portal-hero-bg-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0.55;
 }
 
 .mun-portal-hero-grid {
@@ -217,81 +201,102 @@
   z-index: 2;
   display: grid;
   grid-template-columns: 1fr;
-  gap: 1.75rem;
-  align-items: start;
+  gap: 2.25rem;
+  align-items: center;
 }
 
 .mun-portal-hero-left {
   display: flex;
   flex-direction: column;
-  gap: 1.25rem;
+  align-items: flex-start;
+  gap: 1.15rem;
   color: #ffffff;
-  padding-top: 0.5rem;
 }
 
-.mun-portal-hero-eyebrow {
-  font-size: 0.875rem;
-  font-weight: 800;
-  letter-spacing: 0.1em;
-  color: #93c5fd;
+.mun-portal-welcome-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.35rem 0.9rem;
+  border-radius: 9999px;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  background-color: rgba(255, 255, 255, 0.08);
+  color: #f8fafc;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
 }
 
 .mun-portal-hero-title {
   margin: 0;
-  font-size: 2.25rem;
-  line-height: 1.05;
+  font-size: 2.6rem;
+  line-height: 1.04;
   font-weight: 900;
   letter-spacing: -0.025em;
   color: #ffffff;
 }
 
 .mun-portal-hero-title-accent {
-  color: #ff3b47;
+  color: #e11d48;
 }
 
 .mun-portal-hero-subtitle {
-  margin: 0;
-  font-size: 1.0625rem;
-  line-height: 1.45;
-  font-weight: 600;
-  color: #e0ecff;
-  max-width: 34rem;
+  margin: -0.35rem 0 0;
+  font-size: 1.2rem;
+  line-height: 1.4;
+  font-weight: 400;
+  color: #e2e8f0;
 }
 
-.mun-portal-hero-pills {
+.mun-portal-partner-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.75rem 1.25rem;
+  gap: 0.75rem;
+  margin-top: 0.15rem;
 }
 
-.mun-portal-hero-pill {
+.mun-portal-partner-badge {
   display: inline-flex;
   align-items: center;
-  gap: 0.45rem;
-  font-size: 0.85rem;
-  font-weight: 700;
-  color: #ffffff;
+  gap: 0.55rem;
+  padding: 0.35rem 0.85rem 0.35rem 0.4rem;
+  border-radius: 9999px;
+  background-color: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  color: #f8fafc;
+  font-size: 0.82rem;
+  font-weight: 600;
 }
 
-.mun-portal-hero-pill-icon {
-  height: 1.25rem;
-  width: 1.25rem;
+.mun-portal-partner-icon {
+  height: 1.65rem;
+  min-width: 1.65rem;
+  padding: 0.15rem 0.25rem;
   border-radius: 9999px;
-  background-color: #ef233c;
-  color: #ffffff;
+  background-color: #ffffff;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  overflow: hidden;
   flex-shrink: 0;
+}
+
+.mun-portal-partner-icon-img {
+  height: 100%;
+  width: auto;
+  max-width: 2.25rem;
+  object-fit: contain;
+  display: block;
 }
 
 .mun-portal-hero-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.75rem;
+  gap: 0.85rem;
+  margin-top: 0.35rem;
 }
 
 .mun-portal-btn-red {
@@ -299,13 +304,13 @@
   align-items: center;
   justify-content: center;
   gap: 0.5rem;
-  height: 2.75rem;
-  padding: 0 1.35rem;
-  border-radius: 0.625rem;
-  border: 1px solid #b91c1c;
-  background-color: #dc2626;
+  height: 2.85rem;
+  padding: 0 1.4rem;
+  border-radius: 0.5rem;
+  border: 1px solid #e11d48;
+  background-color: #e11d48;
   color: #ffffff;
-  font-size: 0.875rem;
+  font-size: 0.9rem;
   font-weight: 700;
   text-decoration: none;
   cursor: pointer;
@@ -313,29 +318,7 @@
 }
 
 .mun-portal-btn-red:hover {
-  background-color: #b91c1c;
-}
-
-.mun-portal-btn-navy {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.5rem;
-  height: 2.75rem;
-  padding: 0 1.35rem;
-  border-radius: 0.625rem;
-  border: 1px solid #082356;
-  background-color: #0a2d67;
-  color: #ffffff;
-  font-size: 0.875rem;
-  font-weight: 700;
-  text-decoration: none;
-  cursor: pointer;
-  transition: background-color 0.15s ease;
-}
-
-.mun-portal-btn-navy:hover {
-  background-color: #082356;
+  background-color: #be123c;
 }
 
 .mun-portal-btn-outline {
@@ -343,80 +326,546 @@
   align-items: center;
   justify-content: center;
   gap: 0.5rem;
-  height: 2.75rem;
-  padding: 0 1.25rem;
-  border-radius: 0.625rem;
-  border: 1px solid rgba(255, 255, 255, 0.45);
-  background-color: rgba(255, 255, 255, 0.08);
+  height: 2.85rem;
+  padding: 0 1.3rem;
+  border-radius: 0.5rem;
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  background-color: rgba(255, 255, 255, 0.06);
   color: #ffffff;
-  font-size: 0.875rem;
-  font-weight: 700;
+  font-size: 0.9rem;
+  font-weight: 600;
   text-decoration: none;
   cursor: pointer;
   transition: background-color 0.15s ease;
 }
 
 .mun-portal-btn-outline:hover {
-  background-color: rgba(255, 255, 255, 0.16);
+  background-color: rgba(255, 255, 255, 0.14);
 }
 
-/* Storefront Architectural Showcase Panel inside Hero */
-.mun-portal-showcase {
-  margin-top: 0.25rem;
-  border-radius: 1rem;
-  border: 1px solid #1d4ed8;
-  background-color: #0a2d67;
-  padding: 1rem 1.125rem;
+.mun-portal-location-bar {
+  margin-top: 0.85rem;
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
+  gap: 0.7rem;
+  color: #cbd5e1;
+  font-size: 0.8rem;
+  line-height: 1.45;
+  max-width: 30rem;
 }
 
-.mun-portal-digital-india {
+.mun-portal-location-logos {
   display: inline-flex;
   align-items: center;
-  gap: 0.625rem;
+  gap: 0.35rem;
+  flex-shrink: 0;
+}
+
+.mun-portal-loc-tile {
+  height: 1.85rem;
+  min-width: 1.85rem;
+  padding: 0.15rem 0.25rem;
+  border-radius: 0.35rem;
   background-color: #ffffff;
-  color: #082356;
-  padding: 0.45rem 0.85rem;
-  border-radius: 0.65rem;
-  border: 1px solid #cbd5e1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
 }
 
-.mun-portal-wave {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: -1px;
+/* Right Column: White Citizen Quick Access & Live Status Card */
+.mun-portal-quick-card {
   width: 100%;
-  height: 2.75rem;
-  pointer-events: none;
-  z-index: 1;
-}
-
-/* Canonical Login Card Column */
-.mun-portal-login-col {
-  width: 100%;
+  background-color: #ffffff;
+  color: #0f172a;
+  border-radius: 1rem;
+  padding: 1.75rem;
+  box-shadow: 0 18px 42px rgba(4, 15, 42, 0.28);
+  box-sizing: border-box;
   display: flex;
+  flex-direction: column;
+  gap: 1.15rem;
+}
+
+.mun-portal-quick-title {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 800;
+  color: #081e3f;
+  text-align: center;
+}
+
+.mun-portal-status-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  align-self: center;
+  padding: 0.4rem 0.95rem;
+  border-radius: 9999px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  text-align: center;
+}
+
+.mun-portal-status-pill-open {
+  background-color: #ecfdf5;
+  color: #047857;
+  border: 1px solid #a7f3d0;
+}
+
+.mun-portal-status-pill-closed {
+  background-color: #fef2f2;
+  color: #b91c1c;
+  border: 1px solid #fecaca;
+}
+
+.mun-portal-status-dot {
+  width: 0.55rem;
+  height: 0.55rem;
+  border-radius: 9999px;
+  flex-shrink: 0;
+}
+
+.mun-portal-status-dot-open {
+  background-color: #10b981;
+}
+
+.mun-portal-status-dot-closed {
+  background-color: #dc2626;
+}
+
+.mun-portal-track-heading {
+  margin: 0;
+  font-size: 1.3rem;
+  line-height: 1.25;
+  font-weight: 800;
+  color: #081e3f;
+}
+
+.mun-portal-track-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.mun-portal-track-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 2.65rem;
+  padding: 0 0.85rem;
+  border-radius: 0.5rem;
+  border: 1px solid #cbd5e1;
+  background-color: #f8fafc;
+  color: #0f172a;
+  font-size: 0.85rem;
+  box-sizing: border-box;
+}
+
+.mun-portal-track-input::placeholder {
+  color: #64748b;
+}
+
+.mun-portal-track-input:focus {
+  outline: none;
+  border-color: #082356;
+  background-color: #ffffff;
+}
+
+.mun-portal-track-submit {
+  flex: 0 0 auto;
+  height: 2.65rem;
+  padding: 0 1rem;
+  border-radius: 0.5rem;
+  border: 1px solid #e11d48;
+  background-color: #e11d48;
+  color: #ffffff;
+  font-size: 0.85rem;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  transition: background-color 0.15s ease;
+}
+
+.mun-portal-track-submit:hover {
+  background-color: #be123c;
+}
+
+.mun-portal-quick-actions {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 0.65rem;
+}
+
+.mun-portal-quick-action-btn {
+  height: 2.45rem;
+  padding: 0 0.85rem;
+  border-radius: 0.5rem;
+  border: 1px solid #cbd5e1;
+  background-color: #ffffff;
+  color: #0f172a;
+  font-size: 0.8rem;
+  font-weight: 600;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.mun-portal-quick-action-btn:hover {
+  border-color: #082356;
+  background-color: #f8fafc;
+}
+
+/* Services Section (2-Row × 5-Column Grid) */
+.mun-portal-services-section {
+  background-color: #f8fafc;
+  padding: 3rem 0 2.75rem;
+}
+
+.mun-portal-section-header {
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.mun-portal-section-title {
+  margin: 0;
+  font-size: 1.75rem;
+  line-height: 1.2;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: #081e3f;
+}
+
+.mun-portal-section-subtitle {
+  margin: 0;
+  font-size: 0.925rem;
+  color: #475569;
+}
+
+.mun-portal-section-underline {
+  width: 3rem;
+  height: 3px;
+  border-radius: 9999px;
+  background-color: #e11d48;
+  margin-top: 0.35rem;
+}
+
+.mun-portal-services-grid {
+  margin-top: 2rem;
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 0.9rem;
+}
+
+.mun-portal-service-card {
+  border-radius: 0.75rem;
+  border: 1px solid #e2e8f0;
+  background-color: #ffffff;
+  padding: 1.1rem 0.95rem;
+  min-height: 4.9rem;
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  text-align: left;
+  color: #0f172a;
+  cursor: pointer;
+  text-decoration: none;
+  transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.mun-portal-service-card:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 8px 20px rgba(8, 30, 63, 0.08);
+}
+
+.mun-portal-service-card-blue {
+  border-color: #bfdbfe;
+}
+
+.mun-portal-service-card-red {
+  border-color: #fecaca;
+}
+
+.mun-portal-service-card-amber {
+  border-color: #fde68a;
+}
+
+.mun-portal-service-card-green {
+  border-color: #bbf7d0;
+}
+
+.mun-portal-service-card-slate {
+  border-color: #cbd5e1;
+}
+
+.mun-portal-service-card-featured {
+  border-color: #081e3f;
+  background-color: #081e3f;
+  color: #ffffff;
+  justify-content: space-between;
+}
+
+.mun-portal-service-card-featured:hover {
+  background-color: #0f2e5e;
+  border-color: #0f2e5e;
+}
+
+.mun-portal-service-emblem {
+  width: 2.5rem;
+  height: 2.5rem;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
   justify-content: center;
 }
 
+.mun-portal-service-label {
+  font-size: 0.85rem;
+  line-height: 1.3;
+  font-weight: 700;
+  color: #081e3f;
+}
+
+.mun-portal-service-card-featured .mun-portal-service-label {
+  color: #ffffff;
+}
+
+/* Bottom Live Section (2 Columns Only: Customer Feedback & Notice Board) */
+.mun-portal-info-grid {
+  margin-top: 2rem;
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 1.25rem;
+}
+
+.mun-portal-info-card {
+  border-radius: 0.85rem;
+  border: 1px solid #e2e8f0;
+  background-color: #ffffff;
+  padding: 1.4rem 1.5rem;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 1rem;
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.03);
+}
+
+.mun-portal-info-heading {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.98rem;
+  font-weight: 800;
+  color: #081e3f;
+}
+
+.mun-portal-btn-blue {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  height: 2.25rem;
+  padding: 0 1rem;
+  border-radius: 0.45rem;
+  border: 1px solid #1d4ed8;
+  background-color: #1d4ed8;
+  color: #ffffff;
+  font-size: 0.8rem;
+  font-weight: 700;
+  text-decoration: none;
+  cursor: pointer;
+  align-self: flex-start;
+  transition: background-color 0.15s ease;
+}
+
+.mun-portal-btn-blue:hover {
+  background-color: #1e40af;
+}
+
+.mun-portal-notice-link {
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: #1d4ed8;
+  font-size: 0.82rem;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  align-self: flex-start;
+}
+
+.mun-portal-notice-link:hover {
+  color: #dc2626;
+  text-decoration: underline;
+}
+
+/* Dark Navy 4-Column Footer */
+.mun-portal-footer {
+  width: 100%;
+  background-color: #0b1c36;
+  color: #cbd5e1;
+  padding: 2.5rem 0 1.25rem;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.mun-portal-footer-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 1.75rem;
+  padding-bottom: 1.75rem;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.mun-portal-footer-heading {
+  margin: 0 0 0.65rem;
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: #ffffff;
+}
+
+.mun-portal-footer-link {
+  color: #93c5fd;
+  text-decoration: none;
+  font-size: 0.82rem;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.mun-portal-footer-link:hover {
+  color: #ffffff;
+  text-decoration: underline;
+}
+
+.mun-login-footer {
+  width: 100%;
+  padding-top: 1rem;
+  text-align: center;
+  color: var(--mun-login-footer);
+  font-size: 0.75rem;
+  line-height: 1.5;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.15rem;
+  box-sizing: border-box;
+}
+
+.mun-login-footer-version {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-weight: 600;
+  color: #93c5fd;
+}
+
+/* Floating WhatsApp Button */
+.mun-portal-whatsapp-float {
+  position: fixed;
+  right: 1.25rem;
+  bottom: 1.25rem;
+  z-index: 40;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.35rem 0.35rem 0.35rem 0.95rem;
+  border-radius: 9999px;
+  background-color: #ffffff;
+  color: #0f172a;
+  font-size: 0.82rem;
+  font-weight: 700;
+  text-decoration: none;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.2);
+  border: 1px solid #e2e8f0;
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+.mun-portal-whatsapp-float:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.25);
+}
+
+.mun-portal-whatsapp-circle {
+  width: 2.35rem;
+  height: 2.35rem;
+  border-radius: 9999px;
+  background-color: #25d366;
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+/* ============================================================================
+ * OFFICIAL LOGIN MODAL OVERLAY & CARD (Triggered by "Official Login" button)
+ * ============================================================================ */
+
+.mun-login-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  background-color: rgba(4, 15, 42, 0.62);
+  backdrop-filter: blur(6px);
+  overflow-y: auto;
+  box-sizing: border-box;
+}
+
 .mun-login-card {
+  position: relative;
   width: 100%;
   max-width: var(--mun-login-card-width);
   background-color: var(--mun-login-card-bg);
   color: var(--mun-login-text);
-  border: 1px solid #cbd5e1;
-  border-top: 3px solid #dc2626;
+  border: 1px solid #e2e8f0;
   border-radius: var(--mun-login-radius);
   box-shadow: var(--mun-login-shadow);
   padding: var(--mun-login-spacing);
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  gap: 0.875rem;
+  gap: 0.95rem;
+  margin: auto;
+}
+
+.mun-login-modal-close {
+  position: absolute;
+  top: 0.9rem;
+  right: 0.9rem;
+  width: 2rem;
+  height: 2rem;
+  border-radius: 9999px;
+  border: none;
+  background-color: transparent;
+  color: #64748b;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.mun-login-modal-close:hover {
+  background-color: #f1f5f9;
+  color: #0f172a;
 }
 
 .mun-login-header {
@@ -425,15 +874,14 @@
   flex-direction: column;
   align-items: center;
   text-align: center;
-  gap: 0.4rem;
+  gap: 0.35rem;
+  padding-top: 0.25rem;
 }
 
 .mun-login-logo-frame {
   width: min(100%, var(--mun-login-logo-width));
   height: var(--mun-login-logo-height);
-  padding: 0.35rem 0.6rem;
-  border-radius: 0.75rem;
-  border: 1px solid #dbeafe;
+  padding: 0.25rem 0.5rem;
   background-color: #ffffff;
   display: flex;
   align-items: center;
@@ -453,22 +901,12 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 0.125rem;
-}
-
-.mun-login-brand-titles::after {
-  content: '';
-  display: block;
-  width: 6rem;
-  height: 0.2rem;
-  margin-top: 0.2rem;
-  border-radius: 9999px;
-  background-color: #0a3276;
+  gap: 0.2rem;
 }
 
 .mun-login-heading {
   margin: 0;
-  font-size: 1.375rem;
+  font-size: 1.65rem;
   line-height: 1.15;
   font-weight: 900;
   letter-spacing: -0.02em;
@@ -476,67 +914,30 @@
   text-align: center;
 }
 
-.mun-login-subtitle {
-  margin: 0;
-  font-size: 0.875rem;
-  line-height: 1.3;
-  font-weight: 800;
-  color: #dc2626;
-  text-align: center;
+.mun-login-heading-accent {
+  color: #9f1239;
 }
 
 .mun-login-restricted {
   margin: 0;
-  font-size: 0.7rem;
-  line-height: 1.3;
-  font-weight: 600;
-  letter-spacing: 0.03em;
-  color: #475569;
-  text-align: center;
-}
-
-/* Mode Tabs inside Login Card (Login / Password Reset) */
-.mun-login-tabs {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 0.5rem;
-  padding: 0.25rem;
-  border-radius: 0.65rem;
-  background-color: #eef4fc;
-  border: 1px solid #dbeafe;
-}
-
-.mun-login-tab-btn {
-  height: 2.2rem;
-  border-radius: 0.5rem;
-  border: none;
-  background: transparent;
-  color: #0a2d67;
   font-size: 0.8rem;
-  font-weight: 700;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.375rem;
-  transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
-}
-
-.mun-login-tab-btn-active {
-  background-color: #dc2626;
-  color: #ffffff;
+  line-height: 1.3;
+  font-weight: 500;
+  font-style: italic;
+  color: #b91c1c;
+  text-align: center;
 }
 
 .mun-login-form {
   display: flex;
   flex-direction: column;
-  gap: 0.8rem;
+  gap: 0.9rem;
 }
 
 .mun-login-field-group {
   display: flex;
   flex-direction: column;
-  gap: 0.3rem;
+  gap: 0.35rem;
 }
 
 .mun-login-label-row {
@@ -547,9 +948,9 @@
 }
 
 .mun-login-label {
-  font-size: 0.78rem;
+  font-size: 0.82rem;
   font-weight: 700;
-  color: #0a2d67;
+  color: #0f172a;
 }
 
 .mun-login-input-wrap {
@@ -561,7 +962,7 @@
 .mun-login-input-icon {
   position: absolute;
   left: 0.8rem;
-  color: #0f3c85;
+  color: #64748b;
   pointer-events: none;
   display: inline-flex;
   align-items: center;
@@ -570,27 +971,27 @@
 
 .mun-login-input {
   width: 100%;
-  height: 2.55rem;
-  padding: 0 0.8rem;
-  border-radius: 0.55rem;
+  height: 2.65rem;
+  padding: 0 0.85rem;
+  border-radius: 0.5rem;
   border: 1px solid var(--mun-login-input-border);
-  background-color: var(--mun-login-input-bg);
+  background-color: #ffffff;
   color: #0f172a;
-  font-size: 0.85rem;
+  font-size: 0.875rem;
   font-weight: 500;
   line-height: 1.25rem;
-  transition: border-color 0.15s ease, background-color 0.15s ease;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
   box-sizing: border-box;
 }
 
 .mun-login-input::placeholder {
-  color: #64748b;
+  color: #94a3b8;
 }
 
 .mun-login-input:focus {
   outline: none;
-  border-color: #1d4ed8;
-  background-color: #ffffff;
+  border-color: #082356;
+  box-shadow: 0 0 0 3px rgba(8, 35, 86, 0.08);
 }
 
 .mun-login-input-with-icon {
@@ -603,7 +1004,7 @@
 
 .mun-login-input-mono {
   font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-  letter-spacing: 0.1em;
+  letter-spacing: 0.06em;
 }
 
 .mun-login-visibility-btn {
@@ -612,7 +1013,7 @@
   padding: 0.35rem;
   border: none;
   background: transparent;
-  color: #0f3c85;
+  color: #64748b;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
@@ -621,8 +1022,8 @@
 }
 
 .mun-login-visibility-btn:hover {
-  color: #0a2d67;
-  background-color: rgba(15, 60, 133, 0.08);
+  color: #082356;
+  background-color: #f1f5f9;
 }
 
 .mun-login-captcha-row {
@@ -637,18 +1038,18 @@
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
-  min-height: 2.55rem;
+  min-height: 2.65rem;
   padding: 0.2rem 0.45rem;
-  border-radius: 0.55rem;
+  border-radius: 0.5rem;
   border: 1px solid var(--mun-login-input-border);
-  background-color: #f8fbff;
+  background-color: var(--mun-login-input-bg);
   box-sizing: border-box;
 }
 
 .mun-login-captcha-img {
-  height: 2.1rem;
+  height: 2.15rem;
   width: auto;
-  max-width: 8.75rem;
+  max-width: 7.5rem;
   user-select: none;
   display: block;
 }
@@ -657,12 +1058,12 @@
   display: inline-flex;
   align-items: center;
   gap: 0.25rem;
-  padding: 0.32rem 0.5rem;
+  padding: 0.38rem 0.55rem;
   border-radius: 0.45rem;
   border: 1px solid #cbd5e1;
   background-color: #ffffff;
-  color: #0a3276;
-  font-size: 0.72rem;
+  color: #082356;
+  font-size: 0.75rem;
   font-weight: 700;
   cursor: pointer;
 }
@@ -680,7 +1081,7 @@
 .mun-login-otp-row {
   display: flex;
   flex-direction: row;
-  gap: 0.5rem;
+  gap: 0.55rem;
   align-items: center;
   flex-wrap: nowrap;
 }
@@ -692,13 +1093,13 @@
 
 .mun-login-send-otp-btn {
   flex: 0 0 auto;
-  height: 2.55rem;
-  padding: 0 0.875rem;
-  border-radius: 0.55rem;
-  border: 1px solid #0a2d67;
-  background-color: #0f3c85;
+  height: 2.65rem;
+  padding: 0 0.95rem;
+  border-radius: 0.5rem;
+  border: 1px solid #0b1c36;
+  background-color: #0b1c36;
   color: #ffffff;
-  font-size: 0.78rem;
+  font-size: 0.82rem;
   font-weight: 700;
   white-space: nowrap;
   cursor: pointer;
@@ -709,7 +1110,7 @@
 }
 
 .mun-login-send-otp-btn:hover:not(:disabled) {
-  background-color: #1d4ed8;
+  background-color: #16305c;
 }
 
 .mun-login-send-otp-btn:disabled {
@@ -723,7 +1124,8 @@
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
-  font-size: 0.78rem;
+  font-size: 0.8rem;
+  padding-top: 0.1rem;
 }
 
 .mun-login-checkbox-label {
@@ -739,7 +1141,7 @@
 .mun-login-checkbox {
   width: 0.95rem;
   height: 0.95rem;
-  accent-color: #0f3c85;
+  accent-color: #082356;
   cursor: pointer;
 }
 
@@ -747,9 +1149,9 @@
   border: none;
   background: transparent;
   padding: 0;
-  font-size: 0.78rem;
+  font-size: 0.8rem;
   font-weight: 700;
-  color: #0a3276;
+  color: #1d4ed8;
   cursor: pointer;
 }
 
@@ -758,28 +1160,28 @@
   color: #dc2626;
 }
 
-/* Primary Flat Crimson Red Sign In / Continue CTA */
+/* Full-width Crimson Red Continue CTA */
 .mun-login-submit-btn {
   width: 100%;
-  height: 2.75rem;
+  height: 2.85rem;
   padding: 0 1rem;
-  border-radius: 0.625rem;
-  border: 1px solid #b91c1c;
+  border-radius: 0.55rem;
+  border: 1px solid #e11d48;
   background-color: var(--mun-login-primary);
   color: #ffffff;
-  font-size: 0.9375rem;
-  font-weight: 800;
-  letter-spacing: 0.01em;
+  font-size: 0.95rem;
+  font-weight: 700;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 0.5rem;
+  margin-top: 0.15rem;
   transition: background-color 0.15s ease, opacity 0.15s ease;
 }
 
 .mun-login-submit-btn:hover:not(:disabled) {
-  background-color: #b91c1c;
+  background-color: #be123c;
 }
 
 .mun-login-submit-btn:disabled {
@@ -789,13 +1191,13 @@
 
 .mun-login-secondary-btn {
   width: 100%;
-  height: 2.45rem;
+  height: 2.5rem;
   padding: 0 0.875rem;
-  border-radius: 0.625rem;
+  border-radius: 0.55rem;
   border: 1px solid #cbd5e1;
   background-color: #ffffff;
-  color: #0a3276;
-  font-size: 0.8125rem;
+  color: #082356;
+  font-size: 0.82rem;
   font-weight: 700;
   cursor: pointer;
   display: inline-flex;
@@ -808,27 +1210,8 @@
   background-color: #f8fafc;
 }
 
-.mun-login-trust-row {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 0.5rem;
-  padding-top: 0.55rem;
-  border-top: 1px solid #e2e8f0;
-}
-
-.mun-login-trust-item {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.3rem;
-  font-size: 0.68rem;
-  font-weight: 700;
-  color: #0a2d67;
-  text-align: center;
-}
-
 .mun-login-banner-error {
-  border-radius: 0.625rem;
+  border-radius: 0.55rem;
   border: 1px solid #fecaca;
   background-color: #fef2f2;
   color: #b91c1c;
@@ -840,7 +1223,7 @@
 }
 
 .mun-login-banner-success {
-  border-radius: 0.625rem;
+  border-radius: 0.55rem;
   border: 1px solid #a7f3d0;
   background-color: #ecfdf5;
   color: #065f46;
@@ -852,7 +1235,7 @@
 }
 
 .mun-login-banner-sandbox {
-  border-radius: 0.55rem;
+  border-radius: 0.5rem;
   border: 1px solid #fde68a;
   background-color: #fffbeb;
   color: #92400e;
@@ -860,147 +1243,35 @@
   font-size: 0.74rem;
 }
 
-/* Digital & Computer Services Showcase Section */
-.mun-portal-services-section {
-  background-color: #ffffff;
-  padding: 2.25rem 0 2.75rem;
-}
-
-.mun-portal-section-heading {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 1rem;
-  text-align: center;
-}
-
-.mun-portal-section-rule {
-  height: 2px;
-  width: 4.5rem;
-  background-color: #dc2626;
-  display: none;
-}
-
-.mun-portal-section-rule-right {
-  height: 2px;
-  width: 4.5rem;
-  background-color: #dc2626;
-  display: none;
-}
-
-.mun-portal-services-grid {
-  margin-top: 1.5rem;
-  display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 0.875rem;
-}
-
-.mun-portal-service-card {
-  border-radius: 0.85rem;
-  border: 1px solid #e2e8f0;
-  background-color: #ffffff;
-  padding: 1rem 0.75rem;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 0.55rem;
-  text-align: center;
-  color: #082356;
-  cursor: pointer;
-  transition: border-color 0.15s ease, background-color 0.15s ease;
-}
-
-.mun-portal-service-card:hover {
-  border-color: #93c5fd;
-  background-color: #f8fbff;
-}
-
-.mun-portal-service-card-featured {
-  border-color: #082356;
-  background-color: #082356;
-  color: #ffffff;
-}
-
-.mun-portal-service-card-featured:hover {
-  border-color: #1d4ed8;
-  background-color: #0a2d67;
-}
-
-/* 3-Column Notice / Feedback / Hours Bento */
-.mun-portal-info-grid {
-  margin-top: 2rem;
-  display: grid;
-  grid-template-columns: 1fr;
-  gap: 1rem;
-}
-
-.mun-portal-info-card {
-  border-radius: 0.95rem;
-  border: 1px solid #e2e8f0;
-  background-color: #ffffff;
-  padding: 1.125rem;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  gap: 0.875rem;
-}
-
-/* Lower Navy Locator Strip */
-.mun-portal-locator-bar {
-  background-color: #061c4e;
-  color: #e2e8f0;
-  padding: 1.75rem 0;
-  border-top: 2px solid #dc2626;
-}
-
-.mun-portal-locator-grid {
-  display: grid;
-  grid-template-columns: 1fr;
-  gap: 1.25rem;
-  align-items: center;
-}
-
-/* Canonical Footer */
-.mun-login-footer {
-  width: 100%;
-  background-color: #03102e;
-  border-top: 1px solid rgba(255, 255, 255, 0.12);
-  padding: 0.9rem 1rem;
-  text-align: center;
-  color: var(--mun-login-footer);
-  font-size: 0.75rem;
-  line-height: 1.5;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 0.2rem;
-  box-sizing: border-box;
-}
-
-.mun-login-footer-version {
-  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-  font-weight: 600;
-  color: #93c5fd;
-}
-
+/* Responsive Breakpoints */
 @media (min-width: 640px) {
   .mun-portal-nav-links {
     display: flex;
   }
 
-  .mun-portal-section-rule,
-  .mun-portal-section-rule-right {
-    display: block;
+  .mun-portal-hero-title {
+    font-size: 3.1rem;
+  }
+
+  .mun-portal-track-form {
+    flex-direction: row;
+    align-items: center;
+  }
+
+  .mun-portal-quick-actions {
+    grid-template-columns: repeat(2, 1fr);
   }
 
   .mun-portal-services-grid {
     grid-template-columns: repeat(3, 1fr);
   }
 
-  .mun-portal-hero-title {
-    font-size: 2.75rem;
+  .mun-portal-info-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+
+  .mun-portal-footer-grid {
+    grid-template-columns: repeat(2, 1fr);
   }
 
   .mun-login-captcha-row {
@@ -1012,51 +1283,44 @@
   .mun-login-captcha-box {
     flex: 0 0 auto;
   }
-
-  .mun-login-otp-row {
-    flex-direction: row;
-    align-items: center;
-    flex-wrap: nowrap;
-  }
-
-  .mun-login-otp-input-wrap {
-    flex: 1 1 auto;
-    min-width: 0;
-  }
 }
 
 @media (min-width: 1024px) {
   .mun-portal-hero-grid {
-    grid-template-columns: minmax(0, 1.35fr) minmax(0, 29.375rem);
-    gap: 2.25rem;
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 29.5rem);
+    gap: 3rem;
     align-items: center;
   }
 
   .mun-portal-hero-title {
-    font-size: 3.15rem;
+    font-size: 3.55rem;
   }
 
   .mun-portal-services-grid {
     grid-template-columns: repeat(5, 1fr);
   }
 
-  .mun-portal-info-grid {
-    grid-template-columns: repeat(3, 1fr);
-  }
-
-  .mun-portal-locator-grid {
-    grid-template-columns: 1.2fr 1.2fr 0.9fr 0.9fr;
+  .mun-portal-footer-grid {
+    grid-template-columns: 1.45fr 1fr 0.85fr 1.4fr;
   }
 }
 
 @media (max-width: 479px) {
   .mun-login-shell {
-    --mun-login-spacing: 1.125rem;
+    --mun-login-spacing: 1.25rem;
     --mun-login-logo-width: 13.75rem;
-    --mun-login-logo-height: 6rem;
+    --mun-login-logo-height: 5.75rem;
   }
 
   .mun-login-heading {
-    font-size: 1.25rem;
+    font-size: 1.4rem;
+  }
+
+  .mun-portal-whatsapp-text {
+    display: none;
+  }
+
+  .mun-portal-whatsapp-float {
+    padding: 0.25rem;
   }
 }

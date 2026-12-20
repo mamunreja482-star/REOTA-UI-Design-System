@@ -68,7 +68,7 @@ import {
 import { clearFormDraft, loadFormDraft, saveFormDraft } from '../../utils/formDraftStorage';
 import { Button } from '../../components/Button';
 import { Modal } from '../../components/Modal';
-import { PrintDocumentHeader } from '../../components/PrintLayout';
+import { AppointmentConfirmationSlipCard } from '../../components/AppointmentConfirmationSlipCard';
 import { AmPmTimePicker } from '../../components/annapurna/AmPmTimePicker';
 import {
   formatAppointmentDateDDMMYYYY,
@@ -740,7 +740,6 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
 
   // Slip Preview / Audit Modal
   const [inspectTarget, setInspectTarget] = useState<AppointmentRecord | null>(null);
-  const [inspectSlipQr, setInspectSlipQr] = useState('');
   const [inspectAuditLogs, setInspectAuditLogs] = useState<AppointmentAuditLogEntry[]>([]);
   const [inspectAuditLoading, setInspectAuditLoading] = useState(false);
 
@@ -1042,18 +1041,10 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
 
   useEffect(() => {
     if (!inspectTarget) {
-      setInspectSlipQr('');
       setInspectAuditLogs([]);
       setInspectAuditLoading(false);
       return;
     }
-    const base = typeof window !== 'undefined' ? window.location.origin : '';
-    const target = inspectTarget.qrPayload
-      ? `${base}${inspectTarget.qrPayload.startsWith('?') ? '/' + inspectTarget.qrPayload : inspectTarget.qrPayload}`
-      : `${base}/?trackAppointment=${encodeURIComponent(inspectTarget.appointmentId)}`;
-    void QRCode.toDataURL(target, { width: 160, margin: 1 })
-      .then((url) => setInspectSlipQr(url))
-      .catch(() => setInspectSlipQr(''));
 
     let cancelled = false;
     setInspectAuditLoading(true);
@@ -2773,133 +2764,12 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
       >
         {inspectTarget && (
           <div className="space-y-5 text-xs">
-            {companyProfile && (
-              <PrintDocumentHeader
-                company={companyProfile}
-                documentTitle="Appointment Confirmation Slip"
-                referenceNo={inspectTarget.appointmentId}
-                secondaryRefLabel={`Token ${inspectTarget.tokenNumber}`}
-                dateValue={inspectTarget.appointmentDate}
-                rightBadgeText={inspectTarget.status.toUpperCase()}
-              />
-            )}
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-center">
-              <div className="md:col-span-2 grid grid-cols-2 gap-2.5">
-                <div className="p-2.5 rounded border border-slate-200 dark:border-slate-800">
-                  <div className="text-neutral-500">Customer</div>
-                  <div className="font-semibold">{inspectTarget.customerName}</div>
-                  <div className="font-mono text-neutral-500">{inspectTarget.mobile}</div>
-                  {(inspectTarget.existingCustomerId || inspectTarget.referenceNumber) && (
-                    <div className="text-[11px] font-mono text-neutral-500 mt-0.5">
-                      {inspectTarget.existingCustomerId ? `CID: ${inspectTarget.existingCustomerId}` : ''}
-                      {inspectTarget.existingCustomerId && inspectTarget.referenceNumber ? ' · ' : ''}
-                      {inspectTarget.referenceNumber ? `REF: ${inspectTarget.referenceNumber}` : ''}
-                    </div>
-                  )}
-                </div>
-                <div className="p-2.5 rounded border border-slate-200 dark:border-slate-800">
-                  <div className="text-neutral-500">Schedule (IST)</div>
-                  <div className="font-mono font-bold">
-                    {formatAppointmentDateDDMMYYYY(inspectTarget.appointmentDate)} · {formatTimeIST(inspectTarget.slotStartTime)}
-                  </div>
-                  <div>{inspectTarget.bookingSource}</div>
-                </div>
-                <div className="col-span-2 p-2.5 rounded border border-slate-200 dark:border-slate-800 space-y-1">
-                  {(() => {
-                    const items: AppointmentServiceItem[] = synthesizeAppointmentServiceItems(inspectTarget);
-                    const totalFee = inspectTarget.totalFee ?? inspectTarget.estimatedCharge;
-                    const totalDur =
-                      inspectTarget.totalDurationMinutes ?? inspectTarget.slotDurationMinutes;
-                    const totalUnits = inspectTarget.totalCapacityUnits ?? 1;
-                    return (
-                      <>
-                        <div className="flex items-center justify-between text-neutral-500">
-                          <span>Services ({items.length})</span>
-                          <span className="font-mono font-semibold text-neutral-900 dark:text-neutral-100">
-                            {totalDur} min · {totalUnits} unit{totalUnits === 1 ? '' : 's'} ·{' '}
-                            {formatINR(totalFee)}
-                          </span>
-                        </div>
-                        <div className="divide-y divide-neutral-100 dark:divide-neutral-800">
-                          {items.map((item, idx) => (
-                            <div
-                              key={item.itemId || `${item.serviceId}-${idx}`}
-                              className="py-1 flex items-center justify-between gap-2"
-                            >
-                              <span className="font-semibold">
-                                {idx + 1}. {item.serviceName}{' '}
-                                <span className="font-mono text-[10px] text-neutral-500">
-                                  ({item.serviceCode})
-                                </span>
-                              </span>
-                              <span className="font-mono text-[11px] text-neutral-600 dark:text-neutral-400 shrink-0">
-                                {item.durationSnapshot}m · {formatINR(item.feeSnapshot)}
-                              </span>
-                            </div>
-                          ))}
-                        </div>
-                      </>
-                    );
-                  })()}
-                </div>
-              </div>
-              <div className="text-center p-3 border border-slate-200 dark:border-slate-800 rounded-lg">
-                {inspectSlipQr && (
-                  <img src={inspectSlipQr} alt="Slip QR" className="h-28 w-28 mx-auto" />
-                )}
-                <div className="text-[10px] font-mono text-neutral-500 mt-1">
-                  {inspectTarget.appointmentId}
-                </div>
-              </div>
-            </div>
-
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <div className="font-bold text-neutral-900 dark:text-white">
-                  Audit History {inspectAuditLogs.length > 0 ? '(Append-Only Log)' : '(Legacy History)'}
-                </div>
-                {inspectAuditLoading && (
-                  <span className="text-[11px] text-neutral-500">Loading audit logs...</span>
-                )}
-              </div>
-              <div className="max-h-56 overflow-y-auto divide-y divide-neutral-100 dark:divide-neutral-800 border border-slate-200 dark:border-slate-800 rounded-md">
-                {inspectAuditLogs.length > 0
-                  ? inspectAuditLogs.map((ev) => (
-                      <div key={ev.logId} className="p-2.5 flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <span className="font-mono font-bold">{ev.action}</span> by{' '}
-                          <span className="font-mono">{ev.actorUserId}</span>{' '}
-                          <span className="text-[10px] text-neutral-500">({ev.actorRole})</span>
-                          {ev.reason && <div className="text-neutral-600 dark:text-neutral-300">Reason: {ev.reason}</div>}
-                          {ev.notes && <div className="text-neutral-500">{ev.notes}</div>}
-                          {(ev.before || ev.after) && (
-                            <div className="mt-1 text-[10px] font-mono text-neutral-500 break-words">
-                              {ev.before ? `Before: ${String(ev.before.status || '')} ${String(ev.before.appointmentDate || '')} ${String(ev.before.slotStartTime || '')}`.trim() : 'Before: (new)'}
-                              {' -> '}
-                              {ev.after ? `After: ${String(ev.after.status || '')} ${String(ev.after.appointmentDate || '')} ${String(ev.after.slotStartTime || '')}`.trim() : 'After: (none)'}
-                            </div>
-                          )}
-                        </div>
-                        <div className="text-[11px] font-mono text-neutral-500 shrink-0">
-                          {formatDateTimeIST(ev.at)}
-                        </div>
-                      </div>
-                    ))
-                  : inspectTarget.auditHistory.map((ev, idx) => (
-                      <div key={idx} className="p-2.5 flex items-start justify-between gap-2">
-                        <div>
-                          <span className="font-mono font-bold">{ev.action}</span> by{' '}
-                          <span className="font-mono">{ev.actorUserId}</span>
-                          {ev.reason && <div className="text-neutral-600">Reason: {ev.reason}</div>}
-                          {ev.notes && <div className="text-neutral-500">{ev.notes}</div>}
-                        </div>
-                        <div className="text-[11px] font-mono text-neutral-500 shrink-0">
-                          {formatDateTimeIST(ev.at)}
-                        </div>
-                      </div>
-                    ))}
-              </div>
-            </div>
+            <AppointmentConfirmationSlipCard
+              record={inspectTarget}
+              auditLogs={inspectAuditLogs}
+              auditLoading={inspectAuditLoading}
+              showLegacyAuditDetail
+            />
 
             <div className="flex justify-end gap-2 print:hidden">
               <Button variant="outline" size="sm" onClick={() => window.print()} icon={<Printer className="h-3.5 w-3.5" />}>

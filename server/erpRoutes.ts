@@ -12831,6 +12831,138 @@ export function registerErpRoutes(
     });
   });
 
+  // Public: Live Sanitized Customer Reviews (Zero PII: no mobile, email, CID, or internal IDs)
+  app.get('/api/public/portal/reviews', (_req, res) => {
+    res.setHeader('Cache-Control', 'public, max-age=60');
+    const formatDisplayAuthor = (rawName: string): string => {
+      const cleaned = sanitizeText(String(rawName || '')).replace(/\s+/g, ' ').trim();
+      if (!cleaned) return 'Verified Citizen';
+      const parts = cleaned.split(' ').filter(Boolean);
+      if (parts.length === 1) {
+        return parts[0].length > 1 ? `${parts[0][0].toUpperCase()}.` : 'Citizen';
+      }
+      return `${parts[0]} ${parts[parts.length - 1][0].toUpperCase()}.`;
+    };
+
+    const eligible = erp.feedbacks.filter(
+      (f) =>
+        !f.isPrivate &&
+        f.testimonialConsent === true &&
+        f.status !== 'Hidden' &&
+        f.status !== 'Archived' &&
+        typeof f.comments === 'string' &&
+        f.comments.trim().length > 0
+    );
+
+    eligible.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+
+    const toFiveStar = (r: number) => Math.max(1, Math.min(5, Math.round((Number(r) || 0) / 2)));
+    const totalCount = eligible.length;
+    const averageRating =
+      totalCount > 0
+        ? Number((eligible.reduce((sum, f) => sum + toFiveStar(f.rating), 0) / totalCount).toFixed(1))
+        : 0;
+
+    const reviews = eligible.slice(0, 6).map((f) => ({
+      id: String(f.id || f.feedbackNo),
+      author: formatDisplayAuthor(f.customerName),
+      serviceName: sanitizeText(String(f.serviceName || 'Digital Service')).slice(0, 80),
+      rating: toFiveStar(f.rating),
+      comment: sanitizeText(f.comments.trim()).slice(0, 220),
+      createdAt: String(f.createdAt || ''),
+    }));
+
+    return ok(res, {
+      reviews,
+      totalCount,
+      averageRating,
+    });
+  });
+
+  // Public: Live Portal Notices (Firestore portal_notices + upcoming Admin holiday calendar notices)
+  app.get('/api/public/portal/notices', safeAsyncHandler<Request>(async (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'public, max-age=60');
+    interface PublicNoticeItem {
+      id: string;
+      date: string;
+      title: string;
+      category: 'ANNOUNCEMENT' | 'HOLIDAY' | 'WORKING_DAY';
+    }
+
+    const notices: PublicNoticeItem[] = [];
+    const todayIst = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date());
+
+    // 1. Read live announcements from Firestore `portal_notices` if Admin SDK is active
+    try {
+      const fsDb = getFirebaseAdminFirestore();
+      if (fsDb) {
+        const snap = await fsDb.collection('portal_notices').limit(30).get();
+        for (const doc of snap.docs) {
+          const data = (doc.data() || {}) as Record<string, unknown>;
+          if (data.active === false || data.published === false) continue;
+          const expiresAt = String(data.expiresAt || '').trim();
+          if (expiresAt && expiresAt.slice(0, 10) < todayIst) continue;
+          const title = sanitizeText(String(data.title || data.message || '').trim()).slice(0, 180);
+          if (!title) continue;
+          const dateVal = String(data.date || data.publishedAt || data.createdAt || todayIst).slice(0, 10);
+          notices.push({
+            id: `notice-${doc.id}`,
+            date: /^\d{4}-\d{2}-\d{2}$/.test(dateVal) ? dateVal : todayIst,
+            title,
+            category: 'ANNOUNCEMENT',
+          });
+        }
+      }
+    } catch {
+      // Gracefully fall back if Firestore is unavailable in local sandbox
+    }
+
+    // 2. Include upcoming Admin-configured office closures / special working days (next 60 days)
+    const maxDateMs = Date.now() + 60 * 24 * 60 * 60 * 1000;
+    const maxDateIst = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date(maxDateMs));
+
+    const holidays = Array.isArray(erp.appointmentSettings?.holidays)
+      ? erp.appointmentSettings.holidays
+      : [];
+    for (const h of holidays) {
+      if (!h?.date || h.date < todayIst || h.date > maxDateIst) continue;
+      if (h.type === 'OFFICE_HOLIDAY' && h.isClosed) {
+        const label = sanitizeText(String(h.name || h.notes || 'Counter Closed')).slice(0, 120);
+        notices.push({
+          id: `hol-${String(h.holidayId || h.date)}`,
+          date: h.date,
+          title: `Counter Closed: ${label}`,
+          category: 'HOLIDAY',
+        });
+      } else if (h.type === 'SPECIAL_WORKING_DAY') {
+        const label = sanitizeText(String(h.name || h.notes || 'Special Working Day')).slice(0, 120);
+        notices.push({
+          id: `work-${String(h.holidayId || h.date)}`,
+          date: h.date,
+          title: `Special Working Day: ${label}`,
+          category: 'WORKING_DAY',
+        });
+      }
+    }
+
+    notices.sort((a, b) => b.date.localeCompare(a.date));
+
+    return ok(res, {
+      notices: notices.slice(0, 20),
+      totalCount: notices.length,
+    });
+  }));
+
   // Public: Submit Single-Use Feedback via Token (Rating-neutral scratch card, Zero PII)
   app.post('/api/public/feedback-token/:token', async (req, res) => {
     const rawToken = String(req.params.token || '');

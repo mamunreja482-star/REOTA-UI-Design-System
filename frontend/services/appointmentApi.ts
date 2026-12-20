@@ -389,9 +389,9 @@ export const appointmentApi = {
       referenceNumber?: string;
       remarks?: string;
       appointmentDate: string;
-      slotStartTime: string;
-      bookingSessionId: string;
-      bookingToken: string;
+      slotStartTime?: string;
+      bookingSessionId?: string;
+      bookingToken?: string;
     },
     opts?: { idempotencyKey?: string }
   ) =>
@@ -406,11 +406,12 @@ export const appointmentApi = {
     }),
 
   trackPublicAppointment: (params: {
-    appointmentId: string;
+    appointmentId?: string;
     mobile?: string;
     trackingToken?: string;
   }) => {
-    const q = new URLSearchParams({ appointmentId: params.appointmentId });
+    const q = new URLSearchParams();
+    if (params.appointmentId) q.set('appointmentId', params.appointmentId);
     if (params.mobile) q.set('mobile', params.mobile);
     if (params.trackingToken) q.set('trackingToken', params.trackingToken);
     return parsePublicJson<{

@@ -1,37 +1,27 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowDown,
   ArrowLeft,
   ArrowRight,
   Bell,
-  Building2,
+  Calendar,
   CalendarCheck,
-  Check,
   CheckCircle2,
-  Clock,
-  CreditCard,
+  Download,
   Eye,
   EyeOff,
-  FileBadge2,
-  Fingerprint,
-  Globe,
-  GraduationCap,
-  Home,
-  KeyRound,
-  Landmark,
+  Info,
   Loader2,
   Lock,
-  Mail,
-  MapPin,
-  MessageSquare,
-  Phone,
-  Printer,
-  Receipt,
+  MessageCircle,
   RefreshCw,
   ShieldCheck,
   Smartphone,
+  Sparkles,
+  Star,
   User,
-  Vote,
+  X,
 } from 'lucide-react';
 import { BRAND } from '../assets/brand';
 import { BrandLogo } from '../components/BrandLogo';
@@ -88,20 +78,26 @@ interface PendingDeviceInfo {
   maxApprovedDevices?: number;
 }
 
-const PORTAL_SERVICE_HIGHLIGHTS = [
-  { id: 'aadhaar', label: 'Aadhaar Services', icon: Fingerprint, desc: 'Aadhaar demographic support, PVC prints & KYC verification via authorized desk.' },
-  { id: 'pan', label: 'PAN Card Services', icon: CreditCard, desc: 'New PAN application, correction & e-PAN printing services.' },
-  { id: 'voter', label: 'Voter Card Services', icon: Vote, desc: 'Electoral roll enrollment, correction & EPIC card services.' },
-  { id: 'ration', label: 'Ration Card Services', icon: FileBadge2, desc: 'Digital Ration Card linking, member updates & status tracking.' },
-  { id: 'banking', label: 'Banking & Financial Services', icon: Landmark, desc: 'AEPS cash withdrawal, money transfer, CSP & financial services.' },
-  { id: 'schemes', label: 'Government Scheme Services', icon: Building2, desc: 'PM-JAY Ayushman Bharat, MMSBY, Annapurna Yojana & state schemes.' },
-  { id: 'education', label: 'Education & Student Services', icon: GraduationCap, desc: 'Scholarship portals, exam forms, admit cards & admissions.' },
-  { id: 'printing', label: 'Printing & Digital Services', icon: Printer, desc: 'Smart PVC card printing, lamination, scanning & certificates.' },
-  { id: 'utility', label: 'Utility Bill Payment', icon: Receipt, desc: 'WBSEDCL electricity bills, mobile/DTH recharges & utility payments.' },
-] as const;
+interface PublicReviewItem {
+  id: string;
+  author: string;
+  serviceName: string;
+  rating: number;
+  comment: string;
+  createdAt: string;
+}
+
+interface PublicNoticeItem {
+  id: string;
+  date: string;
+  title: string;
+  category: 'ANNOUNCEMENT' | 'HOLIDAY' | 'WORKING_DAY';
+}
 
 const CENTER_MAPS_URL =
-  'https://www.google.com/maps/search/?api=1&query=Mamudpur+Juginda+Domkal+Murshidabad+West+Bengal+742406';
+  'https://www.google.com/maps/search/?api=1&query=Village+Mamudpur+Chowmatha+More+Juginda+Domkal+Murshidabad+West+Bengal+742406';
+
+const WHATSAPP_URL = 'https://wa.me/918101352105';
 
 function resolveCaptchaImageSrc(rawSvg: string): string {
   const trimmed = rawSvg.trim();
@@ -109,6 +105,203 @@ function resolveCaptchaImageSrc(rawSvg: string): string {
   if (trimmed.startsWith('data:')) return trimmed;
   return `data:image/svg+xml;utf8,${encodeURIComponent(trimmed)}`;
 }
+
+function getIstCounterStatus(): { isOpen: boolean; label: string } {
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Kolkata',
+      hour12: false,
+      hour: '2-digit',
+      minute: '2-digit',
+    }).formatToParts(new Date());
+    const hour = Number(parts.find((p) => p.type === 'hour')?.value ?? '0');
+    const isOpen = hour >= 9 && hour < 17;
+    return isOpen
+      ? { isOpen: true, label: 'Counter Open Now · 9:00 AM – 5:00 PM IST' }
+      : { isOpen: false, label: 'Counter Closed · Opens 9:00 AM IST' };
+  } catch {
+    return { isOpen: true, label: 'Counter Open Now · 9:00 AM – 5:00 PM IST' };
+  }
+}
+
+function formatNoticeDate(isoDate: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(isoDate || '');
+  if (!m) return isoDate;
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const idx = Number(m[2]) - 1;
+  return `${m[3]}-${months[idx] || m[2]}-${m[1]}`;
+}
+
+/* Crisp Authentic Inline Vector Emblems (zero external hotlink dependencies) */
+const PnbEmblem: React.FC<{ className?: string }> = ({ className = 'w-7 h-7' }) => (
+  <svg viewBox="0 0 40 40" className={className} aria-hidden="true">
+    <rect x="2" y="2" width="36" height="36" rx="5" fill="#A20C33" />
+    <path
+      d="M11 10h6v10c0 2.6 1.5 4.2 3.8 4.2 1.2 0 2.2-.4 2.9-1.1V10h6v20h-5.8v-2.2c-1.3 1.6-3.2 2.6-5.6 2.6-4.4 0-7.3-3.1-7.3-8.1V10z"
+      fill="#FBBF24"
+    />
+    <circle cx="14" cy="31.5" r="2.2" fill="#FBBF24" />
+  </svg>
+);
+
+const AadhaarEmblem: React.FC = () => (
+  <svg viewBox="0 0 48 40" className="w-10 h-8" aria-hidden="true">
+    <path d="M10 24c0-7.7 6.3-14 14-14s14 6.3 14 14" fill="none" stroke="#EAB308" strokeWidth="2.5" strokeLinecap="round" />
+    <path d="M14 24c0-5.5 4.5-10 10-10s10 4.5 10 10" fill="none" stroke="#DC2626" strokeWidth="2.5" strokeLinecap="round" />
+    <path d="M18 24c0-3.3 2.7-6 6-6s6 2.7 6 6" fill="none" stroke="#B91C1C" strokeWidth="2.2" strokeLinecap="round" />
+    <circle cx="24" cy="24" r="2.6" fill="#DC2626" />
+    <line x1="8" y1="24" x2="40" y2="24" stroke="#F59E0B" strokeWidth="1.5" />
+    <text x="24" y="34" textAnchor="middle" fill="#B91C1C" fontSize="6.5" fontWeight="800" fontFamily="sans-serif">AADHAAR</text>
+  </svg>
+);
+
+const PanEmblem: React.FC = () => (
+  <svg viewBox="0 0 44 40" className="w-9 h-8" aria-hidden="true">
+    <circle cx="22" cy="19" r="15" fill="#EFF6FF" stroke="#1E3A8A" strokeWidth="2" />
+    <path d="M12 18h20v6a10 10 0 0 1-20 0v-6z" fill="#1D4ED8" />
+    <path d="M12 18a10 10 0 0 1 20 0H12z" fill="#DC2626" opacity="0.85" />
+    <circle cx="22" cy="18" r="3.5" fill="#FFFFFF" stroke="#082356" strokeWidth="1.2" />
+    <text x="22" y="29" textAnchor="middle" fill="#FFFFFF" fontSize="6.2" fontWeight="800" fontFamily="sans-serif">PAN</text>
+  </svg>
+);
+
+const VoterEmblem: React.FC = () => (
+  <svg viewBox="0 0 44 40" className="w-9 h-8" aria-hidden="true">
+    <rect x="6" y="7" width="32" height="26" rx="4" fill="#F0FDF4" stroke="#15803D" strokeWidth="2" />
+    <rect x="6" y="7" width="32" height="8" rx="3" fill="#FF9933" />
+    <rect x="6" y="25" width="32" height="8" rx="3" fill="#138808" />
+    <circle cx="22" cy="20" r="3.5" fill="#1E3A8A" />
+    <path d="M14 20h3M27 20h3" stroke="#1E3A8A" strokeWidth="1.6" strokeLinecap="round" />
+  </svg>
+);
+
+const RationEmblem: React.FC = () => (
+  <svg viewBox="0 0 44 40" className="w-9 h-8" aria-hidden="true">
+    <circle cx="22" cy="20" r="15" fill="#FEFCE8" stroke="#65A30D" strokeWidth="2" />
+    <path d="M22 10c-4 3-6 7.5-6 12 4 0 6-2 6-5 0 3 2 5 6 5 0-4.5-2-9-6-12z" fill="#65A30D" />
+    <path d="M13 24c1.5 4.2 5 7 9 7s7.5-2.8 9-7H13z" fill="#15803D" />
+    <line x1="22" y1="13" x2="22" y2="24" stroke="#FEFCE8" strokeWidth="1.2" />
+  </svg>
+);
+
+const GovtSchemeEmblem: React.FC = () => (
+  <svg viewBox="0 0 40 40" className="w-8 h-8" aria-hidden="true">
+    <rect x="11" y="28" width="18" height="4" rx="1" fill="#A16207" />
+    <rect x="14" y="24" width="12" height="4" fill="#CA8A04" />
+    <path d="M15 24v-9a5 5 0 0 1 10 0v9H15z" fill="#B45309" />
+    <circle cx="20" cy="11" r="3.2" fill="#CA8A04" />
+    <circle cx="15" cy="13" r="2.2" fill="#A16207" />
+    <circle cx="25" cy="13" r="2.2" fill="#A16207" />
+    <circle cx="20" cy="30" r="1.2" fill="#FEF08A" />
+  </svg>
+);
+
+const EducationEmblem: React.FC = () => (
+  <svg viewBox="0 0 44 40" className="w-9 h-8" aria-hidden="true">
+    <path d="M22 6L5 14l17 8 17-8L22 6z" fill="#1E3A8A" />
+    <path d="M11 18v7.5c0 2.5 5 5 11 5s11-2.5 11-5V18l-11 5-11-5z" fill="#0F172A" />
+    <path d="M36 15.5v10" stroke="#D97706" strokeWidth="2.2" strokeLinecap="round" />
+    <circle cx="36" cy="26.5" r="2" fill="#D97706" />
+  </svg>
+);
+
+const CertificateEmblem: React.FC = () => (
+  <svg viewBox="0 0 44 40" className="w-9 h-8" aria-hidden="true">
+    <rect x="8" y="6" width="24" height="28" rx="3" fill="#F8FAFC" stroke="#475569" strokeWidth="1.8" />
+    <line x1="13" y1="13" x2="27" y2="13" stroke="#64748B" strokeWidth="1.8" strokeLinecap="round" />
+    <line x1="13" y1="18" x2="27" y2="18" stroke="#64748B" strokeWidth="1.8" strokeLinecap="round" />
+    <line x1="13" y1="23" x2="21" y2="23" stroke="#94A3B8" strokeWidth="1.8" strokeLinecap="round" />
+    <circle cx="30" cy="27" r="6" fill="#D97706" stroke="#FFFFFF" strokeWidth="1.5" />
+    <path d="M27.5 27l1.8 1.8 3.4-3.6" fill="none" stroke="#FFFFFF" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+  </svg>
+);
+
+const PrintingEmblem: React.FC = () => (
+  <svg viewBox="0 0 44 40" className="w-9 h-8" aria-hidden="true">
+    <rect x="6" y="10" width="20" height="15" rx="2.5" fill="#EFF6FF" stroke="#1D4ED8" strokeWidth="1.6" />
+    <circle cx="13" cy="16" r="2.2" fill="#1D4ED8" />
+    <path d="M9.5 22c0-2 1.6-3.2 3.5-3.2s3.5 1.2 3.5 3.2" fill="#1D4ED8" />
+    <line x1="18.5" y1="15" x2="23.5" y2="15" stroke="#64748B" strokeWidth="1.4" />
+    <line x1="18.5" y1="19" x2="23.5" y2="19" stroke="#64748B" strokeWidth="1.4" />
+    <rect x="20" y="16" width="18" height="16" rx="2.5" fill="#FFFFFF" stroke="#0F766E" strokeWidth="1.8" />
+    <rect x="23" y="20" width="12" height="5" rx="1" fill="#0F766E" />
+    <line x1="23" y1="28" x2="31" y2="28" stroke="#64748B" strokeWidth="1.6" />
+  </svg>
+);
+
+interface PortalServiceCard {
+  id: string;
+  label: string;
+  desc: string;
+  toneClass: string;
+  emblem: React.ReactNode;
+}
+
+const PORTAL_SERVICE_CARDS: PortalServiceCard[] = [
+  {
+    id: 'aadhaar',
+    label: 'Aadhaar Services',
+    desc: 'Aadhaar demographic support, PVC prints & authorized e-KYC assistance at our counter.',
+    toneClass: 'mun-portal-service-card-red',
+    emblem: <AadhaarEmblem />,
+  },
+  {
+    id: 'pan',
+    label: 'PAN Card Services',
+    desc: 'New PAN application, correction & instant e-PAN card printing services.',
+    toneClass: 'mun-portal-service-card-red',
+    emblem: <PanEmblem />,
+  },
+  {
+    id: 'voter',
+    label: 'Voter Card Services',
+    desc: 'New voter enrollment, EPIC correction, shifting & digital card download support.',
+    toneClass: 'mun-portal-service-card-amber',
+    emblem: <VoterEmblem />,
+  },
+  {
+    id: 'ration',
+    label: 'Ration Card Services',
+    desc: 'West Bengal Khadya Sathi linking, family member updates & card status checks.',
+    toneClass: 'mun-portal-service-card-amber',
+    emblem: <RationEmblem />,
+  },
+  {
+    id: 'banking',
+    label: 'Banking & Financial Services',
+    desc: 'PNB Banking BC Point, AePS cash withdrawal, deposit, account opening & remittances.',
+    toneClass: 'mun-portal-service-card-blue',
+    emblem: <PnbEmblem className="w-8 h-8" />,
+  },
+  {
+    id: 'schemes',
+    label: 'Government Scheme Services',
+    desc: 'Ayushman Bharat PM-JAY, Krishak Bandhu, Lakshmir Bhandar & state citizen schemes.',
+    toneClass: 'mun-portal-service-card-slate',
+    emblem: <GovtSchemeEmblem />,
+  },
+  {
+    id: 'education',
+    label: 'Education & Student Services',
+    desc: 'Scholarship applications, online exam forms, admit cards & admission portals.',
+    toneClass: 'mun-portal-service-card-amber',
+    emblem: <EducationEmblem />,
+  },
+  {
+    id: 'certificates',
+    label: 'Certificate & Land Records',
+    desc: 'Banglarbhumi land records, caste/income/domicile certificates & mutation support.',
+    toneClass: 'mun-portal-service-card-slate',
+    emblem: <CertificateEmblem />,
+  },
+  {
+    id: 'printing',
+    label: 'Printing, Photo & Online Forms',
+    desc: 'Passport photos, smart PVC card printing, lamination, scanning & online form fill-up.',
+    toneClass: 'mun-portal-service-card-green',
+    emblem: <PrintingEmblem />,
+  },
+];
 
 export const LoginPage: React.FC<LoginPageProps> = ({
   initialUserId = '',
@@ -118,6 +311,11 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   onLoginSuccess,
   onShowToast,
 }) => {
+  const [isLoginModalOpen, setIsLoginModalOpen] = useState<boolean>(
+    Boolean(initialResetOobCode)
+  );
+  const [isNoticesModalOpen, setIsNoticesModalOpen] = useState(false);
+
   const [step, setStep] = useState<AuthStep>(
     initialResetOobCode ? 'OOB_RESET' : 'LOGIN'
   );
@@ -126,6 +324,14 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(false);
   const [selectedServiceNote, setSelectedServiceNote] = useState<string | null>(null);
+  const [trackQuery, setTrackQuery] = useState('');
+  const [counterStatus, setCounterStatus] = useState(() => getIstCounterStatus());
+
+  // Live DB data for Customer Feedback & Notice Board (zero mock fallbacks)
+  const [reviews, setReviews] = useState<PublicReviewItem[]>([]);
+  const [reviewsLoading, setReviewsLoading] = useState(true);
+  const [notices, setNotices] = useState<PublicNoticeItem[]>([]);
+  const [noticesLoading, setNoticesLoading] = useState(true);
 
   // Server 3-layer challenge tracking (Layer 1 -> ch1., Layer 2 -> ch2.)
   const [ch1ChallengeId, setCh1ChallengeId] = useState('');
@@ -168,16 +374,51 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(initialSuccessBanner);
 
-  const focusOfficialLogin = () => {
-    if (step === 'FORGOT_PASSWORD') {
-      resetToLogin(false);
-    }
-    const cardEl = document.getElementById('official-login-card');
-    cardEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    setTimeout(() => {
-      userIdInputRef.current?.focus();
-    }, 180);
-  };
+  // Refresh IST counter status every minute
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setCounterStatus(getIstCounterStatus());
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  // Load live citizen reviews & live announcements from read-only public endpoints
+  useEffect(() => {
+    let active = true;
+    const loadPortalFeeds = async () => {
+      try {
+        const revRes = await fetch('/api/public/portal/reviews');
+        if (revRes.ok) {
+          const json = (await revRes.json()) as { data?: { reviews?: PublicReviewItem[] } };
+          if (active && Array.isArray(json.data?.reviews)) {
+            setReviews(json.data.reviews);
+          }
+        }
+      } catch {
+        // Keep empty state honestly if unavailable
+      } finally {
+        if (active) setReviewsLoading(false);
+      }
+
+      try {
+        const notRes = await fetch('/api/public/portal/notices');
+        if (notRes.ok) {
+          const json = (await notRes.json()) as { data?: { notices?: PublicNoticeItem[] } };
+          if (active && Array.isArray(json.data?.notices)) {
+            setNotices(json.data.notices);
+          }
+        }
+      } catch {
+        // Keep empty state honestly if unavailable
+      } finally {
+        if (active) setNoticesLoading(false);
+      }
+    };
+    void loadPortalFeeds();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const loadCaptcha = useCallback(async (clearError = false) => {
     if (clearError) setErrorMsg(null);
@@ -197,11 +438,47 @@ export const LoginPage: React.FC<LoginPageProps> = ({
     }
   }, []);
 
-  useEffect(() => {
-    if (!initialResetOobCode) {
+  const openOfficialLoginModal = useCallback(() => {
+    setErrorMsg(null);
+    if (step === 'FORGOT_PASSWORD') {
+      setStep('LOGIN');
+    }
+    setIsLoginModalOpen(true);
+    if (!captcha?.svg && !captchaLoading) {
       void loadCaptcha(false);
     }
-  }, [initialResetOobCode, loadCaptcha]);
+    window.setTimeout(() => {
+      userIdInputRef.current?.focus();
+    }, 120);
+  }, [captcha?.svg, captchaLoading, loadCaptcha, step]);
+
+  const closeOfficialLoginModal = useCallback(() => {
+    if (submitting || sendingOtp) return;
+    setIsLoginModalOpen(false);
+    setErrorMsg(null);
+  }, [sendingOtp, submitting]);
+
+  // Close modals on Escape key
+  useEffect(() => {
+    if (!isLoginModalOpen && !isNoticesModalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (isNoticesModalOpen) {
+          setIsNoticesModalOpen(false);
+        } else if (isLoginModalOpen) {
+          closeOfficialLoginModal();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [closeOfficialLoginModal, isLoginModalOpen, isNoticesModalOpen]);
+
+  useEffect(() => {
+    if (!initialResetOobCode && isLoginModalOpen && !captcha?.svg && !captchaLoading) {
+      void loadCaptcha(false);
+    }
+  }, [captcha?.svg, captchaLoading, initialResetOobCode, isLoginModalOpen, loadCaptcha]);
 
   useEffect(() => {
     if (initialUserId) {
@@ -227,6 +504,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   useEffect(() => {
     if (!initialResetOobCode) return;
     let active = true;
+    setIsLoginModalOpen(true);
     setStep('OOB_RESET');
     setOobVerifying(true);
     setErrorMsg(null);
@@ -250,6 +528,20 @@ export const LoginPage: React.FC<LoginPageProps> = ({
       active = false;
     };
   }, [initialResetOobCode]);
+
+  const handleQuickTrackSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const q = trackQuery.trim();
+    if (!q) {
+      window.location.href = '/?public=booking&mode=track';
+      return;
+    }
+    if (/^(MAP|REF|APT)-/i.test(q)) {
+      window.location.href = `/?public=booking&mode=track&trackAppointment=${encodeURIComponent(q)}`;
+      return;
+    }
+    window.location.href = '/?public=booking&mode=track';
+  };
 
   const handleIdentifierOrPasswordChange = (
     nextUserId: string,
@@ -608,39 +900,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
       className="mun-login-shell"
       data-mun-login-active-challenge={hasActiveAuthChallenge ? 'true' : 'false'}
     >
-      {/* Top Navy Contact Utility Bar */}
-      <div className="mun-portal-topbar">
-        <div className="mun-portal-container mun-portal-topbar-inner">
-          <div className="mun-portal-topbar-group">
-            <span className="mun-portal-topbar-item">
-              <MapPin className="h-3.5 w-3.5 text-red-400" />
-              <span>Mamudpur, Juginda, Domkal, Murshidabad, WB</span>
-            </span>
-            <a href="tel:+918101352105" className="mun-portal-topbar-item">
-              <Phone className="h-3.5 w-3.5 text-blue-300" />
-              <span>+91 8101352105</span>
-            </a>
-            <a href={`mailto:${BRAND.supportEmail}`} className="mun-portal-topbar-item">
-              <Mail className="h-3.5 w-3.5 text-blue-300" />
-              <span className="uppercase">{BRAND.supportEmail}</span>
-            </a>
-          </div>
-          <div className="mun-portal-topbar-group">
-            <span className="mun-portal-topbar-item font-semibold">
-              <span
-                className="inline-block h-3 w-4 rounded-[2px] border border-white/30"
-                style={{
-                  background: 'linear-gradient(180deg, #ff9933 0% 33%, #ffffff 33% 66%, #138808 66% 100%)',
-                }}
-                aria-hidden="true"
-              />
-              <span>Digital India | Better Tomorrow</span>
-            </span>
-          </div>
-        </div>
-      </div>
-
-      {/* Main White Portal Navigation Header */}
+      {/* Top White Navigation Bar (No Contact Strip, No Subtitle) */}
       <header className="mun-portal-navbar">
         <div className="mun-portal-container mun-portal-navbar-inner">
           <a href="#portal-home" className="mun-portal-brand">
@@ -649,18 +909,12 @@ export const LoginPage: React.FC<LoginPageProps> = ({
               alt="MUN COMPUTER Logo"
               className="mun-portal-brand-logo"
             />
-            <div className="mun-portal-brand-text">
-              <span className="mun-portal-brand-title">MUN COMPUTER</span>
-              <span className="mun-portal-brand-tag">
-                Your Trusted Digital Service &amp; Computer Solutions Centre.
-              </span>
-            </div>
+            <span className="mun-portal-brand-title">{BRAND.name}</span>
           </a>
 
           <nav aria-label="Portal Navigation" className="mun-portal-nav-links">
-            <a href="#portal-home" className="mun-portal-nav-link mun-portal-nav-link-active inline-flex items-center gap-1.5">
-              <Home className="h-3.5 w-3.5" />
-              <span>Home</span>
+            <a href="#portal-home" className="mun-portal-nav-link mun-portal-nav-link-active">
+              Home
             </a>
             <a href="#portal-about" className="mun-portal-nav-link">
               About
@@ -676,861 +930,975 @@ export const LoginPage: React.FC<LoginPageProps> = ({
             </a>
           </nav>
 
-          <a
-            href="/?public=booking"
-            className="mun-portal-official-btn"
-          >
-            <CalendarCheck className="h-3.5 w-3.5" />
-            <span>Book Appointment</span>
-          </a>
+          <div className="mun-portal-nav-actions">
+            <button
+              type="button"
+              onClick={openOfficialLoginModal}
+              className="mun-portal-login-trigger"
+            >
+              <span>Official Login</span>
+              <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+            <a href="/?public=booking" className="mun-portal-official-btn">
+              <span>Book Appointment</span>
+              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </a>
+          </div>
         </div>
       </header>
 
       <main className="mun-login-stage">
-        {/* Hero Showcase + Right Canonical 4-Layer Login Card */}
+        {/* Hero Section (Split 2-Column Layout) */}
         <section id="portal-home" className="mun-portal-hero">
+          {/* Subtle circuit lines accent matching brand design */}
+          <svg
+            viewBox="0 0 1440 520"
+            preserveAspectRatio="xMidYMid slice"
+            className="mun-portal-hero-bg-svg"
+            aria-hidden="true"
+          >
+            <defs>
+              <radialGradient id="munHeroGlow" cx="72%" cy="48%" r="48%">
+                <stop offset="0%" stopColor="#1e3a8a" stopOpacity="0.45" />
+                <stop offset="65%" stopColor="#0b2447" stopOpacity="0" />
+              </radialGradient>
+              <radialGradient id="munHeroRedGlow" cx="20%" cy="85%" r="36%">
+                <stop offset="0%" stopColor="#9f1239" stopOpacity="0.24" />
+                <stop offset="100%" stopColor="#071934" stopOpacity="0" />
+              </radialGradient>
+            </defs>
+            <rect width="1440" height="520" fill="url(#munHeroGlow)" />
+            <rect width="1440" height="520" fill="url(#munHeroRedGlow)" />
+            <g stroke="#e11d48" strokeOpacity="0.22" strokeWidth="1" fill="none">
+              <path d="M0,120 H140 L180,160 H310" />
+              <path d="M0,370 H95 L130,335 H240" />
+              <path d="M1440,140 H1280 L1240,180 H1110" />
+              <path d="M1440,400 H1290 L1245,355 H1140" />
+            </g>
+            <g stroke="#60a5fa" strokeOpacity="0.18" strokeWidth="1" fill="none">
+              <path d="M40,470 H210 L250,430 H420" />
+              <path d="M1020,75 H1180 L1220,115 H1400" />
+              <path d="M560,40 V90 L600,130" />
+            </g>
+            <g fill="#f87171" fillOpacity="0.32">
+              <circle cx="310" cy="160" r="3" />
+              <circle cx="240" cy="335" r="2.5" />
+              <circle cx="1110" cy="180" r="3" />
+              <circle cx="1140" cy="355" r="2.5" />
+            </g>
+            <g fill="#93c5fd" fillOpacity="0.25">
+              <circle cx="420" cy="430" r="2.5" />
+              <circle cx="1020" cy="75" r="2.5" />
+              <circle cx="600" cy="130" r="2.5" />
+            </g>
+          </svg>
+
           <div className="mun-portal-container mun-portal-hero-grid">
-            {/* Left Portal Hero Showcase */}
+            {/* Left Column */}
             <div className="mun-portal-hero-left">
-              <div className="mun-portal-hero-eyebrow">WELCOME TO</div>
-              <h2 className="mun-portal-hero-title">
+              <div className="mun-portal-welcome-pill">
+                <Sparkles className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
+                <span>WELCOME TO {BRAND.name}</span>
+              </div>
+
+              <h1 className="mun-portal-hero-title">
                 MUN <span className="mun-portal-hero-title-accent">COMPUTER</span>
-              </h2>
+              </h1>
+
               <p className="mun-portal-hero-subtitle">
-                Trusted Digital Service &amp; Computer Solutions Centre.
+                Digital Seva &amp; Banking Point
               </p>
 
-              <div className="mun-portal-hero-pills">
-                <span className="mun-portal-hero-pill">
-                  <span className="mun-portal-hero-pill-icon">
-                    <Check className="h-3 w-3" />
+              <div className="mun-portal-partner-row">
+                <div className="mun-portal-partner-badge">
+                  <span className="mun-portal-partner-icon">
+                    <img
+                      src={BRAND.cscLogoPath}
+                      alt="CSC Official Logo"
+                      className="mun-portal-partner-icon-img"
+                    />
                   </span>
-                  <span>Digital India</span>
-                </span>
-                <span className="mun-portal-hero-pill">
-                  <span className="mun-portal-hero-pill-icon">
-                    <Check className="h-3 w-3" />
+                  <span>Common Service Centre</span>
+                </div>
+                <div className="mun-portal-partner-badge">
+                  <span className="mun-portal-partner-icon">
+                    <PnbEmblem className="w-5 h-5" />
                   </span>
-                  <span>Digital Service</span>
-                </span>
-                <span className="mun-portal-hero-pill">
-                  <span className="mun-portal-hero-pill-icon">
-                    <Check className="h-3 w-3" />
-                  </span>
-                  <span>Better Tomorrow</span>
-                </span>
+                  <span>Banking BC Point</span>
+                </div>
               </div>
 
               <div className="mun-portal-hero-actions">
-                <a href="#portal-services" className="mun-portal-btn-red">
-                  <ArrowRight className="h-4 w-4" />
-                  <span>Explore Our Services</span>
+                <a href="/?public=booking" className="mun-portal-btn-red">
+                  <CalendarCheck className="h-4 w-4" aria-hidden="true" />
+                  <span>Book Appointment Now</span>
+                  <ArrowRight className="h-4 w-4" aria-hidden="true" />
                 </a>
-                <a href="#portal-contact" className="mun-portal-btn-outline">
-                  <Phone className="h-4 w-4" />
-                  <span>Contact Us</span>
+                <a href="#portal-services" className="mun-portal-btn-outline">
+                  <Info className="h-4 w-4" aria-hidden="true" />
+                  <span>Explore Services</span>
+                  <ArrowDown className="h-4 w-4" aria-hidden="true" />
                 </a>
               </div>
 
-              {/* Architectural Center Showcase & Digital India Strip */}
-              <div className="mun-portal-showcase">
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="h-12 w-12 rounded-xl bg-white border border-slate-200 p-1.5 flex items-center justify-center shrink-0">
+              <div className="mun-portal-location-bar">
+                <div className="mun-portal-location-logos">
+                  <span className="mun-portal-loc-tile">
                     <img
                       src={BRAND.cscLogoPath}
-                      alt="CSC Digital Seva"
-                      className="h-full w-full object-contain"
+                      alt="CSC"
+                      className="h-4 w-auto object-contain"
                     />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="text-xs font-bold text-white truncate">
-                      Authorized CSC &amp; Citizen Service Center
-                    </div>
-                    <div className="text-[11px] text-blue-200 truncate">
-                      Mamudpur, Juginda, Domkal · Murshidabad, West Bengal
-                    </div>
-                  </div>
+                  </span>
+                  <span className="mun-portal-loc-tile">
+                    <PnbEmblem className="w-5 h-5" />
+                  </span>
                 </div>
-
-                <div className="mun-portal-digital-india">
-                  <img
-                    src={BRAND.digitalIndiaLogoPath}
-                    alt="Digital India"
-                    className="h-7 w-auto object-contain"
-                  />
-                  <div className="text-left leading-tight">
-                    <div className="text-xs font-extrabold text-[#082356]">Digital India</div>
-                    <div className="text-[10px] font-semibold text-slate-600">Power To Empower</div>
-                  </div>
-                </div>
+                <span>
+                  Authorized CSC Center &amp; Bank BC Point — Mamudpur, Juginda, Domkal, Murshidabad, West Bengal
+                </span>
               </div>
             </div>
 
-            {/* Right Canonical 4-Layer Login Card */}
-            <div className="mun-portal-login-col">
-              <section
-                id="official-login-card"
-                className="mun-login-card"
-                aria-label="MUN COMPUTER Business Management System"
+            {/* Right Column: Citizen Quick Access & Live Status */}
+            <div className="mun-portal-quick-card">
+              <div className="mun-portal-quick-title">
+                Citizen Quick Access &amp; Live Status
+              </div>
+
+              <div
+                className={`mun-portal-status-pill ${
+                  counterStatus.isOpen
+                    ? 'mun-portal-status-pill-open'
+                    : 'mun-portal-status-pill-closed'
+                }`}
+                role="status"
               >
-                <header className="mun-login-header">
-                  <BrandLogo variant="login" />
-                  <div className="mun-login-brand-titles">
-                    <h1 className="mun-login-heading">{BRAND.name}</h1>
-                    <p className="mun-login-subtitle">{BRAND.portalSubtitle}</p>
-                    <p className="mun-login-restricted">{BRAND.portalRestrictedNotice}</p>
-                  </div>
-                </header>
+                <span
+                  className={`mun-portal-status-dot ${
+                    counterStatus.isOpen
+                      ? 'mun-portal-status-dot-open'
+                      : 'mun-portal-status-dot-closed'
+                  }`}
+                  aria-hidden="true"
+                />
+                <span>{counterStatus.label}</span>
+              </div>
 
-                {(step === 'LOGIN' || step === 'FORGOT_PASSWORD') && (
-                  <div className="mun-login-tabs" role="tablist" aria-label="Portal Access Mode">
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={step === 'LOGIN'}
-                      onClick={() => {
-                        if (step !== 'LOGIN') resetToLogin(false);
-                      }}
-                      className={`mun-login-tab-btn ${step === 'LOGIN' ? 'mun-login-tab-btn-active' : ''}`}
-                    >
-                      <User className="h-3.5 w-3.5" />
-                      <span>Login</span>
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={step === 'FORGOT_PASSWORD'}
-                      onClick={() => {
-                        setErrorMsg(null);
-                        setSuccessMsg(null);
-                        setForgotUserId(userId.trim());
-                        setForgotChallengeId('');
-                        setStep('FORGOT_PASSWORD');
-                      }}
-                      className={`mun-login-tab-btn ${step === 'FORGOT_PASSWORD' ? 'mun-login-tab-btn-active' : ''}`}
-                    >
-                      <Lock className="h-3.5 w-3.5" />
-                      <span>Password Reset</span>
-                    </button>
-                  </div>
-                )}
+              <h2 className="mun-portal-track-heading">
+                Track Appointment &amp; Download Slip
+              </h2>
 
-                {successMsg && (
-                  <div className="mun-login-banner-success" role="status">
-                    <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />
-                    <span>{successMsg}</span>
-                  </div>
-                )}
+              <form onSubmit={handleQuickTrackSubmit} className="mun-portal-track-form">
+                <input
+                  type="text"
+                  value={trackQuery}
+                  onChange={(e) => setTrackQuery(e.target.value)}
+                  placeholder="Enter Appointment ID / Mobile No..."
+                  aria-label="Enter Appointment ID or Mobile Number"
+                  className="mun-portal-track-input"
+                />
+                <button type="submit" className="mun-portal-track-submit">
+                  <span>Scan QR / Track</span>
+                  <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                </button>
+              </form>
 
-                {errorMsg && (
-                  <div className="mun-login-banner-error" role="alert">
-                    <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
-                    <span>{errorMsg}</span>
-                  </div>
-                )}
-
-                {step === 'LOGIN' && (
-                  <form onSubmit={handleMainLoginSubmit} className="mun-login-form">
-                    <div className="mun-login-field-group">
-                      <label htmlFor="erp-user-id" className="mun-login-label">
-                        User ID
-                      </label>
-                      <div className="mun-login-input-wrap">
-                        <span className="mun-login-input-icon" aria-hidden="true">
-                          <User className="h-4 w-4" />
-                        </span>
-                        <input
-                          id="erp-user-id"
-                          ref={userIdInputRef}
-                          type="text"
-                          autoComplete="username"
-                          value={userId}
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            setUserId(val);
-                            handleIdentifierOrPasswordChange(val, password, rememberMe);
-                          }}
-                          placeholder="e.g. MC2627110001"
-                          required
-                          className="mun-login-input mun-login-input-with-icon"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="mun-login-field-group">
-                      <label htmlFor="erp-password" className="mun-login-label">
-                        Password
-                      </label>
-                      <div className="mun-login-input-wrap">
-                        <span className="mun-login-input-icon" aria-hidden="true">
-                          <Lock className="h-4 w-4" />
-                        </span>
-                        <input
-                          id="erp-password"
-                          type={showPassword ? 'text' : 'password'}
-                          autoComplete="current-password"
-                          value={password}
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            setPassword(val);
-                            handleIdentifierOrPasswordChange(userId, val, rememberMe);
-                          }}
-                          placeholder="Enter your password"
-                          required
-                          className="mun-login-input mun-login-input-with-icon mun-login-input-with-toggle"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setShowPassword((prev) => !prev)}
-                          aria-label={showPassword ? 'Hide password' : 'Show password'}
-                          className="mun-login-visibility-btn"
-                        >
-                          {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="mun-login-field-group">
-                      <div className="mun-login-label-row">
-                        <label htmlFor="erp-captcha-answer" className="mun-login-label">
-                          Security CAPTCHA
-                        </label>
-                      </div>
-
-                      <div className="mun-login-captcha-row">
-                        <div className="mun-login-captcha-box">
-                          {captcha?.svg ? (
-                            <img
-                              src={resolveCaptchaImageSrc(captcha.svg)}
-                              alt="Security CAPTCHA Challenge"
-                              className="mun-login-captcha-img"
-                            />
-                          ) : (
-                            <span className="text-xs text-neutral-500 px-2">
-                              {captchaLoading ? 'Loading CAPTCHA...' : 'CAPTCHA unavailable'}
-                            </span>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => void loadCaptcha(true)}
-                            disabled={captchaLoading}
-                            aria-label="Refresh CAPTCHA"
-                            className="mun-login-captcha-refresh-btn"
-                          >
-                            <RefreshCw
-                              className={`h-3.5 w-3.5 ${captchaLoading ? 'animate-spin' : ''}`}
-                            />
-                            <span>Refresh</span>
-                          </button>
-                        </div>
-
-                        <div className="mun-login-captcha-input-wrap">
-                          <input
-                            id="erp-captcha-answer"
-                            type="text"
-                            value={captchaAnswer}
-                            onChange={(e) => setCaptchaAnswer(e.target.value)}
-                            placeholder="Enter 5-character code"
-                            maxLength={8}
-                            autoComplete="off"
-                            required={!otpChallengeId}
-                            disabled={Boolean(otpChallengeId)}
-                            className="mun-login-input mun-login-input-mono uppercase"
-                          />
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="mun-login-field-group">
-                      <div className="mun-login-label-row">
-                        <label htmlFor="erp-sms-otp" className="mun-login-label">
-                          SMS OTP
-                        </label>
-                        {otpChallengeId && maskedMobile && (
-                          <span className="text-xs font-medium text-blue-700">
-                            Sent to {maskedMobile}
-                          </span>
-                        )}
-                      </div>
-
-                      {sandboxOtpPreview && (
-                        <div className="mun-login-banner-sandbox">
-                          Development OTP Preview:{' '}
-                          <span className="font-bold font-mono">{sandboxOtpPreview}</span>
-                        </div>
-                      )}
-
-                      <div className="mun-login-otp-row">
-                        <button
-                          type="button"
-                          onClick={() => void handleSendOtpFlow()}
-                          disabled={sendingOtp || submitting || (Boolean(otpChallengeId) && resendCooldown > 0)}
-                          className="mun-login-send-otp-btn"
-                        >
-                          {sendingOtp ? (
-                            <>
-                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                              <span>Sending...</span>
-                            </>
-                          ) : otpChallengeId && resendCooldown > 0 ? (
-                            <span>Resend ({resendCooldown}s)</span>
-                          ) : (
-                            <span>Send OTP</span>
-                          )}
-                        </button>
-
-                        <div className="mun-login-otp-input-wrap mun-login-input-wrap">
-                          <span className="mun-login-input-icon" aria-hidden="true">
-                            <Smartphone className="h-4 w-4" />
-                          </span>
-                          <input
-                            id="erp-sms-otp"
-                            ref={smsOtpInputRef}
-                            type="text"
-                            inputMode="numeric"
-                            maxLength={6}
-                            value={smsOtp}
-                            onChange={(e) => setSmsOtp(e.target.value)}
-                            placeholder="Enter 6-digit OTP"
-                            autoComplete="one-time-code"
-                            className="mun-login-input mun-login-input-with-icon mun-login-input-mono"
-                          />
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="mun-login-meta-row">
-                      <label className="mun-login-checkbox-label">
-                        <input
-                          type="checkbox"
-                          checked={rememberMe}
-                          onChange={(e) => {
-                            const nextRemember = e.target.checked;
-                            setRememberMe(nextRemember);
-                            handleIdentifierOrPasswordChange(userId, password, nextRemember);
-                          }}
-                          className="mun-login-checkbox"
-                        />
-                        <span>Keep session active (up to 4 hrs)</span>
-                      </label>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setErrorMsg(null);
-                          setSuccessMsg(null);
-                          setForgotUserId(userId.trim());
-                          setForgotChallengeId('');
-                          setStep('FORGOT_PASSWORD');
-                        }}
-                        className="mun-login-link-btn"
-                      >
-                        Forgot Password?
-                      </button>
-                    </div>
-
-                    <button
-                      type="submit"
-                      disabled={submitting || sendingOtp}
-                      className="mun-login-submit-btn"
-                    >
-                      {(submitting || sendingOtp) && (
-                        <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                      )}
-                      <span>
-                        {submitting
-                          ? 'Verifying OTP & Logging In...'
-                          : sendingOtp
-                            ? 'Sending OTP...'
-                            : 'Continue'}
-                      </span>
-                    </button>
-                  </form>
-                )}
-
-                {step === 'DEVICE_PENDING' && pendingDevice && (
-                  <div className="mun-login-form text-center">
-                    <div className="mx-auto h-10 w-10 rounded-full bg-amber-100 text-amber-700 flex items-center justify-center">
-                      <ShieldCheck className="h-5 w-5" />
-                    </div>
-                    <div className="space-y-1">
-                      <h2 className="text-sm font-bold text-neutral-950">
-                        Master Admin Device Approval Required
-                      </h2>
-                      <p className="text-xs text-neutral-600">
-                        {pendingDevice.quotaExceeded
-                          ? `Global approved device quota (${pendingDevice.approvedDeviceCount ?? 3}/${pendingDevice.maxApprovedDevices ?? 3}) is full. Ask Master Admin to approve this device.`
-                          : 'This device is pending verification by Master Admin before dashboard access is allowed.'}
-                      </p>
-                      <p className="text-xs font-mono font-semibold text-neutral-800 pt-1">
-                        Device ID: {pendingDevice.deviceId}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => resetToLogin(true)}
-                      className="mun-login-secondary-btn"
-                    >
-                      Return to Sign In
-                    </button>
-                  </div>
-                )}
-
-                {step === 'FORGOT_PASSWORD' && (
-                  <div className="mun-login-form">
-                    <div className="space-y-1">
-                      <h2 className="text-sm font-bold text-neutral-950">
-                        Reset Account Password
-                      </h2>
-                      <p className="text-xs text-neutral-600">
-                        Verify your registered mobile OTP to set a new password.
-                      </p>
-                    </div>
-
-                    {!forgotChallengeId ? (
-                      <form onSubmit={handleRequestForgotOtp} className="mun-login-form">
-                        <div className="mun-login-field-group">
-                          <label htmlFor="forgot-user-id" className="mun-login-label">
-                            User ID
-                          </label>
-                          <input
-                            id="forgot-user-id"
-                            type="text"
-                            value={forgotUserId}
-                            onChange={(e) => setForgotUserId(e.target.value)}
-                            placeholder="e.g. MC2627110001"
-                            required
-                            className="mun-login-input"
-                          />
-                        </div>
-                        <button
-                          type="submit"
-                          disabled={submitting}
-                          className="mun-login-submit-btn"
-                        >
-                          {submitting ? 'Sending OTP...' : 'Send Reset OTP'}
-                        </button>
-                      </form>
-                    ) : (
-                      <form onSubmit={handleCompleteForgotReset} className="mun-login-form">
-                        {forgotSandboxOtp && (
-                          <div className="mun-login-banner-sandbox">
-                            Development OTP Preview:{' '}
-                            <span className="font-bold font-mono">{forgotSandboxOtp}</span>
-                          </div>
-                        )}
-                        <p className="text-xs text-neutral-600">
-                          OTP sent to {forgotMaskedMobile || 'registered mobile'}.
-                        </p>
-                        <input
-                          type="text"
-                          inputMode="numeric"
-                          maxLength={6}
-                          value={forgotOtp}
-                          onChange={(e) => setForgotOtp(e.target.value)}
-                          placeholder="6-digit SMS OTP"
-                          required
-                          className="mun-login-input mun-login-input-mono"
-                        />
-                        <div className="mun-login-input-wrap">
-                          <input
-                            type={showNewPassword ? 'text' : 'password'}
-                            autoComplete="new-password"
-                            value={newPassword}
-                            onChange={(e) => setNewPassword(e.target.value)}
-                            placeholder="New strong password (12+ chars)"
-                            required
-                            className="mun-login-input mun-login-input-with-toggle"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => setShowNewPassword((p) => !p)}
-                            aria-label={showNewPassword ? 'Hide password' : 'Show password'}
-                            className="mun-login-visibility-btn"
-                          >
-                            {showNewPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                          </button>
-                        </div>
-                        <input
-                          type={showNewPassword ? 'text' : 'password'}
-                          autoComplete="new-password"
-                          value={confirmNewPassword}
-                          onChange={(e) => setConfirmNewPassword(e.target.value)}
-                          placeholder="Confirm new password"
-                          required
-                          className="mun-login-input"
-                        />
-                        <button
-                          type="submit"
-                          disabled={submitting}
-                          className="mun-login-submit-btn"
-                        >
-                          {submitting ? 'Updating...' : 'Reset Password'}
-                        </button>
-                      </form>
-                    )}
-
-                    <button
-                      type="button"
-                      onClick={() => resetToLogin(true)}
-                      className="mun-login-secondary-btn"
-                    >
-                      <ArrowLeft className="h-3.5 w-3.5" />
-                      <span>Back to Login</span>
-                    </button>
-                  </div>
-                )}
-
-                {step === 'OOB_RESET' && (
-                  <form onSubmit={handleOobResetSubmit} className="mun-login-form">
-                    <div className="space-y-1">
-                      <h2 className="text-sm font-bold text-neutral-950">
-                        Set New Password
-                      </h2>
-                      {oobVerifying ? (
-                        <p className="text-xs text-neutral-600">Verifying reset link...</p>
-                      ) : (
-                        <p className="text-xs text-neutral-600">
-                          Resetting password for {oobEmail || 'your account'}.
-                        </p>
-                      )}
-                    </div>
-
-                    <input
-                      type="password"
-                      autoComplete="new-password"
-                      value={oobNewPassword}
-                      onChange={(e) => setOobNewPassword(e.target.value)}
-                      placeholder="New strong password"
-                      required
-                      className="mun-login-input"
-                    />
-                    <input
-                      type="password"
-                      autoComplete="new-password"
-                      value={oobConfirmPassword}
-                      onChange={(e) => setOobConfirmPassword(e.target.value)}
-                      placeholder="Confirm new password"
-                      required
-                      className="mun-login-input"
-                    />
-
-                    <button
-                      type="submit"
-                      disabled={submitting || oobVerifying}
-                      className="mun-login-submit-btn"
-                    >
-                      {submitting ? 'Saving...' : 'Confirm Password Reset'}
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onClearResetOobCode?.();
-                        resetToLogin(true);
-                      }}
-                      className="mun-login-secondary-btn"
-                    >
-                      Back to Login
-                    </button>
-                  </form>
-                )}
-
-                <div className="mun-login-trust-row">
-                  <div className="mun-login-trust-item">
-                    <ShieldCheck className="h-3.5 w-3.5 text-[#0f3c85] shrink-0" />
-                    <span>Secure Login</span>
-                  </div>
-                  <div className="mun-login-trust-item">
-                    <Lock className="h-3.5 w-3.5 text-[#dc2626] shrink-0" />
-                    <span>SMS OTP</span>
-                  </div>
-                  <div className="mun-login-trust-item">
-                    <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
-                    <span>3-Layer Auth</span>
-                  </div>
-                </div>
-              </section>
+              <div className="mun-portal-quick-actions">
+                <a href="/?public=booking" className="mun-portal-quick-action-btn">
+                  <Calendar className="h-4 w-4 text-slate-600" aria-hidden="true" />
+                  <span>Book New Slot</span>
+                </a>
+                <a href="/?public=booking&mode=track" className="mun-portal-quick-action-btn">
+                  <Download className="h-4 w-4 text-slate-600" aria-hidden="true" />
+                  <span>Download Receipt/Slip</span>
+                </a>
+              </div>
             </div>
           </div>
-
-          {/* Curved Crimson/White Divider Wave */}
-          <svg
-            viewBox="0 0 1440 72"
-            preserveAspectRatio="none"
-            className="mun-portal-wave"
-            aria-hidden="true"
-          >
-            <path
-              d="M0,48 C360,92 1040,-10 1440,36 L1440,72 L0,72 Z"
-              fill="#dc2626"
-            />
-            <path
-              d="M0,56 C380,96 1050,6 1440,48 L1440,72 L0,72 Z"
-              fill="#ffffff"
-            />
-          </svg>
         </section>
 
-        {/* Our Digital & Computer Services Showcase */}
+        {/* Services Grid (2 Rows × 5 Columns) */}
         <section id="portal-services" className="mun-portal-services-section">
           <div className="mun-portal-container">
-            <div className="mun-portal-section-heading">
-              <span className="mun-portal-section-rule" aria-hidden="true" />
-              <div>
-                <h2 className="text-xl sm:text-2xl font-extrabold tracking-tight text-[#082356]">
-                  Our Digital &amp; Computer Services
-                </h2>
-                <p className="text-xs sm:text-sm font-medium text-slate-600 mt-0.5">
-                  Explore our wide range of citizen, CSC, banking &amp; business services
-                </p>
-              </div>
-              <span className="mun-portal-section-rule-right" aria-hidden="true" />
+            <div className="mun-portal-section-header">
+              <h2 className="mun-portal-section-title">
+                Our Digital &amp; Computer Services
+              </h2>
+              <p className="mun-portal-section-subtitle">
+                Explore our wide range of citizen, CSC, banking &amp; business services
+              </p>
+              <span className="mun-portal-section-underline" aria-hidden="true" />
             </div>
 
             <div className="mun-portal-services-grid">
-              {PORTAL_SERVICE_HIGHLIGHTS.map((srv) => {
-                const Icon = srv.icon;
-                return (
-                  <button
-                    key={srv.id}
-                    type="button"
-                    onClick={() => {
-                      setSelectedServiceNote(`${srv.label}: ${srv.desc}`);
-                      focusOfficialLogin();
-                    }}
-                    className="mun-portal-service-card"
-                  >
-                    <Icon className="h-7 w-7 text-[#0a3276]" />
-                    <span className="text-xs sm:text-sm font-bold leading-snug text-[#082356]">
-                      {srv.label}
-                    </span>
-                  </button>
-                );
-              })}
+              {PORTAL_SERVICE_CARDS.map((srv) => (
+                <button
+                  key={srv.id}
+                  type="button"
+                  onClick={() => setSelectedServiceNote(`${srv.label}: ${srv.desc}`)}
+                  className={`mun-portal-service-card ${srv.toneClass}`}
+                >
+                  <span className="mun-portal-service-emblem">{srv.emblem}</span>
+                  <span className="mun-portal-service-label">{srv.label}</span>
+                </button>
+              ))}
 
-              <button
-                type="button"
-                onClick={focusOfficialLogin}
+              <a
+                href="/?public=booking"
                 className="mun-portal-service-card mun-portal-service-card-featured"
               >
-                <ShieldCheck className="h-7 w-7 text-red-400" />
-                <span className="text-xs sm:text-sm font-bold leading-snug text-white inline-flex items-center gap-1">
-                  <span>Full Service Catalog</span>
-                  <ArrowRight className="h-3.5 w-3.5 text-red-400" />
+                <span className="inline-flex items-center gap-2.5">
+                  <span className="mun-portal-service-emblem">
+                    <ShieldCheck className="h-6 w-6 text-slate-200" aria-hidden="true" />
+                  </span>
+                  <span className="mun-portal-service-label">Full Service Catalog</span>
                 </span>
-              </button>
+                <ArrowRight className="h-4 w-4 text-rose-400 shrink-0" aria-hidden="true" />
+              </a>
             </div>
 
             {selectedServiceNote && (
-              <div className="mt-4 rounded-lg border border-blue-200 bg-blue-50 px-4 py-2.5 text-xs font-medium text-[#082356] flex items-center justify-between gap-3">
+              <div className="mt-4 rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 text-xs font-medium text-[#082356] flex flex-wrap items-center justify-between gap-3">
                 <span>{selectedServiceNote}</span>
-                <button
-                  type="button"
-                  onClick={() => setSelectedServiceNote(null)}
-                  className="text-xs font-bold text-[#dc2626] hover:underline shrink-0 cursor-pointer"
-                >
-                  Dismiss
-                </button>
+                <div className="flex items-center gap-3 shrink-0">
+                  <a
+                    href="/?public=booking"
+                    className="text-xs font-bold text-[#1d4ed8] hover:underline"
+                  >
+                    Book This Service &rarr;
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedServiceNote(null)}
+                    className="text-xs font-bold text-[#dc2626] hover:underline cursor-pointer"
+                  >
+                    Dismiss
+                  </button>
+                </div>
               </div>
             )}
 
-            <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
-              <a
-                href="/?public=booking"
-                className="mun-portal-btn-red"
-              >
-                <CalendarCheck className="h-4 w-4" />
-                <span>Book Appointment</span>
-                <ArrowRight className="h-4 w-4" />
-              </a>
-              <a href="#portal-contact" className="mun-portal-btn-navy">
-                <span>Contact Service Desk</span>
-                <ArrowRight className="h-4 w-4" />
-              </a>
-            </div>
-
-            {/* 3-Card Portal Info Strip */}
+            {/* Bottom Live Section (2 Columns Only) */}
             <div className="mun-portal-info-grid">
-              {/* Citizen Feedback & Care */}
+              {/* Left Card: Customer Feedback (Live Reviews) */}
               <div className="mun-portal-info-card">
-                <div className="flex items-start gap-3">
-                  <div className="h-10 w-10 rounded-full bg-blue-50 border border-blue-200 text-[#0a3276] flex items-center justify-center shrink-0">
-                    <MessageSquare className="h-5 w-5" />
+                <div className="space-y-3">
+                  <div className="mun-portal-info-heading">
+                    <MessageCircle className="h-4 w-4 text-[#082356]" aria-hidden="true" />
+                    <span>Customer Feedback (Live Reviews)</span>
                   </div>
-                  <div>
-                    <h3 className="text-sm font-extrabold text-[#082356]">Customer Feedback</h3>
-                    <p className="text-xs text-slate-600 mt-0.5">
-                      Share your experience or service suggestions with our Domkal center team.
+
+                  {reviewsLoading ? (
+                    <div className="flex items-center gap-2 text-xs text-slate-500 py-2">
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                      <span>Loading verified reviews...</span>
+                    </div>
+                  ) : reviews.length === 0 ? (
+                    <p className="text-xs text-slate-500 leading-relaxed py-2">
+                      No published citizen reviews yet. Verified feedback submitted with consent appears here automatically.
                     </p>
-                  </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {reviews.slice(0, 3).map((rev) => (
+                        <div key={rev.id} className="flex items-start gap-2.5 text-xs text-slate-700">
+                          <div
+                            className="inline-flex items-center gap-0.5 shrink-0 pt-0.5"
+                            aria-label={`${rev.rating} out of 5 stars`}
+                          >
+                            {[1, 2, 3, 4, 5].map((n) => (
+                              <Star
+                                key={n}
+                                className={`h-3.5 w-3.5 ${
+                                  n <= rev.rating
+                                    ? 'fill-amber-400 text-amber-400'
+                                    : 'text-slate-300'
+                                }`}
+                                aria-hidden="true"
+                              />
+                            ))}
+                          </div>
+                          <p className="leading-snug text-slate-700">
+                            {rev.comment}{' '}
+                            <span className="font-semibold text-slate-900">– {rev.author}</span>
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
-                <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100">
-                  <button
-                    type="button"
-                    onClick={focusOfficialLogin}
-                    className="mun-portal-btn-navy text-xs h-9 px-3.5"
-                  >
-                    <span>Portal Feedback</span>
-                    <ArrowRight className="h-3.5 w-3.5" />
-                  </button>
-                  <a
-                    href={`mailto:${BRAND.supportEmail}?subject=Customer%20Feedback`}
-                    className="text-xs font-bold text-[#0a3276] hover:text-[#dc2626] hover:underline"
-                  >
-                    Email Support
-                  </a>
-                </div>
+
+                <button
+                  type="button"
+                  onClick={openOfficialLoginModal}
+                  className="mun-portal-btn-blue"
+                >
+                  <span>Portal Feedback</span>
+                  <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
               </div>
 
-              {/* Notice & Security Highlights */}
+              {/* Right Card: Notice Board (Live Announcements) */}
               <div id="portal-notices" className="mun-portal-info-card">
-                <div>
-                  <div className="flex items-center justify-between gap-2 mb-2">
-                    <div className="flex items-center gap-2">
-                      <Bell className="h-4 w-4 text-[#dc2626]" />
-                      <h3 className="text-sm font-extrabold text-[#082356]">Notice Board</h3>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={focusOfficialLogin}
-                      className="text-xs font-bold text-[#dc2626] hover:underline cursor-pointer"
-                    >
-                      Portal Access &rarr;
-                    </button>
+                <div className="space-y-3">
+                  <div className="mun-portal-info-heading">
+                    <Bell className="h-4 w-4 text-[#dc2626]" aria-hidden="true" />
+                    <span>Notice Board (Live Announcements)</span>
                   </div>
-                  <ul className="space-y-1.5 text-xs text-slate-700">
-                    <li className="flex items-center gap-2">
-                      <span className="h-1.5 w-1.5 rounded-full bg-[#dc2626] shrink-0" />
-                      <span>3-Layer Staff Auth Active (Password, CAPTCHA, SMS OTP)</span>
-                    </li>
-                    <li className="flex items-center gap-2">
-                      <span className="h-1.5 w-1.5 rounded-full bg-[#0a3276] shrink-0" />
-                      <span>CSC Digital Seva, WBSEDCL &amp; PVC Card Counter Open</span>
-                    </li>
-                    <li className="flex items-center gap-2">
-                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-600 shrink-0" />
-                      <span>Online Appointments &amp; Receipt Verification Enabled</span>
-                    </li>
-                  </ul>
-                </div>
-              </div>
 
-              {/* Business Hours & Contact */}
-              <div id="portal-contact" className="mun-portal-info-card">
-                <div>
-                  <div className="flex items-center gap-2 mb-2">
-                    <Clock className="h-4 w-4 text-[#0a3276]" />
-                    <h3 className="text-sm font-extrabold text-[#082356]">Business Hours &amp; Contact</h3>
-                  </div>
-                  <div className="space-y-1.5 text-xs text-slate-700">
-                    <div className="flex items-center gap-2 font-semibold text-[#082356]">
-                      <Phone className="h-3.5 w-3.5 text-[#0a3276]" />
-                      <a href="tel:+918101352105" className="hover:underline">+91 8101352105</a>
+                  {noticesLoading ? (
+                    <div className="flex items-center gap-2 text-xs text-slate-500 py-2">
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                      <span>Loading live announcements...</span>
                     </div>
-                    <div className="flex items-center gap-2">
-                      <Mail className="h-3.5 w-3.5 text-[#dc2626]" />
-                      <a href={`mailto:${BRAND.supportEmail}`} className="uppercase font-medium hover:underline">
-                        {BRAND.supportEmail}
-                      </a>
-                    </div>
-                    <div className="flex items-center gap-2 text-slate-600">
-                      <Clock className="h-3.5 w-3.5 text-slate-500" />
-                      <span>Mon – Sat · 9:00 AM – 8:00 PM IST</span>
-                    </div>
-                  </div>
+                  ) : notices.length === 0 ? (
+                    <p className="text-xs text-slate-500 leading-relaxed py-2">
+                      No active announcements published right now. Official counter updates and holiday notices appear here automatically.
+                    </p>
+                  ) : (
+                    <ul className="space-y-2 text-xs text-slate-700">
+                      {notices.slice(0, 3).map((item) => (
+                        <li key={item.id} className="flex items-start gap-2">
+                          <Calendar className="h-3.5 w-3.5 text-slate-400 shrink-0 mt-0.5" aria-hidden="true" />
+                          <span className="leading-snug">
+                            <span className="font-semibold text-[#082356]">
+                              {formatNoticeDate(item.date)}:
+                            </span>{' '}
+                            {item.title}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                 </div>
-                <a
-                  href={CENTER_MAPS_URL}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="mun-portal-btn-red text-xs h-9"
+
+                <button
+                  type="button"
+                  onClick={() => setIsNoticesModalOpen(true)}
+                  className="mun-portal-notice-link"
                 >
-                  <span>Get Directions</span>
-                  <ArrowRight className="h-3.5 w-3.5" />
-                </a>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        {/* Bottom Navy Locator & About Strip */}
-        <section id="portal-about" className="mun-portal-locator-bar">
-          <div className="mun-portal-container mun-portal-locator-grid">
-            <div className="flex items-center gap-3">
-              <div className="h-10 w-10 rounded-full bg-red-600/20 border border-red-400/40 flex items-center justify-center shrink-0">
-                <MapPin className="h-5 w-5 text-red-400" />
-              </div>
-              <div>
-                <div className="text-sm font-extrabold text-white">GPS Centre Locator</div>
-                <div className="text-xs text-blue-200">
-                  Mamudpur, Juginda, Domkal, Murshidabad, WB 742406
-                </div>
-                <a
-                  href={CENTER_MAPS_URL}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 mt-1 text-xs font-bold text-red-300 hover:text-white"
-                >
-                  <span>Open Maps</span>
-                  <ArrowRight className="h-3 w-3" />
-                </a>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-3">
-              <div className="h-11 w-11 rounded-lg bg-white p-1.5 flex items-center justify-center shrink-0">
-                <img
-                  src={BRAND.cscLogoPath}
-                  alt="CSC Logo"
-                  className="h-full w-full object-contain"
-                />
-              </div>
-              <div>
-                <div className="text-sm font-extrabold text-white">Digital Service Portal</div>
-                <div className="text-xs text-blue-200">
-                  Citizen Applications, CSC Services, Billing &amp; Real-Time Tracking
-                </div>
-              </div>
-            </div>
-
-            <div>
-              <div className="text-sm font-extrabold text-white mb-1">Official Portal</div>
-              <a
-                href={BRAND.websiteUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 text-xs text-blue-200 hover:text-white"
-              >
-                <Globe className="h-3.5 w-3.5 text-blue-300" />
-                <span>www.muncomputer.org</span>
-              </a>
-            </div>
-
-            <div>
-              <div className="text-sm font-extrabold text-white mb-1">Quick Links</div>
-              <div className="flex flex-wrap items-center gap-2 text-xs text-blue-200">
-                <a href="#portal-home" className="hover:text-white">Home</a>
-                <span>|</span>
-                <a href="#portal-about" className="hover:text-white">About</a>
-                <span>|</span>
-                <a href="#portal-services" className="hover:text-white">Services</a>
-                <span>|</span>
-                <a href="#portal-notices" className="hover:text-white">Notices</a>
-                <span>|</span>
-                <a href="#portal-contact" className="hover:text-white">Contact</a>
+                  <span>View All Notices</span>
+                  <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
               </div>
             </div>
           </div>
         </section>
       </main>
 
-      <footer className="mun-login-footer">
-        <div className="mun-login-footer-version" title={`Build ${BRAND.version}`}>
-          Version v{BRAND.baseVersion}
+      {/* Dark Navy 4-Column Footer */}
+      <footer id="portal-contact" className="mun-portal-footer">
+        <div className="mun-portal-container">
+          <div id="portal-about" className="mun-portal-footer-grid">
+            {/* Column 1: Location */}
+            <div>
+              <h3 className="mun-portal-footer-heading">Location</h3>
+              <p className="text-xs leading-relaxed text-slate-300 max-w-xs">
+                Village Mamudpur, Chowmatha More, P.O. Juginda, P.S. Domkal, Murshidabad, WB - 742406
+              </p>
+              <a
+                href={CENTER_MAPS_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="mun-portal-footer-link mt-2.5"
+              >
+                <span>Open in Google Maps</span>
+                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </a>
+            </div>
+
+            {/* Column 2: CSC Authorized */}
+            <div className="flex flex-col items-start">
+              <h3 className="mun-portal-footer-heading">CSC Authorized</h3>
+              <div className="rounded-md bg-white px-2.5 py-1.5 inline-flex items-center justify-center mb-2">
+                <img
+                  src={BRAND.cscLogoPath}
+                  alt="CSC Common Service Centre"
+                  className="h-6 w-auto object-contain"
+                />
+              </div>
+              <span className="text-xs text-slate-300">Common Service Centre</span>
+            </div>
+
+            {/* Column 3: Official Portal */}
+            <div>
+              <h3 className="mun-portal-footer-heading">Official Portal</h3>
+              <a
+                href={BRAND.websiteUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-xs text-slate-200 hover:text-white hover:underline"
+              >
+                www.muncomputer.org
+              </a>
+            </div>
+
+            {/* Column 4: Quick Links */}
+            <div>
+              <h3 className="mun-portal-footer-heading">Quick Links</h3>
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 text-xs text-slate-300">
+                <a href="#portal-home" className="hover:text-white">Home</a>
+                <span aria-hidden="true">·</span>
+                <a href="/?public=booking" className="hover:text-white">Book Appointment</a>
+                <span aria-hidden="true">·</span>
+                <a href="/?public=booking&mode=track" className="hover:text-white">
+                  Track &amp; Download Slip
+                </a>
+                <span aria-hidden="true">·</span>
+                <a href="#portal-notices" className="hover:text-white">Notices</a>
+                <span aria-hidden="true">·</span>
+                <a href="#portal-contact" className="hover:text-white">Contact</a>
+              </div>
+            </div>
+          </div>
+
+          <div className="mun-login-footer">
+            <div className="mun-login-footer-version" title={`Build ${BRAND.version}`}>
+              Version v{BRAND.baseVersion}
+            </div>
+            <div>{BRAND.copyrightNotice}</div>
+          </div>
         </div>
-        <div>{BRAND.copyrightNotice}</div>
       </footer>
+
+      {/* Floating WhatsApp Button */}
+      <a
+        href={WHATSAPP_URL}
+        target="_blank"
+        rel="noopener noreferrer"
+        aria-label="Chat on WhatsApp"
+        className="mun-portal-whatsapp-float"
+      >
+        <span className="mun-portal-whatsapp-text">Chat on WhatsApp</span>
+        <span className="mun-portal-whatsapp-circle" aria-hidden="true">
+          <MessageCircle className="h-5 w-5 fill-current" />
+        </span>
+      </a>
+
+      {/* Notices Modal Popup */}
+      {isNoticesModalOpen && (
+        <div
+          className="mun-login-modal-backdrop"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setIsNoticesModalOpen(false);
+          }}
+        >
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-label="All Live Announcements"
+            className="mun-login-card"
+          >
+            <button
+              type="button"
+              onClick={() => setIsNoticesModalOpen(false)}
+              aria-label="Close notices"
+              className="mun-login-modal-close"
+            >
+              <X className="h-5 w-5" />
+            </button>
+
+            <div className="pr-8">
+              <h2 className="text-lg font-extrabold text-[#082356]">
+                Notice Board (Live Announcements)
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Official announcements and upcoming counter holiday notices
+              </p>
+            </div>
+
+            {notices.length === 0 ? (
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 text-xs text-slate-600 text-center">
+                No active announcements published right now.
+              </div>
+            ) : (
+              <ul className="space-y-2.5 max-h-80 overflow-y-auto pr-1">
+                {notices.map((item) => (
+                  <li
+                    key={item.id}
+                    className="rounded-lg border border-slate-200 bg-slate-50 p-3 flex items-start gap-2.5 text-xs"
+                  >
+                    <Calendar className="h-4 w-4 text-[#dc2626] shrink-0 mt-0.5" aria-hidden="true" />
+                    <div className="space-y-0.5">
+                      <div className="font-bold text-[#082356]">
+                        {formatNoticeDate(item.date)}
+                      </div>
+                      <div className="text-slate-700 leading-snug">{item.title}</div>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setIsNoticesModalOpen(false)}
+              className="mun-login-secondary-btn"
+            >
+              Close
+            </button>
+          </section>
+        </div>
+      )}
+
+      {/* Official Login Modal Popup (Triggered by "Official Login" button) */}
+      {isLoginModalOpen && (
+        <div
+          className="mun-login-modal-backdrop"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) closeOfficialLoginModal();
+          }}
+        >
+          <section
+            id="official-login-card"
+            role="dialog"
+            aria-modal="true"
+            aria-label={`${BRAND.name} Official Login`}
+            className="mun-login-card"
+          >
+            <button
+              type="button"
+              onClick={closeOfficialLoginModal}
+              disabled={submitting || sendingOtp}
+              aria-label="Close login modal"
+              className="mun-login-modal-close"
+            >
+              <X className="h-5 w-5" />
+            </button>
+
+            <header className="mun-login-header">
+              <BrandLogo variant="login" />
+              <div className="mun-login-brand-titles">
+                <h2 className="mun-login-heading" aria-label={BRAND.name}>
+                  MUN <span className="mun-login-heading-accent">COMPUTER</span>
+                </h2>
+                <p className="mun-login-restricted">{BRAND.portalRestrictedNotice}</p>
+              </div>
+            </header>
+
+            {successMsg && (
+              <div className="mun-login-banner-success" role="status">
+                <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />
+                <span>{successMsg}</span>
+              </div>
+            )}
+
+            {errorMsg && (
+              <div className="mun-login-banner-error" role="alert">
+                <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+                <span>{errorMsg}</span>
+              </div>
+            )}
+
+            {step === 'LOGIN' && (
+              <form onSubmit={handleMainLoginSubmit} className="mun-login-form">
+                <div className="mun-login-field-group">
+                  <label htmlFor="erp-user-id" className="mun-login-label">
+                    User ID
+                  </label>
+                  <div className="mun-login-input-wrap">
+                    <span className="mun-login-input-icon" aria-hidden="true">
+                      <User className="h-4 w-4" />
+                    </span>
+                    <input
+                      id="erp-user-id"
+                      ref={userIdInputRef}
+                      type="text"
+                      autoComplete="username"
+                      value={userId}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setUserId(val);
+                        handleIdentifierOrPasswordChange(val, password, rememberMe);
+                      }}
+                      placeholder="MC2627110001"
+                      required
+                      className="mun-login-input mun-login-input-with-icon"
+                    />
+                  </div>
+                </div>
+
+                <div className="mun-login-field-group">
+                  <label htmlFor="erp-password" className="mun-login-label">
+                    Password
+                  </label>
+                  <div className="mun-login-input-wrap">
+                    <span className="mun-login-input-icon" aria-hidden="true">
+                      <Lock className="h-4 w-4" />
+                    </span>
+                    <input
+                      id="erp-password"
+                      type={showPassword ? 'text' : 'password'}
+                      autoComplete="current-password"
+                      value={password}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setPassword(val);
+                        handleIdentifierOrPasswordChange(userId, val, rememberMe);
+                      }}
+                      placeholder="Enter your password"
+                      required
+                      className="mun-login-input mun-login-input-with-icon mun-login-input-with-toggle"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((prev) => !prev)}
+                      aria-label={showPassword ? 'Hide password' : 'Show password'}
+                      className="mun-login-visibility-btn"
+                    >
+                      {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="mun-login-field-group">
+                  <div className="mun-login-label-row">
+                    <label htmlFor="erp-captcha-answer" className="mun-login-label">
+                      Security CAPTCHA
+                    </label>
+                  </div>
+
+                  <div className="mun-login-captcha-row">
+                    <div className="mun-login-captcha-box">
+                      {captcha?.svg ? (
+                        <img
+                          src={resolveCaptchaImageSrc(captcha.svg)}
+                          alt="Security CAPTCHA Challenge"
+                          className="mun-login-captcha-img"
+                        />
+                      ) : (
+                        <span className="text-xs text-slate-500 px-2">
+                          {captchaLoading ? 'Loading...' : 'Unavailable'}
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void loadCaptcha(true)}
+                        disabled={captchaLoading}
+                        aria-label="Refresh CAPTCHA"
+                        className="mun-login-captcha-refresh-btn"
+                      >
+                        <RefreshCw
+                          className={`h-3.5 w-3.5 ${captchaLoading ? 'animate-spin' : ''}`}
+                        />
+                        <span>Refresh</span>
+                      </button>
+                    </div>
+
+                    <div className="mun-login-captcha-input-wrap">
+                      <input
+                        id="erp-captcha-answer"
+                        type="text"
+                        value={captchaAnswer}
+                        onChange={(e) => setCaptchaAnswer(e.target.value)}
+                        placeholder="Enter 5-character CAPTCHA"
+                        maxLength={8}
+                        autoComplete="off"
+                        required={!otpChallengeId}
+                        disabled={Boolean(otpChallengeId)}
+                        className="mun-login-input mun-login-input-mono uppercase"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="mun-login-field-group">
+                  <div className="mun-login-label-row">
+                    <label htmlFor="erp-sms-otp" className="mun-login-label">
+                      SMS OTP
+                    </label>
+                    {otpChallengeId && maskedMobile && (
+                      <span className="text-xs font-medium text-blue-700">
+                        Sent to {maskedMobile}
+                      </span>
+                    )}
+                  </div>
+
+                  {sandboxOtpPreview && (
+                    <div className="mun-login-banner-sandbox">
+                      Development OTP Preview:{' '}
+                      <span className="font-bold font-mono">{sandboxOtpPreview}</span>
+                    </div>
+                  )}
+
+                  <div className="mun-login-otp-row">
+                    <button
+                      type="button"
+                      onClick={() => void handleSendOtpFlow()}
+                      disabled={sendingOtp || submitting || (Boolean(otpChallengeId) && resendCooldown > 0)}
+                      className="mun-login-send-otp-btn"
+                    >
+                      {sendingOtp ? (
+                        <>
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          <span>Sending...</span>
+                        </>
+                      ) : otpChallengeId && resendCooldown > 0 ? (
+                        <span>Resend ({resendCooldown}s)</span>
+                      ) : (
+                        <span>Send OTP</span>
+                      )}
+                    </button>
+
+                    <div className="mun-login-otp-input-wrap mun-login-input-wrap">
+                      <span className="mun-login-input-icon" aria-hidden="true">
+                        <Smartphone className="h-4 w-4" />
+                      </span>
+                      <input
+                        id="erp-sms-otp"
+                        ref={smsOtpInputRef}
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={6}
+                        value={smsOtp}
+                        onChange={(e) => setSmsOtp(e.target.value)}
+                        placeholder="Enter 6-digit OTP"
+                        autoComplete="one-time-code"
+                        className="mun-login-input mun-login-input-with-icon mun-login-input-mono"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="mun-login-meta-row">
+                  <label className="mun-login-checkbox-label">
+                    <input
+                      type="checkbox"
+                      checked={rememberMe}
+                      onChange={(e) => {
+                        const nextRemember = e.target.checked;
+                        setRememberMe(nextRemember);
+                        handleIdentifierOrPasswordChange(userId, password, nextRemember);
+                      }}
+                      className="mun-login-checkbox"
+                    />
+                    <span>Keep session active (up to 4 hrs)</span>
+                  </label>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setErrorMsg(null);
+                      setSuccessMsg(null);
+                      setForgotUserId(userId.trim());
+                      setForgotChallengeId('');
+                      setStep('FORGOT_PASSWORD');
+                    }}
+                    className="mun-login-link-btn"
+                  >
+                    Forgot Password?
+                  </button>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={submitting || sendingOtp}
+                  className="mun-login-submit-btn"
+                >
+                  {(submitting || sendingOtp) && (
+                    <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                  )}
+                  <span>
+                    {submitting
+                      ? 'Verifying OTP & Logging In...'
+                      : sendingOtp
+                        ? 'Sending OTP...'
+                        : 'Continue'}
+                  </span>
+                </button>
+              </form>
+            )}
+
+            {step === 'DEVICE_PENDING' && pendingDevice && (
+              <div className="mun-login-form text-center">
+                <div className="mx-auto h-10 w-10 rounded-full bg-amber-100 text-amber-700 flex items-center justify-center">
+                  <ShieldCheck className="h-5 w-5" />
+                </div>
+                <div className="space-y-1">
+                  <h3 className="text-sm font-bold text-slate-950">
+                    Master Admin Device Approval Required
+                  </h3>
+                  <p className="text-xs text-slate-600">
+                    {pendingDevice.quotaExceeded
+                      ? `Global approved device quota (${pendingDevice.approvedDeviceCount ?? 3}/${pendingDevice.maxApprovedDevices ?? 3}) is full. Ask Master Admin to approve this device.`
+                      : 'This device is pending verification by Master Admin before dashboard access is allowed.'}
+                  </p>
+                  <p className="text-xs font-mono font-semibold text-slate-800 pt-1">
+                    Device ID: {pendingDevice.deviceId}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => resetToLogin(true)}
+                  className="mun-login-secondary-btn"
+                >
+                  Return to Sign In
+                </button>
+              </div>
+            )}
+
+            {step === 'FORGOT_PASSWORD' && (
+              <div className="mun-login-form">
+                <div className="space-y-1">
+                  <h3 className="text-sm font-bold text-slate-950">
+                    Reset Account Password
+                  </h3>
+                  <p className="text-xs text-slate-600">
+                    Verify your registered mobile OTP to set a new password.
+                  </p>
+                </div>
+
+                {!forgotChallengeId ? (
+                  <form onSubmit={handleRequestForgotOtp} className="mun-login-form">
+                    <div className="mun-login-field-group">
+                      <label htmlFor="forgot-user-id" className="mun-login-label">
+                        User ID
+                      </label>
+                      <input
+                        id="forgot-user-id"
+                        type="text"
+                        value={forgotUserId}
+                        onChange={(e) => setForgotUserId(e.target.value)}
+                        placeholder="MC2627110001"
+                        required
+                        className="mun-login-input"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={submitting}
+                      className="mun-login-submit-btn"
+                    >
+                      {submitting ? 'Sending OTP...' : 'Send Reset OTP'}
+                    </button>
+                  </form>
+                ) : (
+                  <form onSubmit={handleCompleteForgotReset} className="mun-login-form">
+                    {forgotSandboxOtp && (
+                      <div className="mun-login-banner-sandbox">
+                        Development OTP Preview:{' '}
+                        <span className="font-bold font-mono">{forgotSandboxOtp}</span>
+                      </div>
+                    )}
+                    <p className="text-xs text-slate-600">
+                      OTP sent to {forgotMaskedMobile || 'registered mobile'}.
+                    </p>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={6}
+                      value={forgotOtp}
+                      onChange={(e) => setForgotOtp(e.target.value)}
+                      placeholder="6-digit SMS OTP"
+                      required
+                      className="mun-login-input mun-login-input-mono"
+                    />
+                    <div className="mun-login-input-wrap">
+                      <input
+                        type={showNewPassword ? 'text' : 'password'}
+                        autoComplete="new-password"
+                        value={newPassword}
+                        onChange={(e) => setNewPassword(e.target.value)}
+                        placeholder="New strong password (12+ chars)"
+                        required
+                        className="mun-login-input mun-login-input-with-toggle"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowNewPassword((p) => !p)}
+                        aria-label={showNewPassword ? 'Hide password' : 'Show password'}
+                        className="mun-login-visibility-btn"
+                      >
+                        {showNewPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                      </button>
+                    </div>
+                    <input
+                      type={showNewPassword ? 'text' : 'password'}
+                      autoComplete="new-password"
+                      value={confirmNewPassword}
+                      onChange={(e) => setConfirmNewPassword(e.target.value)}
+                      placeholder="Confirm new password"
+                      required
+                      className="mun-login-input"
+                    />
+                    <button
+                      type="submit"
+                      disabled={submitting}
+                      className="mun-login-submit-btn"
+                    >
+                      {submitting ? 'Updating...' : 'Reset Password'}
+                    </button>
+                  </form>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => resetToLogin(true)}
+                  className="mun-login-secondary-btn"
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" />
+                  <span>Back to Login</span>
+                </button>
+              </div>
+            )}
+
+            {step === 'OOB_RESET' && (
+              <form onSubmit={handleOobResetSubmit} className="mun-login-form">
+                <div className="space-y-1">
+                  <h3 className="text-sm font-bold text-slate-950">
+                    Set New Password
+                  </h3>
+                  {oobVerifying ? (
+                    <p className="text-xs text-slate-600">Verifying reset link...</p>
+                  ) : (
+                    <p className="text-xs text-slate-600">
+                      Resetting password for {oobEmail || 'your account'}.
+                    </p>
+                  )}
+                </div>
+
+                <input
+                  type="password"
+                  autoComplete="new-password"
+                  value={oobNewPassword}
+                  onChange={(e) => setOobNewPassword(e.target.value)}
+                  placeholder="New strong password"
+                  required
+                  className="mun-login-input"
+                />
+                <input
+                  type="password"
+                  autoComplete="new-password"
+                  value={oobConfirmPassword}
+                  onChange={(e) => setOobConfirmPassword(e.target.value)}
+                  placeholder="Confirm new password"
+                  required
+                  className="mun-login-input"
+                />
+
+                <button
+                  type="submit"
+                  disabled={submitting || oobVerifying}
+                  className="mun-login-submit-btn"
+                >
+                  {submitting ? 'Saving...' : 'Confirm Password Reset'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClearResetOobCode?.();
+                    resetToLogin(true);
+                  }}
+                  className="mun-login-secondary-btn"
+                >
+                  Back to Login
+                </button>
+              </form>
+            )}
+          </section>
+        </div>
+      )}
     </div>
   );
 };

@@ -1643,6 +1643,7 @@ export interface AppointmentSlotInfo {
 
 export interface AppointmentConfirmationSlip {
   appointmentId: string;
+  financialYear?: string;
   tokenNumber: string;
   status: AppointmentStatus;
   confirmationMode: AppointmentConfirmationMode;
@@ -1669,6 +1670,14 @@ export interface AppointmentConfirmationSlip {
   assignedStaffName: string;
   qrPayload: string;
   bookedAt: string;
+  auditHistory?: Array<{
+    action: string;
+    actorUserId?: string;
+    actorRole?: string;
+    reason?: string;
+    notes?: string;
+    at: string;
+  }>;
   company: {
     companyName: string;
     fullAddress: string;
