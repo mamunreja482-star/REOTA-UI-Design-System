@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, Download, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react';
-import { AuditLogItem, SecurityLogItem, SessionItem } from '../modules/types';
+import { AuditLogItem, SecurityLogItem, SessionItem, UserProfile } from '../modules/types';
 import { securityRequest } from '../services/securityApi';
 import { phase08Api, TamperAuditEntry } from '../services/phase08Api';
 import { usePagination } from '../hooks/usePagination';
@@ -9,17 +9,24 @@ import { DataTable, TableColumn } from '../components/DataTable';
 import { StatusText } from '../components/StatusText';
 import { Button } from '../components/Button';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { RewardsWorkspacePanels } from './rewards/RewardsWorkspacePanels';
 
 /* ============================================================================
  * 1. LOGIN HISTORY, SECURITY LOGS & PHASE 08 BEFORE/AFTER AUDIT CHAIN
  * ========================================================================== */
 interface SecurityLogsPageProps {
   mode: 'login-history' | 'security-logs';
+  currentUser?: UserProfile;
+  initialTab?: 'security' | 'audit' | 'chain' | 'rewards';
+  initialTabSeq?: number;
   onShowToast: (type: 'success' | 'error' | 'info', title: string, description?: string) => void;
 }
 
 export const SecurityLogsPage: React.FC<SecurityLogsPageProps> = ({
   mode,
+  currentUser,
+  initialTab,
+  initialTabSeq = 0,
   onShowToast,
 }) => {
   const [securityLogs, setSecurityLogs] = useState<SecurityLogItem[]>([]);
@@ -30,7 +37,14 @@ export const SecurityLogsPage: React.FC<SecurityLogsPageProps> = ({
     totalEntriesChecked: number;
     brokenEntryUuid: string | null;
   } | null>(null);
-  const [tab, setTab] = useState<'security' | 'audit' | 'chain'>(mode === 'security-logs' ? 'chain' : 'security');
+  const [tab, setTab] = useState<'security' | 'audit' | 'chain' | 'rewards'>(
+    mode === 'security-logs' ? (initialTab ?? 'chain') : 'security'
+  );
+  useEffect(() => {
+    if (mode === 'security-logs' && initialTab) {
+      setTab(initialTab);
+    }
+  }, [mode, initialTab, initialTabSeq]);
   const [loading, setLoading] = useState(true);
 
   // Chain filters
@@ -325,6 +339,19 @@ export const SecurityLogsPage: React.FC<SecurityLogsPageProps> = ({
             >
               Admin Trail ({auditLogs.length})
             </button>
+            {currentUser && (
+              <button
+                type="button"
+                onClick={() => setTab('rewards')}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
+                  tab === 'rewards'
+                    ? 'bg-[#0B132B] text-white dark:bg-white dark:text-[#0B132B]'
+                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#0D2A6C]/90'
+                }`}
+              >
+                Rewards Audit &amp; Security
+              </button>
+            )}
           </div>
 
           {tab === 'chain' && (
@@ -358,39 +385,54 @@ export const SecurityLogsPage: React.FC<SecurityLogsPageProps> = ({
         </div>
       )}
 
-      <div className="bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
-        {mode === 'login-history' || tab === 'security' ? (
-          <DataTable
-            columns={secColumns}
-            data={paginatedSecItems}
-            rowKey={(l) => l.id}
-            loading={loading}
-            pagination={secPagination.paginationMeta}
-            onPageChange={secPagination.setPage}
-            onPageSizeChange={secPagination.setPageSize}
+      {mode === 'security-logs' && tab === 'rewards' && currentUser ? (
+        <div className="space-y-4">
+          <RewardsWorkspacePanels
+            activeTab="audit"
+            currentUser={currentUser}
+            onShowToast={onShowToast}
           />
-        ) : tab === 'chain' ? (
-          <DataTable
-            columns={chainColumns}
-            data={paginatedChainItems}
-            rowKey={(l) => l.auditUuid}
-            loading={loading}
-            pagination={chainPagination.paginationMeta}
-            onPageChange={chainPagination.setPage}
-            onPageSizeChange={chainPagination.setPageSize}
+          <RewardsWorkspacePanels
+            activeTab="transactions"
+            currentUser={currentUser}
+            onShowToast={onShowToast}
           />
-        ) : (
-          <DataTable
-            columns={auditColumns}
-            data={paginatedAuditItems}
-            rowKey={(l) => l.id}
-            loading={loading}
-            pagination={auditPagination.paginationMeta}
-            onPageChange={auditPagination.setPage}
-            onPageSizeChange={auditPagination.setPageSize}
-          />
-        )}
-      </div>
+        </div>
+      ) : (
+        <div className="bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
+          {mode === 'login-history' || tab === 'security' ? (
+            <DataTable
+              columns={secColumns}
+              data={paginatedSecItems}
+              rowKey={(l) => l.id}
+              loading={loading}
+              pagination={secPagination.paginationMeta}
+              onPageChange={secPagination.setPage}
+              onPageSizeChange={secPagination.setPageSize}
+            />
+          ) : tab === 'chain' ? (
+            <DataTable
+              columns={chainColumns}
+              data={paginatedChainItems}
+              rowKey={(l) => l.auditUuid}
+              loading={loading}
+              pagination={chainPagination.paginationMeta}
+              onPageChange={chainPagination.setPage}
+              onPageSizeChange={chainPagination.setPageSize}
+            />
+          ) : (
+            <DataTable
+              columns={auditColumns}
+              data={paginatedAuditItems}
+              rowKey={(l) => l.id}
+              loading={loading}
+              pagination={auditPagination.paginationMeta}
+              onPageChange={auditPagination.setPage}
+              onPageSizeChange={auditPagination.setPageSize}
+            />
+          )}
+        </div>
+      )}
     </div>
   );
 };

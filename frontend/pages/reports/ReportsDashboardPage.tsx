@@ -20,9 +20,12 @@ import { useCloudSync } from '../../services/cloudSync';
 import { extractFriendlyErrorMessage } from '../../services/firebase';
 import { subscribeReportAuditLogsFromFirestore } from '../../services/reportFirestore';
 import { Button } from '../../components/Button';
+import { RewardsWorkspacePanels } from '../rewards/RewardsWorkspacePanels';
 
 interface ReportsDashboardPageProps {
   currentUser: UserProfile;
+  initialModule?: 'ALL' | 'FEEDBACK_REWARDS';
+  initialModuleSeq?: number;
   onNavigate: (page: PageKey) => void;
   onQuickOpenReport?: (reportKey: string) => void;
   onShowToast: (type: 'success' | 'error' | 'info', title: string, description?: string) => void;
@@ -30,6 +33,8 @@ interface ReportsDashboardPageProps {
 
 export const ReportsDashboardPage: React.FC<ReportsDashboardPageProps> = ({
   currentUser,
+  initialModule,
+  initialModuleSeq = 0,
   onNavigate,
   onQuickOpenReport,
   onShowToast,
@@ -41,6 +46,14 @@ export const ReportsDashboardPage: React.FC<ReportsDashboardPageProps> = ({
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
   const [financialYear, setFinancialYear] = useState('ALL');
+  const [moduleFilter, setModuleFilter] = useState<'ALL' | 'FEEDBACK_REWARDS'>(
+    initialModule ?? 'ALL'
+  );
+  useEffect(() => {
+    if (initialModule) {
+      setModuleFilter(initialModule);
+    }
+  }, [initialModule, initialModuleSeq]);
   const [searchStaff, setSearchStaff] = useState('');
 
   const loadDashboard = useCallback(async () => {
@@ -144,7 +157,18 @@ export const ReportsDashboardPage: React.FC<ReportsDashboardPageProps> = ({
       </div>
 
       {/* Filters */}
-      <div className="bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 rounded-lg p-4 grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
+      <div className="bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 rounded-lg p-4 grid grid-cols-1 sm:grid-cols-5 gap-3 text-xs">
+        <div>
+          <label className="block font-medium text-slate-600 dark:text-slate-400 mb-1">Module</label>
+          <select
+            value={moduleFilter}
+            onChange={(e) => setModuleFilter(e.target.value as 'ALL' | 'FEEDBACK_REWARDS')}
+            className="w-full h-9 px-2.5 bg-white dark:bg-[#070D1F] border border-slate-200 dark:border-slate-700 rounded-md font-medium"
+          >
+            <option value="ALL">All Modules</option>
+            <option value="FEEDBACK_REWARDS">Module: Feedback &amp; Rewards</option>
+          </select>
+        </div>
         <div>
           <label className="block font-medium text-slate-600 dark:text-slate-400 mb-1">Financial Year</label>
           <select
@@ -183,6 +207,7 @@ export const ReportsDashboardPage: React.FC<ReportsDashboardPageProps> = ({
               setFromDate('');
               setToDate('');
               setFinancialYear('ALL');
+              setModuleFilter('ALL');
             }}
           >
             Reset Filters
@@ -190,8 +215,17 @@ export const ReportsDashboardPage: React.FC<ReportsDashboardPageProps> = ({
         </div>
       </div>
 
+      {/* Feedback & Rewards MIS Module View */}
+      {moduleFilter === 'FEEDBACK_REWARDS' && (
+        <RewardsWorkspacePanels
+          activeTab="reports"
+          currentUser={currentUser}
+          onShowToast={onShowToast}
+        />
+      )}
+
       {/* Primary KPI Grid */}
-      {kpis && (
+      {moduleFilter === 'ALL' && kpis && (
         <>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 rounded-lg p-4">
@@ -323,6 +357,7 @@ export const ReportsDashboardPage: React.FC<ReportsDashboardPageProps> = ({
       )}
 
       {/* Staff Performance & Module Activation Status */}
+      {moduleFilter === 'ALL' && (
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
         <div className="lg:col-span-7 bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 rounded-lg p-5">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
@@ -422,6 +457,7 @@ export const ReportsDashboardPage: React.FC<ReportsDashboardPageProps> = ({
           </div>
         </div>
       </div>
+      )}
     </div>
   );
 };

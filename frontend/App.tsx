@@ -371,6 +371,86 @@ function parsePublicAppointmentFromLocation(): PublicAppointmentRoute | null {
   return null;
 }
 
+interface SystemRouteMatch {
+  page: PageKey;
+  submenuKey?: string;
+  redirectTo?: string;
+}
+
+function resolveSystemRouteFromLocation(): SystemRouteMatch | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const pathname = (window.location.pathname || '/').replace(/\/+$/, '').toLowerCase() || '/';
+    const params = new URLSearchParams(window.location.search);
+    const pageParam = (params.get('page') || '').trim().toLowerCase();
+    const tabParam = (params.get('tab') || params.get('subtab') || params.get('section') || '')
+      .trim()
+      .toLowerCase();
+    const hashTab = (window.location.hash || '').replace(/^#/, '').trim().toLowerCase();
+    const requestedSub = tabParam || hashTab;
+
+    const isLegacyFeedbackPath =
+      pathname === '/feedback' ||
+      pathname === '/feedback-rewards' ||
+      pathname === '/operations/feedback' ||
+      pathname.startsWith('/feedback/') ||
+      pathname.startsWith('/feedback-rewards/') ||
+      pathname.startsWith('/operations/feedback/') ||
+      pageParam === 'feedback';
+
+    if (isLegacyFeedbackPath) {
+      const pathTail = pathname.split('/').filter(Boolean).pop() || '';
+      const targetKey =
+        pathTail === 'reports' || pathTail === 'reports-mis' || pathTail === 'mis'
+          ? 'reports'
+          : pathTail === 'audit' || pathTail === 'audit-logs' || pathTail === 'audit-security' || pathTail === 'security'
+            ? 'audit'
+            : pathTail === 'settings'
+              ? 'settings'
+              : requestedSub;
+
+      if (targetKey === 'reports' || targetKey === 'reports-mis' || targetKey === 'mis') {
+        return { page: 'reports', submenuKey: 'FEEDBACK_REWARDS', redirectTo: '/reports' };
+      }
+      if (targetKey === 'audit' || targetKey === 'audit-logs' || targetKey === 'audit-security' || targetKey === 'security') {
+        return { page: 'security-logs', submenuKey: 'rewards', redirectTo: '/settings/audit-logs' };
+      }
+      if (targetKey === 'settings') {
+        return { page: 'settings', submenuKey: 'rewards', redirectTo: '/settings' };
+      }
+      return { page: 'feedback' };
+    }
+
+    if (pathname === '/reports') {
+      const mod = (params.get('module') || '').trim().toLowerCase();
+      return {
+        page: 'reports',
+        submenuKey: mod === 'feedback' || mod === 'rewards' || mod === 'feedback-rewards' ? 'FEEDBACK_REWARDS' : undefined,
+      };
+    }
+    if (pathname === '/settings/audit-logs' || pathname === '/settings/security') {
+      return { page: 'security-logs', submenuKey: 'rewards' };
+    }
+    if (pathname === '/settings') {
+      const settingsTab = (params.get('tab') || '').trim().toLowerCase();
+      return {
+        page: 'settings',
+        submenuKey: settingsTab === 'rewards' ? 'rewards' : undefined,
+      };
+    }
+  } catch {
+    // Ignore URL parsing issues
+  }
+  return null;
+}
+
+const SYSTEM_ROUTE_PATHS: Partial<Record<PageKey, string>> = {
+  reports: '/reports',
+  'security-logs': '/settings/audit-logs',
+  settings: '/settings',
+  feedback: '/operations/feedback',
+};
+
 const INACTIVITY_TIMEOUT_MS = 60 * 60 * 1000; // 60 minutes
 
 export function MunComputerApp() {
@@ -384,17 +464,6 @@ export function MunComputerApp() {
     parseFirebaseResetOobCodeFromLocation()
   );
 
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const onPopState = () => {
-      setPublicVerifyCustomerId(parseVerifyCustomerIdFromLocation());
-      setPublicAppointmentRoute(parsePublicAppointmentFromLocation());
-      setFirebaseResetOobCode(parseFirebaseResetOobCodeFromLocation());
-    };
-    window.addEventListener('popstate', onPopState);
-    return () => window.removeEventListener('popstate', onPopState);
-  }, []);
-
   const [initialBootstrap] = useState(() => {
     const cachedPrefs = getCachedUiPrefs();
     let cachedUser: UserProfile | null = null;
@@ -402,11 +471,18 @@ export function MunComputerApp() {
       const raw = typeof window !== 'undefined' ? localStorage.getItem('mun_cached_user_profile') : null;
       if (raw) cachedUser = JSON.parse(raw);
     } catch {}
+    const sysRoute = resolveSystemRouteFromLocation();
+    const initialPage = (
+      cachedUser?.role === 'CUSTOMER'
+        ? 'customer-portal'
+        : sysRoute?.page ?? 'dashboard'
+    ) as PageKey;
     return {
       initialUser: cachedUser,
       readyForData: Boolean(cachedUser),
       authChecking: !cachedUser,
-      initialPage: (cachedUser?.role === 'CUSTOMER' ? 'customer-portal' : 'dashboard') as PageKey,
+      initialPage,
+      initialSystemRoute: sysRoute,
       theme: (cachedPrefs.theme ?? 'light') as ThemeMode,
       language: (cachedPrefs.language ?? 'en') as LanguageCode,
     };
@@ -477,7 +553,46 @@ export function MunComputerApp() {
   }>({});
   const [pageSubmenuState, setPageSubmenuState] = useState<
     Partial<Record<PageKey, { key: string; seq: number }>>
-  >({});
+  >(() => {
+    const sysRoute = initialBootstrap.initialSystemRoute;
+    if (sysRoute?.submenuKey) {
+      return { [sysRoute.page]: { key: sysRoute.submenuKey, seq: 1 } };
+    }
+    return {};
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const applyRouteFromUrl = () => {
+      const sysRoute = resolveSystemRouteFromLocation();
+      if (!sysRoute) return;
+      if (sysRoute.redirectTo && window.location.pathname !== sysRoute.redirectTo) {
+        window.history.replaceState({}, '', sysRoute.redirectTo);
+      }
+      setActivePage(sysRoute.page);
+      if (sysRoute.submenuKey) {
+        setPageSubmenuState((prev) => ({
+          ...prev,
+          [sysRoute.page]: {
+            key: sysRoute.submenuKey!,
+            seq: (prev[sysRoute.page]?.seq ?? 0) + 1,
+          },
+        }));
+      }
+    };
+    const initRoute = initialBootstrap.initialSystemRoute;
+    if (initRoute?.redirectTo) {
+      window.history.replaceState({}, '', initRoute.redirectTo);
+    }
+    const onPopState = () => {
+      setPublicVerifyCustomerId(parseVerifyCustomerIdFromLocation());
+      setPublicAppointmentRoute(parsePublicAppointmentFromLocation());
+      setFirebaseResetOobCode(parseFirebaseResetOobCodeFromLocation());
+      applyRouteFromUrl();
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [initialBootstrap.initialSystemRoute]);
   const [pendingReassignmentsCount, setPendingReassignmentsCount] = useState<number | undefined>(
     undefined
   );
@@ -1912,6 +2027,12 @@ export function MunComputerApp() {
       setInspectedUser(null);
     }
     setActivePage(page);
+    if (typeof window !== 'undefined') {
+      const targetPath = SYSTEM_ROUTE_PATHS[page];
+      if (targetPath && window.location.pathname !== targetPath) {
+        window.history.replaceState({}, '', targetPath);
+      }
+    }
     if (page === 'dashboard' || page === 'notifications') {
       if (Date.now() - lastWorkspaceLoadedAtRef.current > 30_000) {
         void loadPhase03Workspace(currentUserRef.current?.role, { applyUiPrefs: false });
@@ -2307,9 +2428,6 @@ export function MunComputerApp() {
         return (
           <CustomerFeedbackPage
             currentUser={user}
-            initialWorkspaceTab={pageSubmenuState.feedback?.key as any}
-            initialTabSeq={pageSubmenuState.feedback?.seq}
-            onWorkspaceTabChange={(tab) => setSubmenuForPage('feedback', tab)}
             onShowToast={showToast}
           />
         );
@@ -2461,6 +2579,8 @@ export function MunComputerApp() {
         return (
           <ReportsDashboardPage
             currentUser={user}
+            initialModule={pageSubmenuState.reports?.key as 'ALL' | 'FEEDBACK_REWARDS' | undefined}
+            initialModuleSeq={pageSubmenuState.reports?.seq}
             onNavigate={handleNavigate}
             onQuickOpenReport={(key) => {
               setQuickReportKey(key);
@@ -2522,6 +2642,8 @@ export function MunComputerApp() {
         return (
           <SettingsPage
             currentUser={user}
+            initialTab={pageSubmenuState.settings?.key as 'general' | 'rewards' | undefined}
+            initialTabSeq={pageSubmenuState.settings?.seq}
             onShowToast={showToast}
           />
         );
@@ -2587,7 +2709,15 @@ export function MunComputerApp() {
       case 'login-history':
         return <SecurityLogsPage mode="login-history" onShowToast={showToast} />;
       case 'security-logs':
-        return <SecurityLogsPage mode="security-logs" onShowToast={showToast} />;
+        return (
+          <SecurityLogsPage
+            mode="security-logs"
+            currentUser={user}
+            initialTab={pageSubmenuState['security-logs']?.key as 'security' | 'audit' | 'chain' | 'rewards' | undefined}
+            initialTabSeq={pageSubmenuState['security-logs']?.seq}
+            onShowToast={showToast}
+          />
+        );
       case 'sessions':
         return (
           <SessionsPage

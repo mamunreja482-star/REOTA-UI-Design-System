@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Server, Database, CheckCircle2, RefreshCw, Trash2 } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Server, Database, CheckCircle2, RefreshCw, Trash2, Gift } from 'lucide-react';
 import { BRAND } from '../assets/brand';
 import { UserProfile } from '../modules/types';
 import { API_CONFIG } from '../services/apiClient';
@@ -11,9 +11,12 @@ import { saveRuntimeSnapshotNow } from '../services/runtimeSync';
 import { runSafeAdditiveLocalMigration } from '../services/localMigrationService';
 import { Button } from '../components/Button';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { RewardsWorkspacePanels } from './rewards/RewardsWorkspacePanels';
 
 interface SettingsPageProps {
   currentUser?: UserProfile;
+  initialTab?: 'general' | 'rewards';
+  initialTabSeq?: number;
   onShowToast: (type: 'success' | 'error' | 'info', title: string, description?: string) => void;
 }
 
@@ -83,8 +86,18 @@ const SCHEMA_TABLES = [
 
 export const SettingsPage: React.FC<SettingsPageProps> = ({
   currentUser,
+  initialTab,
+  initialTabSeq = 0,
   onShowToast,
 }) => {
+  const [settingsTab, setSettingsTab] = useState<'general' | 'rewards'>(
+    initialTab ?? 'general'
+  );
+  useEffect(() => {
+    if (initialTab) {
+      setSettingsTab(initialTab);
+    }
+  }, [initialTab, initialTabSeq]);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [confirmClearDemoOpen, setConfirmClearDemoOpen] = useState(false);
   const [clearingDemo, setClearingDemo] = useState(false);
@@ -182,10 +195,51 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
   return (
     <div className="space-y-6 max-w-5xl">
-      <h2 className="text-xl font-bold text-[#0B132B] dark:text-white">
-        System Architecture &amp; Schema Blueprint
-      </h2>
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <h2 className="text-xl font-bold text-[#0B132B] dark:text-white">
+          System Settings &amp; Architecture
+        </h2>
+        <div className="inline-flex items-center gap-1 bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 p-1 rounded-lg">
+          <button
+            type="button"
+            onClick={() => setSettingsTab('general')}
+            className={`px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer transition-colors ${
+              settingsTab === 'general'
+                ? 'bg-[#0B132B] text-white dark:bg-[#2563EB]'
+                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+          >
+            General &amp; Architecture
+          </button>
+          <button
+            type="button"
+            onClick={() => setSettingsTab('rewards')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer transition-colors ${
+              settingsTab === 'rewards'
+                ? 'bg-[#0B132B] text-white dark:bg-[#2563EB]'
+                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+          >
+            <Gift className="h-3.5 w-3.5" />
+            Rewards Settings
+          </button>
+        </div>
+      </div>
 
+      {settingsTab === 'rewards' ? (
+        currentUser ? (
+          <RewardsWorkspacePanels
+            activeTab="settings"
+            currentUser={currentUser}
+            onShowToast={onShowToast}
+          />
+        ) : (
+          <div className="p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B132B] text-xs text-slate-500">
+            Sign in as Master Admin to manage expiry rules, scratch card policy, and wallet limits.
+          </div>
+        )
+      ) : (
+        <>
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Company & Branding */}
         <section className="bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 rounded-lg p-5 space-y-4">
@@ -363,6 +417,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         confirmLabel="Clear Demo Data"
         variant="danger"
       />
+        </>
+      )}
     </div>
   );
 };

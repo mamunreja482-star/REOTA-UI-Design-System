@@ -1036,6 +1036,37 @@ export const RewardsWorkspacePanels: React.FC<RewardsWorkspacePanelsProps> = ({
             <Button size="sm" variant="primary" loading={reportLoading} onClick={() => void handleLoadReports()} icon={<BarChart3 className="h-3.5 w-3.5" />}>
               Generate Report
             </Button>
+            {reportData && (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  const rows = [
+                    ['Metric Group', 'Metric', 'Value'],
+                    ['Scratch Summary', 'Total Issued', String(reportData.scratchSummary?.totalIssued ?? 0)],
+                    ['Scratch Summary', 'Winners Count', String(reportData.scratchSummary?.winnersCount ?? 0)],
+                    ['Scratch Summary', 'Total Won Amount', String(reportData.scratchSummary?.totalWonAmount ?? 0)],
+                    ['Scratch Summary', 'Total Redeemed Amount', String(reportData.scratchSummary?.totalRedeemedAmount ?? 0)],
+                    ['Referral Summary', 'Total Earning Events', String(reportData.referralSummary?.totalEarningEvents ?? 0)],
+                    ['Referral Summary', 'Total Credited Amount', String(reportData.referralSummary?.totalCreditedAmount ?? 0)],
+                    ['Referral Summary', 'Total Reversed Amount', String(reportData.referralSummary?.totalReversedAmount ?? 0)],
+                    ['Discount Summary', 'Discounted Invoices', String(reportData.discountSummary?.discountedInvoicesCount ?? 0)],
+                    ['Discount Summary', 'Total Reward Discount Granted', String(reportData.discountSummary?.totalRewardDiscountGranted ?? 0)],
+                  ];
+                  const csv = rows.map((r) => r.map((v) => `"${v.replace(/"/g, '""')}"`).join(',')).join('\n');
+                  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement('a');
+                  a.href = url;
+                  a.download = `feedback-rewards-mis-${reportFrom || 'all'}-to-${reportTo || 'all'}.csv`;
+                  a.click();
+                  URL.revokeObjectURL(url);
+                  onShowToast('success', 'CSV Exported', 'Feedback & Rewards MIS report downloaded.');
+                }}
+              >
+                Export CSV
+              </Button>
+            )}
           </div>
         }
       >
