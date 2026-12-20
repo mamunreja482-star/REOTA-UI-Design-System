@@ -133,7 +133,6 @@ const GROUPS: Array<
   | 'Overview'
   | 'Citizen Portal'
   | 'Operations'
-  | 'IndianOil LPG Management'
   | 'Finance'
   | 'Catalog & Team'
   | 'Reports & BI'
@@ -144,7 +143,6 @@ const GROUPS: Array<
   'Overview',
   'Citizen Portal',
   'Operations',
-  'IndianOil LPG Management',
   'Finance',
   'Catalog & Team',
   'Reports & BI',

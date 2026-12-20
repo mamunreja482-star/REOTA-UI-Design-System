@@ -1,5 +1,4 @@
-import React, { useState } from 'react';
-import { Sparkles, ArrowRight } from 'lucide-react';
+import React from 'react';
 import { Sidebar } from './Sidebar';
 import { TopNavbar } from './TopNavbar';
 import { HeroWorkspaceHeader } from './HeroWorkspaceHeader';
@@ -68,22 +67,6 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
 }) => {
   const cloudSync = useCloudSync();
   const { brightness } = useScreenBrightness();
-  const [commandInput, setCommandInput] = useState('');
-
-  const handleCommandSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const q = commandInput.trim().toLowerCase();
-    if (!q) return;
-    if (q.includes('annapurna') || q.includes('ration')) onNavigate('annapurna-yojana');
-    else if (q.includes('wbsedcl') || q.includes('electric') || q.includes('bill')) onNavigate('wbsedcl-billing');
-    else if (q.includes('customer') || q.includes('crm')) onNavigate('customers');
-    else if (q.includes('appoint') || q.includes('book')) onNavigate('appointments');
-    else if (q.includes('app')) onNavigate('applications');
-    else if (q.includes('report')) onNavigate('reports');
-    else if (q.includes('setting')) onNavigate('settings');
-    else onNavigate('dashboard');
-    setCommandInput('');
-  };
 
   useIsomorphicLayoutEffect(() => {
     if (typeof document === 'undefined') return;
@@ -167,54 +150,6 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
           onRequestLogout={onRequestLogout}
         />
 
-        {user.role !== 'CUSTOMER' && (
-          <div className="no-print bg-white dark:bg-[#0B132B] border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 lg:px-8 h-9 flex items-center gap-3 overflow-x-auto whitespace-nowrap">
-            <form onSubmit={handleCommandSubmit} className="flex items-center gap-2 min-w-[220px] flex-1 max-w-md">
-              <Sparkles className="h-3.5 w-3.5 text-[#0D2A6C] dark:text-blue-400 shrink-0" />
-              <input
-                type="text"
-                aria-label="Quick command bar"
-                value={commandInput}
-                onChange={(e) => setCommandInput(e.target.value)}
-                placeholder="Quick command: CRM, WBSEDCL, Annapurna, Appointments..."
-                className="flex-1 min-w-0 bg-transparent text-xs text-[#0B132B] dark:text-slate-100 placeholder:text-slate-400 focus:outline-none"
-              />
-              {commandInput.trim() && (
-                <button
-                  type="submit"
-                  aria-label="Run command"
-                  className="text-[#0D2A6C] dark:text-blue-300 hover:underline text-[11px] font-semibold inline-flex items-center gap-0.5 cursor-pointer shrink-0"
-                >
-                  Go <ArrowRight className="h-3 w-3" />
-                </button>
-              )}
-            </form>
-            <div className="hidden md:flex items-center gap-2 text-[11px] shrink-0">
-              {(
-                [
-                  { label: 'CRM', page: 'customers' },
-                  { label: 'Appointments', page: 'appointments' },
-                  { label: 'Annapurna', page: 'annapurna-yojana' },
-                  { label: 'WBSEDCL', page: 'wbsedcl-billing' },
-                ] as Array<{ label: string; page: PageKey }>
-              ).map((item) => (
-                <button
-                  key={item.page}
-                  type="button"
-                  onClick={() => onNavigate(item.page)}
-                  className={`px-2 py-0.5 rounded border transition-colors cursor-pointer ${
-                    activePage === item.page
-                      ? 'bg-[#0D2A6C] text-white border-[#0D2A6C]'
-                      : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-[#F4F6FA] dark:hover:bg-[#0D2A6C]/40'
-                  }`}
-                >
-                  {item.label}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-
         {showExpiryWarning && (
           <div className="no-print bg-amber-50 dark:bg-amber-950/50 border-b border-amber-200 dark:border-amber-900 px-4 sm:px-6 lg:px-8 py-2 text-xs text-amber-900 dark:text-amber-200 flex items-center justify-between gap-2">
             <span>
@@ -246,13 +181,14 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
           </div>
         )}
 
-        <div className="flex-1 min-h-0 overflow-y-auto print:overflow-visible flex flex-col">
         <HeroWorkspaceHeader
           activePage={activePage}
           user={user}
           onNavigate={onNavigate}
         />
-        <main className="min-w-0 flex-1 px-4 sm:px-6 lg:px-8 py-5 max-w-[1440px] w-full mx-auto">
+
+        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden print:overflow-visible flex flex-col">
+        <main className="min-w-0 flex-1 px-4 sm:px-6 lg:px-8 pt-3 pb-5 max-w-[1440px] w-full mx-auto">
           {children}
         </main>
 

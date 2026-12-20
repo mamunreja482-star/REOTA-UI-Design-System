@@ -7,7 +7,6 @@ export interface NavItemConfig {
     | 'Overview'
     | 'Citizen Portal'
     | 'Operations'
-    | 'IndianOil LPG Management'
     | 'Finance'
     | 'Catalog & Team'
     | 'Reports & BI'
@@ -121,8 +120,8 @@ export const SIDEBAR_NAV_ITEMS: NavItemConfig[] = [
   {
     id: 'indianoil-lpg',
     label: 'IndianOil LPG Management',
-    group: 'IndianOil LPG Management',
-    description: 'Standalone IndianOil LPG workspace reusing existing Customer CRM master with 19 sub-tabs including AI Assistant.',
+    group: 'Operations',
+    description: 'IndianOil LPG workspace under Operations (/operations/lpg) reusing existing Customer CRM master with 16 LPG sub-tabs including AI Assistant. Reports, Settings, and Audit Logs route to ERP core modules.',
     phaseStatus: 'Phase 03 Active',
     mysqlTables: [
       'lpg_connections',

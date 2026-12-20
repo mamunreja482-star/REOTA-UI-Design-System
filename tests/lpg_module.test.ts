@@ -95,11 +95,11 @@ async function createTestServer() {
 test('IndianOil LPG Management — 24-Scenario Devil’s Advocate Suite', async () => {
   const { server, reqJson, lpgStore } = await createTestServer();
   try {
-    // 01. Standalone top-level menu placement (NOT inside Operations, NO separate AI Assistant menu)
+    // 01. Menu placement inside Operations expandable group (NO separate top-level LPG group or AI Assistant menu)
     const lpgNav = SIDEBAR_NAV_ITEMS.filter((i) => i.id === 'indianoil-lpg');
     assert.equal(lpgNav.length, 1);
-    assert.equal(lpgNav[0].group, 'IndianOil LPG Management');
-    assert.equal(SIDEBAR_NAV_ITEMS.some((i) => i.group === 'Operations' && i.id === 'indianoil-lpg'), false);
+    assert.equal(lpgNav[0].group, 'Operations');
+    assert.equal(SIDEBAR_NAV_ITEMS.some((i) => (i.group as string) === 'IndianOil LPG Management'), false);
     assert.equal(SIDEBAR_NAV_ITEMS.some((i) => i.label.toLowerCase().includes('ai assistant')), false);
 
     // 02. Unauthenticated access rejected with 401

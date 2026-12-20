@@ -77,10 +77,81 @@ function unwrap<T>(res: { success?: boolean; data?: T; message?: string; error?:
   return res.data as T;
 }
 
+export function isLpgEndpointNotFoundError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { status?: number; code?: string; message?: string };
+  if (e.status === 404) return true;
+  const msg = String(e.message ?? '');
+  return /\bHTTP\s*404\b/i.test(msg) || /\b404\b.*not found/i.test(msg);
+}
+
+export function createEmptyLpgOverview(role = 'STAFF'): LpgOverviewPayload {
+  const todayIst = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
+  return {
+    role,
+    distributors: [],
+    connections: [],
+    bookings: [],
+    bookingEvents: [],
+    reminderRules: [],
+    reminders: [],
+    followUps: [],
+    deliveries: [],
+    services: [],
+    products: [],
+    productHistory: [],
+    collections: [],
+    paymentTransactions: [],
+    cashRegister: {
+      date: todayIst,
+      openingBalance: 0,
+      cashReceived: 0,
+      otherReceipts: 0,
+      expenses: 0,
+      refunds: 0,
+      bankDeposits: 0,
+      expectedClosingCash: 0,
+      notes: '',
+      updatedBy: '',
+      updatedAt: '',
+    },
+    cashClosings: [],
+    expenses: [],
+    notifications: [],
+    complaints: [],
+    aiAuditLogs: [],
+    auditLogs: [],
+    settings: {
+      moduleEnabled: false,
+      officialChargeDisclaimer: '',
+      smsProviderConfigured: false,
+      whatsappProviderConfigured: false,
+      requireRefVerificationBeforeDelivery: false,
+      updatedBy: '',
+      updatedAt: '',
+    },
+  };
+}
+
 export const lpgApi = {
   async getOverview(): Promise<LpgOverviewPayload> {
     const res = await securityRequest<LpgOverviewPayload>('/api/v1/lpg/overview');
     return unwrap(res);
+  },
+
+  async getOverviewSafe(): Promise<{
+    overview: LpgOverviewPayload;
+    endpointMissing404: boolean;
+  }> {
+    try {
+      const overview = await lpgApi.getOverview();
+      return { overview, endpointMissing404: false };
+    } catch (err) {
+      if (isLpgEndpointNotFoundError(err)) {
+        return { overview: createEmptyLpgOverview(), endpointMissing404: true };
+      }
+      throw err;
+    }
   },
 
   async searchConsumers(q = ''): Promise<LpgCrmConsumerSnapshot[]> {

@@ -335,17 +335,6 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   const userInitials = getUserInitials(userName);
   const dateLabel = getCompactDateLabelIST();
 
-  const quickNavLinks = useMemo(
-    () =>
-      [
-        { label: 'CRM', page: 'customers' as PageKey, perm: 'customers.VIEW' },
-        { label: 'Appointments', page: 'appointments' as PageKey, perm: 'appointments.VIEW' },
-        { label: 'Annapurna', page: 'annapurna-yojana' as PageKey, perm: 'applications.VIEW' },
-        { label: 'WBSEDCL', page: 'wbsedcl-billing' as PageKey, perm: 'transactions.VIEW' },
-      ].filter((item) => canAccess(item.perm)),
-    [canAccess]
-  );
-
   const moreModules = useMemo(() => {
     const servicesCountLabel =
       unifiedStats.totalServices > 0 ? `${unifiedStats.totalServices} services` : 'Catalog & rates';
@@ -492,31 +481,14 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 text-xs">
-            <span className="text-slate-400 dark:text-slate-500 font-medium mr-0.5">Quick:</span>
-            {quickNavLinks.map((link, idx) => (
-              <React.Fragment key={link.page}>
-                {idx > 0 && (
-                  <span className="text-slate-300 dark:text-slate-700 select-none" aria-hidden="true">
-                    |
-                  </span>
-                )}
-                <button
-                  type="button"
-                  onClick={() => onNavigate(link.page)}
-                  className="font-semibold text-[#0D2A6C] dark:text-blue-300 hover:underline cursor-pointer whitespace-nowrap px-0.5"
-                >
-                  {link.label}
-                </button>
-              </React.Fragment>
-            ))}
+          <div className="flex items-center justify-end shrink-0">
             <button
               type="button"
               onClick={handleRefresh}
               disabled={isRefreshing}
               aria-label="Refresh dashboard"
               title="Refresh live counters"
-              className="ml-1 inline-flex items-center justify-center h-7 w-7 rounded-md border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-50"
+              className="inline-flex items-center justify-center h-7 w-7 rounded-md border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-50"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
             </button>
@@ -719,7 +691,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             </button>
           </div>
 
-          <div className="divide-y divide-slate-100 dark:divide-slate-800 flex-1">
+          <div className="divide-y divide-slate-100 dark:divide-slate-800 flex-1 overflow-x-auto">
             {recentFiveApplications.map((app) => (
               <div
                 key={app.id}
