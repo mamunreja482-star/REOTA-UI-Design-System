@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { BRAND } from '../assets/brand';
+import { BRAND, resolveBrandLogoUrl } from '../assets/brand';
 import { sanitizePaymentQrImageUrl } from '../../shared/paymentQr';
 import {
   CompanyProfileSettings,
@@ -71,10 +71,7 @@ interface CachedBrandingState {
 
 function normalizeCompanyProfile(raw?: Partial<CompanyProfileSettings> | null): CompanyProfileSettings {
   const merged = { ...DEFAULT_COMPANY_PROFILE, ...(raw || {}) };
-  const logoTrimmed = String(merged.logoUrl || '').trim();
-  if (!logoTrimmed || logoTrimmed === BRAND.legacyLogoPath) {
-    merged.logoUrl = BRAND.logoPath;
-  }
+  merged.logoUrl = resolveBrandLogoUrl(merged.logoUrl, BRAND.logoPath);
   if (!String(merged.upiId || '').trim()) {
     merged.upiId = BRAND.defaultUpiId;
   }

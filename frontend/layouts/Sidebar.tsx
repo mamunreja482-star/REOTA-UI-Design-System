@@ -181,14 +181,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const navContent = (
     <div className="flex flex-col h-full bg-gradient-to-b from-[#071A4B] via-[#06143D] to-[#040E2B] text-white border-r border-[#122B6D] w-64 select-none">
       {/* Sidebar Brand Header */}
-      <div className="h-16 px-4 flex items-center justify-between border-b border-white/10 shrink-0 bg-[#06143D]/80">
+      <div className="h-16 px-3 flex items-center justify-between border-b border-white/10 shrink-0 bg-[#06143D]/80">
         <button
           type="button"
           onClick={() => {
             onNavigate(user.role === 'CUSTOMER' ? 'customer-portal' : 'dashboard');
             onCloseMobile();
           }}
-          className="flex items-center gap-2.5 min-w-0 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 rounded cursor-pointer"
+          className="flex items-center gap-2 min-w-0 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 rounded cursor-pointer"
         >
           <BrandLogo size="sm" showWordmark={false} logoSrc={logoSrc} />
           <div className="min-w-0">

@@ -31,6 +31,8 @@ import {
   WholesaleShop,
 } from '../../../shared/cscTypes';
 import { Button } from '../../components/Button';
+import { DataTablePagination } from '../../components/DataTablePagination';
+import { usePagination } from '../../hooks/usePagination';
 import { Modal } from '../../components/Modal';
 import { MobileNumberInput } from '../../components/MobileNumberInput';
 import { ErpCustomerItem, UserProfile } from '../../modules/types';
@@ -939,6 +941,16 @@ export const PvcPrintingPage: React.FC<PvcPrintingPageProps> = ({
     });
   }, [orders, ordersFilterMode, ordersSearch]);
 
+  const ordersPagination = usePagination({
+    moduleKey: 'pvc_orders',
+    totalItems: filteredOrders.length,
+    resetDeps: [ordersFilterMode, ordersSearch],
+  });
+  const pagedOrders = useMemo(
+    () => ordersPagination.pageItems(filteredOrders),
+    [ordersPagination.pageItems, filteredOrders]
+  );
+
   const customerProfiles = useMemo<PvcCustomerProfileSummary[]>(() => {
     if (apiProfiles.length > 0 && orders.length <= baseOrders.length && shops.length <= baseShops.length) {
       return apiProfiles;
@@ -1026,6 +1038,16 @@ export const PvcPrintingPage: React.FC<PvcPrintingPageProps> = ({
       );
     });
   }, [customerProfiles, profileModeFilter, profileSearch]);
+
+  const profilesPagination = usePagination({
+    moduleKey: 'pvc_profiles',
+    totalItems: filteredProfiles.length,
+    resetDeps: [profileModeFilter, profileSearch],
+  });
+  const pagedProfiles = useMemo(
+    () => profilesPagination.pageItems(filteredProfiles),
+    [profilesPagination.pageItems, filteredProfiles]
+  );
 
   const runPvcReport = useCallback(
     async (
@@ -1841,7 +1863,7 @@ export const PvcPrintingPage: React.FC<PvcPrintingPageProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800">
-                  {filteredOrders.map((o) => {
+                  {pagedOrders.map((o) => {
                     const isAppLinked = Boolean(o.parentApplicationId || o.parentApplicationNo);
                     const resolvedInvoiceNo = o.invoiceNo || `INV-${o.orderId}`;
                     return (
@@ -1977,6 +1999,14 @@ export const PvcPrintingPage: React.FC<PvcPrintingPageProps> = ({
                 </tbody>
               </table>
             </div>
+            <DataTablePagination
+              totalItems={filteredOrders.length}
+              page={ordersPagination.page}
+              pageSize={ordersPagination.pageSize}
+              onPageChange={ordersPagination.setPage}
+              onPageSizeChange={ordersPagination.setPageSize}
+              variant="bottom"
+            />
           </div>
         </div>
       )}
@@ -2516,7 +2546,7 @@ export const PvcPrintingPage: React.FC<PvcPrintingPageProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800">
-                {filteredProfiles.map((prof) => (
+                {pagedProfiles.map((prof) => (
                   <tr key={prof.profileKey}>
                     <td className="px-4 py-2.5">
                       <div className="font-semibold text-[#0B132B] dark:text-white">{prof.displayName}</div>
@@ -2561,6 +2591,14 @@ export const PvcPrintingPage: React.FC<PvcPrintingPageProps> = ({
               </tbody>
             </table>
           </div>
+          <DataTablePagination
+            totalItems={filteredProfiles.length}
+            page={profilesPagination.page}
+            pageSize={profilesPagination.pageSize}
+            onPageChange={profilesPagination.setPage}
+            onPageSizeChange={profilesPagination.setPageSize}
+            variant="bottom"
+          />
         </div>
       )}
 

@@ -42,7 +42,9 @@ export const BRAND = {
   copyrightNotice: '© 2026 MUN COMPUTER. All Rights Reserved.',
   logoPath: '/assets/aistudio/Gemini_Generated_Image_lz83fxlz83fxlz83_0da92117.png',
   loginLogoPath: '/assets/aistudio/Gemini_Generated_Image_lz83fxlz83fxlz83_0da92117.png',
+  canonicalLogoPath: '/assets/aistudio/LOGO_0da92117.png',
   legacyLogoPath: '/assets/aistudio/MUN_COMPUTER_Gmail_Profile_1024_32358fab.png',
+  legacyOrbitLogoPath: '/assets/aistudio/MUN_Computer_Orbit_Logo_11zon_1fce5a24.jpg',
   staticQrPath: '/assets/aistudio/WhatsApp_Image_2026-11-24_at_5.41.45_PM_2269e4e5.jpeg',
   defaultUpiId: '8101352105-10@ybl',
   defaultPayeeName: 'MAMUN REJA',
@@ -53,3 +55,15 @@ export const BRAND = {
   websiteUrl: 'https://www.muncomputer.org',
   appUrl: 'https://app.muncomputer.org',
 } as const;
+
+export function resolveBrandLogoUrl(raw?: string | null, fallback: string = BRAND.logoPath): string {
+  const trimmed = String(raw || '').trim();
+  if (
+    !trimmed ||
+    trimmed === BRAND.legacyLogoPath ||
+    trimmed === BRAND.legacyOrbitLogoPath
+  ) {
+    return fallback;
+  }
+  return trimmed;
+}

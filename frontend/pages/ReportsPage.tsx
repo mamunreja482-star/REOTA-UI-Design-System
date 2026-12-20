@@ -14,7 +14,8 @@ import {
 } from '../modules/types';
 import { Button } from '../components/Button';
 import { DataTable, TableColumn } from '../components/DataTable';
-import { formatCurrency, paginateArray } from '../services/apiClient';
+import { formatCurrency } from '../services/apiClient';
+import { usePagination } from '../hooks/usePagination';
 import { formatDateIST, formatTimeIST, getCurrentFyLabelIST, getTodayIsoIST } from '../services/formatters';
 import { erpApi } from '../services/erpApi';
 import { financeApi, FinanceOverviewPayload } from '../services/financeApi';
@@ -129,7 +130,6 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
   const [selectedReport, setSelectedReport] = useState<ReportTypeName>('Daily Collection Report');
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL');
-  const [page, setPage] = useState(1);
   const [isPrinting, setIsPrinting] = useState(false);
 
   const cloudSync = useCloudSync();
@@ -916,7 +916,16 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
     });
   }, [reportPayload.rows, searchQuery, statusFilter]);
 
-  const paginatedRows = useMemo(() => paginateArray(filteredRows, page, 25), [filteredRows, page]);
+  const reportPagination = usePagination({
+    moduleKey: 'reports',
+    totalItems: filteredRows.length,
+    resetDeps: [selectedReport, searchQuery, statusFilter],
+  });
+  const setPage = reportPagination.setPage;
+  const pagedRows = useMemo(
+    () => reportPagination.pageItems(filteredRows),
+    [reportPagination.pageItems, filteredRows]
+  );
 
   const triggerDownload = (filename: string, mimeType: string, content: string) => {
     const blob = new Blob([content], { type: mimeType });
@@ -1112,10 +1121,11 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
 
         <DataTable
           columns={columns}
-          data={isPrinting ? filteredRows : paginatedRows.items}
+          data={isPrinting ? filteredRows : pagedRows}
           rowKey={(r) => r.id}
-          pagination={!isPrinting && paginatedRows.pagination.totalPages > 1 ? paginatedRows.pagination : undefined}
-          onPageChange={!isPrinting ? setPage : undefined}
+          pagination={!isPrinting ? reportPagination.paginationMeta : undefined}
+          onPageChange={!isPrinting ? reportPagination.setPage : undefined}
+          onPageSizeChange={!isPrinting ? reportPagination.setPageSize : undefined}
         />
 
         <div className="hidden print-only px-4 pb-4 bg-white text-neutral-950">

@@ -45,7 +45,9 @@ import {
   JournalLineInput,
   JournalVoucherRecord,
   LeaveRequestRecord,
+  HrSettingsRecord,
   LeaveTypeRecord,
+  ShiftRecord,
   LoanRecord,
   PartnerEquityAccount,
   PaymentModeConfigRecord,
@@ -85,6 +87,8 @@ export class FinanceStore {
   public attendanceRecords: AttendanceRecord[] = [];
   public leaveTypes: LeaveTypeRecord[] = FinanceStore.defaultLeaveTypes();
   public leaveRequests: LeaveRequestRecord[] = [];
+  public hrSettings: HrSettingsRecord[] = [FinanceStore.defaultHrSettings()];
+  public shifts: ShiftRecord[] = FinanceStore.defaultShifts();
   public payrollRuns: PayrollRunRecord[] = [];
   public taxEntries: TaxGstEntryRecord[] = [];
   public fixedAssets: FixedAssetRecord[] = [];
@@ -1661,6 +1665,8 @@ export class FinanceStore {
       attendanceRecords: this.attendanceRecords,
       leaveTypes: this.leaveTypes,
       leaveRequests: this.leaveRequests,
+      hrSettings: this.hrSettings,
+      shifts: this.shifts,
       payrollRuns: this.payrollRuns,
       taxEntries: this.taxEntries,
       fixedAssets: this.fixedAssets,
@@ -1722,6 +1728,11 @@ export class FinanceStore {
     if (Array.isArray((snapshot as { leaveRequests?: LeaveRequestRecord[] }).leaveRequests)) {
       this.leaveRequests = (snapshot as { leaveRequests: LeaveRequestRecord[] }).leaveRequests;
     }
+    {
+      const hr = snapshot as { hrSettings?: HrSettingsRecord[]; shifts?: ShiftRecord[] };
+      if (Array.isArray(hr.hrSettings) && hr.hrSettings.length > 0) this.hrSettings = hr.hrSettings;
+      if (Array.isArray(hr.shifts) && hr.shifts.length > 0) this.shifts = hr.shifts;
+    }
     if (Array.isArray(snapshot.payrollRuns)) this.payrollRuns = snapshot.payrollRuns;
     if (Array.isArray(snapshot.taxEntries)) this.taxEntries = snapshot.taxEntries;
     if (Array.isArray(snapshot.fixedAssets)) this.fixedAssets = snapshot.fixedAssets;
@@ -1767,6 +1778,36 @@ export class FinanceStore {
     this.ensureDefaultLeaveTypes();
     this.ensureSystemCoaAccounts();
     this.recomputeCounterBalances();
+  }
+
+  public static defaultHrSettings(): HrSettingsRecord {
+    return {
+      settingsId: 'HR_SETTINGS',
+      officeLat: null,
+      officeLng: null,
+      radiusMeters: 50,
+      maxAccuracyMeters: 100,
+      photoRequired: true,
+      updatedAt: new Date().toISOString(),
+      updatedBy: 'system',
+    };
+  }
+
+  public static defaultShifts(): ShiftRecord[] {
+    const now = new Date().toISOString();
+    return [
+      {
+        shiftId: 'SH-DAY',
+        name: 'Day Shift',
+        startTime: '10:00',
+        endTime: '18:00',
+        graceMinutes: 15,
+        weeklyOff: [0],
+        active: true,
+        createdAt: now,
+        updatedAt: now,
+      },
+    ];
   }
 
   public static defaultLeaveTypes(): LeaveTypeRecord[] {

@@ -18,6 +18,7 @@ import {
   Sun,
   User,
 } from 'lucide-react';
+import { BrandLogo } from '../components/BrandLogo';
 import { Dropdown, DropdownMenuItem } from '../components/Dropdown';
 import { HeaderBrightnessControl } from '../components/ScreenBrightnessControl';
 import {
@@ -50,6 +51,7 @@ interface TopNavbarProps {
   onOpenQuickCreate: (mode: QuickCreateMode) => void;
   onSelectApplication: (app: ApplicationRecord) => void;
   onMarkAllRead: () => void;
+  logoSrc?: string | null;
   onRequestLogout: () => void;
 }
 
@@ -68,6 +70,7 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
   onOpenQuickCreate,
   onSelectApplication,
   onMarkAllRead,
+  logoSrc,
   onRequestLogout,
 }) => {
   const { language, t } = useLanguage();
@@ -288,8 +291,8 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
 
   return (
     <header className="no-print h-16 bg-gradient-to-r from-[#06143D] via-[#0A225F] to-[#06143D] text-white border-b border-[#14307A] px-4 sm:px-6 flex items-center justify-between gap-3 shrink-0 sticky top-0 z-30">
-      {/* Left: Menu Trigger */}
-      <div className="flex items-center gap-3 min-w-0">
+      {/* Left: Menu Trigger + Mobile Brand Logo (hidden on desktop to avoid duplicating Sidebar logo) */}
+      <div className="flex items-center gap-2.5 min-w-0">
         <button
           type="button"
           onClick={onOpenMobileMenu}
@@ -297,6 +300,14 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
           className="lg:hidden h-10 w-10 inline-flex items-center justify-center rounded-md border border-white/20 text-white hover:bg-white/10 cursor-pointer shrink-0"
         >
           <Menu className="h-4 w-4" />
+        </button>
+        <button
+          type="button"
+          onClick={() => onNavigate(user.role === 'CUSTOMER' ? 'customer-portal' : 'dashboard')}
+          aria-label="MUN COMPUTER Home"
+          className="lg:hidden inline-flex items-center min-w-0 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 cursor-pointer"
+        >
+          <BrandLogo size="sm" showWordmark={false} logoSrc={logoSrc} />
         </button>
       </div>
 

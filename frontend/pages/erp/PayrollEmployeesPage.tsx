@@ -25,6 +25,7 @@ import { PrintDocumentFooter, PrintDocumentHeader } from '../../components/Print
 import { Button } from '../../components/Button';
 import { HrEmployeeManagement } from '../hr/HrEmployeeManagement';
 import { HrLeaveManagement } from '../hr/HrLeaveManagement';
+import { HrStaffAttendance } from '../hr/HrStaffAttendance';
 import { Modal } from '../../components/Modal';
 import { MobileNumberInput } from '../../components/MobileNumberInput';
 
@@ -37,7 +38,7 @@ export const PayrollEmployeesPage: React.FC<PayrollEmployeesPageProps> = ({
   currentUser,
   onShowToast,
 }) => {
-  const [activeTab, setActiveTab] = useState<'payroll' | 'attendance' | 'employeeMgmt' | 'leave'>('payroll');
+  const [activeTab, setActiveTab] = useState<'payroll' | 'attendance' | 'employeeMgmt' | 'leave' | 'staffAttendance'>('payroll');
   const { companyProfile, printSettings } = useCompanyBranding();
   const [baseEmployees, setBaseEmployees] = useState<any[]>([]);
   const [basePayrollRuns, setBasePayrollRuns] = useState<any[]>([]);
@@ -377,57 +378,17 @@ export const PayrollEmployeesPage: React.FC<PayrollEmployeesPageProps> = ({
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <h2 className="text-xl font-bold text-[#0B132B] dark:text-white">
-          HR &amp; Payroll Management (Module 09)
-        </h2>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex rounded-md border border-slate-200 dark:border-neutral-700 overflow-hidden bg-[#F4F6FA] dark:bg-[#0B132B]/90">
-            <button
-              type="button"
-              onClick={() => setActiveTab('payroll')}
-              className={`px-3 h-8 text-xs font-medium cursor-pointer inline-flex items-center gap-1.5 ${
-                activeTab === 'payroll'
-                  ? 'bg-[#0B132B] text-white dark:bg-[#0D2A6C] dark:text-white'
-                  : 'text-neutral-600 dark:text-neutral-300'
-              }`}
-            >
-              <Users className="h-3.5 w-3.5" />
-              Roster &amp; Payroll
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('attendance')}
-              className={`px-3 h-8 text-xs font-medium cursor-pointer inline-flex items-center gap-1.5 ${
-                activeTab === 'attendance'
-                  ? 'bg-[#0B132B] text-white dark:bg-[#0D2A6C] dark:text-white'
-                  : 'text-neutral-600 dark:text-neutral-300'
-              }`}
-            >
-              <CalendarCheck className="h-3.5 w-3.5" />
-              Attendance ({attendanceForDate.size}/{employees.length})
-            </button>
-            {(
-              [
-                ['employeeMgmt', 'Employee Management'],
-                ['leave', 'Leave Management'],
-              ] as const
-            ).map(([id, label]) => (
-              <button
-                key={id}
-                type="button"
-                onClick={() => setActiveTab(id)}
-                className={`px-3 h-8 text-xs font-medium cursor-pointer inline-flex items-center gap-1.5 ${
-                  activeTab === id
-                    ? 'bg-[#0B132B] text-white dark:bg-[#0D2A6C] dark:text-white'
-                    : 'text-neutral-600 dark:text-neutral-300'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
+      <div className="bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+        <div className="bg-gradient-to-r from-[#06143D] via-[#0A225F] to-[#0D2A6C] text-white px-4 sm:px-5 py-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="text-[10px] font-semibold uppercase tracking-wider text-blue-200/90">
+              Human Resources · Module 09
+            </div>
+            <h2 className="text-base sm:text-lg font-bold tracking-tight text-white truncate">
+              HR &amp; Payroll Management
+            </h2>
           </div>
+          <div className="flex flex-wrap items-center gap-2 text-[#0B132B] dark:text-white">
           {canAdmin && activeTab === 'payroll' && (
             <>
               <input
@@ -453,7 +414,64 @@ export const PayrollEmployeesPage: React.FC<PayrollEmployeesPageProps> = ({
               </Button>
             </>
           )}
+          </div>
         </div>
+        <nav
+          role="tablist"
+          aria-label="HR and Payroll tabs"
+          className="px-3 sm:px-4 bg-white dark:bg-[#0B132B] flex items-center gap-1 overflow-x-auto whitespace-nowrap border-t border-slate-200 dark:border-slate-800"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'payroll'}
+            onClick={() => setActiveTab('payroll')}
+            className={`px-3.5 py-2.5 text-xs font-semibold border-b-2 transition-colors cursor-pointer inline-flex items-center gap-1.5 shrink-0 ${
+              activeTab === 'payroll'
+                ? 'border-[#E61C24] text-[#0D2A6C] dark:text-white bg-[#F4F7FC]/70 dark:bg-white/5'
+                : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-[#0B132B] dark:hover:text-white hover:border-slate-300 dark:hover:border-slate-600'
+            }`}
+          >
+            <Users className="h-3.5 w-3.5" />
+            Roster &amp; Payroll
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'attendance'}
+            onClick={() => setActiveTab('attendance')}
+            className={`px-3.5 py-2.5 text-xs font-semibold border-b-2 transition-colors cursor-pointer inline-flex items-center gap-1.5 shrink-0 ${
+              activeTab === 'attendance'
+                ? 'border-[#E61C24] text-[#0D2A6C] dark:text-white bg-[#F4F7FC]/70 dark:bg-white/5'
+                : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-[#0B132B] dark:hover:text-white hover:border-slate-300 dark:hover:border-slate-600'
+            }`}
+          >
+            <CalendarCheck className="h-3.5 w-3.5" />
+            Attendance ({attendanceForDate.size}/{employees.length})
+          </button>
+          {(
+            [
+              ['employeeMgmt', 'Employee Management'],
+              ['staffAttendance', 'Staff Attendance (GPS)'],
+              ['leave', 'Leave Management'],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              role="tab"
+              aria-selected={activeTab === id}
+              onClick={() => setActiveTab(id)}
+              className={`px-3.5 py-2.5 text-xs font-semibold border-b-2 transition-colors cursor-pointer inline-flex items-center gap-1.5 shrink-0 ${
+                activeTab === id
+                  ? 'border-[#E61C24] text-[#0D2A6C] dark:text-white bg-[#F4F7FC]/70 dark:bg-white/5'
+                  : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-[#0B132B] dark:hover:text-white hover:border-slate-300 dark:hover:border-slate-600'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </nav>
       </div>
 
       {(activeTab === 'payroll' || activeTab === 'attendance') && (
@@ -482,6 +500,8 @@ export const PayrollEmployeesPage: React.FC<PayrollEmployeesPageProps> = ({
 
       {activeTab === 'employeeMgmt' ? (
         <HrEmployeeManagement currentUser={currentUser} onShowToast={onShowToast} />
+      ) : activeTab === 'staffAttendance' ? (
+        <HrStaffAttendance currentUser={currentUser} onShowToast={onShowToast} />
       ) : activeTab === 'leave' ? (
         <HrLeaveManagement currentUser={currentUser} onShowToast={onShowToast} />
       ) : activeTab === 'attendance' ? (

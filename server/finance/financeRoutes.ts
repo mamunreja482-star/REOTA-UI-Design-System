@@ -12,7 +12,12 @@ import {
 } from './accountingEngine.js';
 import { JournalLineInput, PnbCspTxnType, VoucherType } from './financeTypes.js';
 import { computeApplicationPaymentState } from '../../shared/paymentLedger.js';
-import { FirestorePersistenceError } from '../firebaseAdminDb.js';
+import {
+  FirestorePersistenceError,
+  isFirebaseStorageInitialized,
+  uploadBufferToFirebaseStorage,
+} from '../firebaseAdminDb.js';
+import { detectImageMimeFromBytes } from '../../shared/photoPolicy.js';
 import {
   commitRecordRevision,
   commitRecordRevisionsAtomic,
@@ -1301,9 +1306,24 @@ export function registerFinanceRoutes(
         emp.status = normalizedStatus as typeof emp.status;
         if (normalizedStatus === 'Resigned') {
           const rd = String(resignedDate || '').trim();
-          emp.resignedDate = /^\d{4}-\d{2}-\d{2}$/.test(rd)
+          emp.resignedDate = /^d{4}-d{2}-d{2}$/.test(rd)
             ? rd
             : new Date(Date.now() + 19800000).toISOString().slice(0, 10);
+        }
+      }
+      if (typeof req.body?.userId === 'string') {
+        if (actor.role !== 'ADMIN') {
+          return fail(res, 'Only Admin can link an employee to a login user.', 403);
+        }
+        const uid = req.body.userId.trim();
+        if (!uid) {
+          emp.userId = null;
+        } else {
+          const u = securityStore.findUserByUserId(uid);
+          if (!u) return fail(res, `Login user ${uid} not found.`, 404);
+          const other = finance.employees.find((e) => e.userId === u.userId && e.empId !== emp.empId);
+          if (other) return fail(res, `${u.userId} is already linked to ${other.empId}.`, 409);
+          emp.userId = u.userId;
         }
       }
       if (statusReason !== undefined) {
@@ -1447,8 +1467,16 @@ export function registerFinanceRoutes(
           const existingIdx = finance.attendanceRecords.findIndex((r) => r.attendanceId === attendanceId);
           const existing = existingIdx >= 0 ? finance.attendanceRecords[existingIdx] : undefined;
 
+          if (existing && existing.source === 'Self' && !String(b.remarks || '').trim()) {
+            throw new FirestorePersistenceError(
+              'A reason (remarks) is required to correct a staff self-attendance record.',
+              422,
+              'REASON_REQUIRED'
+            );
+          }
           const record = {
             ...(existing ?? {}),
+            source: existing?.source ?? ('Admin' as const),
             attendanceId,
             date: datePart,
             empId,
@@ -1849,7 +1877,450 @@ export function registerFinanceRoutes(
     }
   });
 
-  app.post('/api/finance/payroll/run', requireAuth, async (req: AuthedRequest, res) => {
+  // ==========================================================================
+  // 8c. HR PHASE 2: SMART ATTENDANCE (GPS geofence, live photo, check-in/out), SHIFTS
+  // ==========================================================================
+  const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
+  const toMin = (hhmm: string) => Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3, 5));
+  const haversineM = (lat1: number, lng1: number, lat2: number, lng2: number): number => {
+    const R = 6371000;
+    const rad = (d: number) => (d * Math.PI) / 180;
+    const dLat = rad(lat2 - lat1);
+    const dLng = rad(lng2 - lng1);
+    const a = Math.sin(dLat / 2) ** 2 + Math.cos(rad(lat1)) * Math.cos(rad(lat2)) * Math.sin(dLng / 2) ** 2;
+    return 2 * R * Math.asin(Math.sqrt(a));
+  };
+  const hrSettings = () => finance.hrSettings[0];
+
+  app.get('/api/v1/hr/settings', requireAuth, (req: AuthedRequest, res) => {
+    if (req.authUser!.role === 'CUSTOMER') return fail(res, 'Forbidden.', 403);
+    return ok(res, hrSettings());
+  });
+
+  app.put('/api/v1/hr/settings', requireAuth, async (req: AuthedRequest, res) => {
+    const actor = requireFinancePerm(req, res, 'employees', 'EDIT');
+    if (!actor) return;
+    if (actor.role !== 'ADMIN') return fail(res, 'Only Admin can change HR settings.', 403);
+    const b = req.body ?? {};
+    const cur = hrSettings();
+    const lat =
+      b.officeLat === undefined ? cur.officeLat : b.officeLat === null || b.officeLat === '' ? null : Number(b.officeLat);
+    const lng =
+      b.officeLng === undefined ? cur.officeLng : b.officeLng === null || b.officeLng === '' ? null : Number(b.officeLng);
+    if ((lat === null) !== (lng === null)) return fail(res, 'Provide both office latitude and longitude.', 422);
+    if (lat !== null && (!Number.isFinite(lat) || lat < -90 || lat > 90)) return fail(res, 'Latitude must be -90 to 90.', 422);
+    if (lng !== null && (!Number.isFinite(lng) || lng < -180 || lng > 180)) return fail(res, 'Longitude must be -180 to 180.', 422);
+    const radius = b.radiusMeters === undefined ? cur.radiusMeters : Number(b.radiusMeters);
+    const maxAcc = b.maxAccuracyMeters === undefined ? cur.maxAccuracyMeters : Number(b.maxAccuracyMeters);
+    if (!Number.isFinite(radius) || radius < 10 || radius > 1000) return fail(res, 'Radius must be 10 to 1000 meters.', 422);
+    if (!Number.isFinite(maxAcc) || maxAcc < 10 || maxAcc > 1000) return fail(res, 'Max GPS accuracy must be 10 to 1000 meters.', 422);
+    const finSnap = fastCloneSnapshotValue(finance.exportSnapshot());
+    try {
+      cur.officeLat = lat;
+      cur.officeLng = lng;
+      cur.radiusMeters = Math.round(radius);
+      cur.maxAccuracyMeters = Math.round(maxAcc);
+      if (typeof b.photoRequired === 'boolean') cur.photoRequired = b.photoRequired;
+      cur.updatedAt = new Date().toISOString();
+      cur.updatedBy = actor.userId;
+      await commitRecordRevision({
+        req,
+        collection: 'hrSettings',
+        docId: cur.settingsId,
+        record: cur as unknown as Record<string, unknown>,
+        actorUserId: actor.userId,
+        requireExpectedIfExisting: false,
+      });
+      return ok(res, cur, 'HR settings saved.');
+    } catch (err) {
+      if (!hasContextDurableOrUncertainWrites(operationContextStorage.getStore())) finance.hydrateSnapshot(finSnap);
+      if (err instanceof FirestorePersistenceError) return fail(res, err.message, err.statusCode);
+      return fail(res, err instanceof Error ? err.message : 'HR settings save failed.', 422);
+    }
+  });
+
+  app.get('/api/v1/hr/shifts', requireAuth, (req: AuthedRequest, res) => {
+    if (req.authUser!.role === 'CUSTOMER') return fail(res, 'Forbidden.', 403);
+    return ok(res, finance.shifts);
+  });
+
+  const parseShift = (b: Record<string, unknown>, base?: { name: string; startTime: string; endTime: string; graceMinutes: number; weeklyOff: number[]; active: boolean }) => {
+    const name = sanitizeText(String(b.name ?? base?.name ?? '')).trim().slice(0, 60);
+    const startTime = String(b.startTime ?? base?.startTime ?? '');
+    const endTime = String(b.endTime ?? base?.endTime ?? '');
+    const graceMinutes = Math.max(0, Math.min(120, Math.floor(Number(b.graceMinutes ?? base?.graceMinutes ?? 0))));
+    const weeklyOffRaw = Array.isArray(b.weeklyOff) ? b.weeklyOff : base?.weeklyOff ?? [];
+    const weeklyOff = Array.from(new Set(weeklyOffRaw.map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n <= 6)));
+    const active = b.active === undefined ? base?.active ?? true : b.active !== false;
+    if (!name) return { error: 'Shift name is required.' as const };
+    if (!HHMM.test(startTime) || !HHMM.test(endTime) || startTime === endTime) {
+      return { error: 'Start and end time must be valid HH:MM and different.' as const };
+    }
+    return { value: { name, startTime, endTime, graceMinutes, weeklyOff, active } };
+  };
+
+  app.post('/api/v1/hr/shifts', requireAuth, async (req: AuthedRequest, res) => {
+    const actor = requireFinancePerm(req, res, 'employees', 'EDIT');
+    if (!actor) return;
+    const parsedRes = parseShift(req.body ?? {});
+    if (!parsedRes.value) return fail(res, parsedRes.error ?? 'Invalid shift.', 422);
+    const parsed = { value: parsedRes.value };
+    if (finance.shifts.some((x) => x.name.toLowerCase() === parsed.value.name.toLowerCase())) {
+      return fail(res, `Shift "${parsed.value.name}" already exists.`, 409);
+    }
+    const finSnap = fastCloneSnapshotValue(finance.exportSnapshot());
+    try {
+      const now = new Date().toISOString();
+      const rec = { shiftId: finance.nextCode('SH'), ...parsed.value, createdAt: now, updatedAt: now };
+      finance.shifts.push(rec);
+      await commitRecordRevision({
+        req,
+        collection: 'hrShifts',
+        docId: rec.shiftId,
+        record: rec as unknown as Record<string, unknown>,
+        actorUserId: actor.userId,
+        requireExpectedIfExisting: false,
+      });
+      return ok(res, rec, `Shift ${rec.name} created.`, 201);
+    } catch (err) {
+      if (!hasContextDurableOrUncertainWrites(operationContextStorage.getStore())) finance.hydrateSnapshot(finSnap);
+      if (err instanceof FirestorePersistenceError) return fail(res, err.message, err.statusCode);
+      return fail(res, err instanceof Error ? err.message : 'Shift create failed.', 422);
+    }
+  });
+
+  // Shifts are never deleted (shift history); disable instead.
+  app.patch('/api/v1/hr/shifts/:shiftId', requireAuth, async (req: AuthedRequest, res) => {
+    const actor = requireFinancePerm(req, res, 'employees', 'EDIT');
+    if (!actor) return;
+    const rec = finance.shifts.find((x) => x.shiftId === req.params.shiftId);
+    if (!rec) return fail(res, 'Shift not found.', 404);
+    const parsedRes = parseShift(req.body ?? {}, rec);
+    if (!parsedRes.value) return fail(res, parsedRes.error ?? 'Invalid shift.', 422);
+    const parsed = { value: parsedRes.value };
+    if (finance.shifts.some((x) => x.shiftId !== rec.shiftId && x.name.toLowerCase() === parsed.value.name.toLowerCase())) {
+      return fail(res, `Shift "${parsed.value.name}" already exists.`, 409);
+    }
+    const finSnap = fastCloneSnapshotValue(finance.exportSnapshot());
+    try {
+      Object.assign(rec, parsed.value, { updatedAt: new Date().toISOString() });
+      await commitRecordRevision({
+        req,
+        collection: 'hrShifts',
+        docId: rec.shiftId,
+        record: rec as unknown as Record<string, unknown>,
+        actorUserId: actor.userId,
+      });
+      return ok(res, rec, `Shift ${rec.name} updated.`);
+    } catch (err) {
+      if (!hasContextDurableOrUncertainWrites(operationContextStorage.getStore())) finance.hydrateSnapshot(finSnap);
+      if (err instanceof FirestorePersistenceError) return fail(res, err.message, err.statusCode);
+      return fail(res, err instanceof Error ? err.message : 'Shift update failed.', 422);
+    }
+  });
+
+  // Shared GPS + photo validation for check-in/out. Returns null after sending an error response.
+  const validateGeoAndPhoto = async (
+    req: AuthedRequest,
+    res: Response,
+    empId: string,
+    date: string,
+    kind: 'in' | 'out'
+  ) => {
+    const st = hrSettings();
+    if (st.officeLat === null || st.officeLng === null) {
+      fail(res, 'Office GPS location is not configured. Ask Admin to set it in HR settings.', 422);
+      return null;
+    }
+    const b = req.body ?? {};
+    const lat = Number(b.lat);
+    const lng = Number(b.lng);
+    const accuracy = Number(b.accuracy);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+      fail(res, 'Valid GPS location is required. Allow location permission and try again.', 422);
+      return null;
+    }
+    if (!Number.isFinite(accuracy) || accuracy < 0) {
+      fail(res, 'GPS accuracy value is required.', 422);
+      return null;
+    }
+    const distance = Math.round(haversineM(lat, lng, st.officeLat, st.officeLng));
+    if (distance > st.radiusMeters) {
+      fail(res, `You are ${distance} m from the office. Allowed radius is ${st.radiusMeters} m.`, 403);
+      return null;
+    }
+    let photoPath: string | undefined;
+    const rawPhoto = String(b.photoBase64 || '').replace(/^data:[^;]+;base64,/, '').trim();
+    if (st.photoRequired && !rawPhoto) {
+      fail(res, 'A live camera photo is required.', 422);
+      return null;
+    }
+    if (rawPhoto) {
+      const buffer = Buffer.from(rawPhoto, 'base64');
+      if (buffer.length <= 0 || buffer.length > 3 * 1024 * 1024) {
+        fail(res, 'Photo must be between 1 byte and 3 MB.', 422);
+        return null;
+      }
+      const mime = detectImageMimeFromBytes(buffer);
+      if (mime !== 'image/jpeg') {
+        fail(res, 'Photo must be a JPEG captured from the camera.', 422);
+        return null;
+      }
+      if (!isFirebaseStorageInitialized()) {
+        res.status(503).json({
+          success: false,
+          message: 'Photo storage is not enabled (STORAGE_NOT_ENABLED). Attendance photo cannot be saved right now.',
+          data: { code: 'STORAGE_NOT_ENABLED' },
+          meta: { timestamp: new Date().toISOString() },
+        });
+        return null;
+      }
+      const uploaded = await uploadBufferToFirebaseStorage({
+        storagePath: `employees/attendance/${empId}/${date}_${kind}.jpg`,
+        buffer,
+        contentType: 'image/jpeg',
+        originalName: `${date}_${kind}.jpg`,
+        uploadedByUserId: req.authUser!.userId,
+        customMetadata: { ownerFolder: 'employees', ownerSegment: 'attendance' },
+      });
+      photoPath = uploaded.storagePath;
+    }
+    const poorGps = accuracy > st.maxAccuracyMeters;
+    return { lat, lng, accuracy: Math.round(accuracy), distance, photoPath, poorGps, maxAccuracy: st.maxAccuracyMeters };
+  };
+
+  const selfEmployee = (req: AuthedRequest, res: Response) => {
+    const actor = req.authUser!;
+    if (actor.role === 'CUSTOMER') {
+      fail(res, 'Forbidden.', 403);
+      return null;
+    }
+    const emp = finance.employees.find((e) => e.userId && e.userId === actor.userId);
+    if (!emp) {
+      fail(res, 'Your login is not linked to an employee record. Ask Admin to link it.', 404);
+      return null;
+    }
+    if (emp.status === 'Inactive' || emp.status === 'Resigned') {
+      fail(res, `Employee is ${emp.status}; attendance is closed.`, 422);
+      return null;
+    }
+    return { actor, emp };
+  };
+
+  const istNow = () => {
+    const ms = Date.now();
+    const date = new Date(ms + 19800000).toISOString().slice(0, 10);
+    return { ms, date, midnight: Date.parse(`${date}T00:00:00+05:30`) };
+  };
+
+  const shiftFor = (empShiftId?: string) =>
+    finance.shifts.find((x) => x.shiftId === empShiftId && x.active) ?? finance.shifts.find((x) => x.active);
+
+  app.get('/api/v1/attendance/me', requireAuth, (req: AuthedRequest, res) => {
+    const me = selfEmployee(req, res);
+    if (!me) return;
+    const today = istNow().date;
+    const rows = finance.attendanceRecords.filter((r) => r.empId === me.emp.empId).slice(0, 31);
+    return ok(res, {
+      empId: me.emp.empId,
+      fullName: me.emp.fullName,
+      today: rows.find((r) => r.date === today) ?? null,
+      history: rows,
+      settings: hrSettings(),
+      shift: shiftFor(me.emp.shiftId) ?? null,
+    });
+  });
+
+  app.post('/api/v1/attendance/check-in', requireAuth, async (req: AuthedRequest, res) => {
+    const me = selfEmployee(req, res);
+    if (!me) return;
+    const { emp, actor } = me;
+    const now = istNow();
+    const attendanceId = `${now.date}_${emp.empId}`;
+    const existing = finance.attendanceRecords.find((r) => r.attendanceId === attendanceId);
+    if (existing && existing.status === 'Leave') {
+      return fail(res, 'You have approved leave today.', 409);
+    }
+    if (existing && (existing.source === 'Self' || existing.status !== 'Absent')) {
+      return fail(res, 'Attendance is already recorded for today.', 409);
+    }
+    const finSnap = fastCloneSnapshotValue(finance.exportSnapshot());
+    try {
+      const { duplicate, result } = await executeIdempotentMutation({
+        req,
+        res,
+        scope: `finance:attendance:checkin:${attendanceId}`,
+        actorUserId: actor.userId,
+        lockKey: `finance:attendance:${attendanceId}`,
+        run: async () => {
+          const again = finance.attendanceRecords.find((r) => r.attendanceId === attendanceId);
+          if (again && (again.source === 'Self' || again.status !== 'Absent')) {
+            throw new FirestorePersistenceError('Attendance is already recorded for today.', 409, 'DUPLICATE_ATTENDANCE');
+          }
+          const geo = await validateGeoAndPhoto(req, res, emp.empId, now.date, 'in');
+          if (!geo) return null;
+          const shift = shiftFor(emp.shiftId);
+          let late = 0;
+          if (shift) {
+            const inMin = Math.floor((now.ms - now.midnight) / 60000);
+            late = Math.max(0, inMin - (toMin(shift.startTime) + shift.graceMinutes));
+          }
+          const nowIso = new Date(now.ms).toISOString();
+          const record = {
+            ...(again ?? {}),
+            attendanceId,
+            date: now.date,
+            empId: emp.empId,
+            employeeName: emp.fullName,
+            department: emp.department || 'Operations',
+            checkInTime: nowIso,
+            status: 'Present' as const,
+            source: 'Self' as const,
+            shiftId: shift?.shiftId,
+            checkInLat: geo.lat,
+            checkInLng: geo.lng,
+            checkInAccuracyM: geo.accuracy,
+            checkInDistanceM: geo.distance,
+            ...(geo.photoPath ? { checkInPhotoPath: geo.photoPath } : {}),
+            lateMinutes: late,
+            reviewStatus: geo.poorGps ? ('Pending Review' as const) : ('OK' as const),
+            ...(geo.poorGps ? { reviewReason: `GPS accuracy ${geo.accuracy} m is worse than ${geo.maxAccuracy} m.` } : {}),
+            markedBy: actor.userId,
+            createdAt: again?.createdAt || nowIso,
+            updatedAt: nowIso,
+          };
+          const idx = finance.attendanceRecords.findIndex((r) => r.attendanceId === attendanceId);
+          if (idx >= 0) finance.attendanceRecords[idx] = record;
+          else finance.attendanceRecords.unshift(record);
+          await commitRecordRevision({
+            req,
+            collection: 'attendance',
+            docId: attendanceId,
+            record: record as unknown as Record<string, unknown>,
+            actorUserId: actor.userId,
+            requireExpectedIfExisting: idx >= 0,
+          });
+          return record;
+        },
+      });
+      if (res.headersSent || !result) return;
+      return ok(res, result, duplicate ? 'Check-in already saved (idempotent replay).' : 'Check-in recorded.', duplicate ? 200 : 201);
+    } catch (err) {
+      if (res.headersSent) return;
+      if (!hasContextDurableOrUncertainWrites(operationContextStorage.getStore())) finance.hydrateSnapshot(finSnap);
+      if (err instanceof FirestorePersistenceError) return fail(res, err.message, err.statusCode);
+      return fail(res, err instanceof Error ? err.message : 'Check-in failed.', 422);
+    }
+  });
+
+  app.post('/api/v1/attendance/check-out', requireAuth, async (req: AuthedRequest, res) => {
+    const me = selfEmployee(req, res);
+    if (!me) return;
+    const { emp, actor } = me;
+    const now = istNow();
+    const attendanceId = `${now.date}_${emp.empId}`;
+    const rec0 = finance.attendanceRecords.find((r) => r.attendanceId === attendanceId);
+    if (!rec0 || rec0.source !== 'Self' || !rec0.checkInTime || rec0.status === 'Absent') {
+      return fail(res, 'No check-in found for today. Check in first.', 409);
+    }
+    if (rec0.checkOutTime) return fail(res, 'You have already checked out today.', 409);
+    const finSnap = fastCloneSnapshotValue(finance.exportSnapshot());
+    try {
+      const { duplicate, result } = await executeIdempotentMutation({
+        req,
+        res,
+        scope: `finance:attendance:checkout:${attendanceId}`,
+        actorUserId: actor.userId,
+        lockKey: `finance:attendance:${attendanceId}`,
+        run: async () => {
+          const rec = finance.attendanceRecords.find((r) => r.attendanceId === attendanceId)!;
+          if (rec.checkOutTime) {
+            throw new FirestorePersistenceError('You have already checked out today.', 409, 'DUPLICATE_CHECKOUT');
+          }
+          const geo = await validateGeoAndPhoto(req, res, emp.empId, now.date, 'out');
+          if (!geo) return null;
+          const shift = finance.shifts.find((x) => x.shiftId === rec.shiftId) ?? shiftFor(emp.shiftId);
+          const outMin = Math.floor((now.ms - now.midnight) / 60000);
+          let early = 0;
+          let overtime = 0;
+          if (shift) {
+            let endMin = toMin(shift.endTime);
+            if (endMin <= toMin(shift.startTime)) endMin += 1440;
+            early = Math.max(0, endMin - outMin);
+            overtime = Math.max(0, outMin - endMin);
+          }
+          const nowIso = new Date(now.ms).toISOString();
+          rec.checkOutTime = nowIso;
+          rec.checkOutLat = geo.lat;
+          rec.checkOutLng = geo.lng;
+          rec.checkOutAccuracyM = geo.accuracy;
+          rec.checkOutDistanceM = geo.distance;
+          if (geo.photoPath) rec.checkOutPhotoPath = geo.photoPath;
+          rec.workingMinutes = Math.max(0, Math.round((now.ms - Date.parse(rec.checkInTime)) / 60000));
+          rec.earlyLeaveMinutes = early;
+          rec.overtimeMinutes = overtime;
+          if (geo.poorGps) {
+            rec.reviewStatus = 'Pending Review';
+            rec.reviewReason = [rec.reviewReason, `Check-out GPS accuracy ${geo.accuracy} m is worse than ${geo.maxAccuracy} m.`]
+              .filter(Boolean)
+              .join(' ');
+          }
+          rec.updatedAt = nowIso;
+          await commitRecordRevision({
+            req,
+            collection: 'attendance',
+            docId: attendanceId,
+            record: rec as unknown as Record<string, unknown>,
+            actorUserId: actor.userId,
+          });
+          return rec;
+        },
+      });
+      if (res.headersSent || !result) return;
+      return ok(res, result, duplicate ? 'Check-out already saved (idempotent replay).' : 'Check-out recorded.', 200);
+    } catch (err) {
+      if (res.headersSent) return;
+      if (!hasContextDurableOrUncertainWrites(operationContextStorage.getStore())) finance.hydrateSnapshot(finSnap);
+      if (err instanceof FirestorePersistenceError) return fail(res, err.message, err.statusCode);
+      return fail(res, err instanceof Error ? err.message : 'Check-out failed.', 422);
+    }
+  });
+
+  app.post('/api/v1/attendance/:attendanceId/review', requireAuth, async (req: AuthedRequest, res) => {
+    const actor = requireFinancePerm(req, res, 'employees', 'EDIT');
+    if (!actor) return;
+    const rec = finance.attendanceRecords.find((r) => r.attendanceId === req.params.attendanceId);
+    if (!rec) return fail(res, 'Attendance record not found.', 404);
+    if (rec.reviewStatus !== 'Pending Review') return fail(res, 'Record is not pending review.', 409);
+    const decision = String(req.body?.decision || '');
+    const reason = sanitizeText(String(req.body?.reason || '')).trim().slice(0, 300);
+    if (decision !== 'approve' && decision !== 'reject') return fail(res, 'decision must be approve or reject.', 422);
+    if (!reason) return fail(res, 'A reason is required.', 422);
+    const finSnap = fastCloneSnapshotValue(finance.exportSnapshot());
+    try {
+      const now = new Date().toISOString();
+      rec.reviewStatus = decision === 'approve' ? 'Approved' : 'Rejected';
+      rec.reviewReason = `${rec.reviewReason ? `${rec.reviewReason} | ` : ''}Review: ${reason}`;
+      rec.reviewedBy = actor.userId;
+      rec.reviewedAt = now;
+      if (decision === 'reject') rec.status = 'Absent';
+      rec.updatedAt = now;
+      await commitRecordRevision({
+        req,
+        collection: 'attendance',
+        docId: rec.attendanceId,
+        record: rec as unknown as Record<string, unknown>,
+        actorUserId: actor.userId,
+      });
+      return ok(res, rec, `Attendance ${rec.reviewStatus}.`);
+    } catch (err) {
+      if (!hasContextDurableOrUncertainWrites(operationContextStorage.getStore())) finance.hydrateSnapshot(finSnap);
+      if (err instanceof FirestorePersistenceError) return fail(res, err.message, err.statusCode);
+      return fail(res, err instanceof Error ? err.message : 'Review failed.', 422);
+    }
+  });
+
+   app.post('/api/finance/payroll/run', requireAuth, async (req: AuthedRequest, res) => {
     const actor = requireFinancePerm(req, res, 'employees', 'FINANCIAL');
     if (!actor) return;
     if (!securityStore.hasPermission(actor, 'finance_engine', 'FINANCIAL')) {

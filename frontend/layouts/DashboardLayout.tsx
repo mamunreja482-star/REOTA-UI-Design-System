@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Sparkles, ArrowRight } from 'lucide-react';
 import { Sidebar } from './Sidebar';
 import { TopNavbar } from './TopNavbar';
+import { HeroWorkspaceHeader } from './HeroWorkspaceHeader';
 import { BRAND } from '../assets/brand';
 import {
   ApplicationRecord,
@@ -162,6 +163,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
           onOpenQuickCreate={onOpenQuickCreate}
           onSelectApplication={onSelectApplication}
           onMarkAllRead={onMarkAllRead}
+          logoSrc={logoSrc}
           onRequestLogout={onRequestLogout}
         />
 
@@ -245,7 +247,12 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
         )}
 
         <div className="flex-1 min-h-0 overflow-y-auto print:overflow-visible flex flex-col">
-        <main className="min-w-0 flex-1 px-4 sm:px-6 lg:px-8 py-6 max-w-[1440px] w-full mx-auto">
+        <HeroWorkspaceHeader
+          activePage={activePage}
+          user={user}
+          onNavigate={onNavigate}
+        />
+        <main className="min-w-0 flex-1 px-4 sm:px-6 lg:px-8 py-5 max-w-[1440px] w-full mx-auto">
           {children}
         </main>
 

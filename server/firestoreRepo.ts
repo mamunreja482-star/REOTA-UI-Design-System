@@ -4436,6 +4436,8 @@ function buildDomainOps(domain: RepoDomain, stores: StoreBundle): PendingDocOp[]
     );
     collectArrayDocs(ops, 'leaveTypes', fin.leaveTypes, (l) => String(l.leaveTypeId || l.id));
     collectArrayDocs(ops, 'leaveRequests', fin.leaveRequests, (l) => String(l.leaveId || l.id));
+    collectArrayDocs(ops, 'hrSettings', fin.hrSettings, (h) => String(h.settingsId || h.id));
+    collectArrayDocs(ops, 'hrShifts', fin.shifts, (h) => String(h.shiftId || h.id));
     collectArrayDocs(ops, 'payrollRuns', fin.payrollRuns, (p) => String(p.runId || p.runCode || p.id));
     collectArrayDocs(ops, 'products', fin.products, (p) => String(p.sku || p.id));
     pushShardedBundleOps(ops, {
@@ -4659,6 +4661,8 @@ const DOMAIN_SYNCED_COLLECTIONS: Record<Exclude<RepoDomain, 'all'>, string[]> = 
     'attendance',
     'leaveTypes',
     'leaveRequests',
+    'hrSettings',
+    'hrShifts',
     'payrollRuns',
     'products',
   ],
@@ -5330,6 +5334,8 @@ export async function hydrateAllStoresFromFirestore(
     'attendance',
     'leaveTypes',
     'leaveRequests',
+    'hrSettings',
+    'hrShifts',
     'payrollRuns',
     'products',
     'reportTemplates',
@@ -5447,6 +5453,8 @@ export async function hydrateAllStoresFromFirestore(
   const attendanceDocs = getCol('attendance');
   const leaveTypeDocs = getCol('leaveTypes');
   const leaveRequestDocs = getCol('leaveRequests');
+  const hrSettingsDocs = getCol('hrSettings');
+  const hrShiftDocs = getCol('hrShifts');
   const payrollDocs = getCol('payrollRuns');
   const productsDocs = getCol('products');
   const repTemplatesDocs = getCol('reportTemplates');
@@ -6191,6 +6199,8 @@ export async function hydrateAllStoresFromFirestore(
     ...(attendanceDocs.length > 0
       ? { attendanceRecords: attendanceDocs.map((d) => d.data as never) }
       : {}),
+    ...(hrSettingsDocs.length > 0 ? { hrSettings: hrSettingsDocs.map((d) => d.data as never) } : {}),
+    ...(hrShiftDocs.length > 0 ? { shifts: hrShiftDocs.map((d) => d.data as never) } : {}),
     ...(leaveTypeDocs.length > 0 ? { leaveTypes: leaveTypeDocs.map((d) => d.data as never) } : {}),
     ...(leaveRequestDocs.length > 0
       ? { leaveRequests: leaveRequestDocs.map((d) => d.data as never) }
@@ -6963,6 +6973,7 @@ export function resolveDomainsForApiPath(method: string, reqPath: string): RepoD
     clean.startsWith('/api/v1/employees') ||
     clean.startsWith('/api/v1/attendance') ||
     clean.startsWith('/api/v1/leave') ||
+    clean.startsWith('/api/v1/hr/') ||
     clean.startsWith('/api/v1/products') ||
     clean.startsWith('/api/v1/inventory')
   ) {

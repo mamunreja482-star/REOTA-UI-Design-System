@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { BRAND } from '../assets/brand';
+import { BRAND, resolveBrandLogoUrl } from '../assets/brand';
 
 interface BrandLogoProps {
   size?: 'sm' | 'md' | 'lg';
@@ -16,9 +16,10 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
   logoSrc,
   className = '',
 }) => {
-  const effectiveSrc =
-    (logoSrc || '').trim() ||
-    (variant === 'login' ? BRAND.loginLogoPath : BRAND.logoPath);
+  const effectiveSrc = resolveBrandLogoUrl(
+    logoSrc,
+    variant === 'login' ? BRAND.loginLogoPath : BRAND.logoPath
+  );
   const [imgError, setImgError] = useState(false);
 
   useEffect(() => {
@@ -55,12 +56,12 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
   }
 
   const imgDimensions =
-    size === 'sm' ? 'h-8 w-8' : size === 'lg' ? 'h-14 w-16' : 'h-9 w-9';
+    size === 'sm' ? 'h-8 w-[56px]' : size === 'lg' ? 'h-14 w-[104px]' : 'h-9 w-[68px]';
 
   return (
     <div className={`inline-flex items-center gap-2.5 shrink-0 ${className}`}>
       <div
-        className={`${imgDimensions} rounded-md border border-neutral-200 dark:border-neutral-700 bg-white overflow-hidden flex items-center justify-center shrink-0`}
+        className={`${imgDimensions} rounded-md border border-neutral-200 dark:border-white/20 bg-white shadow-xs overflow-hidden flex items-center justify-center shrink-0`}
       >
         {!imgError && effectiveSrc ? (
           <img

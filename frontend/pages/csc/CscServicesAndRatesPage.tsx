@@ -33,11 +33,11 @@ import {
 import { formatCatalogCountSummary } from '../../../shared/catalogStats';
 import { Button } from '../../components/Button';
 import { Modal } from '../../components/Modal';
-import { Pagination } from '../../components/Pagination';
+import { DataTablePagination } from '../../components/DataTablePagination';
 import { PvcPrintingPage } from './PvcPrintingPage';
 import { useLanguage } from '../../i18n/translations';
 import { PageKey, UserProfile } from '../../modules/types';
-import { paginateArray } from '../../services/apiClient';
+import { usePagination } from '../../hooks/usePagination';
 import { cscApi } from '../../services/cscApi';
 import {
   cleanupDuplicateCscServicesInFirestore,
@@ -200,10 +200,7 @@ export const CscServicesAndRatesPage: React.FC<CscServicesAndRatesPageProps> = (
   const [activeTab, setActiveTab] = useState<'catalog' | 'rate-history'>('catalog');
   const [pvcEmbeddedOpen, setPvcEmbeddedOpen] = useState(false);
   const [cleaningDuplicates, setCleaningDuplicates] = useState(false);
-  const [page, setPage] = useState(1);
-
   useEffect(() => {
-    setPage(1);
     if (viewMode === 'sub-services') {
       setActiveTab('catalog');
     }
@@ -311,7 +308,19 @@ export const CscServicesAndRatesPage: React.FC<CscServicesAndRatesPageProps> = (
     });
   }, [services, selectedCatId, rateFilter, search]);
 
-  const paginated = useMemo(() => paginateArray(filteredServices, page, 15), [filteredServices, page]);
+  const servicesPagination = usePagination({
+    moduleKey: 'csc_services',
+    totalItems: filteredServices.length,
+    resetDeps: [viewMode, selectedCatId, rateFilter, search],
+  });
+  const setPage = servicesPagination.setPage;
+  const paginated = useMemo(
+    () => ({
+      items: servicesPagination.pageItems(filteredServices),
+      pagination: servicesPagination.paginationMeta,
+    }),
+    [servicesPagination.pageItems, servicesPagination.paginationMeta, filteredServices]
+  );
 
   const blankCount = useMemo(() => services.filter((s) => !s.rateConfigured).length, [services]);
   const configuredCount = services.length - blankCount;
@@ -1351,12 +1360,14 @@ export const CscServicesAndRatesPage: React.FC<CscServicesAndRatesPageProps> = (
                   </tbody>
                 </table>
               </div>
-              <div className="px-4 py-3 border-t border-neutral-100 dark:border-slate-800">
-                <Pagination
-                  pagination={paginated.pagination}
-                  onPageChange={setPage}
-                />
-              </div>
+              <DataTablePagination
+                totalItems={filteredServices.length}
+                page={servicesPagination.page}
+                pageSize={servicesPagination.pageSize}
+                onPageChange={servicesPagination.setPage}
+                onPageSizeChange={servicesPagination.setPageSize}
+                variant="bottom"
+              />
             </div>
               </>
             )}

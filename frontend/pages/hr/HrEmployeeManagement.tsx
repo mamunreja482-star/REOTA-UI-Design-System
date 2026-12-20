@@ -36,6 +36,7 @@ const EDIT_FIELDS: Array<[string, string]> = [
   ['bankName', 'Bank name'],
   ['shiftId', 'Shift ID'],
 ];
+const LINK_FIELD = ['userId', 'Linked login user ID (for self check-in)'] as const;
 
 export const HrEmployeeManagement: React.FC<Props> = ({ currentUser, onShowToast }) => {
   const [employees, setEmployees] = useState<any[]>([]);
@@ -99,6 +100,7 @@ export const HrEmployeeManagement: React.FC<Props> = ({ currentUser, onShowToast
   const openEdit = (emp: any) => {
     const f: Record<string, string> = { status: emp.status || 'Active', statusReason: emp.statusReason || '' };
     for (const [k] of EDIT_FIELDS) f[k] = emp[k] || '';
+    f.userId = emp.userId || '';
     setForm(f);
     setEditing(emp);
   };
@@ -127,7 +129,9 @@ export const HrEmployeeManagement: React.FC<Props> = ({ currentUser, onShowToast
     }
     setSaving(true);
     try {
-      await financeApi.updateEmployee(editing.empId, form);
+      const payload = { ...form };
+      if (currentUser.role !== 'ADMIN' || (payload.userId || '') === (editing.userId || '')) delete payload.userId;
+      await financeApi.updateEmployee(editing.empId, payload);
       onShowToast('success', 'Employee updated', `${editing.fullName} saved.`);
       setEditing(null);
       await load();
@@ -251,6 +255,12 @@ export const HrEmployeeManagement: React.FC<Props> = ({ currentUser, onShowToast
                 <input className={inputCls} value={form[key] || ''} onChange={(e) => setForm({ ...form, [key]: e.target.value })} />
               </label>
             ))}
+            {currentUser.role === 'ADMIN' && (
+              <label className="block">
+                <span className="text-neutral-500">{LINK_FIELD[1]}</span>
+                <input className={inputCls} value={form.userId || ''} onChange={(e) => setForm({ ...form, userId: e.target.value })} />
+              </label>
+            )}
             <label className="block">
               <span className="text-neutral-500">Status</span>
               <select className={inputCls} value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value })}>

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { BRAND } from '../assets/brand';
+import { BRAND, resolveBrandLogoUrl } from '../assets/brand';
 import { CompanyProfileSettings, PrintSettingsConfig } from '../modules/types';
 import { formatCompanyAddressLine } from '../services/companyBranding';
 import { formatDateIST, formatDateTimeIST, getCurrentFyLabelIST } from '../services/formatters';
@@ -14,10 +14,10 @@ interface ShopLogoContainerProps {
 export const ShopLogoContainer: React.FC<ShopLogoContainerProps> = ({
   logoUrl,
   alt = 'MUN COMPUTER Logo',
-  sizeClass = 'h-14 w-20 sm:h-16 sm:w-24',
+  sizeClass = 'h-12 w-[90px] sm:h-14 sm:w-[104px]',
   className = '',
 }) => {
-  const effectiveUrl = (logoUrl || '').trim() || BRAND.logoPath;
+  const effectiveUrl = resolveBrandLogoUrl(logoUrl, BRAND.logoPath);
   const [imgError, setImgError] = useState(false);
 
   useEffect(() => {

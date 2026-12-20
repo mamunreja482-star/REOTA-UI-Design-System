@@ -168,6 +168,34 @@ export interface LeaveBalanceRow {
   remaining: number | null;
 }
 
+export interface HrSettingsDoc {
+  settingsId: string;
+  officeLat: number | null;
+  officeLng: number | null;
+  radiusMeters: number;
+  maxAccuracyMeters: number;
+  photoRequired: boolean;
+}
+
+export interface ShiftDoc {
+  shiftId: string;
+  name: string;
+  startTime: string;
+  endTime: string;
+  graceMinutes: number;
+  weeklyOff: number[];
+  active: boolean;
+}
+
+export interface MyAttendanceDoc {
+  empId: string;
+  fullName: string;
+  today: AttendanceDoc | null;
+  history: AttendanceDoc[];
+  settings: HrSettingsDoc;
+  shift: ShiftDoc | null;
+}
+
 export const financeApi = {
   getOverview: (entityCode = 'ENT-MAIN', eliminate = true) =>
     securityRequest<FinanceOverviewPayload>(
@@ -251,6 +279,36 @@ export const financeApi = {
     securityRequest<AttendanceDoc>('/api/v1/attendance', {
       method: 'POST',
       body: JSON.stringify(payload),
+    }),
+
+  getHrSettings: () => securityRequest<HrSettingsDoc>('/api/v1/hr/settings'),
+
+  saveHrSettings: (payload: Record<string, unknown>) =>
+    securityRequest<HrSettingsDoc>('/api/v1/hr/settings', { method: 'PUT', body: JSON.stringify(payload) }),
+
+  getShifts: () => securityRequest<ShiftDoc[]>('/api/v1/hr/shifts'),
+
+  createShift: (payload: Record<string, unknown>) =>
+    securityRequest<ShiftDoc>('/api/v1/hr/shifts', { method: 'POST', body: JSON.stringify(payload) }),
+
+  updateShift: (shiftId: string, payload: Record<string, unknown>) =>
+    securityRequest<ShiftDoc>(`/api/v1/hr/shifts/${encodeURIComponent(shiftId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  getMyAttendance: () => securityRequest<MyAttendanceDoc>('/api/v1/attendance/me'),
+
+  checkIn: (payload: Record<string, unknown>) =>
+    securityRequest<AttendanceDoc>('/api/v1/attendance/check-in', { method: 'POST', body: JSON.stringify(payload) }),
+
+  checkOut: (payload: Record<string, unknown>) =>
+    securityRequest<AttendanceDoc>('/api/v1/attendance/check-out', { method: 'POST', body: JSON.stringify(payload) }),
+
+  reviewAttendance: (attendanceId: string, decision: 'approve' | 'reject', reason: string) =>
+    securityRequest<AttendanceDoc>(`/api/v1/attendance/${encodeURIComponent(attendanceId)}/review`, {
+      method: 'POST',
+      body: JSON.stringify({ decision, reason }),
     }),
 
   getLeaveTypes: (all = false) =>

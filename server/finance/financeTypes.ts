@@ -603,6 +603,50 @@ export interface AttendanceRecord {
   markedBy: string;
   createdAt: string;
   updatedAt: string;
+  // HR Phase 2 (smart attendance). All optional so legacy records stay valid.
+  source?: 'Admin' | 'Self';
+  shiftId?: string;
+  checkInLat?: number;
+  checkInLng?: number;
+  checkInAccuracyM?: number;
+  checkInDistanceM?: number;
+  checkInPhotoPath?: string;
+  checkOutLat?: number;
+  checkOutLng?: number;
+  checkOutAccuracyM?: number;
+  checkOutDistanceM?: number;
+  checkOutPhotoPath?: string;
+  workingMinutes?: number;
+  lateMinutes?: number;
+  earlyLeaveMinutes?: number;
+  overtimeMinutes?: number;
+  reviewStatus?: 'OK' | 'Pending Review' | 'Approved' | 'Rejected';
+  reviewReason?: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
+}
+
+export interface HrSettingsRecord {
+  settingsId: 'HR_SETTINGS';
+  officeLat: number | null;
+  officeLng: number | null;
+  radiusMeters: number; // default 50
+  maxAccuracyMeters: number; // worse than this => Pending Review
+  photoRequired: boolean;
+  updatedAt: string;
+  updatedBy: string;
+}
+
+export interface ShiftRecord {
+  shiftId: string;
+  name: string;
+  startTime: string; // HH:MM 24h, IST
+  endTime: string; // HH:MM 24h (may be earlier than start for night shift)
+  graceMinutes: number;
+  weeklyOff: number[]; // 0=Sunday .. 6=Saturday
+  active: boolean;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface LeaveTypeRecord {

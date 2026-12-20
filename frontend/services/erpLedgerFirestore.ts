@@ -112,6 +112,19 @@ export interface AttendanceDoc {
   markedBy: string;
   createdAt?: string;
   updatedAt?: string;
+  source?: 'Admin' | 'Self';
+  shiftId?: string;
+  checkInDistanceM?: number;
+  checkInAccuracyM?: number;
+  checkInPhotoPath?: string;
+  checkOutDistanceM?: number;
+  checkOutPhotoPath?: string;
+  workingMinutes?: number;
+  lateMinutes?: number;
+  earlyLeaveMinutes?: number;
+  overtimeMinutes?: number;
+  reviewStatus?: 'OK' | 'Pending Review' | 'Approved' | 'Rejected';
+  reviewReason?: string;
 }
 
 function boundStr(val: unknown, maxLen: number): string {
