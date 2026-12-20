@@ -1,0 +1,1057 @@
+From 5620fdf9ad81313ae4c4437a7effc598b7a26233 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 20 Dec 2026 08:28:14 +0530
+Subject: [PATCH 2/2] HR Phase 1 frontend: Employee Management and Leave
+ Management tabs
+
+- New Employee Management tab: search/filter, counts, edit (status, bank, emergency, address), history view
+- New Leave Management tab: apply, balance, approve/reject/correction/cancel, custom leave types
+- Menu renamed to HR & Payroll Management; tabs added inside existing page (App.tsx and login files untouched)
+- financeApi: leave endpoints and types
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01UQLddkU85HjCdskPz6G2Uy
+---
+ frontend/i18n/translations.ts               |   2 +-
+ frontend/modules/navigation.ts              |   8 +-
+ frontend/pages/DashboardPage.tsx            |   2 +-
+ frontend/pages/erp/PayrollEmployeesPage.tsx |  33 +-
+ frontend/pages/hr/HrEmployeeManagement.tsx  | 327 ++++++++++++++
+ frontend/pages/hr/HrLeaveManagement.tsx     | 469 ++++++++++++++++++++
+ frontend/services/financeApi.ts             |  77 ++++
+ 7 files changed, 909 insertions(+), 9 deletions(-)
+ create mode 100644 frontend/pages/hr/HrEmployeeManagement.tsx
+ create mode 100644 frontend/pages/hr/HrLeaveManagement.tsx
+
+diff --git a/frontend/i18n/translations.ts b/frontend/i18n/translations.ts
+index a04cc13..07d6d81 100644
+--- a/frontend/i18n/translations.ts
++++ b/frontend/i18n/translations.ts
+@@ -116,7 +116,7 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationDictionary> = {
+       'finance-hub': 'Financial Engine (01–94)',
+       'chart-of-accounts': 'CoA, Vouchers & GL',
+       'banking-csp': 'Banking, BRS & PNB CSP',
+-      employees: 'Employees & Payroll',
++      employees: 'HR & Payroll Management',
+       products: 'Products & POS',
+       inventory: 'Inventory & COGS',
+       users: 'User Management',
+diff --git a/frontend/modules/navigation.ts b/frontend/modules/navigation.ts
+index e76ae12..86af063 100644
+--- a/frontend/modules/navigation.ts
++++ b/frontend/modules/navigation.ts
+@@ -199,12 +199,12 @@ export const SIDEBAR_NAV_ITEMS: NavItemConfig[] = [
+   },
+   {
+     id: 'employees',
+-    label: 'Employees & Payroll',
++    label: 'HR & Payroll Management',
+     group: 'Catalog & Team',
+-    description: 'Staff roster, salary structure, PF/TDS deductions, monthly payroll runs & GL salary slip posting.',
++    description: 'Employee management, leave management & custom leave types, attendance, salary structure, PF/TDS deductions, monthly payroll runs & GL salary slip posting.',
+     phaseStatus: 'Phase 05 Active',
+-    mysqlTables: ['fin_employees_payroll', 'payroll_runs', 'users'],
+-    apiEndpoints: ['GET /api/v1/employees', 'POST /api/v1/employees', 'POST /api/finance/payroll/run'],
++    mysqlTables: ['fin_employees_payroll', 'payroll_runs', 'users', 'leave_types', 'leave_requests'],
++    apiEndpoints: ['GET /api/v1/employees', 'POST /api/v1/employees', 'GET /api/v1/leave/types', 'POST /api/v1/leave/requests', 'POST /api/finance/payroll/run'],
+     requiredPermission: 'employees.VIEW',
+   },
+   {
+diff --git a/frontend/pages/DashboardPage.tsx b/frontend/pages/DashboardPage.tsx
+index 94c84e1..f006bdb 100644
+--- a/frontend/pages/DashboardPage.tsx
++++ b/frontend/pages/DashboardPage.tsx
+@@ -646,7 +646,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
+       { id: 'expenses', label: 'Expenses', page: 'expenses', icon: <Wallet className="h-5 w-5" />, tone: 'text-[#E61C24] bg-red-50 dark:bg-red-950/60', roles: ['ADMIN'] },
+       { id: 'products', label: 'Products / POS', page: 'products', icon: <ShoppingCart className="h-5 w-5" />, tone: 'text-indigo-600 bg-indigo-50 dark:bg-indigo-950/60', roles: ['ADMIN', 'MANAGER', 'STAFF'] },
+       { id: 'inventory', label: 'Inventory', page: 'inventory', icon: <Package className="h-5 w-5" />, tone: 'text-sky-600 bg-sky-50 dark:bg-sky-950/60', roles: ['ADMIN', 'MANAGER'] },
+-      { id: 'employees', label: 'Employees & Payroll', page: 'employees', icon: <Briefcase className="h-5 w-5" />, tone: 'text-emerald-600 bg-emerald-50 dark:bg-emerald-950/60', roles: ['ADMIN', 'MANAGER'] },
++      { id: 'employees', label: 'HR & Payroll', page: 'employees', icon: <Briefcase className="h-5 w-5" />, tone: 'text-emerald-600 bg-emerald-50 dark:bg-emerald-950/60', roles: ['ADMIN', 'MANAGER'] },
+       { id: 'reports', label: 'Reports & MIS', page: 'reports', icon: <BarChart3 className="h-5 w-5" />, tone: 'text-[#1D5CE5] bg-blue-50 dark:bg-blue-950/60', roles: ['ADMIN', 'MANAGER', 'AUDITOR'] },
+       { id: 'notifications', label: 'Notifications', page: 'notifications', icon: <Bell className="h-5 w-5" />, tone: 'text-amber-500 bg-amber-50 dark:bg-amber-950/60' },
+       { id: 'security', label: 'Security & Audit', page: 'security-dashboard', icon: <ShieldCheck className="h-5 w-5" />, tone: 'text-[#E61C24] bg-red-50 dark:bg-red-950/60', roles: ['ADMIN', 'AUDITOR'] },
+diff --git a/frontend/pages/erp/PayrollEmployeesPage.tsx b/frontend/pages/erp/PayrollEmployeesPage.tsx
+index d55e2ac..6a18618 100644
+--- a/frontend/pages/erp/PayrollEmployeesPage.tsx
++++ b/frontend/pages/erp/PayrollEmployeesPage.tsx
+@@ -23,6 +23,8 @@ import { formatAmountInWordsINR, getTodayIsoIST } from '../../services/formatter
+ import { useCompanyBranding } from '../../services/companyBranding';
+ import { PrintDocumentFooter, PrintDocumentHeader } from '../../components/PrintLayout';
+ import { Button } from '../../components/Button';
++import { HrEmployeeManagement } from '../hr/HrEmployeeManagement';
++import { HrLeaveManagement } from '../hr/HrLeaveManagement';
+ import { Modal } from '../../components/Modal';
+ import { MobileNumberInput } from '../../components/MobileNumberInput';
+ 
+@@ -35,7 +37,7 @@ export const PayrollEmployeesPage: React.FC<PayrollEmployeesPageProps> = ({
+   currentUser,
+   onShowToast,
+ }) => {
+-  const [activeTab, setActiveTab] = useState<'payroll' | 'attendance'>('payroll');
++  const [activeTab, setActiveTab] = useState<'payroll' | 'attendance' | 'employeeMgmt' | 'leave'>('payroll');
+   const { companyProfile, printSettings } = useCompanyBranding();
+   const [baseEmployees, setBaseEmployees] = useState<any[]>([]);
+   const [basePayrollRuns, setBasePayrollRuns] = useState<any[]>([]);
+@@ -377,7 +379,7 @@ export const PayrollEmployeesPage: React.FC<PayrollEmployeesPageProps> = ({
+     <div className="space-y-5">
+       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+         <h2 className="text-xl font-bold text-[#0B132B] dark:text-white">
+-          Employees &amp; Staff Payroll Engine (Module 09)
++          HR &amp; Payroll Management (Module 09)
+         </h2>
+ 
+         <div className="flex flex-wrap items-center gap-2">
+@@ -406,6 +408,25 @@ export const PayrollEmployeesPage: React.FC<PayrollEmployeesPageProps> = ({
+               <CalendarCheck className="h-3.5 w-3.5" />
+               Attendance ({attendanceForDate.size}/{employees.length})
+             </button>
++            {(
++              [
++                ['employeeMgmt', 'Employee Management'],
++                ['leave', 'Leave Management'],
++              ] as const
++            ).map(([id, label]) => (
++              <button
++                key={id}
++                type="button"
++                onClick={() => setActiveTab(id)}
++                className={`px-3 h-8 text-xs font-medium cursor-pointer inline-flex items-center gap-1.5 ${
++                  activeTab === id
++                    ? 'bg-[#0B132B] text-white dark:bg-[#0D2A6C] dark:text-white'
++                    : 'text-neutral-600 dark:text-neutral-300'
++                }`}
++              >
++                {label}
++              </button>
++            ))}
+           </div>
+           {canAdmin && activeTab === 'payroll' && (
+             <>
+@@ -435,6 +456,7 @@ export const PayrollEmployeesPage: React.FC<PayrollEmployeesPageProps> = ({
+         </div>
+       </div>
+ 
++      {(activeTab === 'payroll' || activeTab === 'attendance') && (
+       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
+         <div className="bg-white dark:bg-[#0B132B]/90 border border-slate-200 dark:border-slate-800 rounded-lg p-4">
+           <div className="text-neutral-500 flex items-center justify-between">
+@@ -456,8 +478,13 @@ export const PayrollEmployeesPage: React.FC<PayrollEmployeesPageProps> = ({
+           </div>
+         </div>
+       </div>
++      )}
+ 
+-      {activeTab === 'attendance' ? (
++      {activeTab === 'employeeMgmt' ? (
++        <HrEmployeeManagement currentUser={currentUser} onShowToast={onShowToast} />
++      ) : activeTab === 'leave' ? (
++        <HrLeaveManagement currentUser={currentUser} onShowToast={onShowToast} />
++      ) : activeTab === 'attendance' ? (
+         <div className="bg-white dark:bg-[#0B132B]/90 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
+           <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3 text-xs">
+             <div className="font-semibold">
+diff --git a/frontend/pages/hr/HrEmployeeManagement.tsx b/frontend/pages/hr/HrEmployeeManagement.tsx
+new file mode 100644
+index 0000000..659dd49
+--- /dev/null
++++ b/frontend/pages/hr/HrEmployeeManagement.tsx
+@@ -0,0 +1,327 @@
++import React, { useCallback, useEffect, useMemo, useState } from 'react';
++import { Eye, Pencil } from 'lucide-react';
++import { UserProfile } from '../../modules/types';
++import { financeApi, LeaveRequestDoc } from '../../services/financeApi';
++import { extractFriendlyErrorMessage } from '../../services/firebase';
++import { Button } from '../../components/Button';
++import { Modal } from '../../components/Modal';
++
++type ToastFn = (type: 'success' | 'error' | 'info', title: string, description?: string) => void;
++
++interface Props {
++  currentUser: UserProfile;
++  onShowToast: ToastFn;
++}
++
++const STATUS_STYLE: Record<string, string> = {
++  Active: 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300',
++  'On Leave': 'bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300',
++  Inactive: 'bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-200',
++  Resigned: 'bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-300',
++};
++
++const inputCls =
++  'h-9 px-2.5 text-xs bg-white dark:bg-[#070D1F] border border-slate-200 dark:border-neutral-700 rounded-md w-full';
++
++const EDIT_FIELDS: Array<[string, string]> = [
++  ['designation', 'Designation'],
++  ['department', 'Department'],
++  ['address', 'Address'],
++  ['emergencyContactName', 'Emergency contact name'],
++  ['emergencyContactMobile', 'Emergency contact mobile'],
++  ['emergencyContactRelation', 'Relation'],
++  ['bankAccountName', 'Bank account holder'],
++  ['bankAccountNumber', 'Bank account number'],
++  ['bankIfsc', 'IFSC'],
++  ['bankName', 'Bank name'],
++  ['shiftId', 'Shift ID'],
++];
++
++export const HrEmployeeManagement: React.FC<Props> = ({ currentUser, onShowToast }) => {
++  const [employees, setEmployees] = useState<any[]>([]);
++  const [loading, setLoading] = useState(true);
++  const [search, setSearch] = useState('');
++  const [dept, setDept] = useState('');
++  const [status, setStatus] = useState('');
++  const [editing, setEditing] = useState<any | null>(null);
++  const [form, setForm] = useState<Record<string, string>>({});
++  const [saving, setSaving] = useState(false);
++  const [viewing, setViewing] = useState<any | null>(null);
++  const [leaveHistory, setLeaveHistory] = useState<LeaveRequestDoc[]>([]);
++  const [attendanceHistory, setAttendanceHistory] = useState<any[]>([]);
++
++  const canEdit = currentUser.role === 'ADMIN' || currentUser.role === 'MANAGER';
++
++  const load = useCallback(async () => {
++    setLoading(true);
++    try {
++      const res = await financeApi.getEmployees();
++      setEmployees(res.data.employees || []);
++    } catch (err) {
++      onShowToast('error', 'Could not load employees', extractFriendlyErrorMessage(err));
++    } finally {
++      setLoading(false);
++    }
++  }, [onShowToast]);
++
++  useEffect(() => {
++    void load();
++  }, [load]);
++
++  const departments = useMemo(
++    () => Array.from(new Set(employees.map((e) => e.department).filter(Boolean))).sort(),
++    [employees]
++  );
++
++  const counts = useMemo(
++    () => ({
++      total: employees.length,
++      active: employees.filter((e) => e.status === 'Active').length,
++      inactive: employees.filter((e) => e.status === 'Inactive').length,
++      resigned: employees.filter((e) => e.status === 'Resigned').length,
++    }),
++    [employees]
++  );
++
++  const filtered = useMemo(() => {
++    const q = search.trim().toLowerCase();
++    return employees.filter(
++      (e) =>
++        (!dept || e.department === dept) &&
++        (!status || e.status === status) &&
++        (!q ||
++          String(e.fullName || '').toLowerCase().includes(q) ||
++          String(e.empId || '').toLowerCase().includes(q) ||
++          String(e.mobile || '').includes(q))
++    );
++  }, [employees, search, dept, status]);
++
++  const openEdit = (emp: any) => {
++    const f: Record<string, string> = { status: emp.status || 'Active', statusReason: emp.statusReason || '' };
++    for (const [k] of EDIT_FIELDS) f[k] = emp[k] || '';
++    setForm(f);
++    setEditing(emp);
++  };
++
++  const openView = async (emp: any) => {
++    setViewing(emp);
++    setLeaveHistory([]);
++    setAttendanceHistory([]);
++    try {
++      const [leaves, att] = await Promise.all([
++        financeApi.getLeaveRequests({ empId: emp.empId }),
++        financeApi.getAttendance(),
++      ]);
++      setLeaveHistory(leaves.data || []);
++      setAttendanceHistory((att.data || []).filter((a: any) => a.empId === emp.empId).slice(0, 31));
++    } catch (err) {
++      onShowToast('error', 'Could not load history', extractFriendlyErrorMessage(err));
++    }
++  };
++
++  const save = async () => {
++    if (!editing) return;
++    if ((form.status === 'Resigned' || form.status === 'Inactive') && !form.statusReason.trim()) {
++      onShowToast('error', 'Reason required', 'Enter a reason for Inactive / Resigned status.');
++      return;
++    }
++    setSaving(true);
++    try {
++      await financeApi.updateEmployee(editing.empId, form);
++      onShowToast('success', 'Employee updated', `${editing.fullName} saved.`);
++      setEditing(null);
++      await load();
++    } catch (err) {
++      onShowToast('error', 'Update failed', extractFriendlyErrorMessage(err));
++    } finally {
++      setSaving(false);
++    }
++  };
++
++  const card = 'bg-white dark:bg-[#0B132B]/90 border border-slate-200 dark:border-slate-800 rounded-lg';
++
++  return (
++    <div className="space-y-4 text-xs">
++      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
++        {(
++          [
++            ['Total', counts.total],
++            ['Active', counts.active],
++            ['Inactive', counts.inactive],
++            ['Resigned', counts.resigned],
++          ] as const
++        ).map(([label, n]) => (
++          <div key={label} className={`${card} p-3`}>
++            <div className="text-neutral-500">{label}</div>
++            <div className="text-xl font-semibold">{n}</div>
++          </div>
++        ))}
++      </div>
++
++      <div className="flex flex-wrap gap-2">
++        <input
++          className={`${inputCls} flex-1 min-w-[180px]`}
++          placeholder="Search name, ID, mobile"
++          aria-label="Search employees"
++          value={search}
++          onChange={(e) => setSearch(e.target.value)}
++        />
++        <select className={`${inputCls} w-auto`} aria-label="Department" value={dept} onChange={(e) => setDept(e.target.value)}>
++          <option value="">All departments</option>
++          {departments.map((d) => (
++            <option key={d} value={d}>
++              {d}
++            </option>
++          ))}
++        </select>
++        <select className={`${inputCls} w-auto`} aria-label="Status" value={status} onChange={(e) => setStatus(e.target.value)}>
++          <option value="">All status</option>
++          {['Active', 'On Leave', 'Inactive', 'Resigned'].map((s) => (
++            <option key={s} value={s}>
++              {s}
++            </option>
++          ))}
++        </select>
++      </div>
++
++      <div className={`${card} overflow-x-auto`}>
++        <table className="w-full text-left">
++          <thead className="text-neutral-500 border-b border-slate-200 dark:border-slate-800">
++            <tr>
++              <th className="px-3 py-2 font-medium">Employee</th>
++              <th className="px-3 py-2 font-medium">Department</th>
++              <th className="px-3 py-2 font-medium">Joined</th>
++              <th className="px-3 py-2 font-medium">Status</th>
++              <th className="px-3 py-2 font-medium text-right">Actions</th>
++            </tr>
++          </thead>
++          <tbody>
++            {loading && (
++              <tr>
++                <td colSpan={5} className="px-3 py-6 text-center text-neutral-500">
++                  Loading…
++                </td>
++              </tr>
++            )}
++            {!loading && filtered.length === 0 && (
++              <tr>
++                <td colSpan={5} className="px-3 py-6 text-center text-neutral-500">
++                  No employees match.
++                </td>
++              </tr>
++            )}
++            {filtered.map((e) => (
++              <tr key={e.empId} className="border-b last:border-0 border-slate-100 dark:border-slate-800">
++                <td className="px-3 py-2">
++                  <div className="font-medium">{e.fullName}</div>
++                  <div className="text-neutral-500">
++                    {e.empId} · {e.designation}
++                  </div>
++                </td>
++                <td className="px-3 py-2">{e.department}</td>
++                <td className="px-3 py-2">{e.joinedDate}</td>
++                <td className="px-3 py-2">
++                  <span className={`px-2 py-0.5 rounded ${STATUS_STYLE[e.status] || ''}`}>{e.status}</span>
++                </td>
++                <td className="px-3 py-2 text-right whitespace-nowrap">
++                  <button type="button" aria-label={`View ${e.fullName}`} className="p-1.5 cursor-pointer" onClick={() => openView(e)}>
++                    <Eye className="h-4 w-4" />
++                  </button>
++                  {canEdit && (
++                    <button type="button" aria-label={`Edit ${e.fullName}`} className="p-1.5 cursor-pointer" onClick={() => openEdit(e)}>
++                      <Pencil className="h-4 w-4" />
++                    </button>
++                  )}
++                </td>
++              </tr>
++            ))}
++          </tbody>
++        </table>
++        <div className="px-3 py-2 text-neutral-500 border-t border-slate-200 dark:border-slate-800">
++          Employees are never deleted. Use Inactive or Resigned; attendance, leave and salary history stay.
++        </div>
++      </div>
++
++      <Modal isOpen={!!editing} onClose={() => setEditing(null)} title={`Edit ${editing?.fullName || ''}`}>
++        <div className="space-y-3">
++          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
++            {EDIT_FIELDS.map(([key, label]) => (
++              <label key={key} className="block">
++                <span className="text-neutral-500">{label}</span>
++                <input className={inputCls} value={form[key] || ''} onChange={(e) => setForm({ ...form, [key]: e.target.value })} />
++              </label>
++            ))}
++            <label className="block">
++              <span className="text-neutral-500">Status</span>
++              <select className={inputCls} value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value })}>
++                {['Active', 'On Leave', 'Inactive', 'Resigned'].map((s) => (
++                  <option key={s} value={s}>
++                    {s}
++                  </option>
++                ))}
++              </select>
++            </label>
++            <label className="block">
++              <span className="text-neutral-500">Status reason</span>
++              <input className={inputCls} value={form.statusReason || ''} onChange={(e) => setForm({ ...form, statusReason: e.target.value })} />
++            </label>
++          </div>
++          <div className="flex justify-end gap-2">
++            <Button size="sm" variant="outline" onClick={() => setEditing(null)}>
++              Cancel
++            </Button>
++            <Button size="sm" variant="primary" loading={saving} onClick={save}>
++              Save
++            </Button>
++          </div>
++        </div>
++      </Modal>
++
++      <Modal isOpen={!!viewing} onClose={() => setViewing(null)} title={viewing ? `${viewing.fullName} (${viewing.empId})` : ''}>
++        {viewing && (
++          <div className="space-y-4">
++            <div className="grid grid-cols-2 gap-x-4 gap-y-1">
++              <div>Designation: {viewing.designation}</div>
++              <div>Department: {viewing.department}</div>
++              <div>Mobile: {viewing.mobile || '-'}</div>
++              <div>Joined: {viewing.joinedDate}</div>
++              <div>Status: {viewing.status}</div>
++              <div>Resigned on: {viewing.resignedDate || '-'}</div>
++              <div>Emergency: {viewing.emergencyContactName || '-'} {viewing.emergencyContactMobile || ''}</div>
++              <div>Bank: {viewing.bankName || '-'} {viewing.bankAccountNumber ? `· ${String(viewing.bankAccountNumber).slice(-4).padStart(String(viewing.bankAccountNumber).length, '*')}` : ''}</div>
++            </div>
++            <div>
++              <div className="font-medium mb-1">Leave history ({leaveHistory.length})</div>
++              {leaveHistory.length === 0 ? (
++                <div className="text-neutral-500">None</div>
++              ) : (
++                <ul className="space-y-1">
++                  {leaveHistory.slice(0, 10).map((l) => (
++                    <li key={l.leaveId}>
++                      {l.fromDate} to {l.toDate} · {l.leaveTypeName} · {l.days}d · {l.status}
++                    </li>
++                  ))}
++                </ul>
++              )}
++            </div>
++            <div>
++              <div className="font-medium mb-1">Recent attendance ({attendanceHistory.length})</div>
++              {attendanceHistory.length === 0 ? (
++                <div className="text-neutral-500">None</div>
++              ) : (
++                <ul className="space-y-1 max-h-40 overflow-y-auto">
++                  {attendanceHistory.map((a) => (
++                    <li key={a.attendanceId}>
++                      {a.date} · {a.status}
++                      {a.remarks ? ` · ${a.remarks}` : ''}
++                    </li>
++                  ))}
++                </ul>
++              )}
++            </div>
++          </div>
++        )}
++      </Modal>
++    </div>
++  );
++};
+diff --git a/frontend/pages/hr/HrLeaveManagement.tsx b/frontend/pages/hr/HrLeaveManagement.tsx
+new file mode 100644
+index 0000000..bcebb60
+--- /dev/null
++++ b/frontend/pages/hr/HrLeaveManagement.tsx
+@@ -0,0 +1,469 @@
++import React, { useCallback, useEffect, useMemo, useState } from 'react';
++import { UserProfile } from '../../modules/types';
++import { financeApi, LeaveBalanceRow, LeaveRequestDoc, LeaveTypeDoc } from '../../services/financeApi';
++import { extractFriendlyErrorMessage } from '../../services/firebase';
++import { getTodayIsoIST } from '../../services/formatters';
++import { Button } from '../../components/Button';
++import { Modal } from '../../components/Modal';
++
++type ToastFn = (type: 'success' | 'error' | 'info', title: string, description?: string) => void;
++
++interface Props {
++  currentUser: UserProfile;
++  onShowToast: ToastFn;
++}
++
++const inputCls =
++  'h-9 px-2.5 text-xs bg-white dark:bg-[#070D1F] border border-slate-200 dark:border-neutral-700 rounded-md w-full';
++const card = 'bg-white dark:bg-[#0B132B]/90 border border-slate-200 dark:border-slate-800 rounded-lg';
++
++const emptyType = {
++  name: '',
++  paid: true,
++  yearlyLimit: 0,
++  monthlyLimit: 0,
++  halfDayAllowed: true,
++  documentRequired: false,
++  advanceNoticeDays: 0,
++  approvalRequired: true,
++  active: true,
++};
++
++export const HrLeaveManagement: React.FC<Props> = ({ currentUser, onShowToast }) => {
++  const isAdmin = currentUser.role === 'ADMIN';
++  const canDecide = currentUser.role === 'ADMIN' || currentUser.role === 'MANAGER';
++  const [types, setTypes] = useState<LeaveTypeDoc[]>([]);
++  const [requests, setRequests] = useState<LeaveRequestDoc[]>([]);
++  const [employees, setEmployees] = useState<any[]>([]);
++  const [filter, setFilter] = useState<string>('Pending');
++  const [loading, setLoading] = useState(true);
++
++  const [apply, setApply] = useState({
++    empId: '',
++    leaveTypeId: '',
++    fromDate: getTodayIsoIST(),
++    toDate: getTodayIsoIST(),
++    dayPart: 'Full',
++    reason: '',
++  });
++  const [applying, setApplying] = useState(false);
++  const [balance, setBalance] = useState<LeaveBalanceRow[]>([]);
++
++  const [typeModal, setTypeModal] = useState<null | { id?: string; data: typeof emptyType }>(null);
++  const [savingType, setSavingType] = useState(false);
++  const [decide, setDecide] = useState<null | { leaveId: string; decision: 'reject' | 'correction' | 'cancel' }>(null);
++  const [note, setNote] = useState('');
++
++  const load = useCallback(async () => {
++    setLoading(true);
++    try {
++      const [t, r, e] = await Promise.all([
++        financeApi.getLeaveTypes(isAdmin),
++        financeApi.getLeaveRequests(),
++        financeApi.getEmployees(),
++      ]);
++      setTypes(t.data || []);
++      setRequests(r.data || []);
++      setEmployees((e.data.employees || []).filter((x: any) => x.status === 'Active' || x.status === 'On Leave'));
++    } catch (err) {
++      onShowToast('error', 'Could not load leave data', extractFriendlyErrorMessage(err));
++    } finally {
++      setLoading(false);
++    }
++  }, [isAdmin, onShowToast]);
++
++  useEffect(() => {
++    void load();
++  }, [load]);
++
++  useEffect(() => {
++    if (!apply.empId) {
++      setBalance([]);
++      return;
++    }
++    financeApi
++      .getLeaveBalance(apply.empId, apply.fromDate.slice(0, 4))
++      .then((r) => setBalance(r.data.balance))
++      .catch(() => setBalance([]));
++  }, [apply.empId, apply.fromDate, requests]);
++
++  const activeTypes = useMemo(() => types.filter((t) => t.active), [types]);
++  const selectedType = activeTypes.find((t) => t.leaveTypeId === apply.leaveTypeId);
++  const shown = useMemo(
++    () => requests.filter((r) => !filter || r.status === filter),
++    [requests, filter]
++  );
++
++  const submitApply = async () => {
++    if (!apply.empId || !apply.leaveTypeId || !apply.reason.trim()) {
++      onShowToast('error', 'Missing details', 'Select employee, leave type and write a reason.');
++      return;
++    }
++    setApplying(true);
++    try {
++      await financeApi.applyLeave(apply);
++      onShowToast('success', 'Leave submitted', 'Sent for approval.');
++      setApply({ ...apply, reason: '' });
++      await load();
++    } catch (err) {
++      onShowToast('error', 'Leave not submitted', extractFriendlyErrorMessage(err));
++    } finally {
++      setApplying(false);
++    }
++  };
++
++  const doDecision = async (leaveId: string, decision: 'approve' | 'reject' | 'correction' | 'cancel', n?: string) => {
++    try {
++      await financeApi.decideLeave(leaveId, decision, n);
++      onShowToast('success', 'Leave updated', `${leaveId}: ${decision}`);
++      setDecide(null);
++      setNote('');
++      await load();
++    } catch (err) {
++      onShowToast('error', 'Action failed', extractFriendlyErrorMessage(err));
++    }
++  };
++
++  const saveType = async () => {
++    if (!typeModal) return;
++    if (!typeModal.data.name.trim()) {
++      onShowToast('error', 'Name required', 'Enter a leave type name.');
++      return;
++    }
++    setSavingType(true);
++    try {
++      if (typeModal.id) await financeApi.updateLeaveType(typeModal.id, typeModal.data);
++      else await financeApi.createLeaveType(typeModal.data);
++      onShowToast('success', 'Leave type saved');
++      setTypeModal(null);
++      await load();
++    } catch (err) {
++      onShowToast('error', 'Could not save leave type', extractFriendlyErrorMessage(err));
++    } finally {
++      setSavingType(false);
++    }
++  };
++
++  const num = (v: string) => Math.max(0, Number(v) || 0);
++
++  return (
++    <div className="space-y-4 text-xs">
++      {canDecide && (
++        <div className={`${card} p-4 space-y-3`}>
++          <div className="font-medium text-sm">Apply for leave</div>
++          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
++            <label>
++              <span className="text-neutral-500">Employee</span>
++              <select className={inputCls} value={apply.empId} onChange={(e) => setApply({ ...apply, empId: e.target.value })}>
++                <option value="">Select</option>
++                {employees.map((e) => (
++                  <option key={e.empId} value={e.empId}>
++                    {e.fullName} ({e.empId})
++                  </option>
++                ))}
++              </select>
++            </label>
++            <label>
++              <span className="text-neutral-500">Leave type</span>
++              <select className={inputCls} value={apply.leaveTypeId} onChange={(e) => setApply({ ...apply, leaveTypeId: e.target.value })}>
++                <option value="">Select</option>
++                {activeTypes.map((t) => (
++                  <option key={t.leaveTypeId} value={t.leaveTypeId}>
++                    {t.name} ({t.paid ? 'Paid' : 'Unpaid'})
++                  </option>
++                ))}
++              </select>
++            </label>
++            <label>
++              <span className="text-neutral-500">Day part</span>
++              <select
++                className={inputCls}
++                value={apply.dayPart}
++                onChange={(e) => setApply({ ...apply, dayPart: e.target.value, toDate: e.target.value === 'Full' ? apply.toDate : apply.fromDate })}
++              >
++                <option value="Full">Full day(s)</option>
++                {(!selectedType || selectedType.halfDayAllowed) && <option value="First Half">First half</option>}
++                {(!selectedType || selectedType.halfDayAllowed) && <option value="Second Half">Second half</option>}
++              </select>
++            </label>
++            <label>
++              <span className="text-neutral-500">From</span>
++              <input
++                type="date"
++                className={inputCls}
++                value={apply.fromDate}
++                onChange={(e) =>
++                  setApply({ ...apply, fromDate: e.target.value, toDate: apply.dayPart === 'Full' && apply.toDate >= e.target.value ? apply.toDate : e.target.value })
++                }
++              />
++            </label>
++            <label>
++              <span className="text-neutral-500">To</span>
++              <input
++                type="date"
++                className={inputCls}
++                min={apply.fromDate}
++                disabled={apply.dayPart !== 'Full'}
++                value={apply.toDate}
++                onChange={(e) => setApply({ ...apply, toDate: e.target.value })}
++              />
++            </label>
++            <label>
++              <span className="text-neutral-500">Reason</span>
++              <input className={inputCls} value={apply.reason} onChange={(e) => setApply({ ...apply, reason: e.target.value })} />
++            </label>
++          </div>
++          {selectedType?.documentRequired && (
++            <div className="text-amber-700 dark:text-amber-300">
++              This leave type needs a supporting document. Document upload is added in a later phase, so it cannot be applied from here yet.
++            </div>
++          )}
++          {balance.length > 0 && (
++            <div className="flex flex-wrap gap-2">
++              {balance.map((b) => (
++                <span key={b.leaveTypeId} className="px-2 py-1 rounded bg-[#F4F6FA] dark:bg-[#070D1F]">
++                  {b.name}: {b.remaining === null ? 'no limit' : `${b.remaining} left`} (used {b.approved}, pending {b.pending})
++                </span>
++              ))}
++            </div>
++          )}
++          <Button size="sm" variant="primary" loading={applying} onClick={submitApply}>
++            Submit leave
++          </Button>
++        </div>
++      )}
++
++      <div className="flex flex-wrap items-center gap-2">
++        <div className="font-medium text-sm mr-2">Leave requests</div>
++        {['Pending', 'Approved', 'Rejected', 'Correction Requested', 'Cancelled', ''].map((s) => (
++          <button
++            key={s || 'all'}
++            type="button"
++            aria-pressed={filter === s}
++            onClick={() => setFilter(s)}
++            className={`px-2.5 h-7 rounded-md border cursor-pointer ${
++              filter === s ? 'bg-[#0B132B] text-white border-[#0B132B]' : 'border-slate-200 dark:border-neutral-700'
++            }`}
++          >
++            {s || 'All'}
++          </button>
++        ))}
++      </div>
++
++      <div className={`${card} overflow-x-auto`}>
++        <table className="w-full text-left">
++          <thead className="text-neutral-500 border-b border-slate-200 dark:border-slate-800">
++            <tr>
++              <th className="px-3 py-2 font-medium">Employee</th>
++              <th className="px-3 py-2 font-medium">Type</th>
++              <th className="px-3 py-2 font-medium">Dates</th>
++              <th className="px-3 py-2 font-medium">Days</th>
++              <th className="px-3 py-2 font-medium">Status</th>
++              <th className="px-3 py-2 font-medium text-right">Action</th>
++            </tr>
++          </thead>
++          <tbody>
++            {loading && (
++              <tr>
++                <td colSpan={6} className="px-3 py-6 text-center text-neutral-500">
++                  Loading…
++                </td>
++              </tr>
++            )}
++            {!loading && shown.length === 0 && (
++              <tr>
++                <td colSpan={6} className="px-3 py-6 text-center text-neutral-500">
++                  No leave requests.
++                </td>
++              </tr>
++            )}
++            {shown.map((r) => (
++              <tr key={r.leaveId} className="border-b last:border-0 border-slate-100 dark:border-slate-800 align-top">
++                <td className="px-3 py-2">
++                  <div className="font-medium">{r.employeeName}</div>
++                  <div className="text-neutral-500">{r.reason}</div>
++                </td>
++                <td className="px-3 py-2">
++                  {r.leaveTypeName}
++                  <div className="text-neutral-500">{r.paid ? 'Paid' : 'Unpaid'}</div>
++                </td>
++                <td className="px-3 py-2">
++                  {r.fromDate} to {r.toDate}
++                  {r.dayPart !== 'Full' && <div className="text-neutral-500">{r.dayPart}</div>}
++                </td>
++                <td className="px-3 py-2">{r.days}</td>
++                <td className="px-3 py-2">
++                  {r.status}
++                  {r.decisionNote && <div className="text-neutral-500">{r.decisionNote}</div>}
++                </td>
++                <td className="px-3 py-2 text-right whitespace-nowrap">
++                  {canDecide && r.status === 'Pending' && (
++                    <div className="inline-flex gap-1.5">
++                      <Button size="sm" variant="primary" onClick={() => doDecision(r.leaveId, 'approve')}>
++                        Approve
++                      </Button>
++                      <Button size="sm" variant="outline" onClick={() => setDecide({ leaveId: r.leaveId, decision: 'reject' })}>
++                        Reject
++                      </Button>
++                      <Button size="sm" variant="ghost" onClick={() => setDecide({ leaveId: r.leaveId, decision: 'correction' })}>
++                        Correction
++                      </Button>
++                    </div>
++                  )}
++                  {canDecide && r.status === 'Approved' && (
++                    <Button size="sm" variant="ghost" onClick={() => setDecide({ leaveId: r.leaveId, decision: 'cancel' })}>
++                      Cancel leave
++                    </Button>
++                  )}
++                </td>
++              </tr>
++            ))}
++          </tbody>
++        </table>
++      </div>
++
++      {isAdmin && (
++        <div className={`${card} p-4 space-y-3`}>
++          <div className="flex items-center justify-between">
++            <div className="font-medium text-sm">Leave types</div>
++            <Button size="sm" variant="outline" onClick={() => setTypeModal({ data: { ...emptyType } })}>
++              New leave type
++            </Button>
++          </div>
++          <div className="overflow-x-auto">
++            <table className="w-full text-left">
++              <thead className="text-neutral-500">
++                <tr>
++                  <th className="py-1.5 font-medium">Name</th>
++                  <th className="font-medium">Salary</th>
++                  <th className="font-medium">Yearly</th>
++                  <th className="font-medium">Monthly</th>
++                  <th className="font-medium">Half-day</th>
++                  <th className="font-medium">Document</th>
++                  <th className="font-medium">Notice</th>
++                  <th className="font-medium">Active</th>
++                  <th />
++                </tr>
++              </thead>
++              <tbody>
++                {types.map((t) => (
++                  <tr key={t.leaveTypeId} className="border-t border-slate-100 dark:border-slate-800">
++                    <td className="py-1.5">{t.name}</td>
++                    <td>{t.paid ? 'Paid' : 'Unpaid'}</td>
++                    <td>{t.yearlyLimit || 'No limit'}</td>
++                    <td>{t.monthlyLimit || 'No limit'}</td>
++                    <td>{t.halfDayAllowed ? 'Yes' : 'No'}</td>
++                    <td>{t.documentRequired ? 'Required' : 'No'}</td>
++                    <td>{t.advanceNoticeDays}d</td>
++                    <td>{t.active ? 'Yes' : 'Disabled'}</td>
++                    <td className="text-right">
++                      <button
++                        type="button"
++                        className="underline cursor-pointer"
++                        onClick={() => {
++                          const { leaveTypeId, ...rest } = t;
++                          setTypeModal({ id: leaveTypeId, data: { ...emptyType, ...rest } });
++                        }}
++                      >
++                        Edit
++                      </button>
++                    </td>
++                  </tr>
++                ))}
++              </tbody>
++            </table>
++          </div>
++          <div className="text-neutral-500">Leave types are never deleted. Disable one and old leave records stay intact.</div>
++        </div>
++      )}
++
++      <Modal isOpen={!!typeModal} onClose={() => setTypeModal(null)} title={typeModal?.id ? 'Edit leave type' : 'New leave type'}>
++        {typeModal && (
++          <div className="space-y-3">
++            <label className="block">
++              <span className="text-neutral-500">Name</span>
++              <input className={inputCls} value={typeModal.data.name} onChange={(e) => setTypeModal({ ...typeModal, data: { ...typeModal.data, name: e.target.value } })} />
++            </label>
++            <div className="grid grid-cols-3 gap-3">
++              <label>
++                <span className="text-neutral-500">Yearly limit (0 = none)</span>
++                <input type="number" min={0} className={inputCls} value={typeModal.data.yearlyLimit} onChange={(e) => setTypeModal({ ...typeModal, data: { ...typeModal.data, yearlyLimit: num(e.target.value) } })} />
++              </label>
++              <label>
++                <span className="text-neutral-500">Monthly limit</span>
++                <input type="number" min={0} className={inputCls} value={typeModal.data.monthlyLimit} onChange={(e) => setTypeModal({ ...typeModal, data: { ...typeModal.data, monthlyLimit: num(e.target.value) } })} />
++              </label>
++              <label>
++                <span className="text-neutral-500">Advance notice (days)</span>
++                <input type="number" min={0} className={inputCls} value={typeModal.data.advanceNoticeDays} onChange={(e) => setTypeModal({ ...typeModal, data: { ...typeModal.data, advanceNoticeDays: num(e.target.value) } })} />
++              </label>
++            </div>
++            <div className="grid grid-cols-2 gap-2">
++              {(
++                [
++                  ['paid', 'Paid leave'],
++                  ['halfDayAllowed', 'Half-day allowed'],
++                  ['documentRequired', 'Document required'],
++                  ['approvalRequired', 'Approval required'],
++                  ['active', 'Active'],
++                ] as const
++              ).map(([k, label]) => (
++                <label key={k} className="inline-flex items-center gap-2">
++                  <input
++                    type="checkbox"
++                    checked={typeModal.data[k]}
++                    onChange={(e) => setTypeModal({ ...typeModal, data: { ...typeModal.data, [k]: e.target.checked } })}
++                  />
++                  {label}
++                </label>
++              ))}
++            </div>
++            <div className="flex justify-end gap-2">
++              <Button size="sm" variant="outline" onClick={() => setTypeModal(null)}>
++                Cancel
++              </Button>
++              <Button size="sm" variant="primary" loading={savingType} onClick={saveType}>
++                Save
++              </Button>
++            </div>
++          </div>
++        )}
++      </Modal>
++
++      <Modal
++        isOpen={!!decide}
++        onClose={() => {
++          setDecide(null);
++          setNote('');
++        }}
++        title={decide?.decision === 'reject' ? 'Reject leave' : decide?.decision === 'correction' ? 'Request correction' : 'Cancel approved leave'}
++      >
++        <div className="space-y-3">
++          <label className="block">
++            <span className="text-neutral-500">Note {decide?.decision === 'cancel' ? '(optional)' : '(required)'}</span>
++            <input className={inputCls} value={note} onChange={(e) => setNote(e.target.value)} />
++          </label>
++          <div className="flex justify-end gap-2">
++            <Button size="sm" variant="outline" onClick={() => setDecide(null)}>
++              Back
++            </Button>
++            <Button
++              size="sm"
++              variant="danger"
++              onClick={() => {
++                if (!decide) return;
++                if (decide.decision !== 'cancel' && !note.trim()) {
++                  onShowToast('error', 'Note required', 'Write a note first.');
++                  return;
++                }
++                void doDecision(decide.leaveId, decide.decision, note.trim());
++              }}
++            >
++              Confirm
++            </Button>
++          </div>
++        </div>
++      </Modal>
++    </div>
++  );
++};
+diff --git a/frontend/services/financeApi.ts b/frontend/services/financeApi.ts
+index c6db164..51d2afc 100644
+--- a/frontend/services/financeApi.ts
++++ b/frontend/services/financeApi.ts
+@@ -128,6 +128,46 @@ export interface FinanceOverviewPayload {
+   latestAuditCertificate: any | null;
+ }
+ 
++export interface LeaveTypeDoc {
++  leaveTypeId: string;
++  name: string;
++  paid: boolean;
++  yearlyLimit: number;
++  monthlyLimit: number;
++  halfDayAllowed: boolean;
++  documentRequired: boolean;
++  advanceNoticeDays: number;
++  approvalRequired: boolean;
++  active: boolean;
++}
++
++export interface LeaveRequestDoc {
++  leaveId: string;
++  empId: string;
++  employeeName: string;
++  leaveTypeId: string;
++  leaveTypeName: string;
++  paid: boolean;
++  fromDate: string;
++  toDate: string;
++  dayPart: 'Full' | 'First Half' | 'Second Half';
++  days: number;
++  reason: string;
++  status: 'Pending' | 'Approved' | 'Rejected' | 'Correction Requested' | 'Cancelled';
++  decisionNote?: string;
++  createdAt: string;
++}
++
++export interface LeaveBalanceRow {
++  leaveTypeId: string;
++  name: string;
++  paid: boolean;
++  yearlyLimit: number;
++  approved: number;
++  pending: number;
++  remaining: number | null;
++}
++
+ export const financeApi = {
+   getOverview: (entityCode = 'ENT-MAIN', eliminate = true) =>
+     securityRequest<FinanceOverviewPayload>(
+@@ -202,6 +242,43 @@ export const financeApi = {
+       body: JSON.stringify(payload),
+     }),
+ 
++  getLeaveTypes: (all = false) =>
++    securityRequest<LeaveTypeDoc[]>(`/api/v1/leave/types${all ? '?all=1' : ''}`),
++
++  createLeaveType: (payload: Record<string, unknown>) =>
++    securityRequest<LeaveTypeDoc>('/api/v1/leave/types', { method: 'POST', body: JSON.stringify(payload) }),
++
++  updateLeaveType: (leaveTypeId: string, payload: Record<string, unknown>) =>
++    securityRequest<LeaveTypeDoc>(`/api/v1/leave/types/${encodeURIComponent(leaveTypeId)}`, {
++      method: 'PATCH',
++      body: JSON.stringify(payload),
++    }),
++
++  getLeaveRequests: (params: { status?: string; empId?: string } = {}) => {
++    const q = new URLSearchParams();
++    if (params.status) q.set('status', params.status);
++    if (params.empId) q.set('empId', params.empId);
++    const qs = q.toString();
++    return securityRequest<LeaveRequestDoc[]>(`/api/v1/leave/requests${qs ? `?${qs}` : ''}`);
++  },
++
++  applyLeave: (payload: Record<string, unknown>) =>
++    securityRequest<LeaveRequestDoc>('/api/v1/leave/requests', {
++      method: 'POST',
++      body: JSON.stringify(payload),
++    }),
++
++  decideLeave: (leaveId: string, decision: 'approve' | 'reject' | 'correction' | 'cancel', note?: string) =>
++    securityRequest<LeaveRequestDoc>(`/api/v1/leave/requests/${encodeURIComponent(leaveId)}/decision`, {
++      method: 'POST',
++      body: JSON.stringify({ decision, note }),
++    }),
++
++  getLeaveBalance: (empId: string, year?: string) =>
++    securityRequest<{ empId: string; year: string; balance: LeaveBalanceRow[] }>(
++      `/api/v1/leave/balance/${encodeURIComponent(empId)}${year ? `?year=${encodeURIComponent(year)}` : ''}`
++    ),
++
+   getAttendance: (date?: string) =>
+     securityRequest<AttendanceDoc[]>(
+       `/api/v1/attendance${date ? `?date=${encodeURIComponent(date)}` : ''}`
+-- 
+2.43.0

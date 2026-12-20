@@ -50338,6 +50338,8 @@ function buildDomainOps(domain, stores) {
       fin.attendanceRecords,
       (a) => String(a.attendanceId || a.id)
     );
+    collectArrayDocs(ops, "leaveTypes", fin.leaveTypes, (l) => String(l.leaveTypeId || l.id));
+    collectArrayDocs(ops, "leaveRequests", fin.leaveRequests, (l) => String(l.leaveId || l.id));
     collectArrayDocs(ops, "payrollRuns", fin.payrollRuns, (p) => String(p.runId || p.runCode || p.id));
     collectArrayDocs(ops, "products", fin.products, (p) => String(p.sku || p.id));
     pushShardedBundleOps(ops, {
@@ -50571,6 +50573,8 @@ var DOMAIN_SYNCED_COLLECTIONS = {
     "financeFraudAlerts",
     "employees",
     "attendance",
+    "leaveTypes",
+    "leaveRequests",
     "payrollRuns",
     "products"
   ],
@@ -51091,6 +51095,8 @@ async function hydrateAllStoresFromFirestore(stores, opts) {
     "financeFraudAlerts",
     "employees",
     "attendance",
+    "leaveTypes",
+    "leaveRequests",
     "payrollRuns",
     "products",
     "reportTemplates",
@@ -51200,6 +51206,8 @@ async function hydrateAllStoresFromFirestore(stores, opts) {
   const finFraudDocs = getCol("financeFraudAlerts");
   const employeesDocs = getCol("employees");
   const attendanceDocs = getCol("attendance");
+  const leaveTypeDocs = getCol("leaveTypes");
+  const leaveRequestDocs = getCol("leaveRequests");
   const payrollDocs = getCol("payrollRuns");
   const productsDocs = getCol("products");
   const repTemplatesDocs = getCol("reportTemplates");
@@ -51754,6 +51762,8 @@ async function hydrateAllStoresFromFirestore(stores, opts) {
     ...finFraudDocs.length > 0 ? { fraudAlerts: finFraudDocs.map((d) => d.data) } : {},
     ...employeesDocs.length > 0 ? { employees: employeesDocs.map((d) => d.data) } : {},
     ...attendanceDocs.length > 0 ? { attendanceRecords: attendanceDocs.map((d) => d.data) } : {},
+    ...leaveTypeDocs.length > 0 ? { leaveTypes: leaveTypeDocs.map((d) => d.data) } : {},
+    ...leaveRequestDocs.length > 0 ? { leaveRequests: leaveRequestDocs.map((d) => d.data) } : {},
     ...payrollDocs.length > 0 ? { payrollRuns: payrollDocs.map((d) => d.data) } : {},
     ...productsDocs.length > 0 ? { products: productsDocs.map((d) => d.data) } : {},
     ...typeof finSeq.voucherCounter === "number" ? { voucherCounter: finSeq.voucherCounter } : {},
@@ -52350,7 +52360,7 @@ function resolveDomainsForApiPath(method, reqPath) {
   if (clean.startsWith("/api/annapurna/")) {
     return ["annapurna", "csc", "erp", "phase08"];
   }
-  if (clean.startsWith("/api/finance/") || clean.startsWith("/api/v1/employees") || clean.startsWith("/api/v1/attendance") || clean.startsWith("/api/v1/products") || clean.startsWith("/api/v1/inventory")) {
+  if (clean.startsWith("/api/finance/") || clean.startsWith("/api/v1/employees") || clean.startsWith("/api/v1/attendance") || clean.startsWith("/api/v1/leave") || clean.startsWith("/api/v1/products") || clean.startsWith("/api/v1/inventory")) {
     return ["finance", "erp", "phase08"];
   }
   if (clean.startsWith("/api/reports/") || clean.startsWith("/api/v1/reports/")) {
@@ -88555,7 +88565,7 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
 }
 
 // server/finance/financeStore.ts
-var FinanceStore = class {
+var FinanceStore = class _FinanceStore {
   constructor(securityStore, phase03Store, erpStore, cscStore) {
     this.securityStore = securityStore;
     this.phase03Store = phase03Store;
@@ -88577,6 +88587,8 @@ var FinanceStore = class {
     this.cheques = [];
     this.employees = [];
     this.attendanceRecords = [];
+    this.leaveTypes = _FinanceStore.defaultLeaveTypes();
+    this.leaveRequests = [];
     this.payrollRuns = [];
     this.taxEntries = [];
     this.fixedAssets = [];
@@ -89731,6 +89743,7 @@ var FinanceStore = class {
         status: "Active"
       }
     ];
+    this.ensureDefaultLeaveTypes();
     this.products = [
       {
         sku: "PRD-SSD-512",
@@ -89879,6 +89892,8 @@ var FinanceStore = class {
       cheques: this.cheques,
       employees: this.employees,
       attendanceRecords: this.attendanceRecords,
+      leaveTypes: this.leaveTypes,
+      leaveRequests: this.leaveRequests,
       payrollRuns: this.payrollRuns,
       taxEntries: this.taxEntries,
       fixedAssets: this.fixedAssets,
@@ -89930,6 +89945,12 @@ var FinanceStore = class {
     if (Array.isArray(snapshot.attendanceRecords)) {
       this.attendanceRecords = snapshot.attendanceRecords;
     }
+    if (Array.isArray(snapshot.leaveTypes) && snapshot.leaveTypes.length > 0) {
+      this.leaveTypes = snapshot.leaveTypes;
+    }
+    if (Array.isArray(snapshot.leaveRequests)) {
+      this.leaveRequests = snapshot.leaveRequests;
+    }
     if (Array.isArray(snapshot.payrollRuns)) this.payrollRuns = snapshot.payrollRuns;
     if (Array.isArray(snapshot.taxEntries)) this.taxEntries = snapshot.taxEntries;
     if (Array.isArray(snapshot.fixedAssets)) this.fixedAssets = snapshot.fixedAssets;
@@ -89970,8 +89991,37 @@ var FinanceStore = class {
         }
       }
     }
+    this.ensureDefaultLeaveTypes();
     this.ensureSystemCoaAccounts();
     this.recomputeCounterBalances();
+  }
+  static defaultLeaveTypes() {
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const mk = (id, name, paid, yearlyLimit) => ({
+      leaveTypeId: id,
+      name,
+      paid,
+      yearlyLimit,
+      monthlyLimit: 0,
+      halfDayAllowed: true,
+      documentRequired: false,
+      advanceNoticeDays: 0,
+      approvalRequired: true,
+      active: true,
+      createdAt: now,
+      updatedAt: now
+    });
+    return [
+      mk("LT-CASUAL", "Casual Leave", true, 12),
+      mk("LT-SICK", "Sick Leave", true, 12),
+      mk("LT-EMERGENCY", "Emergency Leave", true, 5),
+      mk("LT-FESTIVAL", "Festival Leave", true, 5),
+      mk("LT-UNPAID", "Unpaid Leave", false, 0)
+    ];
+  }
+  ensureDefaultLeaveTypes() {
+    if (this.leaveTypes.length > 0) return;
+    this.leaveTypes = _FinanceStore.defaultLeaveTypes();
   }
   ensureSystemCoaAccounts() {
     if (!this.chartOfAccounts.some((a) => a.accountCode === "4002")) {
@@ -91072,7 +91122,32 @@ function registerFinanceRoutes(app, securityStore, finance, requireAuth) {
     if (!emp) return fail5(res, "Employee not found.", 404);
     const finSnap = fastCloneSnapshotValue(finance.exportSnapshot());
     try {
-      const { photoUrl, photoStoragePath, status, designation, department } = req.body ?? {};
+      const {
+        photoUrl,
+        photoStoragePath,
+        status,
+        statusReason,
+        designation,
+        department,
+        mobile,
+        basicSalary,
+        hra,
+        allowances,
+        pfDeduction,
+        tdsDeduction,
+        address,
+        emergencyContactName,
+        emergencyContactMobile,
+        emergencyContactPhone,
+        emergencyContactRelation,
+        bankAccountName,
+        bankName,
+        bankAccountNumber,
+        bankIfsc,
+        bankBranch,
+        shiftId,
+        resignedDate
+      } = req.body ?? {};
       if (typeof photoStoragePath === "string" && photoStoragePath.trim()) {
         const trimmedPath = photoStoragePath.trim();
         if (trimmedPath.length > 300 || trimmedPath.includes("\0") || trimmedPath.includes("\\") || /%2e|%2f|%5c/i.test(trimmedPath) || trimmedPath.startsWith("/") || trimmedPath.endsWith("/") || trimmedPath.split("/").length < 2 || trimmedPath.split("/").some((s2) => !s2 || s2 === "." || s2 === ".." || s2.includes("..") || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(s2)) || !(/* @__PURE__ */ new Set(["employees", "customers", "documents", "companyAssets"])).has(trimmedPath.split("/")[0])) {
@@ -91083,15 +91158,102 @@ function registerFinanceRoutes(app, securityStore, finance, requireAuth) {
       if (typeof photoUrl === "string" && /^(https:\/\/|\/api\/erp\/storage\/files\/)[^\s]+$/i.test(photoUrl.trim())) {
         emp.photoUrl = photoUrl.trim().slice(0, 1e3);
       }
-      if (status && ["Active", "On Leave", "Inactive"].includes(String(status))) {
-        emp.status = status;
+      const allowedStatuses = ["Active", "On Leave", "Inactive", "Resigned", "Terminated"];
+      if (status !== void 0) {
+        const normalizedStatus = String(status).trim();
+        if (!allowedStatuses.includes(normalizedStatus)) {
+          return fail5(
+            res,
+            `Invalid employee status "${normalizedStatus}". Allowed: ${allowedStatuses.join(", ")}.`,
+            422
+          );
+        }
+        emp.status = normalizedStatus;
+        if (normalizedStatus === "Resigned") {
+          const rd = String(resignedDate || "").trim();
+          emp.resignedDate = /^\d{4}-\d{2}-\d{2}$/.test(rd) ? rd : new Date(Date.now() + 198e5).toISOString().slice(0, 10);
+        }
+      }
+      if (statusReason !== void 0) {
+        emp.statusReason = sanitizeText(String(statusReason || "")).slice(0, 300);
       }
       if (typeof designation === "string" && designation.trim()) {
-        emp.designation = sanitizeText(designation);
+        emp.designation = sanitizeText(designation).slice(0, 120);
       }
       if (typeof department === "string" && department.trim()) {
-        emp.department = sanitizeText(department);
+        emp.department = sanitizeText(department).slice(0, 120);
       }
+      if (mobile !== void 0) {
+        emp.mobile = sanitizeText(String(mobile || "")).slice(0, 20);
+      }
+      if (basicSalary !== void 0) {
+        const val = Number(basicSalary);
+        if (!Number.isFinite(val) || val < 0) return fail5(res, "Invalid basicSalary.", 422);
+        emp.basicSalary = round2(val);
+      }
+      if (hra !== void 0) {
+        const val = Number(hra);
+        if (!Number.isFinite(val) || val < 0) return fail5(res, "Invalid hra.", 422);
+        emp.hra = round2(val);
+      }
+      if (allowances !== void 0) {
+        const val = Number(allowances);
+        if (!Number.isFinite(val) || val < 0) return fail5(res, "Invalid allowances.", 422);
+        emp.allowances = round2(val);
+      }
+      if (pfDeduction !== void 0) {
+        const val = Number(pfDeduction);
+        if (!Number.isFinite(val) || val < 0) return fail5(res, "Invalid pfDeduction.", 422);
+        emp.pfDeduction = round2(val);
+      }
+      if (tdsDeduction !== void 0) {
+        const val = Number(tdsDeduction);
+        if (!Number.isFinite(val) || val < 0) return fail5(res, "Invalid tdsDeduction.", 422);
+        emp.tdsDeduction = round2(val);
+      }
+      if (address !== void 0) {
+        emp.address = sanitizeText(String(address || "")).slice(0, 400);
+      }
+      if (emergencyContactName !== void 0) {
+        emp.emergencyContactName = sanitizeText(String(emergencyContactName || "")).slice(0, 120);
+      }
+      if (emergencyContactMobile !== void 0) {
+        emp.emergencyContactMobile = sanitizeText(String(emergencyContactMobile || "")).slice(0, 20);
+      }
+      if (emergencyContactPhone !== void 0) {
+        emp.emergencyContactPhone = sanitizeText(String(emergencyContactPhone || "")).slice(0, 20);
+      }
+      if (emergencyContactRelation !== void 0) {
+        emp.emergencyContactRelation = sanitizeText(String(emergencyContactRelation || "")).slice(0, 60);
+      }
+      if (bankAccountName !== void 0) {
+        emp.bankAccountName = sanitizeText(String(bankAccountName || "")).slice(0, 120);
+      }
+      if (bankName !== void 0) {
+        emp.bankName = sanitizeText(String(bankName || "")).slice(0, 120);
+      }
+      if (bankAccountNumber !== void 0) {
+        const cleanAcct = sanitizeText(String(bankAccountNumber || "")).replace(/\s+/g, "").slice(0, 34);
+        if (cleanAcct && !/^[A-Za-z0-9]{4,34}$/.test(cleanAcct)) {
+          return fail5(res, "Invalid bankAccountNumber format (4\u201334 alphanumeric characters).", 422);
+        }
+        emp.bankAccountNumber = cleanAcct;
+      }
+      if (bankIfsc !== void 0) {
+        const cleanIfsc = sanitizeText(String(bankIfsc || "")).trim().toUpperCase();
+        if (cleanIfsc && !/^[A-Z]{4}0[A-Z0-9]{6}$/.test(cleanIfsc)) {
+          return fail5(res, "Invalid bankIfsc format (expected 11-character IFSC, e.g., SBIN0001234).", 422);
+        }
+        emp.bankIfsc = cleanIfsc;
+      }
+      if (bankBranch !== void 0) {
+        emp.bankBranch = sanitizeText(String(bankBranch || "")).slice(0, 120);
+      }
+      if (shiftId !== void 0) {
+        emp.shiftId = sanitizeText(String(shiftId || "")).slice(0, 60);
+      }
+      emp.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+      emp.updatedBy = actor.userId;
       await commitRecordRevision({
         req,
         collection: "employees",
@@ -91189,6 +91351,324 @@ function registerFinanceRoutes(app, securityStore, finance, requireAuth) {
         return fail5(res, err.message, err.statusCode);
       }
       return fail5(res, err instanceof Error ? err.message : "Attendance save failed.", 422);
+    }
+  });
+  const isoDate = /^\d{4}-\d{2}-\d{2}$/;
+  const istToday = () => new Date(Date.now() + 198e5).toISOString().slice(0, 10);
+  const eachDate = (from, to) => {
+    const out = [];
+    const end = (/* @__PURE__ */ new Date(`${to}T00:00:00Z`)).getTime();
+    for (let t = (/* @__PURE__ */ new Date(`${from}T00:00:00Z`)).getTime(); t <= end; t += 864e5) {
+      out.push(new Date(t).toISOString().slice(0, 10));
+    }
+    return out;
+  };
+  const leaveDaysUsed = (empId, leaveTypeId, year, statuses) => finance.leaveRequests.filter(
+    (l) => l.empId === empId && l.leaveTypeId === leaveTypeId && statuses.includes(l.status) && l.fromDate.startsWith(year)
+  ).reduce((sum, l) => sum + l.days, 0);
+  app.get("/api/v1/leave/types", requireAuth, (req, res) => {
+    const actor = req.authUser;
+    if (actor.role !== "EMPLOYEE" && !requireFinancePerm(req, res, "employees", "VIEW", false)) return;
+    const all = req.query.all === "1" && actor.role !== "EMPLOYEE";
+    return ok5(res, all ? finance.leaveTypes : finance.leaveTypes.filter((t) => t.active));
+  });
+  const parseLeaveTypeBody = (b) => ({
+    name: sanitizeText(String(b.name || "")).trim().slice(0, 60),
+    paid: b.paid !== false,
+    yearlyLimit: Math.max(0, Math.min(366, Number(b.yearlyLimit || 0))),
+    monthlyLimit: Math.max(0, Math.min(31, Number(b.monthlyLimit || 0))),
+    halfDayAllowed: b.halfDayAllowed !== false,
+    documentRequired: b.documentRequired === true,
+    advanceNoticeDays: Math.max(0, Math.min(90, Math.floor(Number(b.advanceNoticeDays || 0)))),
+    approvalRequired: b.approvalRequired !== false,
+    active: b.active !== false
+  });
+  app.post("/api/v1/leave/types", requireAuth, async (req, res) => {
+    const actor = requireFinancePerm(req, res, "employees", "EDIT");
+    if (!actor) return;
+    const body = parseLeaveTypeBody(req.body ?? {});
+    if (!body.name) return fail5(res, "Leave type name is required.", 422);
+    if (finance.leaveTypes.some((t) => t.name.toLowerCase() === body.name.toLowerCase())) {
+      return fail5(res, `Leave type "${body.name}" already exists.`, 409);
+    }
+    const finSnap = fastCloneSnapshotValue(finance.exportSnapshot());
+    try {
+      const now = (/* @__PURE__ */ new Date()).toISOString();
+      const rec = { leaveTypeId: finance.nextCode("LT"), ...body, createdAt: now, updatedAt: now };
+      finance.leaveTypes.push(rec);
+      await commitRecordRevision({
+        req,
+        collection: "leaveTypes",
+        docId: rec.leaveTypeId,
+        record: rec,
+        actorUserId: actor.userId,
+        requireExpectedIfExisting: false
+      });
+      return ok5(res, rec, `Leave type ${rec.name} created.`, 201);
+    } catch (err) {
+      if (!hasContextDurableOrUncertainWrites(operationContextStorage.getStore())) finance.hydrateSnapshot(finSnap);
+      if (err instanceof FirestorePersistenceError) return fail5(res, err.message, err.statusCode);
+      return fail5(res, err instanceof Error ? err.message : "Leave type create failed.", 422);
+    }
+  });
+  app.patch("/api/v1/leave/types/:leaveTypeId", requireAuth, async (req, res) => {
+    const actor = requireFinancePerm(req, res, "employees", "EDIT");
+    if (!actor) return;
+    const rec = finance.leaveTypes.find((t) => t.leaveTypeId === req.params.leaveTypeId);
+    if (!rec) return fail5(res, "Leave type not found.", 404);
+    const merged = parseLeaveTypeBody({ ...rec, ...req.body ?? {} });
+    if (!merged.name) return fail5(res, "Leave type name is required.", 422);
+    if (finance.leaveTypes.some(
+      (t) => t.leaveTypeId !== rec.leaveTypeId && t.name.toLowerCase() === merged.name.toLowerCase()
+    )) {
+      return fail5(res, `Leave type "${merged.name}" already exists.`, 409);
+    }
+    const finSnap = fastCloneSnapshotValue(finance.exportSnapshot());
+    try {
+      Object.assign(rec, merged, { updatedAt: (/* @__PURE__ */ new Date()).toISOString() });
+      await commitRecordRevision({
+        req,
+        collection: "leaveTypes",
+        docId: rec.leaveTypeId,
+        record: rec,
+        actorUserId: actor.userId
+      });
+      return ok5(res, rec, `Leave type ${rec.name} updated.`);
+    } catch (err) {
+      if (!hasContextDurableOrUncertainWrites(operationContextStorage.getStore())) finance.hydrateSnapshot(finSnap);
+      if (err instanceof FirestorePersistenceError) return fail5(res, err.message, err.statusCode);
+      return fail5(res, err instanceof Error ? err.message : "Leave type update failed.", 422);
+    }
+  });
+  app.get("/api/v1/leave/requests", requireAuth, (req, res) => {
+    const actor = req.authUser;
+    let rows = [...finance.leaveRequests];
+    if (actor.role === "EMPLOYEE") {
+      const mine = finance.employees.find((e) => e.userId && e.userId === actor.userId);
+      rows = mine ? rows.filter((l) => l.empId === mine.empId) : [];
+    } else if (!requireFinancePerm(req, res, "employees", "VIEW", false)) {
+      return;
+    }
+    if (typeof req.query.status === "string") rows = rows.filter((l) => l.status === req.query.status);
+    if (typeof req.query.empId === "string") rows = rows.filter((l) => l.empId === req.query.empId);
+    rows.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    return ok5(res, rows);
+  });
+  app.get("/api/v1/leave/balance/:empId", requireAuth, (req, res) => {
+    const actor = req.authUser;
+    if (actor.role === "EMPLOYEE") {
+      const mine = finance.employees.find((e) => e.userId && e.userId === actor.userId);
+      if (!mine || mine.empId !== req.params.empId) return fail5(res, "Forbidden: own balance only.", 403);
+    } else if (!requireFinancePerm(req, res, "employees", "VIEW", false)) {
+      return;
+    }
+    const year = String(req.query.year || istToday().slice(0, 4));
+    const balance = finance.leaveTypes.filter((t) => t.active).map((t) => {
+      const approved = leaveDaysUsed(req.params.empId, t.leaveTypeId, year, ["Approved"]);
+      const pending = leaveDaysUsed(req.params.empId, t.leaveTypeId, year, ["Pending"]);
+      return {
+        leaveTypeId: t.leaveTypeId,
+        name: t.name,
+        paid: t.paid,
+        yearlyLimit: t.yearlyLimit,
+        approved,
+        pending,
+        remaining: t.yearlyLimit > 0 ? Math.max(0, t.yearlyLimit - approved - pending) : null
+      };
+    });
+    return ok5(res, { empId: req.params.empId, year, balance });
+  });
+  app.post("/api/v1/leave/requests", requireAuth, async (req, res) => {
+    const actor = req.authUser;
+    const b = req.body ?? {};
+    const empId = sanitizeText(String(b.empId || ""));
+    let emp = finance.employees.find((e) => e.empId === empId);
+    if (actor.role === "EMPLOYEE") {
+      emp = finance.employees.find((e) => e.userId && e.userId === actor.userId);
+    } else if (!requireFinancePerm(req, res, "employees", "ADD")) {
+      return;
+    }
+    if (!emp) return fail5(res, "Employee not found.", 404);
+    if (emp.status === "Inactive" || emp.status === "Resigned") {
+      return fail5(res, `Employee is ${emp.status}; leave cannot be applied.`, 422);
+    }
+    const lt = finance.leaveTypes.find((t) => t.leaveTypeId === String(b.leaveTypeId || ""));
+    if (!lt || !lt.active) return fail5(res, "Select an active leave type.", 422);
+    const fromDate = String(b.fromDate || "").trim();
+    const toDate = String(b.toDate || fromDate).trim();
+    if (!isoDate.test(fromDate) || !isoDate.test(toDate) || toDate < fromDate) {
+      return fail5(res, "Valid From/To dates (YYYY-MM-DD, To not before From) are required.", 422);
+    }
+    const dates = eachDate(fromDate, toDate);
+    if (dates.length > 60) return fail5(res, "A single leave request cannot exceed 60 days.", 422);
+    const dayPart = ["First Half", "Second Half"].includes(String(b.dayPart)) ? String(b.dayPart) : "Full";
+    if (dayPart !== "Full") {
+      if (!lt.halfDayAllowed) return fail5(res, `${lt.name} does not allow half-day.`, 422);
+      if (dates.length !== 1) return fail5(res, "Half-day leave must be a single date.", 422);
+    }
+    const days = dayPart === "Full" ? dates.length : 0.5;
+    const reason = sanitizeText(String(b.reason || "")).trim().slice(0, 500);
+    if (!reason) return fail5(res, "Reason is required.", 422);
+    const docPath = typeof b.documentStoragePath === "string" ? sanitizeText(b.documentStoragePath).slice(0, 300) : "";
+    if (lt.documentRequired && !docPath) return fail5(res, `${lt.name} requires a supporting document.`, 422);
+    if (docPath && (!/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(docPath) || docPath.includes("..") || !docPath.startsWith("documents/"))) {
+      return fail5(res, "Invalid documentStoragePath.", 422);
+    }
+    const noticeDays = Math.round(
+      ((/* @__PURE__ */ new Date(`${fromDate}T00:00:00Z`)).getTime() - (/* @__PURE__ */ new Date(`${istToday()}T00:00:00Z`)).getTime()) / 864e5
+    );
+    if (lt.advanceNoticeDays > 0 && noticeDays < lt.advanceNoticeDays) {
+      return fail5(res, `${lt.name} needs ${lt.advanceNoticeDays} day(s) advance notice.`, 422);
+    }
+    const clash = finance.leaveRequests.find(
+      (l) => l.empId === emp.empId && (l.status === "Pending" || l.status === "Approved") && l.fromDate <= toDate && l.toDate >= fromDate && !(dayPart !== "Full" && l.dayPart !== "Full" && l.dayPart !== dayPart && l.fromDate === l.toDate && l.fromDate === fromDate)
+    );
+    if (clash) {
+      return fail5(res, `Overlaps existing leave ${clash.leaveId} (${clash.fromDate} to ${clash.toDate}, ${clash.status}).`, 409);
+    }
+    const year = fromDate.slice(0, 4);
+    if (lt.yearlyLimit > 0) {
+      const used = leaveDaysUsed(emp.empId, lt.leaveTypeId, year, ["Approved", "Pending"]);
+      if (used + days > lt.yearlyLimit) {
+        return fail5(res, `${lt.name} yearly limit ${lt.yearlyLimit} exceeded (used/pending ${used}).`, 422);
+      }
+    }
+    if (lt.monthlyLimit > 0) {
+      const month = fromDate.slice(0, 7);
+      const usedM = finance.leaveRequests.filter(
+        (l) => l.empId === emp.empId && l.leaveTypeId === lt.leaveTypeId && (l.status === "Approved" || l.status === "Pending") && l.fromDate.startsWith(month)
+      ).reduce((sum, l) => sum + l.days, 0);
+      if (usedM + days > lt.monthlyLimit) {
+        return fail5(res, `${lt.name} monthly limit ${lt.monthlyLimit} exceeded (used/pending ${usedM}).`, 422);
+      }
+    }
+    const finSnap = fastCloneSnapshotValue(finance.exportSnapshot());
+    try {
+      const now = (/* @__PURE__ */ new Date()).toISOString();
+      const rec = {
+        leaveId: finance.nextCode("LV"),
+        empId: emp.empId,
+        employeeName: emp.fullName,
+        leaveTypeId: lt.leaveTypeId,
+        leaveTypeName: lt.name,
+        paid: lt.paid,
+        fromDate,
+        toDate,
+        dayPart,
+        days,
+        reason,
+        ...docPath ? { documentStoragePath: docPath } : {},
+        status: "Pending",
+        appliedBy: actor.userId,
+        createdAt: now,
+        updatedAt: now
+      };
+      finance.leaveRequests.unshift(rec);
+      await commitRecordRevision({
+        req,
+        collection: "leaveRequests",
+        docId: rec.leaveId,
+        record: rec,
+        actorUserId: actor.userId,
+        requireExpectedIfExisting: false
+      });
+      return ok5(res, rec, `Leave ${rec.leaveId} submitted for approval.`, 201);
+    } catch (err) {
+      if (!hasContextDurableOrUncertainWrites(operationContextStorage.getStore())) finance.hydrateSnapshot(finSnap);
+      if (err instanceof FirestorePersistenceError) return fail5(res, err.message, err.statusCode);
+      return fail5(res, err instanceof Error ? err.message : "Leave apply failed.", 422);
+    }
+  });
+  app.post("/api/v1/leave/requests/:leaveId/decision", requireAuth, async (req, res) => {
+    const actor = requireFinancePerm(req, res, "employees", "EDIT");
+    if (!actor) return;
+    const rec = finance.leaveRequests.find((l) => l.leaveId === req.params.leaveId);
+    if (!rec) return fail5(res, "Leave request not found.", 404);
+    const decision = String(req.body?.decision || "");
+    const map = {
+      approve: "Approved",
+      reject: "Rejected",
+      correction: "Correction Requested",
+      cancel: "Cancelled"
+    };
+    const next = map[decision];
+    if (!next) return fail5(res, "decision must be approve, reject, correction or cancel.", 422);
+    if (rec.status !== "Pending" && !(rec.status === "Approved" && next === "Cancelled")) {
+      return fail5(res, `Leave is already ${rec.status}; only Pending leave can be decided.`, 409);
+    }
+    const note = sanitizeText(String(req.body?.note || "")).trim().slice(0, 300);
+    if ((next === "Rejected" || next === "Correction Requested") && !note) {
+      return fail5(res, "A note is required to reject or request correction.", 422);
+    }
+    const finSnap = fastCloneSnapshotValue(finance.exportSnapshot());
+    try {
+      const now = (/* @__PURE__ */ new Date()).toISOString();
+      const wasApproved = rec.status === "Approved";
+      rec.status = next;
+      rec.decidedBy = actor.userId;
+      rec.decidedAt = now;
+      rec.decisionNote = note || void 0;
+      rec.updatedAt = now;
+      await commitRecordRevision({
+        req,
+        collection: "leaveRequests",
+        docId: rec.leaveId,
+        record: rec,
+        actorUserId: actor.userId
+      });
+      if (next === "Approved" || next === "Cancelled" && wasApproved) {
+        const emp = finance.employees.find((e) => e.empId === rec.empId);
+        for (const date of eachDate(rec.fromDate, rec.toDate)) {
+          const attendanceId = `${date}_${rec.empId}`;
+          const idx = finance.attendanceRecords.findIndex((r) => r.attendanceId === attendanceId);
+          const existing = idx >= 0 ? finance.attendanceRecords[idx] : void 0;
+          if (next === "Cancelled") {
+            if (existing && existing.status === "Leave" && existing.remarks?.startsWith(`Leave ${rec.leaveId}`)) {
+              existing.status = "Absent";
+              existing.remarks = `Leave ${rec.leaveId} cancelled`;
+              existing.updatedAt = now;
+              existing.markedBy = actor.userId;
+              await commitRecordRevision({
+                req,
+                collection: "attendance",
+                docId: attendanceId,
+                record: existing,
+                actorUserId: actor.userId
+              });
+            }
+            continue;
+          }
+          const att = {
+            ...existing ?? {},
+            attendanceId,
+            date,
+            empId: rec.empId,
+            employeeName: emp?.fullName || rec.employeeName,
+            department: emp?.department || "Operations",
+            checkInTime: existing?.checkInTime || now,
+            status: rec.dayPart === "Full" ? "Leave" : "Half-Day",
+            remarks: `Leave ${rec.leaveId} \xB7 ${rec.leaveTypeName} \xB7 ${rec.paid ? "Paid" : "Unpaid"}`,
+            markedBy: actor.userId,
+            createdAt: existing?.createdAt || now,
+            updatedAt: now
+          };
+          if (idx >= 0) finance.attendanceRecords[idx] = att;
+          else finance.attendanceRecords.unshift(att);
+          await commitRecordRevision({
+            req,
+            collection: "attendance",
+            docId: attendanceId,
+            record: att,
+            actorUserId: actor.userId,
+            requireExpectedIfExisting: Boolean(existing)
+          });
+        }
+      }
+      return ok5(res, rec, `Leave ${rec.leaveId} ${next}.`);
+    } catch (err) {
+      if (!hasContextDurableOrUncertainWrites(operationContextStorage.getStore())) finance.hydrateSnapshot(finSnap);
+      if (err instanceof FirestorePersistenceError) return fail5(res, err.message, err.statusCode);
+      return fail5(res, err instanceof Error ? err.message : "Leave decision failed.", 422);
     }
   });
   app.post("/api/finance/payroll/run", requireAuth, async (req, res) => {

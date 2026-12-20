@@ -282,13 +282,17 @@ export interface EmployeePayrollRecord {
   statusReason?: string;
   address?: string;
   emergencyContactName?: string;
+  emergencyContactMobile?: string;
   emergencyContactPhone?: string;
   emergencyContactRelation?: string;
+  bankAccountName?: string;
   bankName?: string;
   bankAccountNumber?: string;
   bankIfsc?: string;
   bankBranch?: string;
   shiftId?: string;
+  resignedDate?: string;
+  documents?: Array<{ name: string; storagePath: string; uploadedAt: string }>;
   updatedAt?: string;
   updatedBy?: string;
 }
@@ -603,48 +607,39 @@ export interface AttendanceRecord {
 
 export interface LeaveTypeRecord {
   leaveTypeId: string;
-  code: string;
   name: string;
-  annualQuota: number;
-  isPaid: boolean;
-  carryForward: boolean;
-  description?: string;
-  isActive: boolean;
+  paid: boolean;
+  yearlyLimit: number; // days, 0 = unlimited
+  monthlyLimit: number; // days, 0 = unlimited
+  halfDayAllowed: boolean;
+  documentRequired: boolean;
+  advanceNoticeDays: number;
+  approvalRequired: boolean;
+  active: boolean;
   createdAt: string;
   updatedAt: string;
 }
 
-export type LeaveRequestStatus = 'Pending' | 'Approved' | 'Rejected' | 'Cancelled';
+export type LeaveRequestStatus = 'Pending' | 'Approved' | 'Rejected' | 'Correction Requested' | 'Cancelled';
 
 export interface LeaveRequestRecord {
-  requestId: string;
+  leaveId: string;
   empId: string;
   employeeName: string;
-  department: string;
   leaveTypeId: string;
-  leaveTypeCode: string;
-  leaveTypeName: string;
+  leaveTypeName: string; // snapshot so history survives type rename/disable
+  paid: boolean; // snapshot of paid rule at apply time
   fromDate: string;
   toDate: string;
+  dayPart: 'Full' | 'First Half' | 'Second Half';
   days: number;
-  isHalfDay?: boolean;
   reason: string;
+  documentStoragePath?: string;
   status: LeaveRequestStatus;
-  appliedBy: string;
-  appliedAt: string;
   decidedBy?: string;
   decidedAt?: string;
-  decisionRemarks?: string;
+  decisionNote?: string;
+  appliedBy: string;
+  createdAt: string;
   updatedAt: string;
-}
-
-export interface LeaveBalanceRow {
-  leaveTypeId: string;
-  code: string;
-  name: string;
-  isPaid: boolean;
-  annualQuota: number;
-  usedDays: number;
-  pendingDays: number;
-  remainingDays: number;
 }

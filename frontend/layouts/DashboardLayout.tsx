@@ -134,7 +134,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
   const showExpiryWarning = remainingMinutes !== null && remainingMinutes <= 10;
 
   return (
-    <div className="min-h-screen flex bg-[#EFF4FB] dark:bg-[#070D1F] text-[#0B132B] dark:text-slate-100 transition-colors">
+    <div className="erp-shell h-dvh min-h-0 overflow-hidden print:h-auto print:overflow-visible flex bg-[#EFF4FB] dark:bg-[#070D1F] text-[#0B132B] dark:text-slate-100 transition-colors">
       <ScreenBrightnessOverlay />
       <Sidebar
         activePage={activePage}
@@ -146,7 +146,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
         logoSrc={logoSrc}
       />
 
-      <div className="flex-1 flex flex-col min-w-0">
+      <div className="flex-1 flex flex-col min-w-0 min-h-0">
         <TopNavbar
           activePage={activePage}
           user={user}
@@ -244,7 +244,8 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
           </div>
         )}
 
-        <main className="flex-1 px-4 sm:px-6 lg:px-8 py-6 max-w-[1440px] w-full mx-auto">
+        <div className="flex-1 min-h-0 overflow-y-auto print:overflow-visible flex flex-col">
+        <main className="min-w-0 flex-1 px-4 sm:px-6 lg:px-8 py-6 max-w-[1440px] w-full mx-auto">
           {children}
         </main>
 
@@ -264,6 +265,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
             · All rights reserved.
           </span>
         </footer>
+        </div>
       </div>
     </div>
   );

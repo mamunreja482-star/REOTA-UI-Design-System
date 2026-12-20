@@ -299,7 +299,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   return (
     <>
       {/* Desktop Fixed Sidebar */}
-      <aside className="hidden lg:block shrink-0 no-print">{navContent}</aside>
+      <aside className="hidden lg:block shrink-0 h-full min-h-0 no-print">{navContent}</aside>
 
       {/* Mobile / Tablet Slide-over Drawer */}
       {mobileOpen && (

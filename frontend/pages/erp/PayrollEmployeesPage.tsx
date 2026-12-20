@@ -23,6 +23,8 @@ import { formatAmountInWordsINR, getTodayIsoIST } from '../../services/formatter
 import { useCompanyBranding } from '../../services/companyBranding';
 import { PrintDocumentFooter, PrintDocumentHeader } from '../../components/PrintLayout';
 import { Button } from '../../components/Button';
+import { HrEmployeeManagement } from '../hr/HrEmployeeManagement';
+import { HrLeaveManagement } from '../hr/HrLeaveManagement';
 import { Modal } from '../../components/Modal';
 import { MobileNumberInput } from '../../components/MobileNumberInput';
 
@@ -35,7 +37,7 @@ export const PayrollEmployeesPage: React.FC<PayrollEmployeesPageProps> = ({
   currentUser,
   onShowToast,
 }) => {
-  const [activeTab, setActiveTab] = useState<'payroll' | 'attendance'>('payroll');
+  const [activeTab, setActiveTab] = useState<'payroll' | 'attendance' | 'employeeMgmt' | 'leave'>('payroll');
   const { companyProfile, printSettings } = useCompanyBranding();
   const [baseEmployees, setBaseEmployees] = useState<any[]>([]);
   const [basePayrollRuns, setBasePayrollRuns] = useState<any[]>([]);
@@ -377,7 +379,7 @@ export const PayrollEmployeesPage: React.FC<PayrollEmployeesPageProps> = ({
     <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <h2 className="text-xl font-bold text-[#0B132B] dark:text-white">
-          Employees &amp; Staff Payroll Engine (Module 09)
+          HR &amp; Payroll Management (Module 09)
         </h2>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -406,6 +408,25 @@ export const PayrollEmployeesPage: React.FC<PayrollEmployeesPageProps> = ({
               <CalendarCheck className="h-3.5 w-3.5" />
               Attendance ({attendanceForDate.size}/{employees.length})
             </button>
+            {(
+              [
+                ['employeeMgmt', 'Employee Management'],
+                ['leave', 'Leave Management'],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setActiveTab(id)}
+                className={`px-3 h-8 text-xs font-medium cursor-pointer inline-flex items-center gap-1.5 ${
+                  activeTab === id
+                    ? 'bg-[#0B132B] text-white dark:bg-[#0D2A6C] dark:text-white'
+                    : 'text-neutral-600 dark:text-neutral-300'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
           </div>
           {canAdmin && activeTab === 'payroll' && (
             <>
@@ -435,6 +456,7 @@ export const PayrollEmployeesPage: React.FC<PayrollEmployeesPageProps> = ({
         </div>
       </div>
 
+      {(activeTab === 'payroll' || activeTab === 'attendance') && (
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
         <div className="bg-white dark:bg-[#0B132B]/90 border border-slate-200 dark:border-slate-800 rounded-lg p-4">
           <div className="text-neutral-500 flex items-center justify-between">
@@ -456,8 +478,13 @@ export const PayrollEmployeesPage: React.FC<PayrollEmployeesPageProps> = ({
           </div>
         </div>
       </div>
+      )}
 
-      {activeTab === 'attendance' ? (
+      {activeTab === 'employeeMgmt' ? (
+        <HrEmployeeManagement currentUser={currentUser} onShowToast={onShowToast} />
+      ) : activeTab === 'leave' ? (
+        <HrLeaveManagement currentUser={currentUser} onShowToast={onShowToast} />
+      ) : activeTab === 'attendance' ? (
         <div className="bg-white dark:bg-[#0B132B]/90 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
           <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3 text-xs">
             <div className="font-semibold">

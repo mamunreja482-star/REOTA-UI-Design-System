@@ -83,7 +83,7 @@ export class FinanceStore {
 
   public employees: EmployeePayrollRecord[] = [];
   public attendanceRecords: AttendanceRecord[] = [];
-  public leaveTypes: LeaveTypeRecord[] = [];
+  public leaveTypes: LeaveTypeRecord[] = FinanceStore.defaultLeaveTypes();
   public leaveRequests: LeaveRequestRecord[] = [];
   public payrollRuns: PayrollRunRecord[] = [];
   public taxEntries: TaxGstEntryRecord[] = [];
@@ -1716,7 +1716,7 @@ export class FinanceStore {
     if (Array.isArray((snapshot as { attendanceRecords?: AttendanceRecord[] }).attendanceRecords)) {
       this.attendanceRecords = (snapshot as { attendanceRecords: AttendanceRecord[] }).attendanceRecords;
     }
-    if (Array.isArray((snapshot as { leaveTypes?: LeaveTypeRecord[] }).leaveTypes)) {
+    if (Array.isArray((snapshot as { leaveTypes?: LeaveTypeRecord[] }).leaveTypes) && (snapshot as { leaveTypes: LeaveTypeRecord[] }).leaveTypes.length > 0) {
       this.leaveTypes = (snapshot as { leaveTypes: LeaveTypeRecord[] }).leaveTypes;
     }
     if (Array.isArray((snapshot as { leaveRequests?: LeaveRequestRecord[] }).leaveRequests)) {
@@ -1769,59 +1769,39 @@ export class FinanceStore {
     this.recomputeCounterBalances();
   }
 
+  public static defaultLeaveTypes(): LeaveTypeRecord[] {
+    const now = new Date().toISOString();
+    const mk = (
+      id: string,
+      name: string,
+      paid: boolean,
+      yearlyLimit: number
+    ): LeaveTypeRecord => ({
+      leaveTypeId: id,
+      name,
+      paid,
+      yearlyLimit,
+      monthlyLimit: 0,
+      halfDayAllowed: true,
+      documentRequired: false,
+      advanceNoticeDays: 0,
+      approvalRequired: true,
+      active: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    return [
+      mk('LT-CASUAL', 'Casual Leave', true, 12),
+      mk('LT-SICK', 'Sick Leave', true, 12),
+      mk('LT-EMERGENCY', 'Emergency Leave', true, 5),
+      mk('LT-FESTIVAL', 'Festival Leave', true, 5),
+      mk('LT-UNPAID', 'Unpaid Leave', false, 0),
+    ];
+  }
+
   public ensureDefaultLeaveTypes(): void {
     if (this.leaveTypes.length > 0) return;
-    const now = new Date().toISOString();
-    this.leaveTypes = [
-      {
-        leaveTypeId: 'LVT-CL',
-        code: 'CL',
-        name: 'Casual Leave',
-        annualQuota: 12,
-        isPaid: true,
-        carryForward: false,
-        description: 'Short personal or urgent absences.',
-        isActive: true,
-        createdAt: now,
-        updatedAt: now,
-      },
-      {
-        leaveTypeId: 'LVT-SL',
-        code: 'SL',
-        name: 'Sick Leave',
-        annualQuota: 10,
-        isPaid: true,
-        carryForward: false,
-        description: 'Medical or illness recovery leave.',
-        isActive: true,
-        createdAt: now,
-        updatedAt: now,
-      },
-      {
-        leaveTypeId: 'LVT-EL',
-        code: 'EL',
-        name: 'Earned Leave',
-        annualQuota: 15,
-        isPaid: true,
-        carryForward: true,
-        description: 'Planned annual privilege leave (carry-forward eligible).',
-        isActive: true,
-        createdAt: now,
-        updatedAt: now,
-      },
-      {
-        leaveTypeId: 'LVT-LWP',
-        code: 'LWP',
-        name: 'Leave Without Pay',
-        annualQuota: 30,
-        isPaid: false,
-        carryForward: false,
-        description: 'Approved unpaid absence beyond paid quota.',
-        isActive: true,
-        createdAt: now,
-        updatedAt: now,
-      },
-    ];
+    this.leaveTypes = FinanceStore.defaultLeaveTypes();
   }
 
   public ensureSystemCoaAccounts(): void {

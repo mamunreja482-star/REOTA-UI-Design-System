@@ -128,6 +128,46 @@ export interface FinanceOverviewPayload {
   latestAuditCertificate: any | null;
 }
 
+export interface LeaveTypeDoc {
+  leaveTypeId: string;
+  name: string;
+  paid: boolean;
+  yearlyLimit: number;
+  monthlyLimit: number;
+  halfDayAllowed: boolean;
+  documentRequired: boolean;
+  advanceNoticeDays: number;
+  approvalRequired: boolean;
+  active: boolean;
+}
+
+export interface LeaveRequestDoc {
+  leaveId: string;
+  empId: string;
+  employeeName: string;
+  leaveTypeId: string;
+  leaveTypeName: string;
+  paid: boolean;
+  fromDate: string;
+  toDate: string;
+  dayPart: 'Full' | 'First Half' | 'Second Half';
+  days: number;
+  reason: string;
+  status: 'Pending' | 'Approved' | 'Rejected' | 'Correction Requested' | 'Cancelled';
+  decisionNote?: string;
+  createdAt: string;
+}
+
+export interface LeaveBalanceRow {
+  leaveTypeId: string;
+  name: string;
+  paid: boolean;
+  yearlyLimit: number;
+  approved: number;
+  pending: number;
+  remaining: number | null;
+}
+
 export const financeApi = {
   getOverview: (entityCode = 'ENT-MAIN', eliminate = true) =>
     securityRequest<FinanceOverviewPayload>(
@@ -213,116 +253,40 @@ export const financeApi = {
       body: JSON.stringify(payload),
     }),
 
-  getLeaveTypes: () =>
-    securityRequest<Array<{
-      leaveTypeId: string;
-      code: string;
-      name: string;
-      annualQuota: number;
-      isPaid: boolean;
-      carryForward: boolean;
-      description?: string;
-      isActive: boolean;
-      createdAt: string;
-      updatedAt: string;
-    }>>('/api/v1/leave/types'),
+  getLeaveTypes: (all = false) =>
+    securityRequest<LeaveTypeDoc[]>(`/api/v1/leave/types${all ? '?all=1' : ''}`),
 
-  createLeaveType: (payload: {
-    code: string;
-    name: string;
-    annualQuota: number;
-    isPaid: boolean;
-    carryForward?: boolean;
-    description?: string;
-  }) =>
-    securityRequest('/api/v1/leave/types', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
+  createLeaveType: (payload: Record<string, unknown>) =>
+    securityRequest<LeaveTypeDoc>('/api/v1/leave/types', { method: 'POST', body: JSON.stringify(payload) }),
 
-  updateLeaveType: (
-    leaveTypeId: string,
-    payload: Partial<{
-      name: string;
-      annualQuota: number;
-      isPaid: boolean;
-      carryForward: boolean;
-      description: string;
-      isActive: boolean;
-    }>
-  ) =>
-    securityRequest(`/api/v1/leave/types/${encodeURIComponent(leaveTypeId)}`, {
+  updateLeaveType: (leaveTypeId: string, payload: Record<string, unknown>) =>
+    securityRequest<LeaveTypeDoc>(`/api/v1/leave/types/${encodeURIComponent(leaveTypeId)}`, {
       method: 'PATCH',
       body: JSON.stringify(payload),
     }),
 
-  getLeaveRequests: (params?: { empId?: string; status?: string; year?: string }) => {
-    const qs = new URLSearchParams();
-    if (params?.empId) qs.set('empId', params.empId);
-    if (params?.status) qs.set('status', params.status);
-    if (params?.year) qs.set('year', params.year);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return securityRequest<Array<{
-      requestId: string;
-      empId: string;
-      employeeName: string;
-      department: string;
-      leaveTypeId: string;
-      leaveTypeCode: string;
-      leaveTypeName: string;
-      fromDate: string;
-      toDate: string;
-      days: number;
-      isHalfDay?: boolean;
-      reason: string;
-      status: 'Pending' | 'Approved' | 'Rejected' | 'Cancelled';
-      appliedBy: string;
-      appliedAt: string;
-      decidedBy?: string;
-      decidedAt?: string;
-      decisionRemarks?: string;
-      updatedAt: string;
-    }>>(`/api/v1/leave/requests${suffix}`);
+  getLeaveRequests: (params: { status?: string; empId?: string } = {}) => {
+    const q = new URLSearchParams();
+    if (params.status) q.set('status', params.status);
+    if (params.empId) q.set('empId', params.empId);
+    const qs = q.toString();
+    return securityRequest<LeaveRequestDoc[]>(`/api/v1/leave/requests${qs ? `?${qs}` : ''}`);
   },
 
-  applyLeave: (payload: {
-    empId: string;
-    leaveTypeId: string;
-    fromDate: string;
-    toDate: string;
-    isHalfDay?: boolean;
-    reason: string;
-  }) =>
-    securityRequest('/api/v1/leave/requests', {
+  applyLeave: (payload: Record<string, unknown>) =>
+    securityRequest<LeaveRequestDoc>('/api/v1/leave/requests', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
 
-  decideLeave: (
-    requestId: string,
-    payload: { decision: 'Approved' | 'Rejected' | 'Cancelled'; remarks?: string }
-  ) =>
-    securityRequest(`/api/v1/leave/requests/${encodeURIComponent(requestId)}/decide`, {
+  decideLeave: (leaveId: string, decision: 'approve' | 'reject' | 'correction' | 'cancel', note?: string) =>
+    securityRequest<LeaveRequestDoc>(`/api/v1/leave/requests/${encodeURIComponent(leaveId)}/decision`, {
       method: 'POST',
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ decision, note }),
     }),
 
   getLeaveBalance: (empId: string, year?: string) =>
-    securityRequest<{
-      empId: string;
-      employeeName: string;
-      year: string;
-      balances: Array<{
-        leaveTypeId: string;
-        code: string;
-        name: string;
-        isPaid: boolean;
-        annualQuota: number;
-        usedDays: number;
-        pendingDays: number;
-        remainingDays: number;
-      }>;
-    }>(
+    securityRequest<{ empId: string; year: string; balance: LeaveBalanceRow[] }>(
       `/api/v1/leave/balance/${encodeURIComponent(empId)}${year ? `?year=${encodeURIComponent(year)}` : ''}`
     ),
 

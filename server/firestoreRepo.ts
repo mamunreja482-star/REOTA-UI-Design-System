@@ -4434,6 +4434,8 @@ function buildDomainOps(domain: RepoDomain, stores: StoreBundle): PendingDocOp[]
     collectArrayDocs(ops, 'attendance', fin.attendanceRecords, (a) =>
       String(a.attendanceId || a.id)
     );
+    collectArrayDocs(ops, 'leaveTypes', fin.leaveTypes, (l) => String(l.leaveTypeId || l.id));
+    collectArrayDocs(ops, 'leaveRequests', fin.leaveRequests, (l) => String(l.leaveId || l.id));
     collectArrayDocs(ops, 'payrollRuns', fin.payrollRuns, (p) => String(p.runId || p.runCode || p.id));
     collectArrayDocs(ops, 'products', fin.products, (p) => String(p.sku || p.id));
     pushShardedBundleOps(ops, {
@@ -4467,8 +4469,6 @@ function buildDomainOps(domain: RepoDomain, stores: StoreBundle): PendingDocOp[]
         notificationRules: fin.notificationRules,
         latestAuditCertificate: fin.latestAuditCertificate,
         aiQueryHistory: fin.aiQueryHistory,
-        leaveTypes: fin.leaveTypes,
-        leaveRequests: fin.leaveRequests,
       },
     });
     const finSnap = fin.exportSnapshot();
@@ -4657,6 +4657,8 @@ const DOMAIN_SYNCED_COLLECTIONS: Record<Exclude<RepoDomain, 'all'>, string[]> = 
     'financeFraudAlerts',
     'employees',
     'attendance',
+    'leaveTypes',
+    'leaveRequests',
     'payrollRuns',
     'products',
   ],
@@ -5326,6 +5328,8 @@ export async function hydrateAllStoresFromFirestore(
     'financeFraudAlerts',
     'employees',
     'attendance',
+    'leaveTypes',
+    'leaveRequests',
     'payrollRuns',
     'products',
     'reportTemplates',
@@ -5441,6 +5445,8 @@ export async function hydrateAllStoresFromFirestore(
   const finFraudDocs = getCol('financeFraudAlerts');
   const employeesDocs = getCol('employees');
   const attendanceDocs = getCol('attendance');
+  const leaveTypeDocs = getCol('leaveTypes');
+  const leaveRequestDocs = getCol('leaveRequests');
   const payrollDocs = getCol('payrollRuns');
   const productsDocs = getCol('products');
   const repTemplatesDocs = getCol('reportTemplates');
@@ -6184,6 +6190,10 @@ export async function hydrateAllStoresFromFirestore(
     ...(employeesDocs.length > 0 ? { employees: employeesDocs.map((d) => d.data as never) } : {}),
     ...(attendanceDocs.length > 0
       ? { attendanceRecords: attendanceDocs.map((d) => d.data as never) }
+      : {}),
+    ...(leaveTypeDocs.length > 0 ? { leaveTypes: leaveTypeDocs.map((d) => d.data as never) } : {}),
+    ...(leaveRequestDocs.length > 0
+      ? { leaveRequests: leaveRequestDocs.map((d) => d.data as never) }
       : {}),
     ...(payrollDocs.length > 0 ? { payrollRuns: payrollDocs.map((d) => d.data as never) } : {}),
     ...(productsDocs.length > 0 ? { products: productsDocs.map((d) => d.data as never) } : {}),

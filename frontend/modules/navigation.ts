@@ -201,10 +201,10 @@ export const SIDEBAR_NAV_ITEMS: NavItemConfig[] = [
     id: 'employees',
     label: 'HR & Payroll Management',
     group: 'Catalog & Team',
-    description: 'Staff roster, salary structure, PF/TDS deductions, monthly payroll runs & GL salary slip posting.',
+    description: 'Employee management, leave management & custom leave types, attendance, salary structure, PF/TDS deductions, monthly payroll runs & GL salary slip posting.',
     phaseStatus: 'Phase 05 Active',
-    mysqlTables: ['fin_employees_payroll', 'payroll_runs', 'users'],
-    apiEndpoints: ['GET /api/v1/employees', 'POST /api/v1/employees', 'POST /api/finance/payroll/run'],
+    mysqlTables: ['fin_employees_payroll', 'payroll_runs', 'users', 'leave_types', 'leave_requests'],
+    apiEndpoints: ['GET /api/v1/employees', 'POST /api/v1/employees', 'GET /api/v1/leave/types', 'POST /api/v1/leave/requests', 'POST /api/finance/payroll/run'],
     requiredPermission: 'employees.VIEW',
   },
   {
