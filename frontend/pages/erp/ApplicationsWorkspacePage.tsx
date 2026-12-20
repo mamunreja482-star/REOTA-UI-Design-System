@@ -502,38 +502,6 @@ export const ApplicationsWorkspacePage: React.FC<ApplicationsWorkspacePageProps>
         </Button>
       </div>
 
-      {/* Sub-Module Navigation Tabs */}
-      <div className="flex flex-wrap gap-1.5 text-xs">
-        {(
-          [
-            ['all', 'All Applications'],
-            ['mine', 'My Applications'],
-            ['unassigned', 'Unassigned Queue'],
-            ['pending_docs', 'Document Verification'],
-            ['overdue', 'Overdue SLA'],
-            ['reassignments', `Reassignments (${reassignments.filter((r) => r.status === 'Pending').length})`],
-            ...(currentUser.role === 'ADMIN' ? [['ref_config', 'Reference Fields Config'] as const] : []),
-          ] as const
-        ).map(([key, label]) => (
-          <button
-            key={key}
-            type="button"
-            onClick={() => {
-              setScope(key);
-              setPage(1);
-              onScopeChange?.(key);
-            }}
-            className={`px-3 py-1.5 rounded border font-medium cursor-pointer ${
-              scope === key
-                ? 'bg-[#0B132B] text-white border-[#0B132B] dark:bg-[#0D2A6C] dark:text-white'
-                : 'bg-white dark:bg-[#0B132B]/90 border-slate-200 dark:border-slate-800'
-            }`}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
-
       {scope === 'reassignments' ? (
         <div className="bg-white dark:bg-[#0B132B]/90 border border-slate-200 dark:border-slate-800 rounded-lg divide-y divide-neutral-100 dark:divide-neutral-800 text-xs">
           {reassignments.length === 0 ? (

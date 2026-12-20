@@ -2429,6 +2429,7 @@ export function MunComputerApp() {
           <CustomerFeedbackPage
             currentUser={user}
             onShowToast={showToast}
+            initialTab={pageSubmenuState.feedback?.key as any}
           />
         );
       case 'services':
