@@ -1,0 +1,400 @@
+2026-12-20T09:22:27.820Z	Initializing build environment...
+2026-12-20T09:22:44.335Z	Success: Finished initializing build environment
+2026-12-20T09:22:45.604Z	Cloning repository...
+2026-12-20T09:22:47.928Z	Detected the following tools from environment: npm@10.9.2, nodejs@24.22.1
+2026-12-20T09:22:47.929Z	Restoring from dependencies cache
+2026-12-20T09:22:47.932Z	Restoring from build output cache
+2026-12-20T09:22:48.280Z	Installing project dependencies: npm clean-install --progress=false
+2026-12-20T09:22:49.320Z	npm warn ERESOLVE overriding peer dependency
+2026-12-20T09:22:49.320Z	npm warn While resolving: @typescript-eslint/parser@8.76.0
+2026-12-20T09:22:49.320Z	npm warn Found: typescript@7.0.2
+2026-12-20T09:22:49.320Z	npm warn node_modules/typescript
+2026-12-20T09:22:49.320Z	npm warn   dev typescript@"7.0.2" from the root project
+2026-12-20T09:22:49.322Z	npm warn   1 more (ts-api-utils)
+2026-12-20T09:22:49.323Z	npm warn
+2026-12-20T09:22:49.323Z	npm warn Could not resolve dependency:
+2026-12-20T09:22:49.323Z	npm warn peer typescript@">=4.8.4 <6.1.0" from @typescript-eslint/parser@8.76.0
+2026-12-20T09:22:49.323Z	npm warn node_modules/@typescript-eslint/parser
+2026-12-20T09:22:49.323Z	npm warn   @typescript-eslint/parser@"8.76.0" from @typescript-eslint/rule-tester@8.76.0
+2026-12-20T09:22:49.323Z	npm warn   node_modules/@typescript-eslint/rule-tester
+2026-12-20T09:22:49.323Z	npm warn
+2026-12-20T09:22:49.323Z	npm warn Conflicting peer dependency: typescript@6.0.3
+2026-12-20T09:22:49.323Z	npm warn node_modules/typescript
+2026-12-20T09:22:49.323Z	npm warn   peer typescript@">=4.8.4 <6.1.0" from @typescript-eslint/parser@8.76.0
+2026-12-20T09:22:49.323Z	npm warn   node_modules/@typescript-eslint/parser
+2026-12-20T09:22:49.323Z	npm warn     @typescript-eslint/parser@"8.76.0" from @typescript-eslint/rule-tester@8.76.0
+2026-12-20T09:22:49.323Z	npm warn     node_modules/@typescript-eslint/rule-tester
+2026-12-20T09:22:49.324Z	npm warn ERESOLVE overriding peer dependency
+2026-12-20T09:22:49.324Z	npm warn While resolving: @typescript-eslint/project-service@8.76.0
+2026-12-20T09:22:49.324Z	npm warn Found: typescript@7.0.2
+2026-12-20T09:22:49.324Z	npm warn node_modules/typescript
+2026-12-20T09:22:49.324Z	npm warn   dev typescript@"7.0.2" from the root project
+2026-12-20T09:22:49.324Z	npm warn   1 more (ts-api-utils)
+2026-12-20T09:22:49.324Z	npm warn
+2026-12-20T09:22:49.324Z	npm warn Could not resolve dependency:
+2026-12-20T09:22:49.324Z	npm warn peer typescript@">=4.8.4 <6.1.0" from @typescript-eslint/project-service@8.76.0
+2026-12-20T09:22:49.325Z	npm warn node_modules/@typescript-eslint/project-service
+2026-12-20T09:22:49.325Z	npm warn   @typescript-eslint/project-service@"8.76.0" from @typescript-eslint/typescript-estree@8.76.0
+2026-12-20T09:22:49.325Z	npm warn   node_modules/@typescript-eslint/typescript-estree
+2026-12-20T09:22:49.325Z	npm warn
+2026-12-20T09:22:49.325Z	npm warn Conflicting peer dependency: typescript@6.0.3
+2026-12-20T09:22:49.325Z	npm warn node_modules/typescript
+2026-12-20T09:22:49.325Z	npm warn   peer typescript@">=4.8.4 <6.1.0" from @typescript-eslint/project-service@8.76.0
+2026-12-20T09:22:49.325Z	npm warn   node_modules/@typescript-eslint/project-service
+2026-12-20T09:22:49.325Z	npm warn     @typescript-eslint/project-service@"8.76.0" from @typescript-eslint/typescript-estree@8.76.0
+2026-12-20T09:22:49.325Z	npm warn     node_modules/@typescript-eslint/typescript-estree
+2026-12-20T09:22:49.325Z	npm warn ERESOLVE overriding peer dependency
+2026-12-20T09:22:49.325Z	npm warn While resolving: @typescript-eslint/rule-tester@8.76.0
+2026-12-20T09:22:49.325Z	npm warn Found: typescript@7.0.2
+2026-12-20T09:22:49.325Z	npm warn node_modules/typescript
+2026-12-20T09:22:49.326Z	npm warn   dev typescript@"7.0.2" from the root project
+2026-12-20T09:22:49.326Z	npm warn   1 more (ts-api-utils)
+2026-12-20T09:22:49.326Z	npm warn
+2026-12-20T09:22:49.326Z	npm warn Could not resolve dependency:
+2026-12-20T09:22:49.326Z	npm warn peer typescript@">=4.8.4 <6.1.0" from @typescript-eslint/rule-tester@8.76.0
+2026-12-20T09:22:49.327Z	npm warn node_modules/@typescript-eslint/rule-tester
+2026-12-20T09:22:49.327Z	npm warn   @typescript-eslint/rule-tester@"^8.57.2" from @firebase/eslint-plugin-security-rules@0.0.2
+2026-12-20T09:22:49.327Z	npm warn   node_modules/@firebase/eslint-plugin-security-rules
+2026-12-20T09:22:49.327Z	npm warn
+2026-12-20T09:22:49.328Z	npm warn Conflicting peer dependency: typescript@6.0.3
+2026-12-20T09:22:49.328Z	npm warn node_modules/typescript
+2026-12-20T09:22:49.328Z	npm warn   peer typescript@">=4.8.4 <6.1.0" from @typescript-eslint/rule-tester@8.76.0
+2026-12-20T09:22:49.328Z	npm warn   node_modules/@typescript-eslint/rule-tester
+2026-12-20T09:22:49.328Z	npm warn     @typescript-eslint/rule-tester@"^8.57.2" from @firebase/eslint-plugin-security-rules@0.0.2
+2026-12-20T09:22:49.328Z	npm warn     node_modules/@firebase/eslint-plugin-security-rules
+2026-12-20T09:22:49.329Z	npm warn ERESOLVE overriding peer dependency
+2026-12-20T09:22:49.333Z	npm warn While resolving: @typescript-eslint/tsconfig-utils@8.76.0
+2026-12-20T09:22:49.333Z	npm warn Found: typescript@7.0.2
+2026-12-20T09:22:49.333Z	npm warn node_modules/typescript
+2026-12-20T09:22:49.333Z	npm warn   dev typescript@"7.0.2" from the root project
+2026-12-20T09:22:49.333Z	npm warn   1 more (ts-api-utils)
+2026-12-20T09:22:49.333Z	npm warn
+2026-12-20T09:22:49.333Z	npm warn Could not resolve dependency:
+2026-12-20T09:22:49.333Z	npm warn peer typescript@">=4.8.4 <6.1.0" from @typescript-eslint/tsconfig-utils@8.76.0
+2026-12-20T09:22:49.333Z	npm warn node_modules/@typescript-eslint/tsconfig-utils
+2026-12-20T09:22:49.333Z	npm warn   @typescript-eslint/tsconfig-utils@"^8.76.0" from @typescript-eslint/project-service@8.76.0
+2026-12-20T09:22:49.333Z	npm warn   node_modules/@typescript-eslint/project-service
+2026-12-20T09:22:49.333Z	npm warn   1 more (@typescript-eslint/typescript-estree)
+2026-12-20T09:22:49.333Z	npm warn
+2026-12-20T09:22:49.334Z	npm warn Conflicting peer dependency: typescript@6.0.3
+2026-12-20T09:22:49.334Z	npm warn node_modules/typescript
+2026-12-20T09:22:49.334Z	npm warn   peer typescript@">=4.8.4 <6.1.0" from @typescript-eslint/tsconfig-utils@8.76.0
+2026-12-20T09:22:49.334Z	npm warn   node_modules/@typescript-eslint/tsconfig-utils
+2026-12-20T09:22:49.334Z	npm warn     @typescript-eslint/tsconfig-utils@"^8.76.0" from @typescript-eslint/project-service@8.76.0
+2026-12-20T09:22:49.334Z	npm warn     node_modules/@typescript-eslint/project-service
+2026-12-20T09:22:49.334Z	npm warn     1 more (@typescript-eslint/typescript-estree)
+2026-12-20T09:22:49.334Z	npm warn ERESOLVE overriding peer dependency
+2026-12-20T09:22:49.334Z	npm warn While resolving: @typescript-eslint/typescript-estree@8.76.0
+2026-12-20T09:22:49.334Z	npm warn Found: typescript@7.0.2
+2026-12-20T09:22:49.334Z	npm warn node_modules/typescript
+2026-12-20T09:22:49.334Z	npm warn   dev typescript@"7.0.2" from the root project
+2026-12-20T09:22:49.334Z	npm warn   1 more (ts-api-utils)
+2026-12-20T09:22:49.334Z	npm warn
+2026-12-20T09:22:49.334Z	npm warn Could not resolve dependency:
+2026-12-20T09:22:49.336Z	npm warn peer typescript@">=4.8.4 <6.1.0" from @typescript-eslint/typescript-estree@8.76.0
+2026-12-20T09:22:49.336Z	npm warn node_modules/@typescript-eslint/typescript-estree
+2026-12-20T09:22:49.336Z	npm warn   @typescript-eslint/typescript-estree@"8.76.0" from @typescript-eslint/parser@8.76.0
+2026-12-20T09:22:49.336Z	npm warn   node_modules/@typescript-eslint/parser
+2026-12-20T09:22:49.336Z	npm warn   2 more (@typescript-eslint/rule-tester, @typescript-eslint/utils)
+2026-12-20T09:22:49.336Z	npm warn
+2026-12-20T09:22:49.336Z	npm warn Conflicting peer dependency: typescript@6.0.3
+2026-12-20T09:22:49.336Z	npm warn node_modules/typescript
+2026-12-20T09:22:49.337Z	npm warn   peer typescript@">=4.8.4 <6.1.0" from @typescript-eslint/typescript-estree@8.76.0
+2026-12-20T09:22:49.337Z	npm warn   node_modules/@typescript-eslint/typescript-estree
+2026-12-20T09:22:49.337Z	npm warn     @typescript-eslint/typescript-estree@"8.76.0" from @typescript-eslint/parser@8.76.0
+2026-12-20T09:22:49.337Z	npm warn     node_modules/@typescript-eslint/parser
+2026-12-20T09:22:49.337Z	npm warn     2 more (@typescript-eslint/rule-tester, @typescript-eslint/utils)
+2026-12-20T09:22:49.337Z	npm warn ERESOLVE overriding peer dependency
+2026-12-20T09:22:49.337Z	npm warn While resolving: @typescript-eslint/utils@8.76.0
+2026-12-20T09:22:49.337Z	npm warn Found: typescript@7.0.2
+2026-12-20T09:22:49.337Z	npm warn node_modules/typescript
+2026-12-20T09:22:49.337Z	npm warn   dev typescript@"7.0.2" from the root project
+2026-12-20T09:22:49.337Z	npm warn   1 more (ts-api-utils)
+2026-12-20T09:22:49.337Z	npm warn
+2026-12-20T09:22:49.337Z	npm warn Could not resolve dependency:
+2026-12-20T09:22:49.337Z	npm warn peer typescript@">=4.8.4 <6.1.0" from @typescript-eslint/utils@8.76.0
+2026-12-20T09:22:49.337Z	npm warn node_modules/@typescript-eslint/utils
+2026-12-20T09:22:49.337Z	npm warn   @typescript-eslint/utils@"8.76.0" from @typescript-eslint/rule-tester@8.76.0
+2026-12-20T09:22:49.338Z	npm warn   node_modules/@typescript-eslint/rule-tester
+2026-12-20T09:22:49.338Z	npm warn
+2026-12-20T09:22:49.338Z	npm warn Conflicting peer dependency: typescript@6.0.3
+2026-12-20T09:22:49.338Z	npm warn node_modules/typescript
+2026-12-20T09:22:49.338Z	npm warn   peer typescript@">=4.8.4 <6.1.0" from @typescript-eslint/utils@8.76.0
+2026-12-20T09:22:49.338Z	npm warn   node_modules/@typescript-eslint/utils
+2026-12-20T09:22:49.338Z	npm warn     @typescript-eslint/utils@"8.76.0" from @typescript-eslint/rule-tester@8.76.0
+2026-12-20T09:22:49.338Z	npm warn     node_modules/@typescript-eslint/rule-tester
+2026-12-20T09:22:49.338Z	npm warn EBADENGINE Unsupported engine {
+2026-12-20T09:22:49.338Z	npm warn EBADENGINE   package: 'react-example@1.1.0',
+2026-12-20T09:22:49.338Z	npm warn EBADENGINE   required: { node: '22.x' },
+2026-12-20T09:22:49.338Z	npm warn EBADENGINE   current: { node: 'v24.22.1', npm: '10.9.2' }
+2026-12-20T09:22:49.338Z	npm warn EBADENGINE }
+2026-12-20T09:23:03.935Z	
+2026-12-20T09:23:03.936Z	added 631 packages, and audited 632 packages in 15s
+2026-12-20T09:23:03.937Z	
+2026-12-20T09:23:03.937Z	148 packages are looking for funding
+2026-12-20T09:23:03.937Z	  run `npm fund` for details
+2026-12-20T09:23:03.941Z	
+2026-12-20T09:23:03.941Z	9 vulnerabilities (1 low, 6 moderate, 2 high)
+2026-12-20T09:23:03.941Z	
+2026-12-20T09:23:03.942Z	To address issues that do not require attention, run:
+2026-12-20T09:23:03.942Z	  npm audit fix
+2026-12-20T09:23:03.942Z	
+2026-12-20T09:23:03.942Z	To address all issues (including breaking changes), run:
+2026-12-20T09:23:03.942Z	  npm audit fix --force
+2026-12-20T09:23:03.942Z	
+2026-12-20T09:23:03.942Z	Run `npm audit` for details.
+2026-12-20T09:23:04.303Z	Executing user deploy command: npx wrangler deploy
+2026-12-20T09:23:04.946Z	npm warn exec The following package was not found and will be installed: wrangler@4.176.0
+2026-12-20T09:23:12.097Z	npm warn deprecated node-domexception@1.0.0: Use your platform's native DOMException instead
+2026-12-20T09:23:15.684Z	
+2026-12-20T09:23:15.684Z	 ⛅️ wrangler 4.176.0
+2026-12-20T09:23:15.684Z	────────────────────
+2026-12-20T09:23:15.770Z	
+2026-12-20T09:23:15.771Z	Detected Project Settings:
+2026-12-20T09:23:15.771Z	 - Worker Name: reota-ui-design-system
+2026-12-20T09:23:15.771Z	 - Framework: Vite
+2026-12-20T09:23:15.772Z	 - Build Command: npm run build
+2026-12-20T09:23:15.772Z	 - Output Directory: dist
+2026-12-20T09:23:15.772Z	
+2026-12-20T09:23:15.772Z	? Do you want to modify these settings?
+2026-12-20T09:23:15.773Z	🤖 Using fallback value in non-interactive context: no
+2026-12-20T09:23:15.800Z	
+2026-12-20T09:23:15.806Z	📦 Install packages:
+2026-12-20T09:23:15.806Z	 - wrangler (devDependency)
+2026-12-20T09:23:15.807Z	 - @cloudflare/vite-plugin@^1.72.1 (devDependency)
+2026-12-20T09:23:15.807Z	
+2026-12-20T09:23:15.807Z	📝 Update package.json scripts:
+2026-12-20T09:23:15.808Z	 - "deploy": "npm run build && wrangler deploy"
+2026-12-20T09:23:15.808Z	 - "preview": "npm run build && wrangler dev"
+2026-12-20T09:23:15.808Z	
+2026-12-20T09:23:15.808Z	📄 Create wrangler.jsonc:
+2026-12-20T09:23:15.808Z	  {
+2026-12-20T09:23:15.808Z	    "$schema": "node_modules/wrangler/config-schema.json",
+2026-12-20T09:23:15.808Z	    "name": "reota-ui-design-system",
+2026-12-20T09:23:15.808Z	    "compatibility_date": "2026-12-16",
+2026-12-20T09:23:15.808Z	    "observability": {
+2026-12-20T09:23:15.808Z	      "enabled": true
+2026-12-20T09:23:15.808Z	    },
+2026-12-20T09:23:15.809Z	    "assets": {
+2026-12-20T09:23:15.809Z	      "not_found_handling": "single-page-application"
+2026-12-20T09:23:15.809Z	    }
+2026-12-20T09:23:15.809Z	  }
+2026-12-20T09:23:15.814Z	
+2026-12-20T09:23:15.824Z	🛠️  Configuring project for Vite
+2026-12-20T09:23:15.824Z	
+2026-12-20T09:23:15.824Z	? Proceed with setup?
+2026-12-20T09:23:15.824Z	🤖 Using fallback value in non-interactive context: yes
+2026-12-20T09:23:25.224Z	├ Adding Wrangler files to the .gitignore file
+2026-12-20T09:23:25.224Z	│ updated .gitignore file
+2026-12-20T09:23:25.224Z	│
+2026-12-20T09:23:25.224Z	[build] Running: npm run build
+2026-12-20T09:23:25.337Z	[build] 
+2026-12-20T09:23:25.337Z	[build] > react-example@1.1.0 build
+2026-12-20T09:23:25.337Z	[build] > vite build && node scripts/build-api.mjs && npm run smoke:serverless
+2026-12-20T09:23:25.337Z	[build] 
+2026-12-20T09:23:25.337Z	[build] 
+2026-12-20T09:23:26.414Z	[build] vite v8.4.0 building client environment for production...
+2026-12-20T09:23:26.416Z	[build] 
+2026-12-20T09:23:26.432Z	[build] transforming...
+2026-12-20T09:23:26.433Z	[build] 
+2026-12-20T09:23:27.286Z	[build] ✓ 2115 modules transformed.
+2026-12-20T09:23:27.286Z	[build] 
+2026-12-20T09:23:27.299Z	[build] ✗ Build failed in 882ms
+2026-12-20T09:23:27.300Z	[build] 
+2026-12-20T09:23:27.304Z	[build] error during build:
+2026-12-20T09:23:27.304Z	[build] Build failed with 1 error:
+2026-12-20T09:23:27.304Z	[build] 
+2026-12-20T09:23:27.304Z	[build] [UNRESOLVED_IMPORT] Could not resolve '../hr/HrStaffAttendance' in frontend/pages/erp/PayrollEmployeesPage.tsx
+2026-12-20T09:23:27.304Z	[build]     ╭─[ frontend/pages/erp/PayrollEmployeesPage.tsx:16:35 ]
+2026-12-20T09:23:27.305Z	[build]     │
+2026-12-20T09:23:27.305Z	[build]  16 │ import { HrStaffAttendance } from "../hr/HrStaffAttendance";
+2026-12-20T09:23:27.305Z	[build]     │                                   ────────────┬────────────  
+2026-12-20T09:23:27.305Z	[build]     │                                               ╰────────────── Module not found.
+2026-12-20T09:23:27.305Z	[build]     │ 
+2026-12-20T09:23:27.305Z	[build]     │ Help: 'frontend/pages/erp/PayrollEmployeesPage.tsx' is imported by the following path:
+2026-12-20T09:23:27.305Z	[build]     │         - frontend/pages/erp/PayrollEmployeesPage.tsx
+2026-12-20T09:23:27.305Z	[build]     │         - frontend/App.tsx
+2026-12-20T09:23:27.305Z	[build]     │         - src/App.tsx
+2026-12-20T09:23:27.305Z	[build]     │         - src/main.tsx
+2026-12-20T09:23:27.305Z	[build]     │         - index.html
+2026-12-20T09:23:27.305Z	[build] ────╯
+2026-12-20T09:23:27.305Z	[build] 
+2026-12-20T09:23:27.305Z	[build]     at aggregateBindingErrorsIntoJsError (file:///opt/buildhome/repo/node_modules/rolldown/dist/shared/error-z4CTM_u3.mjs:110:18)
+2026-12-20T09:23:27.305Z	[build]     at unwrapBindingResult (file:///opt/buildhome/repo/node_modules/rolldown/dist/shared/error-z4CTM_u3.mjs:78:128)
+2026-12-20T09:23:27.305Z	[build]     at #build (file:///opt/buildhome/repo/node_modules/rolldown/dist/shared/rolldown-CiTwiklC.mjs:121:26)
+2026-12-20T09:23:27.305Z	[build]     at async buildEnvironment (file:///opt/buildhome/repo/node_modules/vite/dist/node/chunks/node.js:35414:66)
+2026-12-20T09:23:27.305Z	[build]     at async Object.build (file:///opt/buildhome/repo/node_modules/vite/dist/node/chunks/node.js:35850:19)
+2026-12-20T09:23:27.305Z	[build]     at async buildApp (file:///opt/buildhome/repo/node_modules/@cloudflare/vite-plugin/dist/index.mjs:61357:4)
+2026-12-20T09:23:27.305Z	[build]     at async Object.buildApp (file:///opt/buildhome/repo/node_modules/vite/dist/node/chunks/node.js:35842:6)
+2026-12-20T09:23:27.305Z	[build]     at async CAC.<anonymous> (file:///opt/buildhome/repo/node_modules/vite/dist/node/cli.js:1032:3) {
+2026-12-20T09:23:27.305Z	[build]   errors: [Getter/Setter]
+2026-12-20T09:23:27.305Z	[build] }
+2026-12-20T09:23:27.305Z	[build] 
+2026-12-20T09:23:27.522Z	✘ [ERROR] k [Error]: Process exited with non-zero status (1)
+2026-12-20T09:23:27.523Z	
+2026-12-20T09:23:27.524Z	      at I$2._waitForOutput (/opt/buildhome/.npm/_npx/32026684e21afda6/node_modules/wrangler/wrangler-dist/cli.js:56680:93)
+2026-12-20T09:23:27.524Z	      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+2026-12-20T09:23:27.524Z	      at async runCommand (/opt/buildhome/.npm/_npx/32026684e21afda6/node_modules/wrangler/wrangler-dist/cli.js:79888:24)
+2026-12-20T09:23:27.524Z	      at async Object.runCommand (/opt/buildhome/.npm/_npx/32026684e21afda6/node_modules/wrangler/wrangler-dist/cli.js:165541:4)
+2026-12-20T09:23:27.524Z	      at async runAutoConfig (/opt/buildhome/.npm/_npx/32026684e21afda6/node_modules/wrangler/wrangler-dist/cli.js:164965:32)
+2026-12-20T09:23:27.524Z	      at async runAutoConfigLogic (/opt/buildhome/.npm/_npx/32026684e21afda6/node_modules/wrangler/wrangler-dist/cli.js:165487:19)
+2026-12-20T09:23:27.524Z	      at async maybeRunAutoConfig (/opt/buildhome/.npm/_npx/32026684e21afda6/node_modules/wrangler/wrangler-dist/cli.js:165601:15)
+2026-12-20T09:23:27.524Z	      at async runDeployCommandHandler (/opt/buildhome/.npm/_npx/32026684e21afda6/node_modules/wrangler/wrangler-dist/cli.js:165842:27)
+2026-12-20T09:23:27.524Z	      at async Object.handler (/opt/buildhome/.npm/_npx/32026684e21afda6/node_modules/wrangler/wrangler-dist/cli.js:166022:4)
+2026-12-20T09:23:27.524Z	      at async /opt/buildhome/.npm/_npx/32026684e21afda6/node_modules/wrangler/wrangler-dist/cli.js:120648:21 {
+2026-12-20T09:23:27.525Z	    result: I {
+2026-12-20T09:23:27.525Z	      _process: ChildProcess {
+2026-12-20T09:23:27.525Z	        _events: [Object: null prototype] {},
+2026-12-20T09:23:27.525Z	        _eventsCount: 0,
+2026-12-20T09:23:27.525Z	        _maxListeners: undefined,
+2026-12-20T09:23:27.525Z	        _closesNeeded: 3,
+2026-12-20T09:23:27.525Z	        _closesGot: 3,
+2026-12-20T09:23:27.525Z	        connected: false,
+2026-12-20T09:23:27.525Z	        signalCode: null,
+2026-12-20T09:23:27.525Z	        exitCode: 1,
+2026-12-20T09:23:27.525Z	        killed: false,
+2026-12-20T09:23:27.525Z	        spawnfile: '/bin/sh',
+2026-12-20T09:23:27.526Z	        _handle: null,
+2026-12-20T09:23:27.526Z	        spawnargs: [Array],
+2026-12-20T09:23:27.526Z	        pid: 674,
+2026-12-20T09:23:27.526Z	        stdin: [Socket],
+2026-12-20T09:23:27.526Z	        stdout: [Socket],
+2026-12-20T09:23:27.527Z	        stderr: [Socket],
+2026-12-20T09:23:27.527Z	        stdio: [Array],
+2026-12-20T09:23:27.527Z	        Symbol(shapeMode): false,
+2026-12-20T09:23:27.527Z	        Symbol(kCapture): false
+2026-12-20T09:23:27.527Z	      },
+2026-12-20T09:23:27.527Z	      _aborted: false,
+2026-12-20T09:23:27.527Z	      _options: {
+2026-12-20T09:23:27.527Z	        timeout: undefined,
+2026-12-20T09:23:27.527Z	        persist: false,
+2026-12-20T09:23:27.527Z	        nodeOptions: [Object],
+2026-12-20T09:23:27.527Z	        throwOnError: true,
+2026-12-20T09:23:27.527Z	        nodePath: false
+2026-12-20T09:23:27.527Z	      },
+2026-12-20T09:23:27.527Z	      _command: 'npm run build',
+2026-12-20T09:23:27.527Z	      _args: [],
+2026-12-20T09:23:27.527Z	      _resolveClose: [Function (anonymous)],
+2026-12-20T09:23:27.527Z	      _processClosed: Promise { undefined },
+2026-12-20T09:23:27.527Z	      _thrownError: undefined,
+2026-12-20T09:23:27.527Z	      _streamOut: Socket {
+2026-12-20T09:23:27.527Z	        connecting: false,
+2026-12-20T09:23:27.527Z	        _hadError: false,
+2026-12-20T09:23:27.527Z	        _parent: null,
+2026-12-20T09:23:27.527Z	        _host: null,
+2026-12-20T09:23:27.527Z	        _closeAfterHandlingError: false,
+2026-12-20T09:23:27.528Z	        _events: [Object],
+2026-12-20T09:23:27.528Z	        _readableState: [ReadableState],
+2026-12-20T09:23:27.528Z	        _writableState: [WritableState],
+2026-12-20T09:23:27.528Z	        allowHalfOpen: false,
+2026-12-20T09:23:27.528Z	        _maxListeners: undefined,
+2026-12-20T09:23:27.528Z	        _eventsCount: 5,
+2026-12-20T09:23:27.528Z	        _sockname: null,
+2026-12-20T09:23:27.528Z	        _pendingData: null,
+2026-12-20T09:23:27.529Z	        _pendingEncoding: '',
+2026-12-20T09:23:27.530Z	        server: null,
+2026-12-20T09:23:27.530Z	        _server: null,
+2026-12-20T09:23:27.530Z	        write: [Function: writeAfterFIN],
+2026-12-20T09:23:27.530Z	        Symbol(async_id_symbol): 4032,
+2026-12-20T09:23:27.530Z	        Symbol(kHandle): null,
+2026-12-20T09:23:27.530Z	        Symbol(lastWriteQueueSize): 0,
+2026-12-20T09:23:27.530Z	        Symbol(timeout): null,
+2026-12-20T09:23:27.530Z	        Symbol(kBuffer): null,
+2026-12-20T09:23:27.530Z	        Symbol(kBufferCb): null,
+2026-12-20T09:23:27.530Z	        Symbol(kBufferGen): null,
+2026-12-20T09:23:27.530Z	        Symbol(shapeMode): true,
+2026-12-20T09:23:27.530Z	        Symbol(kCapture): false,
+2026-12-20T09:23:27.530Z	        Symbol(kSetNoDelay): false,
+2026-12-20T09:23:27.530Z	        Symbol(kSetKeepAlive): false,
+2026-12-20T09:23:27.530Z	        Symbol(kSetKeepAliveInitialDelay): 0,
+2026-12-20T09:23:27.530Z	        Symbol(kSetTOS): undefined,
+2026-12-20T09:23:27.531Z	        Symbol(kBytesRead): 225,
+2026-12-20T09:23:27.532Z	        Symbol(kBytesWritten): 0
+2026-12-20T09:23:27.532Z	      },
+2026-12-20T09:23:27.532Z	      _streamErr: Socket {
+2026-12-20T09:23:27.532Z	        connecting: false,
+2026-12-20T09:23:27.532Z	        _hadError: false,
+2026-12-20T09:23:27.532Z	        _parent: null,
+2026-12-20T09:23:27.533Z	        _host: null,
+2026-12-20T09:23:27.533Z	        _closeAfterHandlingError: false,
+2026-12-20T09:23:27.533Z	        _events: [Object],
+2026-12-20T09:23:27.533Z	        _readableState: [ReadableState],
+2026-12-20T09:23:27.533Z	        _writableState: [WritableState],
+2026-12-20T09:23:27.533Z	        allowHalfOpen: false,
+2026-12-20T09:23:27.533Z	        _maxListeners: undefined,
+2026-12-20T09:23:27.533Z	        _eventsCount: 5,
+2026-12-20T09:23:27.533Z	        _sockname: null,
+2026-12-20T09:23:27.533Z	        _pendingData: null,
+2026-12-20T09:23:27.533Z	        _pendingEncoding: '',
+2026-12-20T09:23:27.533Z	        server: null,
+2026-12-20T09:23:27.533Z	        _server: null,
+2026-12-20T09:23:27.533Z	        write: [Function: writeAfterFIN],
+2026-12-20T09:23:27.533Z	        Symbol(async_id_symbol): 4033,
+2026-12-20T09:23:27.533Z	        Symbol(kHandle): null,
+2026-12-20T09:23:27.533Z	        Symbol(lastWriteQueueSize): 0,
+2026-12-20T09:23:27.533Z	        Symbol(timeout): null,
+2026-12-20T09:23:27.533Z	        Symbol(kBuffer): null,
+2026-12-20T09:23:27.533Z	        Symbol(kBufferCb): null,
+2026-12-20T09:23:27.533Z	        Symbol(kBufferGen): null,
+2026-12-20T09:23:27.533Z	        Symbol(shapeMode): true,
+2026-12-20T09:23:27.533Z	        Symbol(kCapture): false,
+2026-12-20T09:23:27.533Z	        Symbol(kSetNoDelay): false,
+2026-12-20T09:23:27.533Z	        Symbol(kSetKeepAlive): false,
+2026-12-20T09:23:27.533Z	        Symbol(kSetKeepAliveInitialDelay): 0,
+2026-12-20T09:23:27.533Z	        Symbol(kSetTOS): undefined,
+2026-12-20T09:23:27.533Z	        Symbol(kBytesRead): 1822,
+2026-12-20T09:23:27.533Z	        Symbol(kBytesWritten): 0
+2026-12-20T09:23:27.534Z	      },
+2026-12-20T09:23:27.534Z	      _onError: [Function: _onError],
+2026-12-20T09:23:27.534Z	      _onClose: [Function: _onClose]
+2026-12-20T09:23:27.534Z	    },
+2026-12-20T09:23:27.534Z	    output: {
+2026-12-20T09:23:27.534Z	      stderr: '\x1B[31m✗\x1B[39m Build failed in 882ms\n' +
+2026-12-20T09:23:27.534Z	        '\x1B[31merror during build:\n' +
+2026-12-20T09:23:27.534Z	        '\x1B[31mBuild failed with 1 error:\n' +
+2026-12-20T09:23:27.534Z	        '\n' +
+2026-12-20T09:23:27.534Z	        "[UNRESOLVED_IMPORT] Could not resolve '../hr/HrStaffAttendance' in frontend/pages/erp/PayrollEmployeesPage.tsx\n" +
+2026-12-20T09:23:27.534Z	        '    ╭─[ frontend/pages/erp/PayrollEmployeesPage.tsx:16:35 ]\n' +
+2026-12-20T09:23:27.534Z	        '    │\n' +
+2026-12-20T09:23:27.534Z	        ' 16 │ import { HrStaffAttendance } from "../hr/HrStaffAttendance";\n' +
+2026-12-20T09:23:27.534Z	        '    │                                   ────────────┬────────────  \n' +
+2026-12-20T09:23:27.535Z	        '    │                                               ╰────────────── Module not found.\n' +
+2026-12-20T09:23:27.535Z	        '    │ \n' +
+2026-12-20T09:23:27.535Z	        "    │ Help: 'frontend/pages/erp/PayrollEmployeesPage.tsx' is imported by the following path:\n" +
+2026-12-20T09:23:27.535Z	        '    │         - frontend/pages/erp/PayrollEmployeesPage.tsx\n' +
+2026-12-20T09:23:27.535Z	        '    │         - frontend/App.tsx\n' +
+2026-12-20T09:23:27.535Z	        '    │         - src/App.tsx\n' +
+2026-12-20T09:23:27.535Z	        '    │         - src/main.tsx\n' +
+2026-12-20T09:23:27.536Z	        '    │         - index.html\n' +
+2026-12-20T09:23:27.536Z	        '────╯\n' +
+2026-12-20T09:23:27.536Z	        '\x1B[31m\n' +
+2026-12-20T09:23:27.536Z	        '    at aggregateBindingErrorsIntoJsError (file:///opt/buildhome/repo/node_modules/rolldown/dist/shared/error-z4CTM_u3.mjs:110:18)\n' +
+2026-12-20T09:23:27.536Z	        '    at unwrapBindingResult (file:///opt/buildhome/repo/node_modules/rolldown/dist/shared/error-z4CTM_u3.mjs:78:128)\n' +
+2026-12-20T09:23:27.536Z	        '    at #build (file:///opt/buildhome/repo/node_modules/rolldown/dist/shared/rolldown-CiTwiklC.mjs:121:26)\n' +
+2026-12-20T09:23:27.536Z	        '    at async buildEnvironment (file:///opt/buildhome/repo/node_modules/vite/dist/node/chunks/node.js:35414:66)\n' +
+2026-12-20T09:23:27.536Z	        '    at async Object.build (file:///opt/buildhome/repo/node_modules/vite/dist/node/chunks/node.js:35850:19)\n' +
+2026-12-20T09:23:27.536Z	        '    at async buildApp (file:///opt/buildhome/repo/node_modules/@cloudflare/vite-plugin/dist/index.mjs:61357:4)\n' +
+2026-12-20T09:23:27.536Z	        '    at async Object.buildApp (file:///opt/buildhome/repo/node_modules/vite/dist/node/chunks/node.js:35842:6)\n' +
+2026-12-20T09:23:27.536Z	        '    at async CAC.<anonymous> (file:///opt/buildhome/repo/node_modules/vite/dist/node/cli.js:1032:3) {\n' +
+2026-12-20T09:23:27.536Z	        '  errors: [Getter/Setter]\n' +
+2026-12-20T09:23:27.537Z	        '}\x1B[39m\n',
+2026-12-20T09:23:27.537Z	      stdout: '\n' +
+2026-12-20T09:23:27.537Z	        '> react-example@1.1.0 build\n' +
+2026-12-20T09:23:27.537Z	        '> vite build && node scripts/build-api.mjs && npm run smoke:serverless\n' +
+2026-12-20T09:23:27.537Z	        '\n' +
+2026-12-20T09:23:27.537Z	        '\x1B[36mvite v8.4.0 \x1B[32mbuilding client environment for production...\x1B[36m\x1B[39m\n' +
+2026-12-20T09:23:27.537Z	        'transforming...\n' +
+2026-12-20T09:23:27.538Z	        '✓ 2115 modules transformed.\n',
+2026-12-20T09:23:27.538Z	      exitCode: 1
+2026-12-20T09:23:27.538Z	    }
+2026-12-20T09:23:27.538Z	  }
+2026-12-20T09:23:27.538Z	
+2026-12-20T09:23:27.538Z	
+2026-12-20T09:23:27.539Z	
+2026-12-20T09:23:27.539Z	Cloudflare collects anonymous telemetry about your usage of Wrangler. Learn more at https://github.com/cloudflare/workers-sdk/tree/main/packages/wrangler/telemetry.md
+2026-12-20T09:23:27.540Z	
+2026-12-20T09:23:27.541Z	✘ [ERROR] Running custom build `npm run build` failed. There are likely more logs from your build command above.
+2026-12-20T09:23:27.542Z	
+2026-12-20T09:23:27.542Z	
+2026-12-20T09:23:27.567Z	🪵  Logs were written to "/opt/buildhome/.config/.wrangler/logs/wrangler-2026-12-20_09-23-15_579.log"
+2026-12-20T09:23:27.608Z	Failed: error occurred while running deploy command

@@ -56,7 +56,13 @@ import {
   CustomerIdCardPreview,
 } from '../../components/CustomerIdCard';
 import { DataTable, TableColumn } from '../../components/DataTable';
-import { formatCurrency, paginateArray } from '../../services/apiClient';
+import {
+  CsvColumnDef,
+  readSmartPageSize,
+  SmartPageSize,
+  SmartPaginationBar,
+} from '../../components/SmartPaginationBar';
+import { formatCurrency } from '../../services/apiClient';
 import { formatDateIST, formatIndianMobile } from '../../services/formatters';
 import {
   auth,
@@ -185,6 +191,9 @@ export const CustomersCrmPage: React.FC<CustomersCrmPageProps> = ({
   const [segmentFilter, setSegmentFilter] = useState('All');
   const [showArchived, setShowArchived] = useState(false);
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState<SmartPageSize>(() =>
+    readSmartPageSize('mun_crm_page_size', 10, true)
+  );
   const fetchSeqRef = useRef(0);
   const hasAnyLoadedRef = useRef(loadCachedCustomers().length > 0);
   const [permanentDeleteTarget, setPermanentDeleteTarget] = useState<ErpCustomerItem | null>(null);
@@ -2306,7 +2315,43 @@ export const CustomersCrmPage: React.FC<CustomersCrmPageProps> = ({
     }
   };
 
-  const paginated = useMemo(() => paginateArray(customers, page, 8), [customers, page]);
+  const crmCsvColumns = useMemo<CsvColumnDef<ErpCustomerItem>[]>(
+    () => [
+      { header: 'Customer ID', accessor: 'customerId' },
+      { header: 'Reference No', accessor: (r) => r.referenceNo || '' },
+      { header: 'Full Name', accessor: (r) => r.fullName || r.name || '' },
+      { header: 'Mobile', accessor: (r) => r.mobile || '' },
+      { header: 'WhatsApp', accessor: (r) => r.whatsapp || '' },
+      { header: 'Village', accessor: (r) => r.village || '' },
+      {
+        header: 'Block / Municipality',
+        accessor: (r) => resolveBlockMunicipalityDisplay(blockMasterRecords, r).blockMunicipality || '',
+      },
+      { header: 'District', accessor: (r) => r.district || '' },
+      { header: 'PIN', accessor: (r) => r.pinCode || '' },
+      { header: 'Segment', accessor: (r) => r.segment || 'Regular' },
+      { header: 'Status', accessor: (r) => r.status || 'Active' },
+      { header: 'Applications', accessor: (r) => r.stats?.applicationCount ?? 0 },
+      { header: 'Total Paid', accessor: (r) => r.stats?.totalPaid ?? 0 },
+      { header: 'Pending Balance', accessor: (r) => r.stats?.pendingBalance ?? 0 },
+    ],
+    [blockMasterRecords]
+  );
+
+  const effectivePageSize = pageSize === 'ALL' ? Math.max(customers.length, 1) : pageSize;
+  const totalPages = Math.max(1, Math.ceil(customers.length / effectivePageSize));
+  const safePage = customers.length === 0 ? 1 : Math.min(Math.max(1, page), totalPages);
+  const paginatedCustomers = useMemo(() => {
+    if (pageSize === 'ALL') return customers;
+    const start = (safePage - 1) * effectivePageSize;
+    return customers.slice(start, start + effectivePageSize);
+  }, [customers, pageSize, safePage, effectivePageSize]);
+
+  useEffect(() => {
+    if (page > totalPages) {
+      setPage(totalPages);
+    }
+  }, [page, totalPages]);
 
   const columns: TableColumn<ErpCustomerItem>[] = [
     {
@@ -2821,13 +2866,28 @@ export const CustomersCrmPage: React.FC<CustomersCrmPageProps> = ({
       </div>
 
       <div className="bg-white dark:bg-[#0B132B]/90 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
+        <SmartPaginationBar
+          records={customers}
+          storageKey="mun_crm_page_size"
+          defaultPageSize={10}
+          showAllOption
+          page={safePage}
+          pageSize={pageSize}
+          onPageChange={setPage}
+          onPageSizeChange={(next) => {
+            setPageSize(next);
+            setPage(1);
+          }}
+          enableCsvExport={false}
+          variant="top"
+          ariaLabel="CRM pagination top"
+        />
         <DataTable
           columns={columns}
-          data={paginated.items}
+          data={paginatedCustomers}
           rowKey={(r) => r.customerId}
           loading={loading}
-          pagination={paginated.pagination}
-          onPageChange={setPage}
+          showTopPagination={false}
           onRowClick={(r) => openProfile(r.customerId)}
           emptyActionLabel={
             query || segmentFilter !== 'All' || statusFilter !== 'All' || showArchived
@@ -2841,6 +2901,24 @@ export const CustomersCrmPage: React.FC<CustomersCrmPageProps> = ({
             setShowArchived(false);
             setPage(1);
           }}
+        />
+        <SmartPaginationBar
+          records={customers}
+          storageKey="mun_crm_page_size"
+          defaultPageSize={10}
+          showAllOption
+          page={safePage}
+          pageSize={pageSize}
+          onPageChange={setPage}
+          onPageSizeChange={(next) => {
+            setPageSize(next);
+            setPage(1);
+          }}
+          enableCsvExport
+          csvColumns={crmCsvColumns}
+          csvFilename={`crm-customers-page-${safePage}.csv`}
+          variant="bottom"
+          ariaLabel="CRM pagination bottom"
         />
       </div>
 
