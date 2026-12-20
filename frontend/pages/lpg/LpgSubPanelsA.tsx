@@ -20,6 +20,8 @@ export type LpgTabKey =
   | 'deliveries'
   | 'reminders'
   | 'followups'
+  | 'services'
+  | 'replacement'
   | 'services-products'
   | 'replacements'
   | 'payments'
@@ -27,15 +29,40 @@ export type LpgTabKey =
   | 'passbook'
   | 'distributors'
   | 'complaints'
-  | 'ai-assistant'
   | 'reports'
   | 'settings'
   | 'audit-logs';
+
+export function resolveLpgCustomerName(
+  record: { customerName?: string; name?: string; fullName?: string; customer_name?: string; customerId?: string; consumerNumber?: string },
+  customerMap: Map<string, LpgCrmConsumerSnapshot>
+): string {
+  const direct =
+    record.customerName ||
+    record.fullName ||
+    record.name ||
+    record.customer_name ||
+    '';
+  if (typeof direct === 'string' && direct.trim()) return direct.trim();
+  if (record.customerId) {
+    const matched = customerMap.get(record.customerId) as
+      | (LpgCrmConsumerSnapshot & { name?: string; customer_name?: string })
+      | undefined;
+    const fromMap = matched?.fullName || matched?.name || matched?.customer_name || '';
+    if (typeof fromMap === 'string' && fromMap.trim()) return fromMap.trim();
+    return `Customer ${record.customerId}`;
+  }
+  if (record.consumerNumber) return `Consumer ${record.consumerNumber}`;
+  return 'Unnamed Customer';
+}
 
 interface PanelsAProps {
   tab: LpgTabKey;
   data: LpgOverviewPayload;
   consumers: LpgCrmConsumerSnapshot[];
+  customersSource?: 'lpg-api' | 'crm-fallback' | 'cache-fallback' | null;
+  loadingCustomers?: boolean;
+  onRetryCustomers?: () => Promise<void>;
   canOperate: boolean;
   canManage: boolean;
   onRefresh: (msg?: string) => Promise<void>;
@@ -49,6 +76,9 @@ export const LpgSubPanelsA: React.FC<PanelsAProps> = ({
   tab,
   data,
   consumers,
+  customersSource = null,
+  loadingCustomers = false,
+  onRetryCustomers,
   canOperate,
   canManage,
   onRefresh,
@@ -239,7 +269,7 @@ export const LpgSubPanelsA: React.FC<PanelsAProps> = ({
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-5 space-y-3 text-xs">
             <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Quick Workspace Navigation</h2>
             <div className="flex flex-wrap gap-2">
-              {(['consumers', 'connections', 'bookings', 'booking-ref', 'reminders', 'cash-register', 'ai-assistant'] as LpgTabKey[]).map((t) => (
+              {(['consumers', 'connections', 'bookings', 'booking-ref', 'reminders', 'cash-register'] as LpgTabKey[]).map((t) => (
                 <button
                   key={t}
                   type="button"
@@ -329,10 +359,44 @@ export const LpgSubPanelsA: React.FC<PanelsAProps> = ({
         <div className="space-y-4">
           {canOperate && (
             <form onSubmit={submitConnection} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-4 space-y-3 text-xs">
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Link LPG Connection to Existing CRM Customer</h2>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Link LPG Connection to Existing CRM Customer</h2>
+                  <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+                    {loadingCustomers
+                      ? 'Loading CRM customers...'
+                      : `${consumers.length} CRM customer${consumers.length === 1 ? '' : 's'} loaded`}
+                    {customersSource === 'crm-fallback' && ' · Fallback: Customer CRM / Firestore'}
+                    {customersSource === 'cache-fallback' && ' · Fallback: Local CRM Cache'}
+                  </p>
+                </div>
                 <span className="text-slate-500 flex items-center gap-1"><ShieldAlert className="h-3.5 w-3.5" /> No password/OTP/MPIN/PIN stored</span>
               </div>
+              {!loadingCustomers && consumers.length === 0 && (
+                <div className="rounded-md border border-amber-200 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/30 px-3 py-2.5 flex flex-wrap items-center justify-between gap-2 text-amber-900 dark:text-amber-200">
+                  <span>
+                    No CRM customers loaded yet. Retry loading from Customer CRM/Firestore or register customers first.
+                  </span>
+                  <div className="flex items-center gap-2">
+                    {onRetryCustomers && (
+                      <button
+                        type="button"
+                        onClick={() => void onRetryCustomers()}
+                        className="px-2.5 py-1 rounded bg-amber-900 text-white dark:bg-amber-600 font-semibold cursor-pointer"
+                      >
+                        Retry Load Customers
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onNavigateErp('customers')}
+                      className="underline font-semibold cursor-pointer"
+                    >
+                      Open CRM
+                    </button>
+                  </div>
+                </div>
+              )}
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
                 <select value={connCustId || consumers[0]?.customerId || ''} onChange={(e) => setConnCustId(e.target.value)} className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950">
                   <option value="">Select CRM customer...</option>
@@ -542,7 +606,9 @@ export const LpgSubPanelsA: React.FC<PanelsAProps> = ({
                   <tr><td colSpan={6} className="px-4 py-8 text-center text-slate-500">No reminders computed yet.</td></tr>
                 ) : data.reminders.map((r) => (
                   <tr key={r.connectionId}>
-                    <td className="px-4 py-2.5">{r.customerName} · <span className="font-mono">{r.consumerNumber}</span></td>
+                    <td className="px-4 py-2.5">
+                      {resolveLpgCustomerName(r as any, customerMap)} · <span className="font-mono">{r.consumerNumber}</span>
+                    </td>
                     <td className="px-4 py-2.5 font-mono tabular-nums">{r.basisDate}</td>
                     <td className="px-4 py-2.5 font-mono tabular-nums">{r.remindOnDate}</td>
                     <td className="px-4 py-2.5 font-mono tabular-nums font-semibold">{r.dueDate}</td>

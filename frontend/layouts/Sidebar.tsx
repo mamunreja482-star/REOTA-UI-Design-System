@@ -138,10 +138,20 @@ const SUBMENU_ICON_MAP: Record<string, React.ComponentType<{ className?: string 
   counters: Banknote,
   brs: ArrowLeftRight,
   payroll: Banknote,
+  advances: Receipt,
   attendance: CalendarCheckIcon,
   employeeMgmt: Users,
   leave: CalendarClock,
   staffAttendance: UserCheck,
+  archives: Archive,
+  chain: ShieldCheck,
+  security: ShieldAlert,
+  rewards: Sparkles,
+  'kpi-trends': TrendingUp,
+  'qa-checklist': ListChecks,
+  'defect-log': Bug,
+  'release-notes': Rocket,
+  general: Settings,
   devices: Smartphone,
   otp: KeyRound,
   FIREBASE_CLOUD: HardDriveDownload,
@@ -150,6 +160,21 @@ const SUBMENU_ICON_MAP: Record<string, React.ComponentType<{ className?: string 
   'Templates & Finance': FileText,
   'Governance & Security': Shield,
   'System & History': DatabaseBackup,
+  overview: LayoutDashboard,
+  consumers: Users,
+  connections: Flame,
+  bookings: ClipboardList,
+  'booking-ref': FileCheck2,
+  deliveries: ClipboardCheck,
+  reminders: Bell,
+  followups: CalendarClock,
+  services: Briefcase,
+  replacement: Repeat2,
+  payments: Banknote,
+  'cash-register': Wallet,
+  passbook: BookOpen,
+  distributors: Building2,
+  complaints: MessageSquareWarning,
 };
 
 function CalendarCheckIcon({ className }: { className?: string }) {
@@ -250,13 +275,34 @@ export const Sidebar: React.FC<SidebarProps> = ({
 }) => {
   const { t } = useLanguage();
   const [collapsedGroups, setCollapsedGroups] = React.useState<Record<string, boolean>>({});
-  const [expandedParents, setExpandedParents] = React.useState<Record<string, boolean>>(() =>
-    SIDEBAR_SUBMENUS[activePage] ? { [activePage]: true } : {}
-  );
+  const SIDEBAR_EXPANDED_KEY = 'mun_sidebar_expanded_parent';
+  const [expandedParent, setExpandedParent] = React.useState<PageKey | null>(() => {
+    if (SIDEBAR_SUBMENUS[activePage]) return activePage;
+    if (typeof window !== 'undefined') {
+      try {
+        const saved = window.localStorage.getItem(SIDEBAR_EXPANDED_KEY) as PageKey | null;
+        if (saved && SIDEBAR_SUBMENUS[saved]) return saved;
+      } catch {
+        // Ignore storage errors
+      }
+    }
+    return null;
+  });
 
   React.useEffect(() => {
     if (SIDEBAR_SUBMENUS[activePage]) {
-      setExpandedParents((prev) => (prev[activePage] ? prev : { ...prev, [activePage]: true }));
+      setExpandedParent(activePage);
+      if (typeof window !== 'undefined') {
+        try {
+          window.localStorage.setItem(SIDEBAR_EXPANDED_KEY, activePage);
+        } catch {
+          // Ignore storage errors
+        }
+      }
+    }
+    const activeGroup = SIDEBAR_NAV_ITEMS.find((i) => i.id === activePage)?.group;
+    if (activeGroup) {
+      setCollapsedGroups((prev) => (prev[activeGroup] ? { ...prev, [activeGroup]: false } : prev));
     }
   }, [activePage]);
 
@@ -265,7 +311,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
   };
 
   const toggleParent = (pageId: PageKey) => {
-    setExpandedParents((prev) => ({ ...prev, [pageId]: !prev[pageId] }));
+    setExpandedParent((prev) => {
+      const next = prev === pageId ? null : pageId;
+      if (typeof window !== 'undefined') {
+        try {
+          if (next) {
+            window.localStorage.setItem(SIDEBAR_EXPANDED_KEY, next);
+          } else {
+            window.localStorage.removeItem(SIDEBAR_EXPANDED_KEY);
+          }
+        } catch {
+          // Ignore storage errors
+        }
+      }
+      return next;
+    });
   };
 
   const canSeeNav = (itemId: PageKey, requiredPerm?: string): boolean => {
@@ -367,7 +427,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       const isActive = activePage === item.id;
                       const visibleSubItems = (SIDEBAR_SUBMENUS[item.id] ?? []).filter(canSeeSubItem);
                       const hasSubmenus = visibleSubItems.length > 0;
-                      const isParentExpanded = Boolean(expandedParents[item.id]);
+                      const isParentExpanded = expandedParent === item.id;
                       const defaultSubItem =
                         visibleSubItems.find((s) => s.isDefault) ?? visibleSubItems[0];
                       const parentLiveCount = visibleSubItems.reduce((sum, s) => {
@@ -382,16 +442,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           onCloseMobile();
                           return;
                         }
+                        setExpandedParent(item.id);
+                        if (typeof window !== 'undefined') {
+                          try {
+                            window.localStorage.setItem(SIDEBAR_EXPANDED_KEY, item.id);
+                          } catch {
+                            // Ignore storage errors
+                          }
+                        }
                         if (!isActive) {
-                          setExpandedParents((prev) => ({ ...prev, [item.id]: true }));
                           if (defaultSubItem && onNavigateSubmenu) {
                             onNavigateSubmenu(item.id, defaultSubItem);
                           } else {
                             onNavigate(item.id);
                           }
-                          return;
                         }
-                        toggleParent(item.id);
                       };
 
                       return (

@@ -1,8 +1,8 @@
-import React, { useEffect, useState } from 'react';
-import { Download, Lock, Printer, Send } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Download, Lock, Printer } from 'lucide-react';
 import type { LpgCrmConsumerSnapshot, LpgOverviewPayload } from '../../services/lpgApi';
 import { lpgApi } from '../../services/lpgApi';
-import type { LpgTabKey } from './LpgSubPanelsA';
+import { resolveLpgCustomerName, type LpgTabKey } from './LpgSubPanelsA';
 import type { LpgComplaintRecord, LpgPaymentCategory, LpgPaymentMode } from '../../../shared/lpgTypes';
 
 interface PanelsBProps {
@@ -80,13 +80,11 @@ export const LpgSubPanelsB: React.FC<PanelsBProps> = ({
   const [cmpConnId, setCmpConnId] = useState('');
   const [cmpSummary, setCmpSummary] = useState('');
 
-  // AI Assistant
-  const [aiQuery, setAiQuery] = useState('');
-  const [aiResult, setAiResult] = useState<{ mode: string; answer: string; citations: string[] } | null>(null);
-
   // Notifications
   const [ntfCustId, setNtfCustId] = useState('');
   const [ntfChannel, setNtfChannel] = useState<'SMS' | 'WhatsApp'>('WhatsApp');
+
+  const customerMap = useMemo(() => new Map(consumers.map((c) => [c.customerId, c])), [consumers]);
 
   const handleCsvExport = () => {
     const header = ['Internal ERP Ref', 'Official Booking Ref', 'Verification', 'Date', 'Status', 'Cylinder', 'Local Fee', 'Paid'];
@@ -148,7 +146,7 @@ export const LpgSubPanelsB: React.FC<PanelsBProps> = ({
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                 {data.followUps.length === 0 ? <tr><td colSpan={5} className="px-4 py-8 text-center text-slate-500">No follow-ups logged yet.</td></tr> : data.followUps.map((f) => (
-                  <tr key={f.followUpId}><td className="px-4 py-2.5 font-mono">{f.followUpId}</td><td className="px-4 py-2.5">{f.customerName}</td><td className="px-4 py-2.5">{f.channel}</td><td className="px-4 py-2.5">{f.outcome}</td><td className="px-4 py-2.5">{f.note}</td></tr>
+                  <tr key={f.followUpId}><td className="px-4 py-2.5 font-mono">{f.followUpId}</td><td className="px-4 py-2.5">{resolveLpgCustomerName(f as any, customerMap)}</td><td className="px-4 py-2.5">{f.channel}</td><td className="px-4 py-2.5">{f.outcome}</td><td className="px-4 py-2.5">{f.note}</td></tr>
                 ))}
               </tbody>
             </table>
@@ -156,7 +154,7 @@ export const LpgSubPanelsB: React.FC<PanelsBProps> = ({
         </div>
       )}
 
-      {tab === 'services-products' && (
+      {(tab === 'services' || tab === 'services-products') && (
         <div className="space-y-4">
           <p className="text-xs text-slate-600 dark:text-slate-400">{data.settings.officialChargeDisclaimer}</p>
           {canManage && (
@@ -220,7 +218,7 @@ export const LpgSubPanelsB: React.FC<PanelsBProps> = ({
         </div>
       )}
 
-      {tab === 'replacements' && (
+      {(tab === 'replacement' || tab === 'replacements') && (
         <div className="space-y-4">
           <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60 rounded-lg px-4 py-2.5 text-xs text-amber-900 dark:text-amber-200 flex items-center gap-2">
             <Lock className="h-4 w-4 shrink-0" /> Immutable replacement history: records are append-only and cannot be deleted or overwritten.
@@ -439,29 +437,6 @@ export const LpgSubPanelsB: React.FC<PanelsBProps> = ({
               </tbody>
             </table>
           </div>
-        </div>
-      )}
-
-      {tab === 'ai-assistant' && (
-        <div className="space-y-4">
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              void lpgApi.askAi(aiQuery).then((res) => { setAiResult(res); setAiQuery(''); return onRefresh(); }).catch((err) => onError((err as Error).message));
-            }}
-            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-4 flex gap-2 text-xs"
-          >
-            <input value={aiQuery} onChange={(e) => setAiQuery(e.target.value)} placeholder="Ask about pending refs, multiple connections, or LPG summary..." className="flex-1 px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950" />
-            <button type="submit" className="px-4 py-2 rounded bg-[#0D2A6C] text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer">
-              <Send className="h-3.5 w-3.5" /> Ask Assistant
-            </button>
-          </form>
-          {aiResult && (
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-4 text-xs space-y-2">
-              <p className="font-mono text-slate-500">Mode: {aiResult.mode} · Citations: {aiResult.citations.join(', ')}</p>
-              <p className="text-slate-800 dark:text-slate-200 leading-relaxed">{aiResult.answer}</p>
-            </div>
-          )}
         </div>
       )}
 

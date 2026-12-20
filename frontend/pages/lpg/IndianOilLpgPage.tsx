@@ -6,6 +6,8 @@ import {
   type LpgCrmConsumerSnapshot,
   type LpgOverviewPayload,
 } from '../../services/lpgApi';
+import { erpApi } from '../../services/erpApi';
+import { loadCachedCustomers } from '../../services/customerLocalCache';
 import type { PageKey } from '../../modules/types';
 import { LpgSubPanelsA, type LpgTabKey } from './LpgSubPanelsA';
 import { LpgSubPanelsB } from './LpgSubPanelsB';
@@ -19,15 +21,43 @@ export const LPG_TABS: Array<{ id: LpgTabKey; label: string }> = [
   { id: 'deliveries', label: 'Delivery Management' },
   { id: 'reminders', label: 'LPG Reminders' },
   { id: 'followups', label: 'Follow-up Management' },
-  { id: 'services-products', label: 'Services & Products' },
-  { id: 'replacements', label: 'Product Replacement' },
+  { id: 'services', label: 'Services & Products' },
+  { id: 'replacement', label: 'Product Replacement' },
   { id: 'payments', label: 'Payment & Due' },
   { id: 'cash-register', label: 'Daily Cash Register' },
   { id: 'passbook', label: 'Digital Passbook' },
   { id: 'distributors', label: 'Distributor Management' },
   { id: 'complaints', label: 'Complaints & Feedback' },
-  { id: 'ai-assistant', label: 'AI Assistant' },
 ];
+
+export function normalizeLpgTabKey(raw?: string | null): LpgTabKey {
+  const key = String(raw || '').trim().toLowerCase();
+  if (key === 'services-products') return 'services';
+  if (key === 'replacements') return 'replacement';
+  if (LPG_TABS.some((t) => t.id === key)) return key as LpgTabKey;
+  return 'overview';
+}
+
+function mapRawCustomerToLpgSnapshot(raw: Record<string, any>): LpgCrmConsumerSnapshot | null {
+  const customerId = String(raw.customerId || raw.id || '').trim();
+  if (!customerId) return null;
+  const fullName = String(raw.fullName || raw.name || raw.customer_name || '').trim() || `Customer ${customerId}`;
+  return {
+    customerId,
+    erpRefNo: String(raw.erpRefNo || raw.referenceNo || ''),
+    fullName,
+    fatherOrHusbandName: String(raw.fatherOrHusbandName || ''),
+    mobile: String(raw.mobile || raw.phone || ''),
+    altMobile: String(raw.altMobile || ''),
+    village: String(raw.village || ''),
+    address: String(raw.address || ''),
+    district: String(raw.district || ''),
+    pinCode: String(raw.pinCode || ''),
+    status: String(raw.status || 'Active'),
+    smsConsent: Boolean(raw.smsConsent ?? raw.consents?.SMS_CONSENT),
+    whatsappConsent: Boolean(raw.whatsappConsent ?? raw.consents?.WHATSAPP_CONSENT),
+  };
+}
 
 interface IndianOilLpgPageProps {
   onNavigate: (page: PageKey) => void;
@@ -42,48 +72,104 @@ export const IndianOilLpgPage: React.FC<IndianOilLpgPageProps> = ({
   initialTabSeq = 0,
   onTabChange,
 }) => {
-  const [activeTab, setActiveTab] = useState<LpgTabKey>(initialTab ?? 'overview');
+  const [activeTab, setActiveTab] = useState<LpgTabKey>(() => normalizeLpgTabKey(initialTab));
   useEffect(() => {
     if (initialTab) {
-      setActiveTab(initialTab);
+      setActiveTab(normalizeLpgTabKey(initialTab));
     }
   }, [initialTab, initialTabSeq]);
+
   const [data, setData] = useState<LpgOverviewPayload | null>(null);
   const [consumers, setConsumers] = useState<LpgCrmConsumerSnapshot[]>([]);
+  const [customersSource, setCustomersSource] = useState<
+    'lpg-api' | 'crm-fallback' | 'cache-fallback' | null
+  >(null);
+  const [loadingCustomers, setLoadingCustomers] = useState(false);
   const [loading, setLoading] = useState(true);
   const [endpointMissing404, setEndpointMissing404] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [statusMsg, setStatusMsg] = useState('');
 
-  const loadAll = useCallback(async (msg?: string) => {
-    setErrorMsg('');
+  const loadFallbackCrmCustomers = useCallback(async (q = '') => {
+    setLoadingCustomers(true);
     try {
-      const overviewResult = await lpgApi.getOverviewSafe();
-      setData(overviewResult.overview);
-      setEndpointMissing404(overviewResult.endpointMissing404);
-
-      if (overviewResult.endpointMissing404) {
-        // Avoid cascading errors when LPG backend routes are not mounted yet (HTTP 404).
-        setConsumers([]);
-      } else {
-        try {
-          setConsumers(await lpgApi.searchConsumers(''));
-        } catch (consumerErr) {
-          if (isLpgEndpointNotFoundError(consumerErr)) {
-            setConsumers([]);
-          } else {
-            throw consumerErr;
-          }
-        }
+      const res = await erpApi.listCustomers({
+        compact: true,
+        limit: 500,
+        q: q.trim() || undefined,
+      });
+      const list = (res?.data ?? [])
+        .map((c) => mapRawCustomerToLpgSnapshot(c as unknown as Record<string, any>))
+        .filter((c): c is LpgCrmConsumerSnapshot => Boolean(c));
+      if (list.length > 0) {
+        setConsumers(list);
+        setCustomersSource('crm-fallback');
+        return;
       }
-
-      if (msg) setStatusMsg(msg);
-    } catch (err) {
-      setErrorMsg((err as Error).message || 'Unable to load LPG workspace.');
+    } catch {
+      // Fall back to local cached CRM records below.
     } finally {
-      setLoading(false);
+      setLoadingCustomers(false);
+    }
+
+    try {
+      const needle = q.trim().toLowerCase();
+      const cached = loadCachedCustomers()
+        .map((c) => mapRawCustomerToLpgSnapshot(c as unknown as Record<string, any>))
+        .filter((c): c is LpgCrmConsumerSnapshot => Boolean(c))
+        .filter(
+          (c) =>
+            !needle ||
+            c.fullName.toLowerCase().includes(needle) ||
+            c.customerId.toLowerCase().includes(needle) ||
+            c.mobile.toLowerCase().includes(needle) ||
+            c.village.toLowerCase().includes(needle)
+        );
+      setConsumers(cached);
+      setCustomersSource(cached.length > 0 ? 'cache-fallback' : null);
+    } catch {
+      setConsumers([]);
+      setCustomersSource(null);
     }
   }, []);
+
+  const loadAll = useCallback(
+    async (msg?: string) => {
+      setErrorMsg('');
+      try {
+        const overviewResult = await lpgApi.getOverviewSafe();
+        setData(overviewResult.overview);
+        setEndpointMissing404(overviewResult.endpointMissing404);
+
+        if (overviewResult.endpointMissing404) {
+          // Load CRM/Firestore customers safely when LPG overview route returns 404.
+          await loadFallbackCrmCustomers('');
+        } else {
+          try {
+            setLoadingCustomers(true);
+            const lpgConsumers = await lpgApi.searchConsumers('');
+            setConsumers(lpgConsumers);
+            setCustomersSource('lpg-api');
+          } catch (consumerErr) {
+            if (isLpgEndpointNotFoundError(consumerErr)) {
+              await loadFallbackCrmCustomers('');
+            } else {
+              throw consumerErr;
+            }
+          } finally {
+            setLoadingCustomers(false);
+          }
+        }
+
+        if (msg) setStatusMsg(msg);
+      } catch (err) {
+        setErrorMsg((err as Error).message || 'Unable to load LPG workspace.');
+      } finally {
+        setLoading(false);
+      }
+    },
+    [loadFallbackCrmCustomers]
+  );
 
   useEffect(() => {
     void loadAll();
@@ -91,14 +177,23 @@ export const IndianOilLpgPage: React.FC<IndianOilLpgPageProps> = ({
 
   const handleSearchConsumers = async (q: string) => {
     setErrorMsg('');
+    if (endpointMissing404) {
+      await loadFallbackCrmCustomers(q);
+      return;
+    }
     try {
-      setConsumers(await lpgApi.searchConsumers(q));
+      setLoadingCustomers(true);
+      const lpgConsumers = await lpgApi.searchConsumers(q);
+      setConsumers(lpgConsumers);
+      setCustomersSource('lpg-api');
     } catch (err) {
       if (isLpgEndpointNotFoundError(err)) {
-        setConsumers([]);
+        await loadFallbackCrmCustomers(q);
         return;
       }
       setErrorMsg((err as Error).message);
+    } finally {
+      setLoadingCustomers(false);
     }
   };
 
@@ -108,12 +203,13 @@ export const IndianOilLpgPage: React.FC<IndianOilLpgPageProps> = ({
 
   return (
     <div className="space-y-4" data-route="/operations/lpg">
-      {/* Header + 16 LPG-specific Sub-Tabs Bar (Reports, Settings & Audit Logs route to core ERP modules) */}
+      {/* Header (15 operational LPG sub-items live in the permanent expandable sidebar group; Reports, Settings & Audit Logs route to core ERP modules) */}
       <div className="no-print bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
         <div className="bg-gradient-to-r from-[#06143D] via-[#0A225F] to-[#0D2A6C] text-white px-4 py-3 flex flex-wrap items-center justify-between gap-2">
           <div>
             <p className="text-[11px] font-semibold tracking-wide text-blue-200">
-              Operations · Single CRM Master · Role: {role} · {LPG_TABS.length} Sub-Tabs
+              Operations · Single CRM Master · Role: {role} ·{' '}
+              {LPG_TABS.find((t) => t.id === activeTab)?.label ?? 'Overview'}
             </p>
             <h2 className="text-base font-bold">IndianOil LPG Management</h2>
           </div>
@@ -151,34 +247,6 @@ export const IndianOilLpgPage: React.FC<IndianOilLpgPageProps> = ({
             </button>
           </div>
         </div>
-        <nav
-          role="tablist"
-          aria-label="IndianOil LPG sub-tabs"
-          className="flex items-center gap-1 overflow-x-auto whitespace-nowrap px-2 border-t border-slate-100/10"
-        >
-          {LPG_TABS.map((t) => {
-            const isActive = t.id === activeTab;
-            return (
-              <button
-                key={t.id}
-                type="button"
-                role="tab"
-                aria-selected={isActive}
-                onClick={() => {
-                  setActiveTab(t.id);
-                  onTabChange?.(t.id);
-                }}
-                className={`px-3 py-2.5 text-xs font-semibold border-b-2 transition-colors cursor-pointer shrink-0 whitespace-nowrap ${
-                  isActive
-                    ? 'border-[#E61C24] text-[#0D2A6C] dark:text-white bg-[#F4F7FC]/70 dark:bg-white/5'
-                    : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
-                {t.label}
-              </button>
-            );
-          })}
-        </nav>
       </div>
 
       {endpointMissing404 && (
@@ -202,7 +270,11 @@ export const IndianOilLpgPage: React.FC<IndianOilLpgPageProps> = ({
       {errorMsg && (
         <div className="bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900 rounded-md px-4 py-2.5 text-xs text-red-800 dark:text-red-300 flex items-center justify-between gap-2">
           <span>{errorMsg}</span>
-          <button type="button" onClick={() => setErrorMsg('')} className="underline font-semibold cursor-pointer">
+          <button
+            type="button"
+            onClick={() => setErrorMsg('')}
+            className="underline font-semibold cursor-pointer"
+          >
             Dismiss
           </button>
         </div>
@@ -210,7 +282,11 @@ export const IndianOilLpgPage: React.FC<IndianOilLpgPageProps> = ({
       {statusMsg && (
         <div className="bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900 rounded-md px-4 py-2.5 text-xs text-emerald-800 dark:text-emerald-300 flex items-center justify-between gap-2">
           <span>{statusMsg}</span>
-          <button type="button" onClick={() => setStatusMsg('')} className="underline font-semibold cursor-pointer">
+          <button
+            type="button"
+            onClick={() => setStatusMsg('')}
+            className="underline font-semibold cursor-pointer"
+          >
             Dismiss
           </button>
         </div>
@@ -226,11 +302,18 @@ export const IndianOilLpgPage: React.FC<IndianOilLpgPageProps> = ({
             tab={activeTab}
             data={data}
             consumers={consumers}
+            customersSource={customersSource}
+            loadingCustomers={loadingCustomers}
+            onRetryCustomers={() => loadFallbackCrmCustomers('')}
             canOperate={canOperate}
             canManage={canManage}
             onRefresh={loadAll}
             onError={setErrorMsg}
-            onNavigateTab={setActiveTab}
+            onNavigateTab={(nextTab) => {
+              const normalized = normalizeLpgTabKey(nextTab);
+              setActiveTab(normalized);
+              onTabChange?.(normalized);
+            }}
             onNavigateErp={onNavigate}
             onSearchConsumers={handleSearchConsumers}
           />

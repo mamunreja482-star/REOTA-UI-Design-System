@@ -14,6 +14,7 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  Send,
   ShieldCheck,
   Sparkles,
   Trash2,
@@ -23,6 +24,7 @@ import {
   UserMinus,
   Users,
 } from 'lucide-react';
+import { lpgApi, isLpgEndpointNotFoundError } from '../../services/lpgApi';
 import {
   CustomerSegment,
   ErpApplicationItem,
@@ -138,6 +140,8 @@ import { clearFormDraft, loadFormDraft, saveFormDraft } from '../../utils/formDr
 interface CustomersCrmPageProps {
   currentUser: UserProfile;
   initialCustomerId?: string | null;
+  initialAiOpen?: boolean;
+  initialAiSeq?: number;
   onConsumeInitialCustomer?: () => void;
   onStartApplicationForCustomer: (customerId: string) => void;
   onOpenApplicationBill?: (appNo: string) => void;
@@ -161,11 +165,24 @@ const createDefaultConsentsState = (): Record<string, boolean> => ({
 export const CustomersCrmPage: React.FC<CustomersCrmPageProps> = ({
   currentUser,
   initialCustomerId = null,
+  initialAiOpen = false,
+  initialAiSeq = 0,
   onConsumeInitialCustomer,
   onStartApplicationForCustomer,
   onOpenApplicationBill,
   onShowToast,
 }) => {
+  const [aiPanelOpen, setAiPanelOpen] = useState(initialAiOpen);
+  const [aiQuery, setAiQuery] = useState('');
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiResult, setAiResult] = useState<{ mode: string; answer: string; citations: string[] } | null>(null);
+  const [aiError, setAiError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (initialAiOpen) {
+      setAiPanelOpen(true);
+    }
+  }, [initialAiOpen, initialAiSeq]);
   const [apiCustomers, setApiCustomers] = useState<ErpCustomerItem[]>([]);
   const [firestoreCustomers, setFirestoreCustomers] = useState<ErpCustomerItem[]>([]);
   const [cachedCustomers, setCachedCustomers] = useState<ErpCustomerItem[]>(() =>
@@ -2610,6 +2627,16 @@ export const CustomersCrmPage: React.FC<CustomersCrmPageProps> = ({
         <div className="flex flex-wrap items-center gap-2">
           <Button
             type="button"
+            variant={aiPanelOpen ? 'secondary' : 'outline'}
+            size="sm"
+            onClick={() => setAiPanelOpen((v) => !v)}
+            icon={<Sparkles className="h-3.5 w-3.5" />}
+            title="Open CRM AI Assistant"
+          >
+            AI Assistant
+          </Button>
+          <Button
+            type="button"
             variant="outline"
             size="sm"
             loading={recoveringCloud}
@@ -2668,6 +2695,99 @@ export const CustomersCrmPage: React.FC<CustomersCrmPageProps> = ({
           </Button>
         </div>
       </div>
+
+      {aiPanelOpen && (
+        <div
+          id="crm-ai-assistant"
+          className="bg-white dark:bg-[#0B132B]/90 border border-blue-200 dark:border-blue-900/60 rounded-lg p-4 space-y-3 text-xs"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-[#0B132B] dark:text-white flex items-center gap-1.5">
+                <Sparkles className="h-4 w-4 text-[#0D2A6C] dark:text-blue-400" />
+                CRM AI Assistant
+              </h3>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                Query customer records, duplicates, or pending LPG/service references from the main CRM workspace.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setAiPanelOpen(false)}
+              className="text-xs text-slate-500 hover:text-slate-800 dark:hover:text-white cursor-pointer"
+            >
+              Close
+            </button>
+          </div>
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const qText = aiQuery.trim();
+              if (!qText) return;
+              setAiLoading(true);
+              setAiError(null);
+              try {
+                const res = await lpgApi.askAi(qText);
+                setAiResult(res);
+                setAiQuery('');
+              } catch (err) {
+                if (isLpgEndpointNotFoundError(err)) {
+                  const needle = qText.toLowerCase();
+                  const matches = mergedCustomers.filter(
+                    (c) =>
+                      c.fullName.toLowerCase().includes(needle) ||
+                      c.customerId.toLowerCase().includes(needle) ||
+                      (c.mobile || '').toLowerCase().includes(needle) ||
+                      (c.village || '').toLowerCase().includes(needle)
+                  );
+                  setAiResult({
+                    mode: 'LOCAL_CRM_FALLBACK',
+                    answer:
+                      matches.length > 0
+                        ? `Found ${matches.length} matching customer(s) in CRM: ${matches
+                            .slice(0, 5)
+                            .map((m) => `${m.fullName} (${m.customerId})`)
+                            .join(', ')}.`
+                        : `Loaded ${summaryMetrics.totalCustomers} CRM customer(s) (${duplicateAnalysis.duplicateGroupCount} duplicate group(s)). Backend AI route returned 404, so this summary uses your loaded CRM register.`,
+                    citations: ['CRM Register'],
+                  });
+                  setAiQuery('');
+                } else {
+                  setAiError((err as Error).message || 'AI Assistant request failed.');
+                }
+              } finally {
+                setAiLoading(false);
+              }
+            }}
+            className="flex flex-wrap gap-2"
+          >
+            <input
+              value={aiQuery}
+              onChange={(e) => setAiQuery(e.target.value)}
+              placeholder="Ask about customers, mobile numbers, duplicates, or pending refs..."
+              className="flex-1 min-w-[220px] px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#070D1F]"
+            />
+            <Button
+              type="submit"
+              size="sm"
+              variant="primary"
+              loading={aiLoading}
+              icon={<Send className="h-3.5 w-3.5" />}
+            >
+              Ask Assistant
+            </Button>
+          </form>
+          {aiError && <p className="text-red-600 dark:text-red-400">{aiError}</p>}
+          {aiResult && (
+            <div className="rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#070D1F] p-3 space-y-1">
+              <p className="font-mono text-[11px] text-slate-500">
+                Mode: {aiResult.mode} · Citations: {aiResult.citations.join(', ')}
+              </p>
+              <p className="text-slate-800 dark:text-slate-200 leading-relaxed">{aiResult.answer}</p>
+            </div>
+          )}
+        </div>
+      )}
 
       {!activeFirebaseUid && (cloudSync.status === 'error' || cloudSync.status === 'offline') && (
         <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 rounded-lg px-4 py-3 text-xs text-amber-900 dark:text-amber-200 flex flex-wrap items-center justify-between gap-2">

@@ -901,6 +901,10 @@ export const erpApi = {
       n50: number;
       n20: number;
       n10: number;
+      c10?: number;
+      c5?: number;
+      c2?: number;
+      c1?: number;
       coins: number;
     };
     differenceReason?: string;
@@ -922,6 +926,10 @@ export const erpApi = {
         n50: number;
         n20: number;
         n10: number;
+        c10?: number;
+        c5?: number;
+        c2?: number;
+        c1?: number;
         coins: number;
       };
       editReason: string;

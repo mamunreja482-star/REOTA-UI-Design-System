@@ -303,85 +303,32 @@ export const SecurityLogsPage: React.FC<SecurityLogsPageProps> = ({
         </div>
       )}
 
-      {mode === 'security-logs' && (
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-2">
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={() => setTab('chain')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
-                tab === 'chain'
-                  ? 'bg-[#0B132B] text-white dark:bg-white dark:text-[#0B132B]'
-                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#0D2A6C]/90'
-              }`}
-            >
-              Before/After Audit Chain ({chainEntries.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setTab('security')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
-                tab === 'security'
-                  ? 'bg-[#0B132B] text-white dark:bg-white dark:text-[#0B132B]'
-                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#0D2A6C]/90'
-              }`}
-            >
-              Security Events ({securityLogs.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setTab('audit')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
-                tab === 'audit'
-                  ? 'bg-[#0B132B] text-white dark:bg-white dark:text-[#0B132B]'
-                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#0D2A6C]/90'
-              }`}
-            >
-              Admin Trail ({auditLogs.length})
-            </button>
-            {currentUser && (
-              <button
-                type="button"
-                onClick={() => setTab('rewards')}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
-                  tab === 'rewards'
-                    ? 'bg-[#0B132B] text-white dark:bg-white dark:text-[#0B132B]'
-                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#0D2A6C]/90'
-                }`}
-              >
-                Rewards Audit &amp; Security
-              </button>
-            )}
-          </div>
-
-          {tab === 'chain' && (
-            <div className="flex flex-wrap items-center gap-2">
-              <input
-                type="text"
-                value={filterQuery}
-                onChange={(e) => setFilterQuery(e.target.value)}
-                placeholder="Search user, action, record..."
-                className="h-8 px-2.5 text-xs border border-slate-200 dark:border-slate-700 rounded bg-white dark:bg-[#070D1F]"
-              />
-              <input
-                type="text"
-                value={filterModule}
-                onChange={(e) => setFilterModule(e.target.value)}
-                placeholder="Module (e.g. permissions)"
-                className="h-8 px-2.5 text-xs font-mono border border-slate-200 dark:border-slate-700 rounded bg-white dark:bg-[#070D1F] w-36"
-              />
-              <select
-                value={filterResult}
-                onChange={(e) => setFilterResult(e.target.value)}
-                className="h-8 px-2 text-xs border border-slate-200 dark:border-slate-700 rounded bg-white dark:bg-[#070D1F]"
-              >
-                <option value="">All Results</option>
-                <option value="SUCCESS">SUCCESS</option>
-                <option value="FAILURE">FAILURE</option>
-                <option value="BLOCKED">BLOCKED</option>
-              </select>
-            </div>
-          )}
+      {mode === 'security-logs' && tab === 'chain' && (
+        <div className="flex flex-wrap items-center justify-end gap-2 border-b border-slate-200 dark:border-slate-800 pb-2">
+          <input
+            type="text"
+            value={filterQuery}
+            onChange={(e) => setFilterQuery(e.target.value)}
+            placeholder="Search user, action, record..."
+            className="h-8 px-2.5 text-xs border border-slate-200 dark:border-slate-700 rounded bg-white dark:bg-[#070D1F]"
+          />
+          <input
+            type="text"
+            value={filterModule}
+            onChange={(e) => setFilterModule(e.target.value)}
+            placeholder="Module (e.g. permissions)"
+            className="h-8 px-2.5 text-xs font-mono border border-slate-200 dark:border-slate-700 rounded bg-white dark:bg-[#070D1F] w-36"
+          />
+          <select
+            value={filterResult}
+            onChange={(e) => setFilterResult(e.target.value)}
+            className="h-8 px-2 text-xs border border-slate-200 dark:border-slate-700 rounded bg-white dark:bg-[#070D1F]"
+          >
+            <option value="">All Results</option>
+            <option value="SUCCESS">SUCCESS</option>
+            <option value="FAILURE">FAILURE</option>
+            <option value="BLOCKED">BLOCKED</option>
+          </select>
         </div>
       )}
 

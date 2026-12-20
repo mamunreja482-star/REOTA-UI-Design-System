@@ -25,7 +25,7 @@ export const ChartOfAccountsPage: React.FC<ChartOfAccountsPageProps> = ({
   currentUser,
   initialTab,
   initialTabSeq = 0,
-  onTabChange,
+  onTabChange: _onTabChange,
   onShowToast,
 }) => {
   const cloudSync = useCloudSync();
@@ -195,33 +195,6 @@ export const ChartOfAccountsPage: React.FC<ChartOfAccountsPageProps> = ({
             </Button>
           )}
         </div>
-      </div>
-
-      {/* Sub-Tabs */}
-      <div className="flex flex-wrap gap-1.5 border-b border-slate-200 dark:border-slate-800 pb-3">
-        {[
-          { id: 'vouchers', label: `Journal Vouchers (${data.vouchers.length})` },
-          { id: 'coa', label: `Chart of Accounts (${data.chartOfAccounts.length})` },
-          { id: 'ledger', label: `Trial Balance & GL (${tb.rows.length})` },
-          { id: 'periods', label: `Fiscal Years & Period Locks (${data.fiscalPeriods.length})` },
-        ].map((tItem) => (
-          <button
-            key={tItem.id}
-            type="button"
-            onClick={() => {
-              const next = tItem.id as typeof tab;
-              setTab(next);
-              onTabChange?.(next);
-            }}
-            className={`px-3 py-1.5 text-xs font-medium rounded-md border cursor-pointer ${
-              tab === tItem.id
-                ? 'bg-[#0B132B] text-white border-[#0B132B] dark:bg-white dark:text-[#0B132B] dark:border-white'
-                : 'bg-white dark:bg-[#0B132B] border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300'
-            }`}
-          >
-            {tItem.label}
-          </button>
-        ))}
       </div>
 
       {tab === 'vouchers' && (

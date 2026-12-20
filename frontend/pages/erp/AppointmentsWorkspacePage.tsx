@@ -619,7 +619,7 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
   companyProfile,
   initialTab,
   initialTabSeq = 0,
-  onTabChange,
+  onTabChange: _onTabChange,
   onShowToast,
 }) => {
   const cloudSync = useCloudSync();
@@ -1602,32 +1602,7 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
 
       {/* Navigation Tabs & Filters */}
       <div className="bg-white dark:bg-[#0B132B]/90 border border-slate-200 dark:border-slate-800 rounded-lg p-4 space-y-4">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-3">
-          <div className="flex items-center gap-1.5 overflow-x-auto">
-            {[
-              { key: 'calendar', label: 'Booking & Calendar' },
-              { key: 'queue', label: "Today's Queue & Tokens" },
-              { key: 'register', label: 'Appointment Slips / Register' },
-            ].map((t) => (
-              <button
-                key={t.key}
-                type="button"
-                onClick={() => {
-                  const next = t.key as typeof activeTab;
-                  setActiveTab(next);
-                  onTabChange?.(next);
-                }}
-                className={`px-3.5 py-2 text-xs font-semibold rounded-md whitespace-nowrap shrink-0 transition-colors ${
-                  activeTab === t.key
-                    ? 'bg-[#0B132B] text-white dark:bg-[#0D2A6C] dark:text-white'
-                    : 'text-neutral-600 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800'
-                }`}
-              >
-                {t.label}
-              </button>
-            ))}
-          </div>
-
+        <div className="flex flex-col md:flex-row md:items-center justify-end gap-3 border-b border-slate-200 dark:border-slate-800 pb-3">
           <div className="flex flex-wrap items-center gap-2">
             {activeTab !== 'register' && (
               <input

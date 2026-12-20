@@ -15,15 +15,33 @@ import { formatDateTimeIST } from '../../services/formatters';
 
 interface ReportArchiveAuditPageProps {
   currentUser: UserProfile;
+  initialTab?: 'archives' | 'audit';
+  initialTabSeq?: number;
   onShowToast: (type: 'success' | 'error' | 'info', title: string, description?: string) => void;
 }
 
 export const ReportArchiveAuditPage: React.FC<ReportArchiveAuditPageProps> = ({
   currentUser,
+  initialTab,
+  initialTabSeq = 0,
   onShowToast,
 }) => {
   const cloudSync = useCloudSync();
-  const [tab, setTab] = useState<'archives' | 'audit'>('archives');
+  const canViewAudit =
+    currentUser.role === 'ADMIN' || Boolean(currentUser.permissions?.['report.audit.view']);
+  const canDelete =
+    currentUser.role === 'ADMIN' ||
+    currentUser.role === 'MANAGER' ||
+    Boolean(currentUser.permissions?.['report.delete']);
+
+  const [tab, setTab] = useState<'archives' | 'audit'>(
+    initialTab === 'audit' && canViewAudit ? 'audit' : 'archives'
+  );
+  useEffect(() => {
+    if (initialTab) {
+      setTab(initialTab === 'audit' && !canViewAudit ? 'archives' : initialTab);
+    }
+  }, [initialTab, initialTabSeq, canViewAudit]);
   const [baseArchives, setBaseArchives] = useState<ReportArchiveItem[]>([]);
   const [cloudArchives, setCloudArchives] = useState<ReportArchiveItem[]>([]);
   const [baseAuditLogs, setBaseAuditLogs] = useState<ReportAuditLogItem[]>([]);
@@ -32,13 +50,6 @@ export const ReportArchiveAuditPage: React.FC<ReportArchiveAuditPageProps> = ({
   const [financialYear, setFinancialYear] = useState('ALL');
   const [actionFilter, setActionFilter] = useState('ALL');
   const [loading, setLoading] = useState(false);
-
-  const canViewAudit =
-    currentUser.role === 'ADMIN' || Boolean(currentUser.permissions?.['report.audit.view']);
-  const canDelete =
-    currentUser.role === 'ADMIN' ||
-    currentUser.role === 'MANAGER' ||
-    Boolean(currentUser.permissions?.['report.delete']);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -207,35 +218,10 @@ export const ReportArchiveAuditPage: React.FC<ReportArchiveAuditPageProps> = ({
     <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <h1 className="text-xl font-bold text-[#0B132B] dark:text-white tracking-tight">
-          Encrypted Report Archive, Versioning &amp; Immutable Audit Logs
+          {tab === 'audit'
+            ? `Report Audit Trail (${auditLogs.length})`
+            : `Encrypted Report Archives (${archives.length})`}
         </h1>
-
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setTab('archives')}
-            className={`px-3.5 py-2 rounded text-xs font-medium cursor-pointer ${
-              tab === 'archives'
-                ? 'bg-[#0B132B] text-white dark:bg-white dark:text-[#0B132B]'
-                : 'bg-slate-100 dark:bg-[#0B132B]'
-            }`}
-          >
-            Encrypted Archives ({archives.length})
-          </button>
-          {canViewAudit && (
-            <button
-              type="button"
-              onClick={() => setTab('audit')}
-              className={`px-3.5 py-2 rounded text-xs font-medium cursor-pointer ${
-                tab === 'audit'
-                  ? 'bg-[#0B132B] text-white dark:bg-white dark:text-[#0B132B]'
-                  : 'bg-slate-100 dark:bg-[#0B132B]'
-              }`}
-            >
-              Report Audit Trail ({auditLogs.length})
-            </button>
-          )}
-        </div>
       </div>
 
       {/* Filters */}

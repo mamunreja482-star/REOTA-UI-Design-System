@@ -60584,6 +60584,27 @@ function registerPhase03Routes(app, securityStore, p3, requireAuth, persistSecur
       const n = Math.floor(Number(v) || 0);
       return Number.isFinite(n) && n >= 0 ? n : 0;
     };
+    const hasSplitCoins = obj.c10 !== void 0 || obj.c5 !== void 0 || obj.c2 !== void 0 || obj.c1 !== void 0;
+    if (hasSplitCoins) {
+      const c10 = nonNegInt(obj.c10);
+      const c5 = nonNegInt(obj.c5);
+      const c2 = nonNegInt(obj.c2);
+      const c1 = nonNegInt(obj.c1);
+      const coins2 = round2Cash(c10 * 10 + c5 * 5 + c2 * 2 + c1 * 1);
+      return {
+        n500: nonNegInt(obj.n500),
+        n200: nonNegInt(obj.n200),
+        n100: nonNegInt(obj.n100),
+        n50: nonNegInt(obj.n50),
+        n20: nonNegInt(obj.n20),
+        n10: nonNegInt(obj.n10),
+        c10,
+        c5,
+        c2,
+        c1,
+        coins: coins2
+      };
+    }
     const coins = round2Cash(Math.max(0, Number(obj.coins) || 0));
     return {
       n500: nonNegInt(obj.n500),

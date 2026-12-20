@@ -87,10 +87,86 @@ const EMPTY_DENOM: CashDenominationBreakdown = {
   n50: 0,
   n20: 0,
   n10: 0,
+  c10: 0,
+  c5: 0,
+  c2: 0,
+  c1: 0,
   coins: 0,
 };
 
 const round2 = (n: number): number => Math.round((Number(n) || 0) * 100) / 100;
+
+const COIN_FIELDS: Array<{
+  key: 'c10' | 'c5' | 'c2' | 'c1';
+  label: string;
+  value: number;
+}> = [
+  { key: 'c10', label: '₹10', value: 10 },
+  { key: 'c5', label: '₹5', value: 5 },
+  { key: 'c2', label: '₹2', value: 2 },
+  { key: 'c1', label: '₹1', value: 1 },
+];
+
+function hasSplitCoins(d: CashDenominationBreakdown): boolean {
+  return (
+    d.c10 !== undefined ||
+    d.c5 !== undefined ||
+    d.c2 !== undefined ||
+    d.c1 !== undefined
+  );
+}
+
+function decomposeCoinsAmount(coinsAmount: number): {
+  c10: number;
+  c5: number;
+  c2: number;
+  c1: number;
+} {
+  let rem = Math.max(0, Math.floor(round2(coinsAmount)));
+  const c10 = Math.floor(rem / 10);
+  rem -= c10 * 10;
+  const c5 = Math.floor(rem / 5);
+  rem -= c5 * 5;
+  const c2 = Math.floor(rem / 2);
+  rem -= c2 * 2;
+  const c1 = rem;
+  return { c10, c5, c2, c1 };
+}
+
+function normalizeDenomWithSplitCoins(d: CashDenominationBreakdown): CashDenominationBreakdown {
+  if (hasSplitCoins(d)) {
+    const c10 = Math.max(0, Math.floor(Number(d.c10) || 0));
+    const c5 = Math.max(0, Math.floor(Number(d.c5) || 0));
+    const c2 = Math.max(0, Math.floor(Number(d.c2) || 0));
+    const c1 = Math.max(0, Math.floor(Number(d.c1) || 0));
+    return {
+      ...d,
+      c10,
+      c5,
+      c2,
+      c1,
+      coins: round2(c10 * 10 + c5 * 5 + c2 * 2 + c1 * 1),
+    };
+  }
+  const split = decomposeCoinsAmount(Number(d.coins) || 0);
+  return {
+    ...d,
+    ...split,
+    coins: round2(Number(d.coins) || 0),
+  };
+}
+
+function computeCoinsTotal(d: CashDenominationBreakdown): number {
+  if (hasSplitCoins(d)) {
+    return round2(
+      (Math.max(0, Math.floor(Number(d.c10) || 0)) * 10) +
+        (Math.max(0, Math.floor(Number(d.c5) || 0)) * 5) +
+        (Math.max(0, Math.floor(Number(d.c2) || 0)) * 2) +
+        (Math.max(0, Math.floor(Number(d.c1) || 0)) * 1)
+    );
+  }
+  return round2(Math.max(0, Number(d.coins) || 0));
+}
 
 function computeDenomTotal(d: CashDenominationBreakdown): number {
   return round2(
@@ -100,7 +176,7 @@ function computeDenomTotal(d: CashDenominationBreakdown): number {
       (Number(d.n50) || 0) * 50 +
       (Number(d.n20) || 0) * 20 +
       (Number(d.n10) || 0) * 10 +
-      (Number(d.coins) || 0)
+      computeCoinsTotal(d)
   );
 }
 
@@ -118,10 +194,24 @@ function decomposeAmountToDenominations(amount: number): CashDenominationBreakdo
   rem = round2(rem - n20 * 20);
   const n10 = Math.floor(rem / 10);
   rem = round2(rem - n10 * 10);
-  return { n500, n200, n100, n50, n20, n10, coins: rem };
+  const split = decomposeCoinsAmount(rem);
+  return {
+    n500,
+    n200,
+    n100,
+    n50,
+    n20,
+    n10,
+    ...split,
+    coins: round2(split.c10 * 10 + split.c5 * 5 + split.c2 * 2 + split.c1 * 1),
+  };
 }
 
-const NOTE_FIELDS: Array<{ key: keyof Omit<CashDenominationBreakdown, 'coins'>; label: string; value: number }> = [
+const NOTE_FIELDS: Array<{
+  key: 'n500' | 'n200' | 'n100' | 'n50' | 'n20' | 'n10';
+  label: string;
+  value: number;
+}> = [
   { key: 'n500', label: '₹500', value: 500 },
   { key: 'n200', label: '₹200', value: 200 },
   { key: 'n100', label: '₹100', value: 100 },
@@ -310,7 +400,7 @@ export const CashbookDailyCounting: React.FC<{
         if (info.previousApprovedDenomination) {
           setDenomForms((prev) => ({
             ...prev,
-            [sKey]: { ...info.previousApprovedDenomination! },
+            [sKey]: normalizeDenomWithSplitCoins(info.previousApprovedDenomination!),
           }));
         } else if (priorCashInHand > 0) {
           setDenomForms((prev) => ({
@@ -322,7 +412,7 @@ export const CashbookDailyCounting: React.FC<{
         if (info.previousApprovedDenomination) {
           setDenomForms((prev) => ({
             ...prev,
-            [sKey]: { ...info.previousApprovedDenomination! },
+            [sKey]: normalizeDenomWithSplitCoins(info.previousApprovedDenomination!),
           }));
         } else {
           setDenomForms((prev) => ({
@@ -396,12 +486,13 @@ export const CashbookDailyCounting: React.FC<{
 
     setSavingKey(meta.key);
     try {
+      const normalizedDenomPayload = normalizeDenomWithSplitCoins(denom);
       const res = await erpApi.saveDailyCashCount({
         entryType: meta.entryType,
         counterCode: meta.counterCode,
         closingDate: sDate,
         ...(isKiosk ? { accountBalance, cashInHand } : {}),
-        denominationBreakdown: denom,
+        denominationBreakdown: normalizedDenomPayload,
         differenceReason: effectiveReason,
       });
       await saveDailyCashToFirestore(res.data);
@@ -430,7 +521,7 @@ export const CashbookDailyCounting: React.FC<{
     setEditAccountBalance(acctBal);
     setEditDenom(
       record.denominationBreakdown
-        ? { ...record.denominationBreakdown }
+        ? normalizeDenomWithSplitCoins(record.denominationBreakdown)
         : decomposeAmountToDenominations(cashVal)
     );
     setEditReason('');
@@ -495,32 +586,51 @@ export const CashbookDailyCounting: React.FC<{
                 </tr>
               );
             })}
-            <tr className="hover:bg-[#F4F6FA]/50 dark:hover:bg-neutral-800/20 transition-colors">
-              <td className="py-1.5 px-3 font-semibold text-neutral-900 dark:text-neutral-100">
-                Coins (₹10 / ₹5 / ₹2 / ₹1)
-              </td>
-              <td className="py-1.5 px-3">
-                <input
-                  type="number"
-                  min={0}
-                  step="0.01"
-                  disabled={disabled}
-                  value={denom.coins === 0 ? '' : denom.coins}
-                  placeholder="0.00"
-                  onChange={(e) => {
-                    const nextCoins = Math.max(0, round2(Number(e.target.value) || 0));
-                    setDenomForms((prev) => ({
-                      ...prev,
-                      [metaKey]: { ...prev[metaKey], coins: nextCoins },
-                    }));
-                  }}
-                  className="w-28 h-7 px-2 border border-slate-300 dark:border-neutral-700 rounded-md bg-white dark:bg-[#070D1F] text-neutral-900 dark:text-neutral-100 font-mono text-right focus:outline-hidden focus:ring-1 focus:ring-neutral-900 dark:focus:ring-neutral-200 disabled:opacity-60"
-                />
-              </td>
-              <td className="py-1.5 px-3 text-right font-bold text-neutral-900 dark:text-neutral-100">
-                {formatCurrency(denom.coins || 0)}
-              </td>
-            </tr>
+            {COIN_FIELDS.map((cf) => {
+              const displayDenom = hasSplitCoins(denom)
+                ? denom
+                : normalizeDenomWithSplitCoins(denom);
+              const qty = Math.max(0, Math.floor(Number(displayDenom[cf.key] || 0)));
+              const lineTotal = round2(qty * cf.value);
+              return (
+                <tr key={cf.key} className="hover:bg-[#F4F6FA]/50 dark:hover:bg-neutral-800/20 transition-colors">
+                  <td className="py-1.5 px-3 font-semibold text-neutral-900 dark:text-neutral-100">
+                    {cf.label} Coin
+                  </td>
+                  <td className="py-1.5 px-3">
+                    <input
+                      type="number"
+                      min={0}
+                      step={1}
+                      disabled={disabled}
+                      value={qty === 0 ? '' : qty}
+                      placeholder="0"
+                      onChange={(e) => {
+                        const nextQty = Math.max(0, Math.floor(Number(e.target.value) || 0));
+                        setDenomForms((prev) => {
+                          const base = normalizeDenomWithSplitCoins(prev[metaKey]);
+                          const updated: CashDenominationBreakdown = {
+                            ...base,
+                            [cf.key]: nextQty,
+                          };
+                          return {
+                            ...prev,
+                            [metaKey]: {
+                              ...updated,
+                              coins: computeCoinsTotal(updated),
+                            },
+                          };
+                        });
+                      }}
+                      className="w-28 h-7 px-2 border border-slate-300 dark:border-neutral-700 rounded-md bg-white dark:bg-[#070D1F] text-neutral-900 dark:text-neutral-100 font-mono text-right focus:outline-hidden focus:ring-1 focus:ring-neutral-900 dark:focus:ring-neutral-200 disabled:opacity-60"
+                    />
+                  </td>
+                  <td className="py-1.5 px-3 text-right font-bold text-neutral-900 dark:text-neutral-100">
+                    {formatCurrency(lineTotal)}
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
           <tfoot className="bg-[#F4F6FA] dark:bg-[#070D1F] border-t border-slate-200 dark:border-slate-800 font-mono font-bold text-xs">
             <tr>
@@ -1352,7 +1462,7 @@ export const CashbookDailyCounting: React.FC<{
                         cashInHand: computeDenomTotal(editDenom),
                       }
                     : {}),
-                  denominationBreakdown: editDenom,
+                  denominationBreakdown: normalizeDenomWithSplitCoins(editDenom),
                   editReason: editReason.trim(),
                   differenceReason: editReason.trim(),
                 });
@@ -1407,22 +1517,32 @@ export const CashbookDailyCounting: React.FC<{
                   />
                 </div>
               ))}
-              <div>
-                <label className="block text-[11px] text-neutral-500 mb-1">Coins (₹)</label>
-                <input
-                  type="number"
-                  min={0}
-                  step="0.01"
-                  value={editDenom.coins}
-                  onChange={(e) =>
-                    setEditDenom((prev) => ({
-                      ...prev,
-                      coins: Math.max(0, round2(Number(e.target.value) || 0)),
-                    }))
-                  }
-                  className="w-full h-8 px-2 border border-slate-300 dark:border-neutral-700 rounded bg-white dark:bg-[#070D1F] font-mono text-right"
-                />
-              </div>
+              {COIN_FIELDS.map((cf) => (
+                <div key={cf.key}>
+                  <label className="block text-[11px] text-neutral-500 mb-1">{cf.label} Coin</label>
+                  <input
+                    type="number"
+                    min={0}
+                    step={1}
+                    value={Math.max(0, Math.floor(Number(editDenom[cf.key] ?? 0)))}
+                    onChange={(e) => {
+                      const nextQty = Math.max(0, Math.floor(Number(e.target.value) || 0));
+                      setEditDenom((prev) => {
+                        const base = normalizeDenomWithSplitCoins(prev);
+                        const updated: CashDenominationBreakdown = {
+                          ...base,
+                          [cf.key]: nextQty,
+                        };
+                        return {
+                          ...updated,
+                          coins: computeCoinsTotal(updated),
+                        };
+                      });
+                    }}
+                    className="w-full h-8 px-2 border border-slate-300 dark:border-neutral-700 rounded bg-white dark:bg-[#070D1F] font-mono text-right"
+                  />
+                </div>
+              ))}
             </div>
 
             {(() => {
@@ -1538,11 +1658,21 @@ export const CashbookDailyCounting: React.FC<{
                       </td>
                     </tr>
                   ))}
-                  <tr>
-                    <td className="py-1 px-3">Coins</td>
-                    <td className="py-1 px-3 text-right">-</td>
-                    <td className="py-1 px-3 text-right">{formatCurrency(printSlipData.denom.coins || 0)}</td>
-                  </tr>
+                  {COIN_FIELDS.map((cf) => {
+                    const slipDenom = hasSplitCoins(printSlipData.denom)
+                      ? printSlipData.denom
+                      : normalizeDenomWithSplitCoins(printSlipData.denom);
+                    const qty = Math.max(0, Math.floor(Number(slipDenom[cf.key] || 0)));
+                    return (
+                      <tr key={cf.key}>
+                        <td className="py-1 px-3">{cf.label} Coin</td>
+                        <td className="py-1 px-3 text-right">{qty}</td>
+                        <td className="py-1 px-3 text-right">
+                          {formatCurrency(qty * cf.value)}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
 

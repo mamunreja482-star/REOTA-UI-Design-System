@@ -166,6 +166,7 @@ const ChartOfAccountsPage = lazy(() =>
 const BankingAndCspPage = lazy(() =>
   import('./pages/finance/BankingAndCspPage').then((m) => ({ default: m.BankingAndCspPage }))
 );
+import type { ReportsModuleFilter } from './pages/reports/ReportsDashboardPage';
 const ReportsDashboardPage = lazy(() =>
   import('./pages/reports/ReportsDashboardPage').then((m) => ({ default: m.ReportsDashboardPage }))
 );
@@ -421,6 +422,76 @@ function resolveSystemRouteFromLocation(): SystemRouteMatch | null {
       return { page: 'feedback' };
     }
 
+    if (pathname === '/operations/lpg' || pathname.startsWith('/operations/lpg/') || pathname === '/lpg') {
+      const pathTail = pathname.split('/').filter(Boolean).pop() || '';
+      const rawTab =
+        pathTail === 'ai' || pathTail === 'ai-assistant'
+          ? 'ai'
+          : requestedSub || (pathTail !== 'lpg' ? pathTail : '');
+
+      if (rawTab === 'ai' || rawTab === 'ai-assistant') {
+        return { page: 'customers', submenuKey: 'ai', redirectTo: '/customers?ai=1' };
+      }
+      if (rawTab === 'reports') {
+        return { page: 'reports', redirectTo: '/reports' };
+      }
+      if (rawTab === 'settings') {
+        return { page: 'settings', redirectTo: '/settings' };
+      }
+      if (rawTab === 'audit' || rawTab === 'audit-logs' || rawTab === 'security') {
+        return { page: 'security-logs', redirectTo: '/settings/audit-logs' };
+      }
+      const normalizedLpgTab =
+        rawTab === 'services-products'
+          ? 'services'
+          : rawTab === 'replacements'
+            ? 'replacement'
+            : rawTab || 'overview';
+      const validLpgTabs = new Set([
+        'overview',
+        'consumers',
+        'connections',
+        'bookings',
+        'booking-ref',
+        'deliveries',
+        'reminders',
+        'followups',
+        'services',
+        'replacement',
+        'payments',
+        'cash-register',
+        'passbook',
+        'distributors',
+        'complaints',
+      ]);
+      return {
+        page: 'indianoil-lpg',
+        submenuKey: validLpgTabs.has(normalizedLpgTab) ? normalizedLpgTab : 'overview',
+      };
+    }
+
+    if (pathname === '/operations/employees' || pathname.startsWith('/operations/employees/')) {
+      const validEmpTabs = new Set(['employeeMgmt', 'attendance', 'leave', 'payroll', 'advances']);
+      const normalizedEmpTab =
+        requestedSub === 'employees'
+          ? 'employeeMgmt'
+          : requestedSub === 'salary' || requestedSub === 'payslips'
+            ? 'payroll'
+            : requestedSub;
+      return {
+        page: 'employees',
+        submenuKey: validEmpTabs.has(normalizedEmpTab) ? normalizedEmpTab : 'payroll',
+      };
+    }
+
+    if (pathname === '/customers' || pathname === '/crm') {
+      const aiFlag = (params.get('ai') || '').trim().toLowerCase();
+      return {
+        page: 'customers',
+        submenuKey: aiFlag === '1' || aiFlag === 'true' ? 'ai' : undefined,
+      };
+    }
+
     if (pathname === '/reports') {
       const mod = (params.get('module') || '').trim().toLowerCase();
       return {
@@ -449,6 +520,9 @@ const SYSTEM_ROUTE_PATHS: Partial<Record<PageKey, string>> = {
   'security-logs': '/settings/audit-logs',
   settings: '/settings',
   feedback: '/operations/feedback',
+  'indianoil-lpg': '/operations/lpg',
+  employees: '/operations/employees',
+  customers: '/customers',
 };
 
 const INACTIVITY_TIMEOUT_MS = 60 * 60 * 1000; // 60 minutes
@@ -2078,6 +2152,22 @@ export function MunComputerApp() {
       }
       const nextKey = subItem.tabValue ?? subItem.key;
       setSubmenuForPage(page, nextKey);
+      if (page === 'indianoil-lpg' && typeof window !== 'undefined') {
+        setActivePage('indianoil-lpg');
+        const nextUrl = `/operations/lpg?tab=${encodeURIComponent(nextKey)}`;
+        if (`${window.location.pathname}${window.location.search}` !== nextUrl) {
+          window.history.replaceState({}, '', nextUrl);
+        }
+        return;
+      }
+      if (page === 'employees' && typeof window !== 'undefined') {
+        setActivePage('employees');
+        const nextUrl = `/operations/employees?tab=${encodeURIComponent(nextKey)}`;
+        if (`${window.location.pathname}${window.location.search}` !== nextUrl) {
+          window.history.replaceState({}, '', nextUrl);
+        }
+        return;
+      }
       handleNavigate(page);
     },
     [handleNavigate, setSubmenuForPage]
@@ -2408,6 +2498,8 @@ export function MunComputerApp() {
           <CustomersCrmPage
             currentUser={user}
             initialCustomerId={pendingCustomerProfileId}
+            initialAiOpen={pageSubmenuState.customers?.key === 'ai'}
+            initialAiSeq={pageSubmenuState.customers?.seq}
             onConsumeInitialCustomer={handleConsumeInitialCustomer}
             onStartApplicationForCustomer={(customerId) => {
               setAppLaunchContext({
@@ -2580,7 +2672,7 @@ export function MunComputerApp() {
         return (
           <ReportsDashboardPage
             currentUser={user}
-            initialModule={pageSubmenuState.reports?.key as 'ALL' | 'FEEDBACK_REWARDS' | undefined}
+            initialModule={pageSubmenuState.reports?.key as ReportsModuleFilter | undefined}
             initialModuleSeq={pageSubmenuState.reports?.seq}
             onNavigate={handleNavigate}
             onQuickOpenReport={(key) => {
@@ -2611,7 +2703,14 @@ export function MunComputerApp() {
       case 'reports-scheduler':
         return <ScheduledReportsPage onShowToast={showToast} />;
       case 'reports-archive':
-        return <ReportArchiveAuditPage currentUser={user} onShowToast={showToast} />;
+        return (
+          <ReportArchiveAuditPage
+            currentUser={user}
+            initialTab={pageSubmenuState['reports-archive']?.key as 'archives' | 'audit' | undefined}
+            initialTabSeq={pageSubmenuState['reports-archive']?.seq}
+            onShowToast={showToast}
+          />
+        );
       case 'notifications':
         return (
           <NotificationsPage
@@ -2759,6 +2858,15 @@ export function MunComputerApp() {
         return (
           <QaDashboardPage
             currentUser={user}
+            initialTab={
+              pageSubmenuState['qa-dashboard']?.key as
+                | 'kpi-trends'
+                | 'qa-checklist'
+                | 'defect-log'
+                | 'release-notes'
+                | undefined
+            }
+            initialTabSeq={pageSubmenuState['qa-dashboard']?.seq}
             onNavigate={handleNavigate}
             onShowToast={showToast}
           />

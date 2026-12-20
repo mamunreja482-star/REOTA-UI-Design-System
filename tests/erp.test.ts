@@ -1010,11 +1010,11 @@ test('Parts 1-6: Final Sidebar Structure, Continuous Service Serial Numbers, Ful
   const opsItems = SIDEBAR_NAV_ITEMS.filter((item) => item.group === 'Operations');
   assert.deepEqual(
     opsItems.map((i) => i.id),
-    ['customers', 'services', 'applications', 'appointments', 'annapurna-yojana', 'feedback', 'wbsedcl-billing']
+    ['customers', 'services', 'applications', 'appointments', 'annapurna-yojana', 'feedback', 'wbsedcl-billing', 'indianoil-lpg']
   );
   assert.deepEqual(
     opsItems.map((i) => i.label),
-    ['Customers', 'Services', 'Applications', 'Appointments', 'Annapurna Yojana Cases', 'Feedback & Rewards', 'WBSEDCL Bill Payment']
+    ['Customers', 'Services', 'Applications', 'Appointments', 'Annapurna Yojana Cases', 'Feedback & Rewards', 'WBSEDCL Bill Payment', 'IndianOil LPG Management']
   );
   const financeItems = SIDEBAR_NAV_ITEMS.filter((item) => item.group === 'Finance');
   assert.equal(

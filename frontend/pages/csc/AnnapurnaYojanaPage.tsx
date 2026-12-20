@@ -138,7 +138,7 @@ export const AnnapurnaYojanaPage: React.FC<AnnapurnaYojanaPageProps> = ({
   autoOpenCreate = false,
   initialTab,
   initialTabSeq = 0,
-  onTabChange,
+  onTabChange: _onTabChange,
   onConsumeAutoOpenCreate,
   onShowToast,
 }) => {
@@ -1641,62 +1641,6 @@ export const AnnapurnaYojanaPage: React.FC<AnnapurnaYojanaPageProps> = ({
             </Button>
           )}
         </div>
-      </div>
-
-      {/* Top Module Tabs */}
-      <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-200 dark:border-slate-800 pb-2 text-xs">
-        <button
-          type="button"
-          onClick={() => { setActiveTab('cases'); onTabChange?.('cases'); }}
-          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md font-medium cursor-pointer ${
-            activeTab === 'cases'
-              ? 'bg-[#0B132B] text-white dark:bg-[#0D2A6C] dark:text-white'
-              : 'text-neutral-600 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800'
-          }`}
-        >
-          <ClipboardCheck className="h-3.5 w-3.5" />
-          <span>Cases &amp; Follow-ups</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => { setActiveTab('calendar'); onTabChange?.('calendar'); }}
-          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md font-medium cursor-pointer ${
-            activeTab === 'calendar'
-              ? 'bg-[#0B132B] text-white dark:bg-[#0D2A6C] dark:text-white'
-              : 'text-neutral-600 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800'
-          }`}
-        >
-          <Calendar className="h-3.5 w-3.5" />
-          <span>Calendar &amp; Working Days</span>
-        </button>
-        {isAdmin && (
-          <button
-            type="button"
-            onClick={() => { setActiveTab('settings'); onTabChange?.('settings'); }}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md font-medium cursor-pointer ${
-              activeTab === 'settings'
-                ? 'bg-[#0B132B] text-white dark:bg-[#0D2A6C] dark:text-white'
-                : 'text-neutral-600 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800'
-            }`}
-          >
-            <Settings className="h-3.5 w-3.5" />
-            <span>Admin Settings</span>
-          </button>
-        )}
-        {canViewAuditLogs && (
-          <button
-            type="button"
-            onClick={() => { setActiveTab('audit'); onTabChange?.('audit'); }}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md font-medium cursor-pointer ${
-              activeTab === 'audit'
-                ? 'bg-[#0B132B] text-white dark:bg-[#0D2A6C] dark:text-white'
-                : 'text-neutral-600 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800'
-            }`}
-          >
-            <ShieldCheck className="h-3.5 w-3.5" />
-            <span>Append-Only Audit Log</span>
-          </button>
-        )}
       </div>
 
       {/* TAB 1: CASES & FOLLOW-UPS */}

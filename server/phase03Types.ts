@@ -238,6 +238,10 @@ export interface CashDenominationBreakdown {
   n50: number;
   n20: number;
   n10: number;
+  c10?: number;
+  c5?: number;
+  c2?: number;
+  c1?: number;
   coins: number;
 }
 

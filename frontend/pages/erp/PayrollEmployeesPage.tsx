@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Banknote, CalendarCheck, Camera, Plus, Printer, Users } from 'lucide-react';
+import { Banknote, Camera, Plus, Printer, Users } from 'lucide-react';
 import { UserProfile } from '../../modules/types';
 import { financeApi } from '../../services/financeApi';
 import {
@@ -29,11 +29,13 @@ import { HrStaffAttendance } from '../hr/HrStaffAttendance';
 import { Modal } from '../../components/Modal';
 import { MobileNumberInput } from '../../components/MobileNumberInput';
 
+type EmploymentTabKey = 'payroll' | 'attendance' | 'employeeMgmt' | 'leave' | 'advances' | 'staffAttendance';
+
 interface PayrollEmployeesPageProps {
   currentUser: UserProfile;
-  initialTab?: 'payroll' | 'attendance' | 'employeeMgmt' | 'leave' | 'staffAttendance';
+  initialTab?: EmploymentTabKey;
   initialTabSeq?: number;
-  onTabChange?: (tab: 'payroll' | 'attendance' | 'employeeMgmt' | 'leave' | 'staffAttendance') => void;
+  onTabChange?: (tab: EmploymentTabKey) => void;
   onShowToast: (type: 'success' | 'error' | 'info', title: string, description?: string) => void;
 }
 
@@ -41,10 +43,10 @@ export const PayrollEmployeesPage: React.FC<PayrollEmployeesPageProps> = ({
   currentUser,
   initialTab,
   initialTabSeq = 0,
-  onTabChange,
+  onTabChange: _onTabChange,
   onShowToast,
 }) => {
-  const [activeTab, setActiveTab] = useState<'payroll' | 'attendance' | 'employeeMgmt' | 'leave' | 'staffAttendance'>(
+  const [activeTab, setActiveTab] = useState<EmploymentTabKey>(
     initialTab ?? 'payroll'
   );
   useEffect(() => {
@@ -395,10 +397,21 @@ export const PayrollEmployeesPage: React.FC<PayrollEmployeesPageProps> = ({
         <div className="bg-gradient-to-r from-[#06143D] via-[#0A225F] to-[#0D2A6C] text-white px-4 sm:px-5 py-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div className="min-w-0">
             <div className="text-[10px] font-semibold uppercase tracking-wider text-blue-200/90">
-              Human Resources · Module 09
+              Employment Management ·{' '}
+              {activeTab === 'employeeMgmt'
+                ? 'Employees'
+                : activeTab === 'attendance'
+                  ? `Attendance (${attendanceForDate.size}/${employees.length})`
+                  : activeTab === 'leave'
+                    ? 'Leave'
+                    : activeTab === 'advances'
+                      ? 'Advances / Deductions'
+                      : activeTab === 'staffAttendance'
+                        ? 'Attendance History'
+                        : 'Salary & Payslips'}
             </div>
             <h2 className="text-base sm:text-lg font-bold tracking-tight text-white truncate">
-              HR &amp; Payroll Management
+              Employment Management
             </h2>
           </div>
           <div className="flex flex-wrap items-center gap-2 text-[#0B132B] dark:text-white">
@@ -429,62 +442,6 @@ export const PayrollEmployeesPage: React.FC<PayrollEmployeesPageProps> = ({
           )}
           </div>
         </div>
-        <nav
-          role="tablist"
-          aria-label="HR and Payroll tabs"
-          className="px-3 sm:px-4 bg-white dark:bg-[#0B132B] flex items-center gap-1 overflow-x-auto whitespace-nowrap border-t border-slate-200 dark:border-slate-800"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'payroll'}
-            onClick={() => { setActiveTab('payroll'); onTabChange?.('payroll'); }}
-            className={`px-3.5 py-2.5 text-xs font-semibold border-b-2 transition-colors cursor-pointer inline-flex items-center gap-1.5 shrink-0 ${
-              activeTab === 'payroll'
-                ? 'border-[#E61C24] text-[#0D2A6C] dark:text-white bg-[#F4F7FC]/70 dark:bg-white/5'
-                : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-[#0B132B] dark:hover:text-white hover:border-slate-300 dark:hover:border-slate-600'
-            }`}
-          >
-            <Users className="h-3.5 w-3.5" />
-            Roster &amp; Payroll
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'attendance'}
-            onClick={() => { setActiveTab('attendance'); onTabChange?.('attendance'); }}
-            className={`px-3.5 py-2.5 text-xs font-semibold border-b-2 transition-colors cursor-pointer inline-flex items-center gap-1.5 shrink-0 ${
-              activeTab === 'attendance'
-                ? 'border-[#E61C24] text-[#0D2A6C] dark:text-white bg-[#F4F7FC]/70 dark:bg-white/5'
-                : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-[#0B132B] dark:hover:text-white hover:border-slate-300 dark:hover:border-slate-600'
-            }`}
-          >
-            <CalendarCheck className="h-3.5 w-3.5" />
-            Attendance ({attendanceForDate.size}/{employees.length})
-          </button>
-          {(
-            [
-              ['employeeMgmt', 'Employee Management'],
-              ['staffAttendance', 'Staff Attendance (GPS)'],
-              ['leave', 'Leave Management'],
-            ] as const
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              role="tab"
-              aria-selected={activeTab === id}
-              onClick={() => { setActiveTab(id); onTabChange?.(id); }}
-              className={`px-3.5 py-2.5 text-xs font-semibold border-b-2 transition-colors cursor-pointer inline-flex items-center gap-1.5 shrink-0 ${
-                activeTab === id
-                  ? 'border-[#E61C24] text-[#0D2A6C] dark:text-white bg-[#F4F7FC]/70 dark:bg-white/5'
-                  : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-[#0B132B] dark:hover:text-white hover:border-slate-300 dark:hover:border-slate-600'
-              }`}
-            >
-              {label}
-            </button>
-          ))}
-        </nav>
       </div>
 
       {(activeTab === 'payroll' || activeTab === 'attendance') && (
@@ -517,6 +474,100 @@ export const PayrollEmployeesPage: React.FC<PayrollEmployeesPageProps> = ({
         <HrStaffAttendance currentUser={currentUser} onShowToast={onShowToast} />
       ) : activeTab === 'leave' ? (
         <HrLeaveManagement currentUser={currentUser} onShowToast={onShowToast} />
+      ) : activeTab === 'advances' ? (
+        <div className="space-y-4 text-xs">
+          <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 rounded-lg p-3.5 text-amber-900 dark:text-amber-200">
+            <div className="font-semibold">Standalone Salary Advance Endpoint Not Configured</div>
+            <p className="mt-0.5 text-[11px] opacity-90">
+              No backend API for issuing or recovering ad-hoc employee salary advances exists yet. Live statutory PF &amp; TDS deductions from the active roster and posted payroll runs are shown below.
+            </p>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="bg-white dark:bg-[#0B132B]/90 border border-slate-200 dark:border-slate-800 rounded-lg p-4">
+              <div className="text-neutral-500">Monthly PF Deductions (Active)</div>
+              <div className="mt-2 text-lg font-bold font-mono tabular-nums">
+                {formatCurrency(
+                  employees.filter((e) => e.status === 'Active').reduce((s, e) => s + Number(e.pfDeduction || 0), 0)
+                )}
+              </div>
+            </div>
+            <div className="bg-white dark:bg-[#0B132B]/90 border border-slate-200 dark:border-slate-800 rounded-lg p-4">
+              <div className="text-neutral-500">Monthly TDS Deductions (Active)</div>
+              <div className="mt-2 text-lg font-bold font-mono tabular-nums">
+                {formatCurrency(
+                  employees.filter((e) => e.status === 'Active').reduce((s, e) => s + Number(e.tdsDeduction || 0), 0)
+                )}
+              </div>
+            </div>
+            <div className="bg-white dark:bg-[#0B132B]/90 border border-slate-200 dark:border-slate-800 rounded-lg p-4">
+              <div className="text-neutral-500">Total Posted Run Deductions</div>
+              <div className="mt-2 text-lg font-bold font-mono tabular-nums">
+                {formatCurrency(
+                  payrollRuns.reduce((s, r) => s + Number(r.totalDeductions || 0), 0)
+                )}
+              </div>
+            </div>
+          </div>
+          <div className="bg-white dark:bg-[#0B132B]/90 border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-auto">
+            <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 font-semibold">
+              Statutory Deductions by Employee ({employees.length})
+            </div>
+            <table className="w-full text-left">
+              <thead className="bg-[#F4F6FA] dark:bg-[#070D1F] border-b border-slate-200 dark:border-slate-800 text-neutral-500">
+                <tr>
+                  <th className="px-4 py-2 font-medium">Emp ID</th>
+                  <th className="px-4 py-2 font-medium">Employee</th>
+                  <th className="px-4 py-2 font-medium">Department</th>
+                  <th className="px-4 py-2 font-medium text-right">PF Deduction</th>
+                  <th className="px-4 py-2 font-medium text-right">TDS Deduction</th>
+                  <th className="px-4 py-2 font-medium text-right">Total Deduction</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800">
+                {employees.map((emp) => {
+                  const pf = Number(emp.pfDeduction || 0);
+                  const tds = Number(emp.tdsDeduction || 0);
+                  return (
+                    <tr key={emp.empId}>
+                      <td className="px-4 py-2 font-mono font-semibold">{emp.empId}</td>
+                      <td className="px-4 py-2 font-medium text-[#0B132B] dark:text-white">{emp.fullName}</td>
+                      <td className="px-4 py-2 text-neutral-600 dark:text-neutral-300">{emp.department}</td>
+                      <td className="px-4 py-2 text-right font-mono tabular-nums">{formatCurrency(pf)}</td>
+                      <td className="px-4 py-2 text-right font-mono tabular-nums">{formatCurrency(tds)}</td>
+                      <td className="px-4 py-2 text-right font-mono font-semibold tabular-nums">{formatCurrency(pf + tds)}</td>
+                    </tr>
+                  );
+                })}
+                {employees.length === 0 && (
+                  <tr>
+                    <td colSpan={6} className="px-4 py-6 text-center text-neutral-500">
+                      No employees found in roster.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+          {payrollRuns.length > 0 && (
+            <div className="bg-white dark:bg-[#0B132B]/90 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
+              <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 font-semibold">
+                Posted Payroll Deduction Ledger ({payrollRuns.length})
+              </div>
+              <div className="divide-y divide-neutral-100 dark:divide-neutral-800">
+                {payrollRuns.map((run) => (
+                  <div key={run.runId} className="px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-mono">
+                      <span className="font-bold">{run.runId}</span> · {run.monthCode} · Voucher {run.voucherNo}
+                    </div>
+                    <div className="font-mono font-semibold tabular-nums">
+                      Deductions: {formatCurrency(Number(run.totalDeductions || 0))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
       ) : activeTab === 'attendance' ? (
         <div className="bg-white dark:bg-[#0B132B]/90 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
           <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3 text-xs">

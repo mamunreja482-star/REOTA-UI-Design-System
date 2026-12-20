@@ -147,7 +147,7 @@ export const FinanceEngineHubPage: React.FC<FinanceEngineHubPageProps> = ({
   currentUser,
   initialTab,
   initialTabSeq = 0,
-  onTabChange,
+  onTabChange: _onTabChange,
   onNavigate,
   onShowToast,
 }) => {
@@ -411,34 +411,6 @@ export const FinanceEngineHubPage: React.FC<FinanceEngineHubPageProps> = ({
             Only {formatCurrency(kpis.pnbCspIsolated.commissionRecognizedToBusiness)} fee in Main P&amp;L
           </div>
         </div>
-      </div>
-
-      {/* Navigation Tabs */}
-      <div className="flex flex-wrap gap-1.5 border-b border-slate-200 dark:border-slate-800 pb-3 no-print">
-        {[
-          { id: 'statements', label: '1. Statements, Consolidation & What-If (19–20, 46, 53, 68, 85–86)' },
-          { id: 'ar-ap-tax', label: `2. AR/AP Suppliers & GST/TDS (${data.supplierBills.length} bills · ${data.taxEntries.length} tax)` },
-          { id: 'treasury', label: '3. Assets, Loans, Equity, Franchises & FX (11–12, 26, 49–51, 66–67)' },
-          { id: 'governance-portal', label: '4. Governance, OCR Vault, Import, Portal & AI (22, 55–64)' },
-          { id: 'audit-94', label: '5. Complete 94-Module Registry & Audit Certificate (94)' },
-        ].map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            onClick={() => {
-              const next = item.id as typeof tab;
-              setTab(next);
-              onTabChange?.(next);
-            }}
-            className={`px-3 py-1.5 text-xs font-medium rounded-md border cursor-pointer ${
-              tab === item.id
-                ? 'bg-[#0B132B] text-white border-[#0B132B] dark:bg-white dark:text-[#0B132B] dark:border-white'
-                : 'bg-white dark:bg-[#0B132B] border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300'
-            }`}
-          >
-            {item.label}
-          </button>
-        ))}
       </div>
 
       {/* TAB 1: STATEMENTS, CONSOLIDATION & SCENARIO WHAT-IF */}

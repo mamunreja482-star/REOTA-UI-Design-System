@@ -60,7 +60,10 @@ test('Cashbook Redesign: Single-Register Switcher, Zero-Difference Enforcement, 
     assert.match(cashbookContent, /\{ key: 'n50', label: '₹50', value: 50 \}/);
     assert.match(cashbookContent, /\{ key: 'n20', label: '₹20', value: 20 \}/);
     assert.match(cashbookContent, /\{ key: 'n10', label: '₹10', value: 10 \}/);
-    assert.match(cashbookContent, /Coins \(₹10 \/ ₹5 \/ ₹2 \/ ₹1\)/);
+    assert.match(cashbookContent, /\{ key: 'c10', label: '₹10', value: 10 \}/);
+    assert.match(cashbookContent, /\{ key: 'c5', label: '₹5', value: 5 \}/);
+    assert.match(cashbookContent, /\{ key: 'c2', label: '₹2', value: 2 \}/);
+    assert.match(cashbookContent, /\{ key: 'c1', label: '₹1', value: 1 \}/);
   });
 
   await t.test('6. Other sections navigation links are present', () => {

@@ -24,7 +24,7 @@ export const BankingAndCspPage: React.FC<BankingAndCspPageProps> = ({
   currentUser,
   initialTab,
   initialTabSeq = 0,
-  onTabChange,
+  onTabChange: _onTabChange,
   onShowToast,
 }) => {
   const cloudSync = useCloudSync();
@@ -167,32 +167,6 @@ export const BankingAndCspPage: React.FC<BankingAndCspPageProps> = ({
             Only verified CSP Commission ({formatCurrency(data.kpis.pnbCspIsolated.commissionRecognizedToBusiness)}) is posted to GL 4105.
           </p>
         </div>
-      </div>
-
-      {/* Tabs */}
-      <div className="flex flex-wrap gap-1.5 border-b border-slate-200 dark:border-slate-800 pb-3">
-        {[
-          { id: 'pnb-csp', label: `PNB CSP Isolated Ledger (${data.pnbCspLedger.length})` },
-          { id: 'counters', label: `Cash Counters & Payment Modes (${data.cashCounters.length})` },
-          { id: 'brs', label: `Bank Accounts, Cheques & BRS (${data.bankStatements.length})` },
-        ].map((t) => (
-          <button
-            key={t.id}
-            type="button"
-            onClick={() => {
-              const next = t.id as typeof tab;
-              setTab(next);
-              onTabChange?.(next);
-            }}
-            className={`px-3 py-1.5 text-xs font-medium rounded-md border cursor-pointer ${
-              tab === t.id
-                ? 'bg-[#0B132B] text-white border-[#0B132B] dark:bg-white dark:text-[#0B132B] dark:border-white'
-                : 'bg-white dark:bg-[#0B132B] border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300'
-            }`}
-          >
-            {t.label}
-          </button>
-        ))}
       </div>
 
       {tab === 'pnb-csp' && (

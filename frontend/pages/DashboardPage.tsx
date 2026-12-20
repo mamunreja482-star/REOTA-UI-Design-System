@@ -388,7 +388,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         icon: Gift,
       },
       {
-        label: 'HR & Payroll',
+        label: 'Employment Management',
         sub: 'Staff, leave & salary',
         page: 'employees' as PageKey,
         icon: Briefcase,

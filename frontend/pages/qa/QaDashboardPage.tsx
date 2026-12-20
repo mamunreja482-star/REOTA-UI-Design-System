@@ -16,8 +16,12 @@ import { phase09Api, QaDashboardOverview, QaEnvironmentKey } from '../../service
 import { Button } from '../../components/Button';
 import { formatDateTimeIST } from '../../services/formatters';
 
+type QaDashboardSubTab = 'kpi-trends' | 'qa-checklist' | 'defect-log' | 'release-notes';
+
 interface QaDashboardPageProps {
   currentUser: UserProfile;
+  initialTab?: QaDashboardSubTab;
+  initialTabSeq?: number;
   onNavigate: (page: PageKey) => void;
   onShowToast: (type: 'success' | 'error' | 'info', title: string, description?: string) => void;
 }
@@ -33,9 +37,17 @@ const READINESS_COLORS: Record<string, string> = {
 
 export const QaDashboardPage: React.FC<QaDashboardPageProps> = ({
   currentUser,
+  initialTab,
+  initialTabSeq = 0,
   onNavigate,
   onShowToast,
 }) => {
+  const [section, setSection] = useState<QaDashboardSubTab>(initialTab ?? 'kpi-trends');
+  useEffect(() => {
+    if (initialTab) {
+      setSection(initialTab);
+    }
+  }, [initialTab, initialTabSeq]);
   const [data, setData] = useState<QaDashboardOverview | null>(null);
   const [loading, setLoading] = useState(true);
   const [running, setRunning] = useState(false);
@@ -126,7 +138,14 @@ export const QaDashboardPage: React.FC<QaDashboardPageProps> = ({
       {/* Header Bar */}
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-4">
         <h1 className="text-xl font-semibold text-[#0B132B] dark:text-white tracking-tight">
-          Phase 09 Quality Assurance & Release Readiness
+          BI &amp; Quality Releases —{' '}
+          {section === 'qa-checklist'
+            ? 'QA Checklist'
+            : section === 'defect-log'
+              ? 'Defect / Rollback Log'
+              : section === 'release-notes'
+                ? 'Release Notes'
+                : 'KPI Trends'}
         </h1>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -229,7 +248,7 @@ export const QaDashboardPage: React.FC<QaDashboardPageProps> = ({
       </div>
 
       {/* Release Readiness Banner */}
-      {data && (
+      {data && (section === 'release-notes' || section === 'kpi-trends') && (
         <div className="bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 rounded-md p-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
           <div className="space-y-1">
             <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
@@ -249,221 +268,218 @@ export const QaDashboardPage: React.FC<QaDashboardPageProps> = ({
               </p>
             )}
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button variant="secondary" size="sm" onClick={() => onNavigate('qa-workbench')}>
-              Open Execution Workbench
-            </Button>
-            <Button variant="secondary" size="sm" onClick={() => onNavigate('qa-bugs')}>
-              Bugs, Security & Perf
-            </Button>
-            <Button variant="primary" size="sm" onClick={() => onNavigate('qa-release')}>
-              UAT, Reconciliation & Approval
-            </Button>
-          </div>
         </div>
       )}
 
-      {/* Primary KPI Grid */}
+      {/* Primary Content Scoped by Active Sidebar Section */}
       {loading && !t ? (
         <div className="p-8 text-center text-xs text-slate-500">Loading QA telemetry...</div>
       ) : t ? (
         <>
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-            <div className="bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 rounded-md p-3.5">
-              <div className="text-[11px] text-slate-500 dark:text-slate-400">Total Test Cases</div>
-              <div className="text-2xl font-semibold font-mono tabular-nums text-[#0B132B] dark:text-white mt-1">
-                {t.totalTestCases}
+          {(section === 'kpi-trends' || section === 'defect-log') && (
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+              <div className="bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 rounded-md p-3.5">
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">Total Test Cases</div>
+                <div className="text-2xl font-semibold font-mono tabular-nums text-[#0B132B] dark:text-white mt-1">
+                  {t.totalTestCases}
+                </div>
+                <div className="text-[11px] text-slate-500 mt-1 tabular-nums">
+                  {t.executedCases} Executed · {t.pendingCases} Pending
+                </div>
               </div>
-              <div className="text-[11px] text-slate-500 mt-1 tabular-nums">
-                {t.executedCases} Executed · {t.pendingCases} Pending
+
+              <div className="bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 rounded-md p-3.5">
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">Pass Rate</div>
+                <div className="text-2xl font-semibold font-mono tabular-nums text-emerald-700 dark:text-emerald-400 mt-1">
+                  {t.passPercentage}%
+                </div>
+                <div className="text-[11px] text-slate-500 mt-1 tabular-nums">
+                  {t.passedCases} Passed · {t.failedCases} Failed
+                </div>
+              </div>
+
+              <div className="bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 rounded-md p-3.5">
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1">
+                  <Bug className="h-3.5 w-3.5" /> Open Bugs
+                </div>
+                <div className="text-2xl font-semibold font-mono tabular-nums text-[#0B132B] dark:text-white mt-1">
+                  {t.criticalBugs + t.highBugs + t.mediumBugs + t.lowBugs}
+                </div>
+                <div className="text-[11px] text-[#E61C24] dark:text-red-400 mt-1 tabular-nums">
+                  Crit {t.criticalBugs} · High {t.highBugs} · Med {t.mediumBugs}
+                </div>
+              </div>
+
+              <div className="bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 rounded-md p-3.5">
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1">
+                  <ShieldAlert className="h-3.5 w-3.5" /> Open Security Vulns
+                </div>
+                <div className={`text-2xl font-semibold font-mono tabular-nums mt-1 ${t.openVulnerabilities > 0 ? 'text-[#E61C24] dark:text-red-400' : 'text-emerald-700 dark:text-emerald-400'}`}>
+                  {t.openVulnerabilities}
+                </div>
+                <div className="text-[11px] text-slate-500 mt-1">OWASP Pen-Test Audit</div>
+              </div>
+
+              <div className="bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 rounded-md p-3.5">
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">Performance SLA Issues</div>
+                <div className={`text-2xl font-semibold font-mono tabular-nums mt-1 ${t.performanceIssues > 0 ? 'text-amber-700 dark:text-amber-400' : 'text-[#0B132B] dark:text-white'}`}>
+                  {t.performanceIssues}
+                </div>
+                <div className="text-[11px] text-slate-500 mt-1">Load, Stress & Exports</div>
+              </div>
+
+              <div className="bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 rounded-md p-3.5">
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">Regression & UAT</div>
+                <div className="text-sm font-semibold font-mono text-[#0B132B] dark:text-white mt-1.5">
+                  REG: {t.regressionStatus}
+                </div>
+                <div className="text-xs font-mono text-slate-600 dark:text-slate-300 mt-1">
+                  UAT: {t.uatApprovalStatus}
+                </div>
               </div>
             </div>
+          )}
 
-            <div className="bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 rounded-md p-3.5">
-              <div className="text-[11px] text-slate-500 dark:text-slate-400">Pass Rate</div>
-              <div className="text-2xl font-semibold font-mono tabular-nums text-emerald-700 dark:text-emerald-400 mt-1">
-                {t.passPercentage}%
-              </div>
-              <div className="text-[11px] text-slate-500 mt-1 tabular-nums">
-                {t.passedCases} Passed · {t.failedCases} Failed
+          {/* Charts: Module-Wise Pass Rates & Execution Batches */}
+          {(section === 'kpi-trends' || section === 'defect-log') && (
+            <div className={`grid grid-cols-1 ${section === 'kpi-trends' ? 'lg:grid-cols-2' : ''} gap-4`}>
+              {section === 'kpi-trends' && (
+                <div className="bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 rounded-md p-4">
+                  <div className="flex items-center justify-between mb-3">
+                    <h2 className="text-sm font-semibold text-[#0B132B] dark:text-white">
+                      Module Quality & Pass Coverage
+                    </h2>
+                    <span className="text-[11px] font-mono text-slate-500">Live Case Status</span>
+                  </div>
+                  <div className="space-y-2.5">
+                    {data.moduleBreakdown.map((m) => (
+                      <div key={m.moduleName} className="space-y-1">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="text-slate-800 dark:text-slate-200 truncate pr-2">
+                            {m.moduleName}
+                          </span>
+                          <span className="font-mono tabular-nums text-slate-600 dark:text-slate-400 shrink-0">
+                            {m.passed}/{m.total} ({m.qualityScorePct}%)
+                          </span>
+                        </div>
+                        <div className="h-2 w-full bg-slate-100 dark:bg-[#101C3D] rounded-sm overflow-hidden flex">
+                          {m.total > 0 && (
+                            <>
+                              <div
+                                className="bg-emerald-600 h-full"
+                                style={{ width: `${(m.passed / m.total) * 100}%` }}
+                              />
+                              <div
+                                className="bg-[#E61C24] h-full"
+                                style={{ width: `${(m.failed / m.total) * 100}%` }}
+                              />
+                              <div
+                                className="bg-amber-500 h-full"
+                                style={{ width: `${(m.blocked / m.total) * 100}%` }}
+                              />
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 rounded-md p-4">
+                <div className="flex items-center justify-between mb-3">
+                  <h2 className="text-sm font-semibold text-[#0B132B] dark:text-white">
+                    {section === 'defect-log' ? 'Defect / Rollback & Execution Batches' : 'Recent Test Execution Batches'}
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('qa-workbench')}
+                    className="text-xs text-[#0D2A6C] dark:text-blue-400 hover:underline cursor-pointer"
+                  >
+                    Inspect All Results
+                  </button>
+                </div>
+                {data.recentExecutions.length === 0 ? (
+                  <div className="py-10 text-center text-xs text-slate-500 dark:text-slate-400 border border-dashed border-slate-200 dark:border-slate-800 rounded">
+                    <FlaskConical className="h-5 w-5 mx-auto mb-2 text-slate-400" />
+                    No QA test batches executed yet. Click &ldquo;Execute Full QA Suite&rdquo; to run real isolated tests.
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs">
+                      <thead>
+                        <tr className="border-b border-slate-200 dark:border-slate-800 text-left text-slate-500">
+                          <th className="py-2 pr-2 font-medium">Execution ID</th>
+                          <th className="py-2 px-2 font-medium">Env</th>
+                          <th className="py-2 px-2 font-medium">Suite</th>
+                          <th className="py-2 px-2 font-medium text-right">Pass / Fail</th>
+                          <th className="py-2 pl-2 font-medium text-right">When</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                        {data.recentExecutions.map((b) => (
+                          <tr key={b.executionCode}>
+                            <td className="py-2 pr-2 font-mono text-[#0B132B] dark:text-slate-100">
+                              {b.executionCode}
+                            </td>
+                            <td className="py-2 px-2 font-mono text-slate-600 dark:text-slate-400">
+                              {b.envKey}
+                            </td>
+                            <td className="py-2 px-2 text-slate-700 dark:text-slate-300">
+                              {b.suiteFilter}
+                            </td>
+                            <td className="py-2 px-2 text-right font-mono tabular-nums">
+                              <span className="text-emerald-700 dark:text-emerald-400">{b.passedCount}P</span>{' '}
+                              /{' '}
+                              <span className={b.failedCount > 0 ? 'text-[#E61C24] dark:text-red-400' : 'text-slate-500'}>
+                                {b.failedCount}F
+                              </span>
+                            </td>
+                            <td className="py-2 pl-2 text-right text-slate-500 tabular-nums">
+                              {formatDateTimeIST(b.completedAt)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </div>
             </div>
+          )}
 
-            <div className="bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 rounded-md p-3.5">
-              <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1">
-                <Bug className="h-3.5 w-3.5" /> Open Bugs
-              </div>
-              <div className="text-2xl font-semibold font-mono tabular-nums text-[#0B132B] dark:text-white mt-1">
-                {t.criticalBugs + t.highBugs + t.mediumBugs + t.lowBugs}
-              </div>
-              <div className="text-[11px] text-[#E61C24] dark:text-red-400 mt-1 tabular-nums">
-                Crit {t.criticalBugs} · High {t.highBugs} · Med {t.mediumBugs}
-              </div>
-            </div>
-
-            <div className="bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 rounded-md p-3.5">
-              <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1">
-                <ShieldAlert className="h-3.5 w-3.5" /> Open Security Vulns
-              </div>
-              <div className={`text-2xl font-semibold font-mono tabular-nums mt-1 ${t.openVulnerabilities > 0 ? 'text-[#E61C24] dark:text-red-400' : 'text-emerald-700 dark:text-emerald-400'}`}>
-                {t.openVulnerabilities}
-              </div>
-              <div className="text-[11px] text-slate-500 mt-1">OWASP Pen-Test Audit</div>
-            </div>
-
-            <div className="bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 rounded-md p-3.5">
-              <div className="text-[11px] text-slate-500 dark:text-slate-400">Performance SLA Issues</div>
-              <div className={`text-2xl font-semibold font-mono tabular-nums mt-1 ${t.performanceIssues > 0 ? 'text-amber-700 dark:text-amber-400' : 'text-[#0B132B] dark:text-white'}`}>
-                {t.performanceIssues}
-              </div>
-              <div className="text-[11px] text-slate-500 mt-1">Load, Stress & Exports</div>
-            </div>
-
-            <div className="bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 rounded-md p-3.5">
-              <div className="text-[11px] text-slate-500 dark:text-slate-400">Regression & UAT</div>
-              <div className="text-sm font-semibold font-mono text-[#0B132B] dark:text-white mt-1.5">
-                REG: {t.regressionStatus}
-              </div>
-              <div className="text-xs font-mono text-slate-600 dark:text-slate-300 mt-1">
-                UAT: {t.uatApprovalStatus}
-              </div>
-            </div>
-          </div>
-
-          {/* Charts: Module-Wise Pass Rates & Phase Coverage */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {/* 8 Release Gate Checklist Snapshot */}
+          {(section === 'qa-checklist' || section === 'release-notes' || section === 'kpi-trends') && (
             <div className="bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 rounded-md p-4">
-              <div className="flex items-center justify-between mb-3">
-                <h2 className="text-sm font-semibold text-[#0B132B] dark:text-white">
-                  Module Quality & Pass Coverage
-                </h2>
-                <span className="text-[11px] font-mono text-slate-500">Live Case Status</span>
-              </div>
-              <div className="space-y-2.5">
-                {data.moduleBreakdown.map((m) => (
-                  <div key={m.moduleName} className="space-y-1">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="text-slate-800 dark:text-slate-200 truncate pr-2">
-                        {m.moduleName}
-                      </span>
-                      <span className="font-mono tabular-nums text-slate-600 dark:text-slate-400 shrink-0">
-                        {m.passed}/{m.total} ({m.qualityScorePct}%)
-                      </span>
-                    </div>
-                    <div className="h-2 w-full bg-slate-100 dark:bg-[#101C3D] rounded-sm overflow-hidden flex">
-                      {m.total > 0 && (
-                        <>
-                          <div
-                            className="bg-emerald-600 h-full"
-                            style={{ width: `${(m.passed / m.total) * 100}%` }}
-                          />
-                          <div
-                            className="bg-[#E61C24] h-full"
-                            style={{ width: `${(m.failed / m.total) * 100}%` }}
-                          />
-                          <div
-                            className="bg-amber-500 h-full"
-                            style={{ width: `${(m.blocked / m.total) * 100}%` }}
-                          />
-                        </>
-                      )}
-                    </div>
+              <h2 className="text-sm font-semibold text-[#0B132B] dark:text-white mb-3">
+                8 Mandatory Release Readiness Gates
+              </h2>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                {[
+                  ['Critical Tests Executed & Passed', data.releaseReadiness.gates.criticalTestsExecutedAndPassed],
+                  ['Zero Open Critical/High Bugs', data.releaseReadiness.gates.noCriticalOrHighOpenBugs],
+                  ['Zero Unresolved Security Vulns', data.releaseReadiness.gates.noUnresolvedHighSecurityVulns],
+                  ['Financial Reconciliation Balanced', data.releaseReadiness.gates.financialReconciliationPassed],
+                  ['Backup & Full Restore Drill Passed', data.releaseReadiness.gates.backupRestoreDrillPassed],
+                  ['Full Regression Suite Passed', data.releaseReadiness.gates.regressionPassed],
+                  ['Multi-Role UAT (Admin/Mgr/Staff)', data.releaseReadiness.gates.uatApprovedByRoles],
+                  ['Production Build & CI Pipeline Valid', data.releaseReadiness.gates.buildVerificationRecorded],
+                ].map(([label, ok]) => (
+                  <div
+                    key={String(label)}
+                    className="flex items-center justify-between p-2.5 rounded border border-slate-200 dark:border-slate-800"
+                  >
+                    <span className="text-slate-700 dark:text-slate-300 pr-2">{label}</span>
+                    {ok ? (
+                      <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+                    ) : (
+                      <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0" />
+                    )}
                   </div>
                 ))}
               </div>
             </div>
-
-            <div className="bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 rounded-md p-4">
-              <div className="flex items-center justify-between mb-3">
-                <h2 className="text-sm font-semibold text-[#0B132B] dark:text-white">
-                  Recent Test Execution Batches
-                </h2>
-                <button
-                  type="button"
-                  onClick={() => onNavigate('qa-workbench')}
-                  className="text-xs text-[#0D2A6C] dark:text-blue-400 hover:underline cursor-pointer"
-                >
-                  Inspect All Results
-                </button>
-              </div>
-              {data.recentExecutions.length === 0 ? (
-                <div className="py-10 text-center text-xs text-slate-500 dark:text-slate-400 border border-dashed border-slate-200 dark:border-slate-800 rounded">
-                  <FlaskConical className="h-5 w-5 mx-auto mb-2 text-slate-400" />
-                  No QA test batches executed yet. Click &ldquo;Execute Full QA Suite&rdquo; to run real isolated tests.
-                </div>
-              ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-xs">
-                    <thead>
-                      <tr className="border-b border-slate-200 dark:border-slate-800 text-left text-slate-500">
-                        <th className="py-2 pr-2 font-medium">Execution ID</th>
-                        <th className="py-2 px-2 font-medium">Env</th>
-                        <th className="py-2 px-2 font-medium">Suite</th>
-                        <th className="py-2 px-2 font-medium text-right">Pass / Fail</th>
-                        <th className="py-2 pl-2 font-medium text-right">When</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                      {data.recentExecutions.map((b) => (
-                        <tr key={b.executionCode}>
-                          <td className="py-2 pr-2 font-mono text-[#0B132B] dark:text-slate-100">
-                            {b.executionCode}
-                          </td>
-                          <td className="py-2 px-2 font-mono text-slate-600 dark:text-slate-400">
-                            {b.envKey}
-                          </td>
-                          <td className="py-2 px-2 text-slate-700 dark:text-slate-300">
-                            {b.suiteFilter}
-                          </td>
-                          <td className="py-2 px-2 text-right font-mono tabular-nums">
-                            <span className="text-emerald-700 dark:text-emerald-400">{b.passedCount}P</span>{' '}
-                            /{' '}
-                            <span className={b.failedCount > 0 ? 'text-[#E61C24] dark:text-red-400' : 'text-slate-500'}>
-                              {b.failedCount}F
-                            </span>
-                          </td>
-                          <td className="py-2 pl-2 text-right text-slate-500 tabular-nums">
-                            {formatDateTimeIST(b.completedAt)}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* 8 Release Gate Checklist Snapshot */}
-          <div className="bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 rounded-md p-4">
-            <h2 className="text-sm font-semibold text-[#0B132B] dark:text-white mb-3">
-              8 Mandatory Release Readiness Gates
-            </h2>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
-              {[
-                ['Critical Tests Executed & Passed', data.releaseReadiness.gates.criticalTestsExecutedAndPassed],
-                ['Zero Open Critical/High Bugs', data.releaseReadiness.gates.noCriticalOrHighOpenBugs],
-                ['Zero Unresolved Security Vulns', data.releaseReadiness.gates.noUnresolvedHighSecurityVulns],
-                ['Financial Reconciliation Balanced', data.releaseReadiness.gates.financialReconciliationPassed],
-                ['Backup & Full Restore Drill Passed', data.releaseReadiness.gates.backupRestoreDrillPassed],
-                ['Full Regression Suite Passed', data.releaseReadiness.gates.regressionPassed],
-                ['Multi-Role UAT (Admin/Mgr/Staff)', data.releaseReadiness.gates.uatApprovedByRoles],
-                ['Production Build & CI Pipeline Valid', data.releaseReadiness.gates.buildVerificationRecorded],
-              ].map(([label, ok]) => (
-                <div
-                  key={String(label)}
-                  className="flex items-center justify-between p-2.5 rounded border border-slate-200 dark:border-slate-800"
-                >
-                  <span className="text-slate-700 dark:text-slate-300 pr-2">{label}</span>
-                  {ok ? (
-                    <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
-                  ) : (
-                    <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0" />
-                  )}
-                </div>
-              ))}
-            </div>
-          </div>
+          )}
         </>
       ) : null}
     </div>

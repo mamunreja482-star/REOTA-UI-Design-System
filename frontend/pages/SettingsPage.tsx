@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Server, Database, CheckCircle2, RefreshCw, Trash2, Gift } from 'lucide-react';
+import { Server, Database, CheckCircle2, RefreshCw, Trash2 } from 'lucide-react';
 import { BRAND } from '../assets/brand';
 import { UserProfile } from '../modules/types';
 import { API_CONFIG } from '../services/apiClient';
@@ -197,33 +197,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     <div className="space-y-6 max-w-5xl">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <h2 className="text-xl font-bold text-[#0B132B] dark:text-white">
-          System Settings &amp; Architecture
+          {settingsTab === 'rewards'
+            ? 'Rewards Settings'
+            : 'System Settings & Architecture'}
         </h2>
-        <div className="inline-flex items-center gap-1 bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 p-1 rounded-lg">
-          <button
-            type="button"
-            onClick={() => setSettingsTab('general')}
-            className={`px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer transition-colors ${
-              settingsTab === 'general'
-                ? 'bg-[#0B132B] text-white dark:bg-[#2563EB]'
-                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-            }`}
-          >
-            General &amp; Architecture
-          </button>
-          <button
-            type="button"
-            onClick={() => setSettingsTab('rewards')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer transition-colors ${
-              settingsTab === 'rewards'
-                ? 'bg-[#0B132B] text-white dark:bg-[#2563EB]'
-                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-            }`}
-          >
-            <Gift className="h-3.5 w-3.5" />
-            Rewards Settings
-          </button>
-        </div>
       </div>
 
       {settingsTab === 'rewards' ? (

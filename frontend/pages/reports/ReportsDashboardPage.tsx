@@ -1,13 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   BarChart3,
+  Download,
   RefreshCw,
   ArrowUpRight,
-  FileSpreadsheet,
-  PieChart,
-  Wrench,
-  Clock,
-  Archive,
   TrendingUp,
   Users,
   FileText,
@@ -16,19 +12,58 @@ import {
 import { PageKey, UserProfile } from '../../modules/types';
 import { formatINR } from '../../services/formatters';
 import { ReportAuditLogItem, ReportingDashboardData, reportApi } from '../../services/reportApi';
+import { erpApi } from '../../services/erpApi';
+import { lpgApi } from '../../services/lpgApi';
+import { financeApi } from '../../services/financeApi';
+import { phase09Api } from '../../services/phase09Api';
 import { useCloudSync } from '../../services/cloudSync';
 import { extractFriendlyErrorMessage } from '../../services/firebase';
 import { subscribeReportAuditLogsFromFirestore } from '../../services/reportFirestore';
 import { Button } from '../../components/Button';
 import { RewardsWorkspacePanels } from '../rewards/RewardsWorkspacePanels';
 
+export type ReportsModuleFilter =
+  | 'ALL'
+  | 'APPLICATIONS'
+  | 'LPG'
+  | 'CASHBOOK_CSP'
+  | 'EMPLOYMENT'
+  | 'BI_QA'
+  | 'FEEDBACK_REWARDS';
+
 interface ReportsDashboardPageProps {
   currentUser: UserProfile;
-  initialModule?: 'ALL' | 'FEEDBACK_REWARDS';
+  initialModule?: ReportsModuleFilter;
   initialModuleSeq?: number;
   onNavigate: (page: PageKey) => void;
   onQuickOpenReport?: (reportKey: string) => void;
   onShowToast: (type: 'success' | 'error' | 'info', title: string, description?: string) => void;
+}
+
+interface ModuleReportRow {
+  id: string;
+  label: string;
+  category: string;
+  status: string;
+  amount: number | null;
+  date: string;
+}
+
+function downloadCsvFile(filename: string, headers: string[], rows: Array<Array<string | number>>) {
+  const esc = (v: string | number) => {
+    const s = String(v ?? '');
+    return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const csv = [headers.map(esc).join(','), ...rows.map((r) => r.map(esc).join(','))].join('\n');
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
 }
 
 export const ReportsDashboardPage: React.FC<ReportsDashboardPageProps> = ({
@@ -43,10 +78,13 @@ export const ReportsDashboardPage: React.FC<ReportsDashboardPageProps> = ({
   const [data, setData] = useState<ReportingDashboardData | null>(null);
   const [cloudAuditLogs, setCloudAuditLogs] = useState<ReportAuditLogItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [moduleLoading, setModuleLoading] = useState(false);
+  const [moduleRows, setModuleRows] = useState<ModuleReportRow[]>([]);
+  const [moduleNote, setModuleNote] = useState<string | null>(null);
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
   const [financialYear, setFinancialYear] = useState('ALL');
-  const [moduleFilter, setModuleFilter] = useState<'ALL' | 'FEEDBACK_REWARDS'>(
+  const [moduleFilter, setModuleFilter] = useState<ReportsModuleFilter>(
     initialModule ?? 'ALL'
   );
   useEffect(() => {
@@ -73,8 +111,131 @@ export const ReportsDashboardPage: React.FC<ReportsDashboardPageProps> = ({
   }, [fromDate, toDate, financialYear, onShowToast]);
 
   useEffect(() => {
-    loadDashboard();
+    void loadDashboard();
   }, [loadDashboard]);
+
+  const loadModuleReport = useCallback(async (mod: ReportsModuleFilter) => {
+    if (mod === 'ALL' || mod === 'FEEDBACK_REWARDS') {
+      setModuleRows([]);
+      setModuleNote(null);
+      return;
+    }
+    setModuleLoading(true);
+    setModuleNote(null);
+    try {
+      if (mod === 'APPLICATIONS') {
+        const res = await erpApi.listApplications();
+        const apps = Array.isArray(res.data) ? res.data : [];
+        setModuleRows(
+          apps.map((a) => ({
+            id: a.applicationNo,
+            label: `${a.customerSnapshot?.fullName || a.customerId} — ${a.serviceSnapshot?.name || ''}`,
+            category: a.serviceSnapshot?.categoryName || 'Application',
+            status: a.status,
+            amount: Number(a.financialSummary?.serviceCharge ?? 0),
+            date: String(a.createdAt || '').slice(0, 10),
+          }))
+        );
+      } else if (mod === 'LPG') {
+        const res = await lpgApi.getOverviewSafe();
+        const bookings = res.overview.bookings || [];
+        if (res.endpointMissing404) {
+          setModuleNote('LPG API endpoint returned 404 in this environment; showing safe empty fallback.');
+        }
+        setModuleRows(
+          bookings.map((b) => ({
+            id: b.bookingId,
+            label: `${b.cylinderType} — ${b.officialBookingRef || b.internalErpRef || b.bookingId} (${b.customerId})`,
+            category: 'LPG Booking',
+            status: b.status,
+            amount: Number(b.cylinderAmount ?? 0) + Number(b.serviceFee ?? 0),
+            date: String(b.bookingDate || '').slice(0, 10),
+          }))
+        );
+      } else if (mod === 'CASHBOOK_CSP') {
+        const [ledgerRes, finRes] = await Promise.all([
+          erpApi.getFinanceLedger().catch(() => null),
+          financeApi.getOverview('ENT-MAIN').catch(() => null),
+        ]);
+        const rows: ModuleReportRow[] = [];
+        for (const p of ledgerRes?.data?.payments || []) {
+          rows.push({
+            id: p.receiptNo || p.transactionId,
+            label: `${p.customerName} — ${p.serviceName} (${p.paymentMethod})`,
+            category: `Shop Cash / ${p.counterCode || 'COUNTER-2'}`,
+            status: p.isVoided ? 'VOIDED' : p.verificationStatus,
+            amount: Number(p.amount || 0),
+            date: String(p.recordedAt || '').slice(0, 10),
+          });
+        }
+        for (const e of ledgerRes?.data?.expenses || []) {
+          rows.push({
+            id: e.voucherNo,
+            label: `${e.category}: ${e.description}`,
+            category: `Expense / ${e.counterCode || 'COUNTER-2'}`,
+            status: e.status,
+            amount: -Number(e.amount || 0),
+            date: String(e.expenseDate || e.createdAt || '').slice(0, 10),
+          });
+        }
+        for (const c of finRes?.data?.pnbCspLedger || []) {
+          rows.push({
+            id: c.cspTxnId,
+            label: `${c.txnType} — ${c.customerRef} (Principal isolated in ENT-PNB-CSP)`,
+            category: 'PNB CSP Commission (GL 4105)',
+            status: c.commissionPostedVoucher ? 'POSTED' : 'ISOLATED',
+            amount: Number(c.commissionIncome || 0),
+            date: String(c.createdAt || '').slice(0, 10),
+          });
+        }
+        setModuleNote(
+          'PNB CSP customer principals remain strictly isolated in ENT-PNB-CSP; only commission income (GL 4105) is shown in revenue.'
+        );
+        setModuleRows(rows);
+      } else if (mod === 'EMPLOYMENT') {
+        const res = await financeApi.getEmployees();
+        const emps = res.data?.employees || [];
+        setModuleRows(
+          emps.map((e: any) => {
+            const gross = Number(e.basicSalary || 0) + Number(e.hra || 0) + Number(e.allowances || 0);
+            const ded = Number(e.pfDeduction || 0) + Number(e.tdsDeduction || 0);
+            return {
+              id: e.empId,
+              label: `${e.fullName} — ${e.designation}`,
+              category: e.department || 'Operations',
+              status: e.status,
+              amount: Math.max(0, gross - ded),
+              date: String(e.joinedDate || '').slice(0, 10),
+            };
+          })
+        );
+      } else if (mod === 'BI_QA') {
+        const res = await phase09Api.getDashboard();
+        const mods = res.data?.moduleBreakdown || [];
+        setModuleRows(
+          mods.map((m) => ({
+            id: m.moduleName,
+            label: `${m.passed}/${m.total} Passed · ${m.failed} Failed · ${m.blocked} Blocked`,
+            category: 'BI & Quality Releases',
+            status: `${m.qualityScorePct}%`,
+            amount: null,
+            date: '',
+          }))
+        );
+      }
+    } catch (err) {
+      const msg = extractFriendlyErrorMessage(err, 'Failed to load module report data.');
+      setModuleNote(msg);
+      setModuleRows([]);
+      onShowToast('error', 'Module Report Load Failed', msg);
+    } finally {
+      setModuleLoading(false);
+    }
+  }, [onShowToast]);
+
+  useEffect(() => {
+    void loadModuleReport(moduleFilter);
+  }, [moduleFilter, loadModuleReport]);
 
   const activeSessionUid =
     cloudSync.sessionUserId || currentUser.firebaseUid || currentUser.userId || null;
@@ -112,6 +273,43 @@ export const ReportsDashboardPage: React.FC<ReportsDashboardPageProps> = ({
     return combined.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
   }, [cloudAuditLogs, data?.recentReportsActivity]);
 
+  const filteredModuleRows = useMemo(() => {
+    return moduleRows.filter((r) => {
+      if (fromDate && r.date && r.date < fromDate) return false;
+      if (toDate && r.date && r.date > toDate) return false;
+      return true;
+    });
+  }, [moduleRows, fromDate, toDate]);
+
+  const handleExportModuleCsv = () => {
+    const filename = `mun-report-${moduleFilter.toLowerCase()}-${new Date().toISOString().slice(0, 10)}.csv`;
+    if (moduleFilter === 'ALL') {
+      const rows = (data?.staffPerformance ?? []).map((s) => [
+        s.staffId,
+        s.staffName,
+        s.totalAssigned,
+        s.completed,
+        s.overdue,
+        `${s.completionRatePct}%`,
+      ]);
+      downloadCsvFile(filename, ['Staff ID', 'Name', 'Assigned', 'Completed', 'Overdue', 'Rate'], rows);
+    } else {
+      downloadCsvFile(
+        filename,
+        ['Reference ID', 'Details', 'Category', 'Status', 'Amount (INR)', 'Date'],
+        filteredModuleRows.map((r) => [
+          r.id,
+          r.label,
+          r.category,
+          r.status,
+          r.amount === null ? '' : r.amount,
+          r.date,
+        ])
+      );
+    }
+    onShowToast('success', 'CSV Exported', filename);
+  };
+
   const kpis = data?.kpis;
   const totalPayMix =
     (kpis?.paymentBreakdown.cash ?? 0) +
@@ -127,30 +325,44 @@ export const ReportsDashboardPage: React.FC<ReportsDashboardPageProps> = ({
       s.staffName.toLowerCase().includes(searchStaff.toLowerCase())
   );
 
+  const moduleLabelMap: Record<ReportsModuleFilter, string> = {
+    ALL: 'All Modules',
+    APPLICATIONS: 'Applications',
+    LPG: 'LPG',
+    CASHBOOK_CSP: 'Cashbook & CSP',
+    EMPLOYMENT: 'Employment Management',
+    BI_QA: 'BI & Quality Releases',
+    FEEDBACK_REWARDS: 'Feedback & Rewards',
+  };
+
   return (
     <div className="space-y-6">
-      {/* Header & Quick Navigation */}
+      {/* Header */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <h1 className="text-xl font-bold text-[#0B132B] dark:text-white tracking-tight">
           Reporting &amp; Business Intelligence Dashboard
         </h1>
         <div className="flex flex-wrap items-center gap-2">
-          <Button variant="outline" size="sm" onClick={() => onNavigate('reports-catalog')} icon={<FileSpreadsheet className="h-3.5 w-3.5" />}>
-            All 45+ Reports
-          </Button>
-          <Button variant="outline" size="sm" onClick={() => onNavigate('reports-analytics')} icon={<PieChart className="h-3.5 w-3.5" />}>
-            Analytics
-          </Button>
-          <Button variant="outline" size="sm" onClick={() => onNavigate('reports-builder')} icon={<Wrench className="h-3.5 w-3.5" />}>
-            Custom Builder
-          </Button>
-          <Button variant="outline" size="sm" onClick={() => onNavigate('reports-scheduler')} icon={<Clock className="h-3.5 w-3.5" />}>
-            Schedules
-          </Button>
-          <Button variant="outline" size="sm" onClick={() => onNavigate('reports-archive')} icon={<Archive className="h-3.5 w-3.5" />}>
-            Archives &amp; Audit
-          </Button>
-          <Button variant="primary" size="sm" loading={loading} onClick={loadDashboard} icon={<RefreshCw className="h-3.5 w-3.5" />}>
+          {moduleFilter !== 'FEEDBACK_REWARDS' && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={handleExportModuleCsv}
+              icon={<Download className="h-3.5 w-3.5" />}
+            >
+              Export CSV
+            </Button>
+          )}
+          <Button
+            variant="primary"
+            size="sm"
+            loading={loading || moduleLoading}
+            onClick={() => {
+              void loadDashboard();
+              void loadModuleReport(moduleFilter);
+            }}
+            icon={<RefreshCw className="h-3.5 w-3.5" />}
+          >
             Refresh
           </Button>
         </div>
@@ -162,10 +374,16 @@ export const ReportsDashboardPage: React.FC<ReportsDashboardPageProps> = ({
           <label className="block font-medium text-slate-600 dark:text-slate-400 mb-1">Module</label>
           <select
             value={moduleFilter}
-            onChange={(e) => setModuleFilter(e.target.value as 'ALL' | 'FEEDBACK_REWARDS')}
+            onChange={(e) => setModuleFilter(e.target.value as ReportsModuleFilter)}
+            aria-label="Filter report module"
             className="w-full h-9 px-2.5 bg-white dark:bg-[#070D1F] border border-slate-200 dark:border-slate-700 rounded-md font-medium"
           >
             <option value="ALL">All Modules</option>
+            <option value="APPLICATIONS">Applications</option>
+            <option value="LPG">LPG</option>
+            <option value="CASHBOOK_CSP">Cashbook &amp; CSP</option>
+            <option value="EMPLOYMENT">Employment Management</option>
+            <option value="BI_QA">BI &amp; Quality Releases</option>
             <option value="FEEDBACK_REWARDS">Module: Feedback &amp; Rewards</option>
           </select>
         </div>
@@ -222,6 +440,68 @@ export const ReportsDashboardPage: React.FC<ReportsDashboardPageProps> = ({
           currentUser={currentUser}
           onShowToast={onShowToast}
         />
+      )}
+
+      {/* Specific Operational Module Report View */}
+      {moduleFilter !== 'ALL' && moduleFilter !== 'FEEDBACK_REWARDS' && (
+        <div className="bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden text-xs">
+          <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold text-[#0B132B] dark:text-white">
+                Module Report: {moduleLabelMap[moduleFilter]} ({filteredModuleRows.length})
+              </h2>
+              {moduleNote && (
+                <p className="text-[11px] text-amber-700 dark:text-amber-300 mt-0.5">{moduleNote}</p>
+              )}
+            </div>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={handleExportModuleCsv}
+              icon={<Download className="h-3.5 w-3.5" />}
+            >
+              Export CSV
+            </Button>
+          </div>
+          {moduleLoading ? (
+            <div className="p-6 text-center text-slate-500">Loading {moduleLabelMap[moduleFilter]} report data...</div>
+          ) : filteredModuleRows.length === 0 ? (
+            <div className="p-6 text-center text-slate-500">
+              No records available for {moduleLabelMap[moduleFilter]} in the selected range.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left">
+                <thead className="bg-[#F4F6FA] dark:bg-[#070D1F] border-b border-slate-200 dark:border-slate-800 text-slate-500">
+                  <tr>
+                    <th className="px-4 py-2 font-medium">Reference</th>
+                    <th className="px-4 py-2 font-medium">Details</th>
+                    <th className="px-4 py-2 font-medium">Category</th>
+                    <th className="px-4 py-2 font-medium">Status</th>
+                    <th className="px-4 py-2 font-medium text-right">Amount</th>
+                    <th className="px-4 py-2 font-medium text-right">Date</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {filteredModuleRows.slice(0, 100).map((row, idx) => (
+                    <tr key={`${row.id}_${idx}`}>
+                      <td className="px-4 py-2 font-mono font-semibold whitespace-nowrap">{row.id}</td>
+                      <td className="px-4 py-2 text-[#0B132B] dark:text-slate-100">{row.label}</td>
+                      <td className="px-4 py-2 text-slate-500 whitespace-nowrap">{row.category}</td>
+                      <td className="px-4 py-2 font-mono whitespace-nowrap">{row.status}</td>
+                      <td className="px-4 py-2 text-right font-mono tabular-nums whitespace-nowrap">
+                        {row.amount === null ? '—' : formatINR(row.amount)}
+                      </td>
+                      <td className="px-4 py-2 text-right font-mono text-slate-500 whitespace-nowrap">
+                        {row.date || '—'}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
       )}
 
       {/* Primary KPI Grid */}
