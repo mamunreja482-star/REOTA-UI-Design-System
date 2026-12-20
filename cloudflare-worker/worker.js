@@ -8,7 +8,7 @@ const DEFAULT_ALLOWED_ORIGINS = [
 
 const CORS_ALLOW_METHODS = 'GET, POST, PUT, PATCH, DELETE, OPTIONS';
 const CORS_ALLOW_HEADERS =
-  'Content-Type, Authorization, X-CSRF-Token, Idempotency-Key, X-Slot-Session-Token, X-Requested-With, Accept';
+  'Content-Type, Authorization, X-CSRF-Token, Idempotency-Key, X-Slot-Session-Token, X-Booking-Token, X-Booking-Session-Id, X-Requested-With, Accept';
 const CORS_EXPOSE_HEADERS =
   'X-Idempotent-Replay, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset, Retry-After, X-Runtime-Boot-Id, X-Runtime-Revision';
 
