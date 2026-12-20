@@ -1686,17 +1686,26 @@ export function createApp(
     | { ok: true; user: ServerUser; session: ServerSession }
     | { ok: false; status: number; message: string } => {
     const tokenHash = sha256(rawToken);
+    let session = store.sessions.get(tokenHash);
     if (store.revokedTokenHashes.has(tokenHash)) {
+      if (session?.revokedReason === 'LOGGED_IN_ELSEWHERE') {
+        return {
+          ok: false,
+          status: 401,
+          message: 'You were signed out because your account logged in elsewhere.',
+        };
+      }
       return { ok: false, status: 401, message: 'Session has been invalidated.' };
     }
-    let session = store.sessions.get(tokenHash);
     let sealedMcp: boolean | undefined;
     let sealedPca: string | undefined;
+    let sealedSv: number | undefined;
     if (rawToken.startsWith('sess1.')) {
       try {
         const enc = Buffer.from(rawToken.slice(6), 'base64url').toString('utf8');
         const parsed = JSON.parse(decryptSensitiveField(enc)) as {
           sid?: string;
+          sv?: number;
           u?: string;
           role?: RoleName;
           r?: string;
@@ -1711,6 +1720,7 @@ export function createApp(
         };
         sealedMcp = parsed.mcp;
         sealedPca = parsed.pca;
+        sealedSv = typeof parsed.sv === 'number' ? parsed.sv : undefined;
         if (!session) {
           const storeUser = parsed.u ? store.findUserByUserId(parsed.u) : undefined;
           const resolvedRole: RoleName | undefined = storeUser
@@ -1761,11 +1771,18 @@ export function createApp(
     }
 
     if (session.status !== 'ACTIVE') {
+      if (session.revokedReason === 'LOGGED_IN_ELSEWHERE') {
+        return {
+          ok: false,
+          status: 401,
+          message: 'You were signed out because your account logged in elsewhere.',
+        };
+      }
       return { ok: false, status: 401, message: 'Session has been invalidated.' };
     }
 
     const now = Date.now();
-    // Enforce server-side absolute cap (Remember Me max 240 minutes, never silently extended)
+    // Enforce server-side absolute 4-hour (240-minute) session TTL cap (no idle logout within TTL)
     if (session.expiresAt <= now || session.maxAllowedExpiresAt <= now) {
       session.status = 'EXPIRED';
       store.addSecurityLog({
@@ -1774,28 +1791,9 @@ export function createApp(
         result: 'BLOCKED',
         ipAddress: getClientIp(req),
         deviceInfo: getDeviceInfo(req),
-        summary: `Session ${session.id} expired (${session.rememberMe ? '240-min Remember Me limit' : 'standard window'} reached).`,
+        summary: `Session ${session.id} expired (4-hour / 240-min session limit reached).`,
       });
       return { ok: false, status: 401, message: 'Session expired. Please sign in again.' };
-    }
-
-    // Idle session protection for non-Remember-Me sessions (60 min idle cutoff)
-    const lastActiveMs = Date.parse(session.lastActiveAt || session.createdAt);
-    if (!session.rememberMe && Number.isFinite(lastActiveMs) && now - lastActiveMs > store.sessionTtlMs) {
-      session.status = 'EXPIRED';
-      store.addSecurityLog({
-        actorUserId: session.userId,
-        eventType: 'SESSION_EXPIRED',
-        result: 'BLOCKED',
-        ipAddress: getClientIp(req),
-        deviceInfo: getDeviceInfo(req),
-        summary: `Session ${session.id} expired due to inactivity.`,
-      });
-      return {
-        ok: false,
-        status: 401,
-        message: 'Session expired due to inactivity. Please sign in again.',
-      };
     }
 
     const user = store.findUserByUserId(session.userId);
@@ -1805,6 +1803,24 @@ export function createApp(
     }
     if (user.role === 'ADMIN' && !store.isMasterAdminUser(user)) {
       return { ok: false, status: 403, message: 'Forbidden: Only the single designated Root ADMIN may hold ADMIN sessions.' };
+    }
+
+    // Enforce strict single-session policy per user (including ADMIN):
+    // reject any older session displaced by a newer login.
+    const displacedByActiveId = Boolean(user.activeSessionId && session.id !== user.activeSessionId);
+    const displacedByVersion =
+      typeof user.sessionVersion === 'number' &&
+      (typeof sealedSv !== 'number' || sealedSv !== user.sessionVersion);
+    if (displacedByActiveId || displacedByVersion) {
+      session.status = 'REVOKED';
+      session.revokedReason = 'LOGGED_IN_ELSEWHERE';
+      store.revokedTokenHashes.add(tokenHash);
+      store.revokedTokenHashes.add(session.tokenHash);
+      return {
+        ok: false,
+        status: 401,
+        message: 'You were signed out because your account logged in elsewhere.',
+      };
     }
 
     // Propagate server-signed password-change clearance across cold starts / serverless instances
@@ -3415,6 +3431,10 @@ export function createApp(
         sessionsToSync.push(currentSess);
       }
       const rotatedSessionId = generateToken(12);
+      const nextRotatedSessionVersion =
+        (typeof target.sessionVersion === 'number' ? target.sessionVersion : 0) + 1;
+      target.sessionVersion = nextRotatedSessionVersion;
+      target.activeSessionId = rotatedSessionId;
       const nowMs = Date.now();
       const rotatedCreatedAt = target.passwordChangedAt || new Date(nowMs).toISOString();
       refreshedCsrf = generateToken(24);
@@ -3423,6 +3443,7 @@ export function createApp(
           JSON.stringify({
             r: generateToken(6),
             sid: rotatedSessionId,
+            sv: nextRotatedSessionVersion,
             u: target.userId,
             role: target.role,
             rm: Boolean(currentSess.rememberMe),

@@ -45183,7 +45183,7 @@ var SecurityStore = class {
     this.nextRequestNumericId = 1;
     this.nextLogId = 1;
     this.nextSvcSeq = 1;
-    this.sessionTtlMs = options.sessionTtlMs ?? 60 * 60 * 1e3;
+    this.sessionTtlMs = options.sessionTtlMs ?? MAX_REMEMBER_ME_MS;
     this.rememberMeTtlMs = Math.min(
       options.rememberMeTtlMs ?? MAX_REMEMBER_ME_MS,
       MAX_REMEMBER_ME_MS
@@ -49130,6 +49130,20 @@ async function upsertEntityWithRevision(collection, rawId, payload, opts) {
   };
 }
 var IN_PROGRESS_STALE_MS = 12e4;
+async function deleteDocInFirestore(collection, rawId) {
+  if (!isFirebaseAdminActive()) {
+    if (isAuthoritativeFirestoreRequired()) {
+      throw buildAuthoritativeAuthPersistenceError(`${collection}/${rawId} delete`);
+    }
+    return;
+  }
+  const cleanId = sanitizeKey(rawId);
+  const firestore = await requireAdminFirestore(`${collection}/${cleanId} delete`);
+  await assertRequiredAdminFirestoreWrite(
+    `${collection}/${cleanId} delete`,
+    () => firestore.collection(collection).doc(cleanId).delete()
+  );
+}
 async function writeOpsSliceBatch(firestore, slice) {
   const batch = firestore.batch();
   for (const op of slice) {
@@ -55799,17 +55813,20 @@ function registerAuthRoutes(deps) {
         Array.from(store.sessions.entries()).map(([k, s2]) => [k, structuredClone(s2)])
       );
       const prevCooldown = store.otpStep1Cooldowns.get(user.userId);
+      const prevRevokedTokenHashes = new Set(store.revokedTokenHashes);
       const evictedSessions = [];
-      const activeUserSessions = Array.from(store.sessions.values()).filter((s2) => s2.userId === user.userId && s2.status === "ACTIVE" && s2.expiresAt > Date.now()).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-      while (activeUserSessions.length >= phase08Store.settings.maxConcurrentSessions) {
-        const oldest = activeUserSessions.shift();
-        if (oldest) {
-          oldest.status = "REVOKED";
-          evictedSessions.push(oldest);
-        }
+      const activeUserSessions = Array.from(store.sessions.values()).filter((s2) => s2.userId === user.userId && s2.status === "ACTIVE").sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+      for (const oldSession of activeUserSessions) {
+        oldSession.status = "REVOKED";
+        oldSession.revokedReason = "LOGGED_IN_ELSEWHERE";
+        store.revokedTokenHashes.add(oldSession.tokenHash);
+        evictedSessions.push(oldSession);
       }
       const sessionId = generateToken(12);
       const csrfToken = generateToken(24);
+      const nextSessionVersion = (typeof user.sessionVersion === "number" ? user.sessionVersion : 0) + 1;
+      user.sessionVersion = nextSessionVersion;
+      user.activeSessionId = sessionId;
       const ttl = challenge.rememberMe ? Math.min(store.rememberMeTtlMs, MAX_REMEMBER_ME_MS) : store.sessionTtlMs;
       const nowMs = Date.now();
       const nowIso = new Date(nowMs).toISOString();
@@ -55818,6 +55835,7 @@ function registerAuthRoutes(deps) {
       const rawToken = sealChallengeToken("sess1", {
         r: generateToken(6),
         sid: sessionId,
+        sv: nextSessionVersion,
         u: user.userId,
         role: user.role,
         rm: Boolean(challenge.rememberMe),
@@ -55860,6 +55878,8 @@ function registerAuthRoutes(deps) {
         Object.assign(user, prevUserSnap);
         store.sessions.clear();
         prevSessionsSnap.forEach((s2, k) => store.sessions.set(k, s2));
+        store.revokedTokenHashes.clear();
+        prevRevokedTokenHashes.forEach((h) => store.revokedTokenHashes.add(h));
         if (prevCooldown !== void 0) store.otpStep1Cooldowns.set(user.userId, prevCooldown);
         const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
         return apiError2(
@@ -55871,6 +55891,16 @@ function registerAuthRoutes(deps) {
       persistSecurityState?.();
       setSessionCookies(res, rawToken, csrfToken, ttl);
       appendDeviceBindingCookie(req, res, device.deviceId);
+      for (const oldSession of evictedSessions) {
+        store.addSecurityLog({
+          actorUserId: user.userId,
+          eventType: "SESSION_REVOKED",
+          result: "SUCCESS",
+          ipAddress: getClientIp2(req),
+          deviceInfo: getDeviceInfo2(req),
+          summary: `Session ${oldSession.id} revoked automatically because user logged in on another device/session (${session.id}).`
+        });
+      }
       store.addSecurityLog({
         actorUserId: user.userId,
         eventType: "LOGIN_SUCCESS",
@@ -56618,13 +56648,19 @@ function registerAuthRoutes(deps) {
       const prevSessionsSnap = new Map(
         Array.from(store.sessions.entries()).map(([k, s2]) => [k, structuredClone(s2)])
       );
+      const prevActiveSessionId = actor.activeSessionId;
+      const prevSessionVersion = actor.sessionVersion;
       const nowMs = Date.now();
       const remainingTtlMs = Math.max(1e3, currentSession.maxAllowedExpiresAt - nowMs);
       const rotatedSessionId = generateToken(12);
+      const rotatedSessionVersion = typeof actor.sessionVersion === "number" ? actor.sessionVersion : 1;
+      actor.activeSessionId = rotatedSessionId;
+      actor.sessionVersion = rotatedSessionVersion;
       const reauthenticatedUntil = nowMs + 10 * 6e4;
       const rotatedRawToken = sealChallengeToken("sess1", {
         r: generateToken(6),
         sid: rotatedSessionId,
+        sv: rotatedSessionVersion,
         u: actor.userId,
         role: actor.role,
         rm: Boolean(currentSession.rememberMe),
@@ -56654,6 +56690,7 @@ function registerAuthRoutes(deps) {
         await assertRequiredAdminFirestoreWrite(
           `reauthenticate ${rotatedSession.id}`,
           () => Promise.all([
+            syncUserRecordToFirebase(actor),
             syncSessionRecordToFirebase(currentSession),
             syncSessionRecordToFirebase(rotatedSession)
           ])
@@ -56661,6 +56698,8 @@ function registerAuthRoutes(deps) {
         recordDirectWriteInActiveContext("auth_sessions", currentSession.tokenHash);
         recordDirectWriteInActiveContext("auth_sessions", rotatedSession.tokenHash);
       } catch (err) {
+        actor.activeSessionId = prevActiveSessionId;
+        actor.sessionVersion = prevSessionVersion;
         store.revokedTokenHashes.clear();
         prevRevoked.forEach((h) => store.revokedTokenHashes.add(h));
         store.sessions.clear();
@@ -76115,7 +76154,7 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
     for (const h of holidays) {
       if (!h?.date || h.date < todayIst || h.date > maxDateIst) continue;
       if (h.type === "OFFICE_HOLIDAY" && h.isClosed) {
-        const label = sanitizeText(String(h.title || h.reason || "Counter Closed")).slice(0, 120);
+        const label = sanitizeText(String(h.name || h.notes || "Counter Closed")).slice(0, 120);
         notices.push({
           id: `hol-${String(h.holidayId || h.date)}`,
           date: h.date,
@@ -76123,7 +76162,7 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
           category: "HOLIDAY"
         });
       } else if (h.type === "SPECIAL_WORKING_DAY") {
-        const label = sanitizeText(String(h.title || h.reason || "Special Working Day")).slice(0, 120);
+        const label = sanitizeText(String(h.name || h.notes || "Special Working Day")).slice(0, 120);
         notices.push({
           id: `work-${String(h.holidayId || h.date)}`,
           date: h.date,
@@ -86347,6 +86386,15 @@ function maskMobile2(mobile) {
   if (mobile.length < 4) return "******";
   return `${mobile.slice(0, 2)}XXXXXX${mobile.slice(-2)}`;
 }
+function maskCustomerName(name) {
+  const parts = String(name || "").trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return "Applicant";
+  return parts.map((part) => {
+    if (part.length <= 1) return "*";
+    if (part.length === 2) return `${part[0]}*`;
+    return `${part[0]}${"*".repeat(Math.min(4, part.length - 1))}`;
+  }).join(" ");
+}
 function getTodayIstDate(now = /* @__PURE__ */ new Date()) {
   try {
     const parts = new Intl.DateTimeFormat("en-CA", {
@@ -86827,7 +86875,21 @@ function getNextAvailableDates(erp, startDate, now = /* @__PURE__ */ new Date(),
 async function generateAppointmentSlipPdfBuffer(record, p3, options) {
   const { default: PDFDocument2 } = await import("pdfkit");
   const isPublicMasked = Boolean(options?.publicMasked);
-  const slip = isPublicMasked ? buildPublicConfirmationSlip(record, p3, { revealVerifiedFields: Boolean(options?.trackingToken) }) : buildConfirmationSlip(record, p3);
+  const baseSlip = isPublicMasked ? buildPublicConfirmationSlip(record, p3, { revealVerifiedFields: Boolean(options?.trackingToken) }) : buildConfirmationSlip(record, p3);
+  const slip = options?.maskCustomerName ? {
+    ...baseSlip,
+    customerName: maskCustomerName(baseSlip.customerName),
+    mobile: maskMobile2(record.mobile),
+    existingCustomerId: "",
+    referenceNumber: "",
+    auditHistory: (baseSlip.auditHistory || []).map((ev) => ({
+      ...ev,
+      actorUserId: isPublicMasked ? "MUN COMPUTER Desk" : ev.actorUserId,
+      actorRole: isPublicMasked ? void 0 : ev.actorRole,
+      reason: isPublicMasked ? "" : ev.reason,
+      notes: isPublicMasked ? "Status recorded" : ev.notes
+    }))
+  } : baseSlip;
   const qrContent = buildAppointmentQrUrl({
     appUrl: resolveConfiguredAppBaseUrl(),
     appointmentId: record.appointmentId,
@@ -86863,10 +86925,10 @@ async function generateAppointmentSlipPdfBuffer(record, p3, options) {
       width: 225,
       align: "right"
     });
-    const statusText = String(slip.status || "CONFIRMED").toUpperCase();
-    const badgeW = Math.max(68, statusText.length * 6.5 + 16);
+    const statusText = options?.paymentStatusLabel ? `${String(slip.status || "CONFIRMED").toUpperCase()} \xB7 ${options.paymentStatusLabel.toUpperCase()}` : String(slip.status || "CONFIRMED").toUpperCase();
+    const badgeW = Math.max(68, Math.min(240, statusText.length * 5.6 + 18));
     doc.roundedRect(555 - badgeW, 100, badgeW, 16, 3).fillAndStroke("#ecfdf5", "#0f172a");
-    doc.font("Helvetica-Bold").fontSize(8).fillColor("#0f172a").text(statusText, 555 - badgeW, 104, { width: badgeW, align: "center" });
+    doc.font("Helvetica-Bold").fontSize(7.5).fillColor("#0f172a").text(statusText, 555 - badgeW, 104, { width: badgeW, align: "center" });
     doc.moveTo(40, 124).lineTo(555, 124).strokeColor("#0f172a").lineWidth(1.5).stroke();
     const detailsTop = 140;
     const colW = 251;
@@ -88371,6 +88433,280 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
     }
     return void 0;
   };
+  const computeAppointmentLedgerSummary = (record) => {
+    const cleanRef = String(record.referenceNumber || "").trim().toUpperCase();
+    const cleanCid = String(record.existingCustomerId || "").trim().toUpperCase();
+    const cleanAptId = String(record.appointmentId || "").trim().toUpperCase();
+    const linkedCustomer = erp.customers.find((c) => {
+      if (c.deletedAt) return false;
+      if (cleanCid && c.customerId.toUpperCase() === cleanCid) return true;
+      if (cleanRef && getCustomerReferenceNo(c).toUpperCase() === cleanRef) return true;
+      return Boolean(record.mobile && c.mobile.slice(-10) === record.mobile.slice(-10));
+    });
+    const resolvedCid = cleanCid || linkedCustomer?.customerId || "";
+    const linkedApps = erp.applications.filter((appItem) => {
+      const appNo = String(appItem.applicationNo || "").trim().toUpperCase();
+      if (cleanRef && appNo === cleanRef) return true;
+      if (cleanAptId && appNo === cleanAptId) return true;
+      return Boolean(resolvedCid && appItem.customerId.toUpperCase() === resolvedCid.toUpperCase());
+    });
+    const appNos = new Set(linkedApps.map((a) => a.applicationNo.toUpperCase()));
+    if (cleanRef) appNos.add(cleanRef);
+    const linkedPayments = erp.payments.filter((pmt) => {
+      if (pmt.isVoided || pmt.isReversed) return false;
+      if (pmt.verificationStatus === "Rejected" || pmt.verificationStatus === "Voided" || pmt.verificationStatus === "Reversed") {
+        return false;
+      }
+      if (appNos.has(String(pmt.applicationNo || "").toUpperCase())) return true;
+      return Boolean(resolvedCid && String(pmt.customerId || "").toUpperCase() === resolvedCid.toUpperCase());
+    });
+    const estimatedFee = Number(
+      record.totalFee ?? record.estimatedCharge ?? 0
+    );
+    const totalBilled = linkedApps.reduce(
+      (sum, a) => {
+        const gross = Number(a.grossBillAmount ?? a.serviceSnapshot?.customerChargeSnapshot ?? 0);
+        const discount = Number(a.discountAmount ?? 0);
+        return sum + Math.max(0, gross - discount);
+      },
+      0
+    );
+    const totalPaid = linkedPayments.reduce(
+      (sum, p) => sum + Number(p.signedAmount ?? p.amount ?? 0),
+      0
+    );
+    const effectiveBase = totalBilled > 0 ? totalBilled : estimatedFee;
+    const totalDue = Math.max(0, Number((effectiveBase - totalPaid).toFixed(2)));
+    let paymentStatus = "Pay at Counter";
+    if (effectiveBase > 0 && totalPaid >= effectiveBase) {
+      paymentStatus = "Paid";
+    } else if (totalPaid > 0 && totalPaid < effectiveBase) {
+      paymentStatus = "Partially Paid";
+    } else if (totalBilled > 0) {
+      paymentStatus = "Pending";
+    }
+    return {
+      linkedCustomer: linkedCustomer ? {
+        customerId: linkedCustomer.customerId,
+        referenceNo: getCustomerReferenceNo(linkedCustomer),
+        fullName: linkedCustomer.fullName,
+        mobile: linkedCustomer.mobile,
+        whatsapp: linkedCustomer.whatsapp || "",
+        village: linkedCustomer.village || "",
+        status: linkedCustomer.status,
+        verificationStatus: linkedCustomer.verificationStatus
+      } : null,
+      estimatedFee: Number(estimatedFee.toFixed(2)),
+      totalBilled: Number(totalBilled.toFixed(2)),
+      totalPaid: Number(totalPaid.toFixed(2)),
+      totalDue,
+      paymentStatus,
+      linkedApplications: linkedApps.slice(0, 20).map((a) => ({
+        applicationNo: a.applicationNo,
+        status: a.status,
+        serviceName: a.serviceSnapshot?.name || "",
+        billAmount: Math.max(
+          0,
+          Number(a.grossBillAmount ?? a.serviceSnapshot?.customerChargeSnapshot ?? 0) - Number(a.discountAmount ?? 0)
+        ),
+        createdAt: a.createdAt
+      })),
+      linkedPayments: linkedPayments.slice(0, 20).map((p) => ({
+        transactionId: p.transactionId,
+        receiptNo: p.receiptNo,
+        applicationNo: p.applicationNo,
+        amount: Number(p.signedAmount ?? p.amount ?? 0),
+        paymentMethod: p.paymentMethod,
+        verificationStatus: p.verificationStatus,
+        recordedAt: p.recordedAt
+      }))
+    };
+  };
+  const redactPublicAuditActor = (ev) => {
+    const role = String(ev.actorRole || "").toUpperCase();
+    const actorLabel = role === "PUBLIC" || role === "GUEST" ? "Online Booking" : role === "CUSTOMER" ? "Customer Portal" : "MUN COMPUTER Desk";
+    return {
+      action: ev.action,
+      actorUserId: actorLabel,
+      at: ev.at
+    };
+  };
+  const buildPublicSlipLookupMatch = (record, matchedBy, trackingTokenProvided) => {
+    const base = buildPublicConfirmationSlip(record, p3, { revealVerifiedFields: false });
+    const ledger = computeAppointmentLedgerSummary(record);
+    const maskedName = maskCustomerName(record.customerName);
+    const maskedMobile = maskMobile2(record.mobile);
+    return {
+      mode: "public",
+      masked: true,
+      matchedBy,
+      trackingTokenProvided,
+      appointment: {
+        ...sanitizePublicAppointment(record),
+        customerName: maskedName,
+        customerNameMasked: maskedName,
+        mobile: maskedMobile,
+        mobileMasked: maskedMobile,
+        existingCustomerId: "",
+        referenceNumber: "",
+        paymentStatus: ledger.paymentStatus
+      },
+      slip: {
+        ...base,
+        customerName: maskedName,
+        customerNameMasked: maskedName,
+        mobile: maskedMobile,
+        mobileMasked: maskedMobile,
+        existingCustomerId: "",
+        referenceNumber: "",
+        paymentStatus: ledger.paymentStatus,
+        auditHistory: (base.auditHistory || []).map(redactPublicAuditActor)
+      },
+      payment: {
+        status: ledger.paymentStatus,
+        estimatedFee: ledger.estimatedFee
+      }
+    };
+  };
+  const resolvePublicSlipLookupRecord = async (req, res) => {
+    if (rateLimitOptions?.enableRateLimit !== false) {
+      const trackPolicy = resolveRateLimitPolicies().public_appointment_track;
+      const ipDecision = await evaluateRequestRateLimit({
+        req,
+        policy: trackPolicy,
+        backend: rateLimitOptions?.rateLimitBackend,
+        localBucketsMap: securityStore.rateLimitBuckets,
+        dedupeKey: "public_appointment_slip_lookup"
+      });
+      applyRateLimitHeaders(res, ipDecision);
+      if (!ipDecision.allowed) {
+        if (ipDecision.unavailable) {
+          fail4(res, formatRateLimitUnavailableMessage(ipDecision), 503);
+          return { ok: false };
+        }
+        fail4(res, trackPolicy.message, 429);
+        return { ok: false };
+      }
+    }
+    const appointmentId = sanitizeText(
+      String(req.query.appointmentId || req.query.bookingId || req.query.trackAppointment || "")
+    ).toUpperCase();
+    const trackingToken = String(
+      req.query.trackingToken || req.query.token || req.query.t || ""
+    ).trim();
+    const rawMobile = String(req.query.mobile || "").trim();
+    if (!trackingToken && !(appointmentId && rawMobile)) {
+      fail4(
+        res,
+        "Provide a valid Tracking Token, or both Appointment ID and registered 10-digit Mobile Number.",
+        400
+      );
+      return { ok: false };
+    }
+    let normalizedMobile = "";
+    if (rawMobile) {
+      const mobCheck = normalizeAppointmentMobile(rawMobile);
+      if (!mobCheck.valid) {
+        fail4(res, mobCheck.message || "Enter a valid 10-digit Indian mobile number.", 400);
+        return { ok: false };
+      }
+      normalizedMobile = mobCheck.mobile;
+    }
+    if (trackingToken) {
+      const record2 = appointmentId ? await findAppointmentRecordForPublicTracking(appointmentId) : await findAppointmentRecordByTrackingToken(trackingToken);
+      if (!record2) {
+        fail4(res, "No matching appointment slip found.", 404);
+        return { ok: false };
+      }
+      const tokenMatches = Boolean(record2.trackingTokenHash) && verifyTimingSafeHex(record2.trackingTokenHash, sha256(trackingToken));
+      if (!tokenMatches) {
+        void phase1Store.recordSecurityFlag(getPhase1Firestore(), {
+          type: "TRACKING_TOKEN_INVALID",
+          severity: "MEDIUM",
+          ip: getClientIp(req),
+          appointmentId: appointmentId || record2.appointmentId,
+          reason: "Invalid tracking token presented on public slip-lookup"
+        });
+        fail4(res, "No matching appointment slip found.", 404);
+        return { ok: false };
+      }
+      if (isTrackingTokenExpired(record2)) {
+        void phase1Store.recordSecurityFlag(getPhase1Firestore(), {
+          type: "TRACKING_TOKEN_EXPIRED",
+          severity: "LOW",
+          ip: getClientIp(req),
+          appointmentId: record2.appointmentId,
+          reason: "Expired tracking token presented on public slip-lookup"
+        });
+        fail4(
+          res,
+          "Tracking link has expired. Please contact MUN COMPUTER desk for assistance.",
+          410
+        );
+        return { ok: false };
+      }
+      if (normalizedMobile && record2.mobile !== normalizedMobile) {
+        fail4(res, "No matching appointment slip found.", 404);
+        return { ok: false };
+      }
+      return {
+        ok: true,
+        record: record2,
+        matchedBy: "trackingToken",
+        trackingTokenProvided: true
+      };
+    }
+    const record = await findAppointmentRecordForPublicTracking(appointmentId);
+    if (!record || record.mobile !== normalizedMobile) {
+      fail4(res, "No matching appointment slip found.", 404);
+      return { ok: false };
+    }
+    return {
+      ok: true,
+      record,
+      matchedBy: "appointmentIdAndMobile",
+      trackingTokenProvided: false
+    };
+  };
+  app.get("/api/public/appointments/slip-lookup", async (req, res) => {
+    const resolved = await resolvePublicSlipLookupRecord(req, res);
+    if (!resolved.ok) return;
+    const match = buildPublicSlipLookupMatch(
+      resolved.record,
+      resolved.matchedBy,
+      resolved.trackingTokenProvided
+    );
+    return ok4(res, {
+      ...match,
+      count: 1,
+      results: [match]
+    });
+  });
+  app.get("/api/public/appointments/slip-lookup.pdf", async (req, res) => {
+    const resolved = await resolvePublicSlipLookupRecord(req, res);
+    if (!resolved.ok) return;
+    const ledger = computeAppointmentLedgerSummary(resolved.record);
+    try {
+      const pdfBuf = await generateAppointmentSlipPdfBuffer(resolved.record, p3, {
+        publicMasked: true,
+        trackingToken: null,
+        maskCustomerName: true,
+        paymentStatusLabel: ledger.paymentStatus
+      });
+      res.setHeader("Content-Type", "application/pdf");
+      res.setHeader(
+        "Content-Disposition",
+        `attachment; filename="MUN_Appointment_${resolved.record.appointmentId}.pdf"`
+      );
+      return res.status(200).send(pdfBuf);
+    } catch (err) {
+      return fail4(
+        res,
+        err instanceof Error ? err.message : "Unable to generate PDF slip.",
+        500
+      );
+    }
+  });
   app.get("/api/public/appointments/track", async (req, res) => {
     if (rateLimitOptions?.enableRateLimit !== false) {
       const trackPolicy = resolveRateLimitPolicies().public_appointment_track;
@@ -88539,6 +88875,124 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
         500
       );
     }
+  });
+  app.get("/api/appointments/slip-lookup", requireAuth, requireAppointmentPerm("VIEW"), async (req, res) => {
+    const actor = req.authUser;
+    if (actor.role === "CUSTOMER") {
+      return fail4(
+        res,
+        "Forbidden: Customers cannot run staff appointment slip lookups.",
+        403
+      );
+    }
+    const rawQ = String(req.query.q || "").trim();
+    const explicitAppId = sanitizeText(
+      String(req.query.appointmentId || req.query.bookingId || "")
+    ).toUpperCase();
+    const explicitToken = String(
+      req.query.trackingToken || req.query.token || req.query.t || ""
+    ).trim();
+    const explicitMobile = String(req.query.mobile || "").trim();
+    if (!rawQ && !explicitAppId && !explicitToken && !explicitMobile) {
+      return fail4(
+        res,
+        "Enter an Appointment ID, Tracking Token, or 10-digit Mobile Number to search.",
+        400
+      );
+    }
+    let matchedRecords = [];
+    let matchedBy = "appointmentId";
+    const matchByAppointmentId = async (candidate) => {
+      const upper = sanitizeText(candidate).toUpperCase();
+      if (!upper) return [];
+      const found = await findAppointmentRecordForPublicTracking(upper);
+      return found ? [found] : [];
+    };
+    const matchByToken = async (candidate) => {
+      const clean = candidate.trim();
+      if (!clean) return [];
+      const found = await findAppointmentRecordByTrackingToken(clean);
+      return found ? [found] : [];
+    };
+    const matchByMobile = (candidate) => {
+      const mobCheck = normalizeAppointmentMobile(candidate);
+      if (!mobCheck.valid) return [];
+      return erp.appointments.filter((a) => a.mobile === mobCheck.mobile).sort((a, b) => {
+        if (a.appointmentDate !== b.appointmentDate) {
+          return b.appointmentDate.localeCompare(a.appointmentDate);
+        }
+        return (b.tokenSequence || 0) - (a.tokenSequence || 0);
+      });
+    };
+    if (explicitAppId) {
+      matchedRecords = await matchByAppointmentId(explicitAppId);
+      matchedBy = "appointmentId";
+    } else if (explicitToken) {
+      matchedRecords = await matchByToken(explicitToken);
+      matchedBy = "trackingToken";
+    } else if (explicitMobile) {
+      const mobCheck = normalizeAppointmentMobile(explicitMobile);
+      if (!mobCheck.valid) {
+        return fail4(res, mobCheck.message || "Enter a valid 10-digit Indian mobile number.", 400);
+      }
+      matchedRecords = matchByMobile(mobCheck.mobile);
+      matchedBy = "mobile";
+    } else {
+      const digitsOnly = rawQ.replace(/\D/g, "");
+      const mobCheck = normalizeAppointmentMobile(rawQ);
+      if (mobCheck.valid && digitsOnly.length >= 10 && digitsOnly.length <= 12) {
+        matchedRecords = matchByMobile(mobCheck.mobile);
+        matchedBy = "mobile";
+      }
+      if (matchedRecords.length === 0) {
+        matchedRecords = await matchByAppointmentId(rawQ);
+        matchedBy = "appointmentId";
+      }
+      if (matchedRecords.length === 0) {
+        matchedRecords = await matchByToken(rawQ);
+        matchedBy = "trackingToken";
+      }
+    }
+    if (matchedRecords.length === 0) {
+      return fail4(res, "No matching appointment slip found.", 404);
+    }
+    const results = matchedRecords.map((record) => {
+      const ledger = computeAppointmentLedgerSummary(record);
+      const slip = buildConfirmationSlip(record, p3);
+      return {
+        mode: "staff",
+        masked: false,
+        matchedBy,
+        appointment: {
+          ...sanitizeAppointmentForResponse(record),
+          existingCustomerId: record.existingCustomerId || ledger.linkedCustomer?.customerId || "",
+          referenceNumber: record.referenceNumber || ledger.linkedCustomer?.referenceNo || "",
+          paymentStatus: ledger.paymentStatus
+        },
+        slip: {
+          ...slip,
+          existingCustomerId: slip.existingCustomerId || ledger.linkedCustomer?.customerId || "",
+          referenceNumber: slip.referenceNumber || ledger.linkedCustomer?.referenceNo || "",
+          paymentStatus: ledger.paymentStatus
+        },
+        customer: ledger.linkedCustomer,
+        ledger: {
+          paymentStatus: ledger.paymentStatus,
+          estimatedFee: ledger.estimatedFee,
+          totalBilled: ledger.totalBilled,
+          totalPaid: ledger.totalPaid,
+          totalDue: ledger.totalDue,
+          linkedApplications: ledger.linkedApplications,
+          linkedPayments: ledger.linkedPayments
+        }
+      };
+    });
+    return ok4(res, {
+      ...results[0],
+      query: rawQ || explicitAppId || explicitMobile || "[token]",
+      count: results.length,
+      results
+    });
   });
   app.get("/api/appointments/settings", requireAuth, requireAppointmentPerm("VIEW"), (_req, res) => {
     return ok4(res, {
@@ -94076,6 +94530,14 @@ function registerFinanceRoutes(app, securityStore, finance, requireAuth) {
         record: emp,
         actorUserId: actor.userId
       });
+      finance.securityStore.addAuditLog({
+        actorUserId: actor.userId,
+        action: "UPDATE_EMPLOYEE_PAYROLL",
+        targetType: "employee",
+        targetId: emp.empId,
+        details: `Updated ${emp.empId} (${emp.fullName}): Status=${emp.status}, Basic=${emp.basicSalary}, HRA=${emp.hra}, Allow=${emp.allowances}, PF=${emp.pfDeduction}, TDS=${emp.tdsDeduction}${statusReason ? `, Reason=${sanitizeText(String(statusReason)).slice(0, 160)}` : ""}.`,
+        ipAddress: req.socket?.remoteAddress || "127.0.0.1"
+      });
       return ok5(res, emp, `Employee ${emp.empId} updated.`);
     } catch (err) {
       if (!hasContextDurableOrUncertainWrites(operationContextStorage.getStore())) {
@@ -94132,6 +94594,15 @@ function registerFinanceRoutes(app, securityStore, finance, requireAuth) {
               "REASON_REQUIRED"
             );
           }
+          const cleanRemarks = typeof b.remarks === "string" && b.remarks.trim() ? sanitizeText(b.remarks).slice(0, 300) : existing?.remarks;
+          const prevAuditHistory = Array.isArray(existing?.auditHistory) ? existing.auditHistory : [];
+          const auditEntry = {
+            at: now,
+            actorUserId: actor.userId,
+            fromStatus: existing ? existing.status : null,
+            toStatus: status,
+            ...cleanRemarks ? { reason: cleanRemarks } : {}
+          };
           const record = {
             ...existing ?? {},
             source: existing?.source ?? "Admin",
@@ -94143,10 +94614,11 @@ function registerFinanceRoutes(app, securityStore, finance, requireAuth) {
             checkInTime: String(existing?.checkInTime || b.checkInTime || now),
             checkOutTime: typeof b.checkOutTime === "string" ? b.checkOutTime : existing?.checkOutTime,
             status,
-            remarks: typeof b.remarks === "string" ? sanitizeText(b.remarks) : existing?.remarks,
+            remarks: cleanRemarks,
             markedBy: actor.userId,
             createdAt: existing?.createdAt || now,
-            updatedAt: now
+            updatedAt: now,
+            auditHistory: [...prevAuditHistory, auditEntry]
           };
           if (existingIdx >= 0) {
             finance.attendanceRecords[existingIdx] = record;
@@ -94161,6 +94633,16 @@ function registerFinanceRoutes(app, securityStore, finance, requireAuth) {
             actorUserId: actor.userId,
             requireExpectedIfExisting: Boolean(existing)
           });
+          if (existing) {
+            finance.securityStore.addAuditLog({
+              actorUserId: actor.userId,
+              action: "ATTENDANCE_CORRECTED",
+              targetType: "attendance",
+              targetId: attendanceId,
+              details: `Corrected attendance for ${record.employeeName} (${empId}) on ${datePart}: ${existing.status} -> ${status}${cleanRemarks ? ` \xB7 Reason: ${cleanRemarks}` : ""}.`,
+              ipAddress: req.socket?.remoteAddress || "127.0.0.1"
+            });
+          }
           return { record, wasExisting: Boolean(existing) };
         }
       });
@@ -94929,7 +95411,9 @@ function registerFinanceRoutes(app, securityStore, finance, requireAuth) {
         actorUserId: actor.userId,
         lockKey: `finance:payroll:run:${monthCode}`,
         run: async () => {
-          if (finance.payrollRuns.some((r) => r.monthCode === monthCode)) {
+          if (finance.payrollRuns.some(
+            (r) => r.monthCode === monthCode && r.status !== "Voided" && r.status !== "REVERSED"
+          )) {
             throw new FirestorePersistenceError(
               `Payroll run for ${monthCode} already posted (duplicate payroll blocked).`,
               400,
@@ -95086,6 +95570,307 @@ function registerFinanceRoutes(app, securityStore, finance, requireAuth) {
         return fail5(res, err.message, err.statusCode);
       }
       return fail5(res, err instanceof Error ? err.message : "Payroll run failed.", 422);
+    }
+  });
+  app.post("/api/finance/payroll/:runId/void", requireAuth, async (req, res) => {
+    const actor = requireFinancePerm(req, res, "finance_engine", "FINANCIAL");
+    if (!actor) return;
+    if (actor.role !== "ADMIN") {
+      return fail5(res, "Admin privileges are required to void or reverse a payroll batch.", 403);
+    }
+    const runId = sanitizeText(String(req.params.runId || "").trim());
+    const reason = sanitizeText(String(req.body?.reason || "").trim()).slice(0, 300);
+    if (!runId) {
+      return fail5(res, "Valid payroll batch ID is required.", 422);
+    }
+    if (reason.length < 3) {
+      return fail5(res, "A void/reversal reason (minimum 3 characters) is required.", 422);
+    }
+    const finSnap = fastCloneSnapshotValue(finance.exportSnapshot());
+    const prevExpensesSnap = fastCloneSnapshotValue(finance.erpStore.expenses);
+    try {
+      const { duplicate, result } = await executeIdempotentMutation({
+        req,
+        res,
+        scope: `finance:payroll:void:${runId}`,
+        actorUserId: actor.userId,
+        lockKey: `finance:payroll:void:${runId}`,
+        run: async () => {
+          const run = finance.payrollRuns.find((r) => r.runId === runId);
+          if (!run) {
+            throw Object.assign(new Error(`Payroll batch ${runId} not found.`), { statusCode: 404 });
+          }
+          if (run.status === "Voided" || run.status === "REVERSED") {
+            throw Object.assign(new Error(`Payroll batch ${runId} is already voided.`), { statusCode: 400 });
+          }
+          const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+          const todayIst = new Date(Date.now() + 198e5).toISOString().slice(0, 10);
+          const atomicEntries = [];
+          let reversalVoucherNo = run.reversalVoucherNo ?? null;
+          const orig = finance.vouchers.find((x) => x.voucherNo === run.voucherNo);
+          if (orig && orig.status === "Posted" && !orig.reversedVoucherNo) {
+            const reversal = finance.postSystemVoucher({
+              idempotencyKey: `payroll-void-rev:${runId}:${orig.voucherNo}`,
+              entityCode: orig.entityCode,
+              branchCode: orig.branchCode,
+              costCenter: orig.costCenter,
+              voucherDate: todayIst,
+              voucherType: "Reversal",
+              referenceType: "PAYROLL_REVERSAL",
+              referenceId: run.runId,
+              narration: `PAYROLL VOID REVERSAL of ${run.runId} (${orig.voucherNo}): ${reason}`,
+              createdBy: actor.userId,
+              approvedBy: actor.userId,
+              lines: orig.lines.map((l) => ({
+                accountCode: l.accountCode,
+                partyType: l.partyType,
+                partyId: l.partyId,
+                costCenter: l.costCenter,
+                debitAmount: l.creditAmount,
+                creditAmount: l.debitAmount,
+                description: `Contra reversal for voided payroll ${run.runId} (${orig.voucherNo})`
+              }))
+            });
+            reversal.reversalOfVoucherNo = orig.voucherNo;
+            orig.status = "Reversed";
+            orig.reversedVoucherNo = reversal.voucherNo;
+            reversalVoucherNo = reversal.voucherNo;
+            atomicEntries.push(
+              {
+                collection: "financeVouchers",
+                docId: reversal.voucherNo,
+                record: reversal,
+                requireExpectedIfExisting: false,
+                uniqueRefs: [
+                  {
+                    namespace: "voucher_reversal",
+                    key: orig.voucherNo,
+                    message: `Voucher ${orig.voucherNo} was already reversed in Cloud Firestore.`
+                  }
+                ]
+              },
+              {
+                collection: "financeVouchers",
+                docId: orig.voucherNo,
+                record: orig,
+                requireExpectedIfExisting: false
+              }
+            );
+          }
+          let reversedExpenseNo = null;
+          if (run.expenseVoucherNo) {
+            const exp = finance.erpStore.expenses.find((e) => e.voucherNo === run.expenseVoucherNo);
+            if (exp && exp.status !== "Reversed") {
+              exp.status = "Reversed";
+              exp.reversedBy = actor.userId;
+              exp.updatedAt = nowIso;
+              reversedExpenseNo = exp.voucherNo;
+              atomicEntries.push({
+                collection: "expenses",
+                docId: exp.voucherNo,
+                record: exp,
+                requireExpectedIfExisting: false
+              });
+            }
+          }
+          run.status = "Voided";
+          run.voidReason = reason;
+          run.voidedBy = actor.userId;
+          run.voidedAt = nowIso;
+          if (reversalVoucherNo) {
+            run.reversalVoucherNo = reversalVoucherNo;
+          }
+          atomicEntries.push({
+            collection: "payrollRuns",
+            docId: run.runId,
+            record: run,
+            requireExpectedIfExisting: false
+          });
+          finance.recomputeCounterBalances();
+          await commitRecordRevisionsAtomic({
+            req,
+            actorUserId: actor.userId,
+            entries: atomicEntries
+          });
+          finance.saveEncryptedSnapshotToDisk();
+          finance.securityStore.addAuditLog({
+            actorUserId: actor.userId,
+            action: "PAYROLL_BATCH_VOIDED",
+            targetType: "payroll_run",
+            targetId: run.runId,
+            details: `Voided payroll batch ${run.runId} (${run.monthCode}) \xB7 Voucher: ${run.voucherNo}${reversalVoucherNo ? ` \xB7 Reversal: ${reversalVoucherNo}` : ""}${reversedExpenseNo ? ` \xB7 Expense reversed: ${reversedExpenseNo}` : ""} \xB7 Gross: ${run.grossTotal}, Deductions: ${run.totalDeductions}, Net: ${run.netPayableTotal} \xB7 Reason: ${reason}.`,
+            ipAddress: req.socket?.remoteAddress || "127.0.0.1"
+          });
+          return { run, reversalVoucherNo };
+        }
+      });
+      if (duplicate) {
+        return ok5(res, result, `Payroll ${runId} already voided (idempotent replay).`, 200);
+      }
+      return ok5(
+        res,
+        result,
+        result.reversalVoucherNo ? `Payroll ${runId} voided & reversed via ${result.reversalVoucherNo}.` : `Payroll ${runId} voided.`
+      );
+    } catch (err) {
+      if (!hasContextDurableOrUncertainWrites(operationContextStorage.getStore())) {
+        finance.hydrateSnapshot(finSnap);
+        finance.erpStore.expenses = prevExpensesSnap;
+      }
+      if (err instanceof FirestorePersistenceError) {
+        return fail5(res, err.message, err.statusCode);
+      }
+      const statusCode = err?.statusCode || 422;
+      return fail5(res, err instanceof Error ? err.message : "Payroll void failed.", statusCode);
+    }
+  });
+  app.delete("/api/finance/payroll/:runId", requireAuth, async (req, res) => {
+    const actor = requireFinancePerm(req, res, "finance_engine", "FINANCIAL");
+    if (!actor) return;
+    if (actor.role !== "ADMIN") {
+      return fail5(res, "Admin privileges are required to permanently delete a payroll batch.", 403);
+    }
+    const runId = sanitizeText(String(req.params.runId || "").trim());
+    const confirmRunId = sanitizeText(String(req.body?.confirmRunId || "").trim());
+    const reason = sanitizeText(String(req.body?.reason || "").trim()).slice(0, 300);
+    if (!runId) {
+      return fail5(res, "Valid payroll batch ID is required.", 422);
+    }
+    if (confirmRunId !== runId) {
+      return fail5(res, `Confirmation mismatch: type exact Batch ID "${runId}" to delete.`, 422);
+    }
+    if (reason.length < 3) {
+      return fail5(res, "A deletion reason (minimum 3 characters) is required.", 422);
+    }
+    const finSnap = fastCloneSnapshotValue(finance.exportSnapshot());
+    const prevExpensesSnap = fastCloneSnapshotValue(finance.erpStore.expenses);
+    try {
+      const { duplicate, result } = await executeIdempotentMutation({
+        req,
+        res,
+        scope: `finance:payroll:delete:${runId}`,
+        actorUserId: actor.userId,
+        lockKey: `finance:payroll:delete:${runId}`,
+        run: async () => {
+          const runIdx = finance.payrollRuns.findIndex((r) => r.runId === runId);
+          if (runIdx < 0) {
+            throw Object.assign(new Error(`Payroll batch ${runId} not found.`), { statusCode: 404 });
+          }
+          const run = finance.payrollRuns[runIdx];
+          const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+          const todayIst = new Date(Date.now() + 198e5).toISOString().slice(0, 10);
+          const atomicEntries = [];
+          let reversalVoucherNo = run.reversalVoucherNo ?? null;
+          const orig = finance.vouchers.find((x) => x.voucherNo === run.voucherNo);
+          if (orig && orig.status === "Posted" && !orig.reversedVoucherNo) {
+            const reversal = finance.postSystemVoucher({
+              idempotencyKey: `payroll-del-rev:${runId}:${orig.voucherNo}`,
+              entityCode: orig.entityCode,
+              branchCode: orig.branchCode,
+              costCenter: orig.costCenter,
+              voucherDate: todayIst,
+              voucherType: "Reversal",
+              referenceType: "PAYROLL_DELETE_REVERSAL",
+              referenceId: run.runId,
+              narration: `PAYROLL DELETE REVERSAL of ${run.runId} (${orig.voucherNo}): ${reason}`,
+              createdBy: actor.userId,
+              approvedBy: actor.userId,
+              lines: orig.lines.map((l) => ({
+                accountCode: l.accountCode,
+                partyType: l.partyType,
+                partyId: l.partyId,
+                costCenter: l.costCenter,
+                debitAmount: l.creditAmount,
+                creditAmount: l.debitAmount,
+                description: `Contra reversal for deleted payroll ${run.runId} (${orig.voucherNo})`
+              }))
+            });
+            reversal.reversalOfVoucherNo = orig.voucherNo;
+            orig.status = "Reversed";
+            orig.reversedVoucherNo = reversal.voucherNo;
+            reversalVoucherNo = reversal.voucherNo;
+            atomicEntries.push(
+              {
+                collection: "financeVouchers",
+                docId: reversal.voucherNo,
+                record: reversal,
+                requireExpectedIfExisting: false,
+                uniqueRefs: [
+                  {
+                    namespace: "voucher_reversal",
+                    key: orig.voucherNo,
+                    message: `Voucher ${orig.voucherNo} was already reversed in Cloud Firestore.`
+                  }
+                ]
+              },
+              {
+                collection: "financeVouchers",
+                docId: orig.voucherNo,
+                record: orig,
+                requireExpectedIfExisting: false
+              }
+            );
+          }
+          let reversedExpenseNo = null;
+          if (run.expenseVoucherNo) {
+            const exp = finance.erpStore.expenses.find((e) => e.voucherNo === run.expenseVoucherNo);
+            if (exp && exp.status !== "Reversed") {
+              exp.status = "Reversed";
+              exp.reversedBy = actor.userId;
+              exp.updatedAt = nowIso;
+              reversedExpenseNo = exp.voucherNo;
+              atomicEntries.push({
+                collection: "expenses",
+                docId: exp.voucherNo,
+                record: exp,
+                requireExpectedIfExisting: false
+              });
+            }
+          }
+          finance.payrollRuns.splice(runIdx, 1);
+          finance.recomputeCounterBalances();
+          if (atomicEntries.length > 0) {
+            await commitRecordRevisionsAtomic({
+              req,
+              actorUserId: actor.userId,
+              entries: atomicEntries
+            });
+          }
+          await deleteDocInFirestore("payrollRuns", run.runId);
+          finance.saveEncryptedSnapshotToDisk();
+          finance.securityStore.addAuditLog({
+            actorUserId: actor.userId,
+            action: "PAYROLL_BATCH_DELETED",
+            targetType: "payroll_run",
+            targetId: run.runId,
+            details: `Permanently deleted payroll batch ${run.runId} (${run.monthCode}) \xB7 DeletedBy: ${actor.userId} \xB7 At: ${nowIso} \xB7 Voucher: ${run.voucherNo}${reversalVoucherNo ? ` \xB7 Reversal: ${reversalVoucherNo}` : ""}${reversedExpenseNo ? ` \xB7 Expense reversed: ${reversedExpenseNo}` : ""} \xB7 Employees: ${run.employeeCount} \xB7 Gross: ${run.grossTotal}, Deductions: ${run.totalDeductions}, Net: ${run.netPayableTotal} \xB7 Reason: ${reason}.`,
+            ipAddress: req.socket?.remoteAddress || "127.0.0.1"
+          });
+          return {
+            deletedRunId: run.runId,
+            voucherNo: run.voucherNo,
+            reversalVoucherNo
+          };
+        }
+      });
+      if (duplicate) {
+        return ok5(res, result, `Payroll ${runId} already deleted (idempotent replay).`, 200);
+      }
+      return ok5(
+        res,
+        result,
+        result.reversalVoucherNo ? `Payroll ${runId} permanently deleted; GL voucher ${result.voucherNo} reversed via ${result.reversalVoucherNo}.` : `Payroll ${runId} permanently deleted.`
+      );
+    } catch (err) {
+      if (!hasContextDurableOrUncertainWrites(operationContextStorage.getStore())) {
+        finance.hydrateSnapshot(finSnap);
+        finance.erpStore.expenses = prevExpensesSnap;
+      }
+      if (err instanceof FirestorePersistenceError) {
+        return fail5(res, err.message, err.statusCode);
+      }
+      const statusCode = err?.statusCode || 422;
+      return fail5(res, err instanceof Error ? err.message : "Payroll delete failed.", statusCode);
     }
   });
   app.get("/api/v1/products", requireAuth, (req, res) => {
@@ -98253,7 +99038,7 @@ var Phase08Store = class _Phase08Store {
       otpMaxAttempts: 5,
       otpResendCooldownSeconds: 30,
       otpMaxResendsPerHour: 6,
-      maxConcurrentSessions: 3,
+      maxConcurrentSessions: 1,
       activeEncryptionKeyVersion: "KEY-V1",
       backupRetentionPolicy: "PERMANENT_VERSIONED",
       restoreAuthority: "ADMIN_ONLY",
@@ -118204,18 +118989,27 @@ function createApp(store = new SecurityStore(), options = {}) {
   const VALID_ROLES = ["ADMIN", "MANAGER", "STAFF"];
   const evaluateSessionToken = (req, rawToken) => {
     const tokenHash = sha256(rawToken);
+    let session = store.sessions.get(tokenHash);
     if (store.revokedTokenHashes.has(tokenHash)) {
+      if (session?.revokedReason === "LOGGED_IN_ELSEWHERE") {
+        return {
+          ok: false,
+          status: 401,
+          message: "You were signed out because your account logged in elsewhere."
+        };
+      }
       return { ok: false, status: 401, message: "Session has been invalidated." };
     }
-    let session = store.sessions.get(tokenHash);
     let sealedMcp;
     let sealedPca;
+    let sealedSv;
     if (rawToken.startsWith("sess1.")) {
       try {
         const enc = Buffer.from(rawToken.slice(6), "base64url").toString("utf8");
         const parsed = JSON.parse(decryptSensitiveField(enc));
         sealedMcp = parsed.mcp;
         sealedPca = parsed.pca;
+        sealedSv = typeof parsed.sv === "number" ? parsed.sv : void 0;
         if (!session) {
           const storeUser = parsed.u ? store.findUserByUserId(parsed.u) : void 0;
           const resolvedRole = storeUser ? storeUser.role : parsed.role && VALID_ROLES.includes(parsed.role) ? parsed.role : parsed.r && VALID_ROLES.includes(parsed.r) ? parsed.r : void 0;
@@ -118248,6 +119042,13 @@ function createApp(store = new SecurityStore(), options = {}) {
       return { ok: false, status: 401, message: "Invalid session token." };
     }
     if (session.status !== "ACTIVE") {
+      if (session.revokedReason === "LOGGED_IN_ELSEWHERE") {
+        return {
+          ok: false,
+          status: 401,
+          message: "You were signed out because your account logged in elsewhere."
+        };
+      }
       return { ok: false, status: 401, message: "Session has been invalidated." };
     }
     const now = Date.now();
@@ -118259,26 +119060,9 @@ function createApp(store = new SecurityStore(), options = {}) {
         result: "BLOCKED",
         ipAddress: getClientIp(req),
         deviceInfo: getDeviceInfo(req),
-        summary: `Session ${session.id} expired (${session.rememberMe ? "240-min Remember Me limit" : "standard window"} reached).`
+        summary: `Session ${session.id} expired (4-hour / 240-min session limit reached).`
       });
       return { ok: false, status: 401, message: "Session expired. Please sign in again." };
-    }
-    const lastActiveMs = Date.parse(session.lastActiveAt || session.createdAt);
-    if (!session.rememberMe && Number.isFinite(lastActiveMs) && now - lastActiveMs > store.sessionTtlMs) {
-      session.status = "EXPIRED";
-      store.addSecurityLog({
-        actorUserId: session.userId,
-        eventType: "SESSION_EXPIRED",
-        result: "BLOCKED",
-        ipAddress: getClientIp(req),
-        deviceInfo: getDeviceInfo(req),
-        summary: `Session ${session.id} expired due to inactivity.`
-      });
-      return {
-        ok: false,
-        status: 401,
-        message: "Session expired due to inactivity. Please sign in again."
-      };
     }
     const user = store.findUserByUserId(session.userId);
     if (!user || user.status !== "ACTIVE") {
@@ -118287,6 +119071,19 @@ function createApp(store = new SecurityStore(), options = {}) {
     }
     if (user.role === "ADMIN" && !store.isMasterAdminUser(user)) {
       return { ok: false, status: 403, message: "Forbidden: Only the single designated Root ADMIN may hold ADMIN sessions." };
+    }
+    const displacedByActiveId = Boolean(user.activeSessionId && session.id !== user.activeSessionId);
+    const displacedByVersion = typeof user.sessionVersion === "number" && (typeof sealedSv !== "number" || sealedSv !== user.sessionVersion);
+    if (displacedByActiveId || displacedByVersion) {
+      session.status = "REVOKED";
+      session.revokedReason = "LOGGED_IN_ELSEWHERE";
+      store.revokedTokenHashes.add(tokenHash);
+      store.revokedTokenHashes.add(session.tokenHash);
+      return {
+        ok: false,
+        status: 401,
+        message: "You were signed out because your account logged in elsewhere."
+      };
     }
     if ((user.mustChangePassword || user.passwordMigrationRequired || user.isFirstLogin) && sealedMcp === false && sealedPca) {
       const sealedPwdMs = Date.parse(sealedPca);
@@ -119643,6 +120440,9 @@ data: ${JSON.stringify({ userId: actor.userId, role: actor.role, timestamp: (/* 
             sessionsToSync.push(currentSess);
           }
           const rotatedSessionId = generateToken(12);
+          const nextRotatedSessionVersion = (typeof target.sessionVersion === "number" ? target.sessionVersion : 0) + 1;
+          target.sessionVersion = nextRotatedSessionVersion;
+          target.activeSessionId = rotatedSessionId;
           const nowMs = Date.now();
           const rotatedCreatedAt = target.passwordChangedAt || new Date(nowMs).toISOString();
           refreshedCsrf = generateToken(24);
@@ -119651,6 +120451,7 @@ data: ${JSON.stringify({ userId: actor.userId, role: actor.role, timestamp: (/* 
               JSON.stringify({
                 r: generateToken(6),
                 sid: rotatedSessionId,
+                sv: nextRotatedSessionVersion,
                 u: target.userId,
                 role: target.role,
                 rm: Boolean(currentSess.rememberMe),

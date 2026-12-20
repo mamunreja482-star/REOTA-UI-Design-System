@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   LayoutDashboard,
   Users,
@@ -91,6 +91,7 @@ interface SidebarProps {
   onNavigate: (page: PageKey) => void;
   onNavigateSubmenu?: (page: PageKey, subItem: NavSubItemConfig) => void;
   mobileOpen: boolean;
+  desktopCollapsed?: boolean;
   onCloseMobile: () => void;
   unreadNotifications: number;
   logoSrc?: string | null;
@@ -110,7 +111,9 @@ const SUBMENU_ICON_MAP: Record<string, React.ComponentType<{ className?: string 
   register: ClipboardList,
   cases: FolderKanban,
   settings: Settings,
+  'annapurna-settings': Settings,
   audit: ShieldAlert,
+  'annapurna-audit': ShieldAlert,
   feedback: Star,
   dashboard: LayoutDashboard,
   'scratch-cards': Sparkles,
@@ -261,6 +264,32 @@ const GROUPS: Array<
   'System',
 ];
 
+const DEFAULT_COLLAPSED_GROUPS: Record<string, boolean> = {
+  Operations: true,
+  Finance: true,
+  'Catalog & Team': true,
+  'Reports & BI': true,
+  'Security & Access': true,
+  'Quality & Release': true,
+  System: true,
+};
+
+function formatIstClock(date: Date): string {
+  try {
+    return new Intl.DateTimeFormat('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: true,
+    })
+      .format(date)
+      .toUpperCase();
+  } catch {
+    return date.toLocaleTimeString('en-IN', { hour12: true }).toUpperCase();
+  }
+}
+
 export const Sidebar: React.FC<SidebarProps> = ({
   activePage,
   activeSubmenu = null,
@@ -269,14 +298,31 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onNavigate,
   onNavigateSubmenu,
   mobileOpen,
+  desktopCollapsed = false,
   onCloseMobile,
   unreadNotifications,
   logoSrc,
 }) => {
   const { t } = useLanguage();
-  const [collapsedGroups, setCollapsedGroups] = React.useState<Record<string, boolean>>({});
+  const [istClock, setIstClock] = useState<string>(() => formatIstClock(new Date()));
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setIstClock(formatIstClock(new Date()));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>(() => {
+    const activeGroup = SIDEBAR_NAV_ITEMS.find((i) => i.id === activePage)?.group;
+    return {
+      ...DEFAULT_COLLAPSED_GROUPS,
+      ...(activeGroup ? { [activeGroup]: false } : {}),
+    };
+  });
+
   const SIDEBAR_EXPANDED_KEY = 'mun_sidebar_expanded_parent';
-  const [expandedParent, setExpandedParent] = React.useState<PageKey | null>(() => {
+  const [expandedParent, setExpandedParent] = useState<PageKey | null>(() => {
     if (SIDEBAR_SUBMENUS[activePage]) return activePage;
     if (typeof window !== 'undefined') {
       try {
@@ -289,7 +335,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     return null;
   });
 
-  React.useEffect(() => {
+  useEffect(() => {
     if (SIDEBAR_SUBMENUS[activePage]) {
       setExpandedParent(activePage);
       if (typeof window !== 'undefined') {
@@ -357,44 +403,52 @@ export const Sidebar: React.FC<SidebarProps> = ({
     return true;
   };
 
-  const navContent = (
-    <div className="flex flex-col h-full bg-gradient-to-b from-[#071A4B] via-[#06143D] to-[#040E2B] text-white border-r border-[#122B6D] w-64 select-none">
-      {/* Sidebar Brand Header */}
-      <div className="h-16 px-3 flex items-center justify-between border-b border-white/10 shrink-0 bg-[#06143D]/80">
-        <button
-          type="button"
-          onClick={() => {
-            onNavigate(user.role === 'CUSTOMER' ? 'customer-portal' : 'dashboard');
-            onCloseMobile();
-          }}
-          className="flex items-center gap-2 min-w-0 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 rounded cursor-pointer"
-        >
-          <BrandLogo size="sm" showWordmark={false} logoSrc={logoSrc} />
-          <div className="min-w-0">
-            <div className="text-sm font-extrabold tracking-tight text-white whitespace-nowrap truncate">
-              MUN COMPUTER ERP
+  const renderNavBody = (showMobileBrandHeader: boolean) => (
+    <div className="flex flex-col h-full bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-r border-slate-200 dark:border-slate-800 w-60 select-none transition-colors">
+      {/* Mobile drawer brand header only (desktop brand sits cleanly in full-width TopNavbar) */}
+      {showMobileBrandHeader && (
+        <div className="h-14 px-3 flex items-center justify-between border-b border-slate-200 dark:border-slate-800 shrink-0 bg-white dark:bg-slate-900">
+          <button
+            type="button"
+            onClick={() => {
+              onNavigate(user.role === 'CUSTOMER' ? 'customer-portal' : 'dashboard');
+              onCloseMobile();
+            }}
+            className="flex items-center gap-2 min-w-0 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 rounded cursor-pointer"
+          >
+            <BrandLogo size="sm" showWordmark={false} logoSrc={logoSrc} />
+            <div className="min-w-0">
+              <div className="text-[13px] font-extrabold tracking-tight text-slate-900 dark:text-white whitespace-nowrap truncate">
+                MUN COMPUTER ERP
+              </div>
+              <div className="text-[10px] font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap truncate">
+                Digital Service · Better Tomorrow
+              </div>
             </div>
-            <div className="text-[10px] font-medium text-blue-200/80 whitespace-nowrap truncate">
-              Digital Service · Better Tomorrow
-            </div>
-          </div>
-        </button>
-        <button
-          type="button"
-          onClick={onCloseMobile}
-          aria-label="Close navigation menu"
-          className="lg:hidden p-1.5 rounded-md text-blue-200 hover:text-white hover:bg-white/10 cursor-pointer shrink-0"
-        >
-          <X className="h-4 w-4" />
-        </button>
-      </div>
+          </button>
+          <button
+            type="button"
+            onClick={onCloseMobile}
+            aria-label="Close navigation menu"
+            className="p-1.5 rounded-md text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
 
-      {/* Navigation Groups */}
-      <nav aria-label="Primary Sidebar" className="flex-1 overflow-y-auto px-2.5 py-3 space-y-2.5">
+      {/* Navigation Groups — Dashboard directly followed by collapsible enterprise groups */}
+      <nav aria-label="Primary Sidebar" className="flex-1 overflow-y-auto px-3 py-3 space-y-2">
         {GROUPS.map((group) => {
-          const items = SIDEBAR_NAV_ITEMS.filter(
-            (item) => item.group === group && canSeeNav(item.id, item.requiredPermission)
-          );
+          const items = SIDEBAR_NAV_ITEMS.filter((item) => {
+            if (item.group !== group) return false;
+            if (!canSeeNav(item.id, item.requiredPermission)) return false;
+            // On Overview, keep the clean single Dashboard entry at top (other items live in their collapsible groups)
+            if (group === 'Overview' && item.id !== 'dashboard' && user.role !== 'CUSTOMER') {
+              return false;
+            }
+            return true;
+          });
           if (items.length === 0) return null;
           const isCollapsed = Boolean(collapsedGroups[group]);
 
@@ -405,12 +459,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   type="button"
                   onClick={() => toggleGroup(group)}
                   aria-expanded={!isCollapsed}
-                  className="w-full flex items-center justify-between px-2.5 py-1.5 rounded bg-white/[0.05] hover:bg-white/[0.1] text-[10.5px] font-bold text-blue-200/85 tracking-wider uppercase transition-colors cursor-pointer"
+                  className="w-full flex items-center justify-between px-2 py-1.5 rounded-md hover:bg-slate-50 dark:hover:bg-slate-800/70 text-[10.5px] font-bold text-slate-500 dark:text-slate-400 tracking-wider uppercase transition-colors cursor-pointer"
                 >
                   <span className="truncate">{t.navGroups[group] ?? group}</span>
-                  <ChevronDown
-                    className={`h-3.5 w-3.5 text-blue-300/75 shrink-0 transition-transform duration-200 ${
-                      isCollapsed ? '-rotate-90' : 'rotate-0'
+                  <ChevronRight
+                    className={`h-3.5 w-3.5 text-slate-400 dark:text-slate-500 shrink-0 transition-transform duration-200 ${
+                      isCollapsed ? 'rotate-0' : 'rotate-90'
                     }`}
                   />
                 </button>
@@ -467,16 +521,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
                               onClick={handleParentClick}
                               aria-current={isActive && !hasSubmenus ? 'page' : undefined}
                               aria-expanded={hasSubmenus ? isParentExpanded : undefined}
-                              className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-md text-[13px] transition-colors duration-150 cursor-pointer whitespace-nowrap ${
+                              className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-[13px] transition-colors duration-150 cursor-pointer whitespace-nowrap ${
                                 isActive
-                                  ? 'bg-gradient-to-r from-[#1460E0] to-[#0D4BBF] text-white font-semibold shadow-sm'
-                                  : 'text-slate-200/90 hover:bg-white/10 hover:text-white'
+                                  ? 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white font-semibold border border-slate-200 dark:border-slate-700'
+                                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-white border border-transparent'
                               }`}
                             >
                               <span className="flex items-center gap-2.5 min-w-0">
                                 <Icon
                                   className={`h-4 w-4 shrink-0 ${
-                                    isActive ? 'text-white' : 'text-blue-200/80'
+                                    isActive
+                                      ? 'text-slate-900 dark:text-white'
+                                      : 'text-slate-400 dark:text-slate-400'
                                   }`}
                                 />
                                 <span className="truncate">
@@ -493,7 +549,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                                 {hasSubmenus && !isParentExpanded && parentLiveCount > 0 && (
                                   <span
                                     title="Pending requests"
-                                    className="text-[10px] font-mono tabular-nums font-bold px-1.5 py-0.5 rounded bg-amber-500 text-[#040E2B]"
+                                    className="text-[10px] font-mono tabular-nums font-bold px-1.5 py-0.5 rounded bg-amber-500 text-slate-950"
                                   >
                                     {parentLiveCount}
                                   </span>
@@ -514,12 +570,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
                                         toggleParent(item.id);
                                       }
                                     }}
-                                    className="p-0.5 rounded hover:bg-white/15"
+                                    className="p-0.5 rounded hover:bg-slate-200 dark:hover:bg-slate-700"
                                   >
                                     <ChevronDown
-                                      className={`h-3.5 w-3.5 transition-transform duration-200 ${
-                                        isActive ? 'text-white/90' : 'text-blue-200/75'
-                                      } ${isParentExpanded ? 'rotate-0' : '-rotate-90'}`}
+                                      className={`h-3.5 w-3.5 text-slate-400 transition-transform duration-200 ${
+                                        isParentExpanded ? 'rotate-0' : '-rotate-90'
+                                      }`}
                                     />
                                   </span>
                                 )}
@@ -536,7 +592,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                               }`}
                             >
                               <div className="overflow-hidden">
-                                <ul className="ml-4 pl-2.5 border-l border-blue-400/25 space-y-0.5 py-0.5">
+                                <ul className="ml-4 pl-2.5 border-l border-slate-200 dark:border-slate-700 space-y-0.5 py-0.5">
                                   {visibleSubItems.map((sub) => {
                                     const SubIcon = SUBMENU_ICON_MAP[sub.key] ?? ChevronRight;
                                     const isSubActive =
@@ -564,14 +620,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
                                           aria-current={isSubActive ? 'page' : undefined}
                                           className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md text-[12px] transition-colors duration-150 cursor-pointer whitespace-nowrap ${
                                             isSubActive
-                                              ? 'bg-[#1D6BFF]/30 text-white font-semibold ring-1 ring-inset ring-blue-300/35'
-                                              : 'text-blue-100/78 hover:bg-white/10 hover:text-white'
+                                              ? 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white font-semibold'
+                                              : 'text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-white'
                                           }`}
                                         >
                                           <span className="flex items-center gap-2 min-w-0">
                                             <SubIcon
                                               className={`h-3.5 w-3.5 shrink-0 ${
-                                                isSubActive ? 'text-blue-200' : 'text-blue-300/65'
+                                                isSubActive
+                                                  ? 'text-slate-900 dark:text-white'
+                                                  : 'text-slate-400 dark:text-slate-500'
                                               }`}
                                             />
                                             <span className="truncate">{sub.label}</span>
@@ -581,8 +639,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                                               data-testid={`sidebar-count-${item.id}-${sub.key}`}
                                               className={`text-[10px] font-mono tabular-nums font-bold px-1.5 py-0.5 rounded shrink-0 ${
                                                 liveVal > 0
-                                                  ? 'bg-amber-500 text-[#040E2B]'
-                                                  : 'bg-white/10 text-blue-200/80'
+                                                  ? 'bg-amber-500 text-slate-950'
+                                                  : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
                                               }`}
                                             >
                                               {liveVal}
@@ -607,14 +665,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
         })}
       </nav>
 
-      {/* Quiet Brand Footer */}
-      <div className="px-4 py-3 border-t border-white/10 text-xs text-blue-200/75 shrink-0 bg-[#040E2B]/90">
-        <div className="font-semibold text-white truncate">{BRAND.name}</div>
-        <div className="mt-0.5 font-mono text-[11px] text-blue-200/80 truncate">
+      {/* Bottom-left Footer with Live Ticking IST Clock */}
+      <div className="mun-sidebar-footer px-4 py-3 border-t border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400 shrink-0 bg-white dark:bg-slate-900">
+        <div className="font-bold text-slate-900 dark:text-white truncate uppercase tracking-tight">
+          {BRAND.name}
+        </div>
+        <div className="mt-0.5 font-mono text-[11px] text-slate-500 dark:text-slate-400 truncate uppercase">
           {user.userId} · {user.role}
         </div>
-        <div className="mt-0.5 tabular-nums text-[11px] text-blue-300/70">
-          v{BRAND.version} · Phase 09 QA & Release
+        <div
+          className="mt-0.5 font-mono tabular-nums text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap"
+          aria-live="off"
+        >
+          v{BRAND.version} · {istClock} IST
         </div>
       </div>
     </div>
@@ -622,8 +685,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   return (
     <>
-      {/* Desktop Fixed Sidebar */}
-      <aside className="hidden lg:block shrink-0 h-full min-h-0 no-print">{navContent}</aside>
+      {/* Desktop Sidebar */}
+      {!desktopCollapsed && (
+        <aside className="hidden lg:block shrink-0 h-full min-h-0 no-print">
+          {renderNavBody(false)}
+        </aside>
+      )}
 
       {/* Mobile / Tablet Slide-over Drawer */}
       {mobileOpen && (
@@ -634,10 +701,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
           aria-label="Mobile Navigation"
         >
           <div
-            className="fixed inset-0 bg-[#0B132B]/55"
+            className="fixed inset-0 bg-slate-950/50"
             onClick={onCloseMobile}
           />
-          <div className="relative z-10 h-full">{navContent}</div>
+          <div className="relative z-10 h-full">{renderNavBody(true)}</div>
         </div>
       )}
     </>

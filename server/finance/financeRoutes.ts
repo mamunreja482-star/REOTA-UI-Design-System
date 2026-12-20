@@ -21,6 +21,7 @@ import { detectImageMimeFromBytes } from '../../shared/photoPolicy.js';
 import {
   commitRecordRevision,
   commitRecordRevisionsAtomic,
+  deleteDocInFirestore,
   executeIdempotentMutation,
   fastCloneSnapshotValue,
   hasContextDurableOrUncertainWrites,
@@ -1413,6 +1414,14 @@ export function registerFinanceRoutes(
         record: emp as unknown as Record<string, unknown>,
         actorUserId: actor.userId,
       });
+      finance.securityStore.addAuditLog({
+        actorUserId: actor.userId,
+        action: 'UPDATE_EMPLOYEE_PAYROLL',
+        targetType: 'employee',
+        targetId: emp.empId,
+        details: `Updated ${emp.empId} (${emp.fullName}): Status=${emp.status}, Basic=${emp.basicSalary}, HRA=${emp.hra}, Allow=${emp.allowances}, PF=${emp.pfDeduction}, TDS=${emp.tdsDeduction}${statusReason ? `, Reason=${sanitizeText(String(statusReason)).slice(0, 160)}` : ''}.`,
+        ipAddress: req.socket?.remoteAddress || '127.0.0.1',
+      });
       return ok(res, emp, `Employee ${emp.empId} updated.`);
     } catch (err) {
       if (!hasContextDurableOrUncertainWrites(operationContextStorage.getStore())) {
@@ -1474,6 +1483,18 @@ export function registerFinanceRoutes(
               'REASON_REQUIRED'
             );
           }
+          const cleanRemarks =
+            typeof b.remarks === 'string' && b.remarks.trim()
+              ? sanitizeText(b.remarks).slice(0, 300)
+              : existing?.remarks;
+          const prevAuditHistory = Array.isArray(existing?.auditHistory) ? existing.auditHistory : [];
+          const auditEntry = {
+            at: now,
+            actorUserId: actor.userId,
+            fromStatus: existing ? existing.status : null,
+            toStatus: status,
+            ...(cleanRemarks ? { reason: cleanRemarks } : {}),
+          };
           const record = {
             ...(existing ?? {}),
             source: existing?.source ?? ('Admin' as const),
@@ -1485,10 +1506,11 @@ export function registerFinanceRoutes(
             checkInTime: String(existing?.checkInTime || b.checkInTime || now),
             checkOutTime: typeof b.checkOutTime === 'string' ? b.checkOutTime : existing?.checkOutTime,
             status,
-            remarks: typeof b.remarks === 'string' ? sanitizeText(b.remarks) : existing?.remarks,
+            remarks: cleanRemarks,
             markedBy: actor.userId,
             createdAt: existing?.createdAt || now,
             updatedAt: now,
+            auditHistory: [...prevAuditHistory, auditEntry],
           };
 
           if (existingIdx >= 0) {
@@ -1505,6 +1527,16 @@ export function registerFinanceRoutes(
             actorUserId: actor.userId,
             requireExpectedIfExisting: Boolean(existing),
           });
+          if (existing) {
+            finance.securityStore.addAuditLog({
+              actorUserId: actor.userId,
+              action: 'ATTENDANCE_CORRECTED',
+              targetType: 'attendance',
+              targetId: attendanceId,
+              details: `Corrected attendance for ${record.employeeName} (${empId}) on ${datePart}: ${existing.status} -> ${status}${cleanRemarks ? ` · Reason: ${cleanRemarks}` : ''}.`,
+              ipAddress: req.socket?.remoteAddress || '127.0.0.1',
+            });
+          }
           return { record, wasExisting: Boolean(existing) };
         },
       });
@@ -2347,7 +2379,11 @@ export function registerFinanceRoutes(
         actorUserId: actor.userId,
         lockKey: `finance:payroll:run:${monthCode}`,
         run: async () => {
-          if (finance.payrollRuns.some((r) => r.monthCode === monthCode)) {
+          if (
+            finance.payrollRuns.some(
+              (r) => r.monthCode === monthCode && r.status !== 'Voided' && r.status !== 'REVERSED'
+            )
+          ) {
             throw new FirestorePersistenceError(
               `Payroll run for ${monthCode} already posted (duplicate payroll blocked).`,
               400,
@@ -2515,6 +2551,329 @@ export function registerFinanceRoutes(
         return fail(res, err.message, err.statusCode);
       }
       return fail(res, err instanceof Error ? err.message : 'Payroll run failed.', 422);
+    }
+  });
+
+  app.post('/api/finance/payroll/:runId/void', requireAuth, async (req: AuthedRequest, res) => {
+    const actor = requireFinancePerm(req, res, 'finance_engine', 'FINANCIAL');
+    if (!actor) return;
+    if (actor.role !== 'ADMIN') {
+      return fail(res, 'Admin privileges are required to void or reverse a payroll batch.', 403);
+    }
+
+    const runId = sanitizeText(String(req.params.runId || '').trim());
+    const reason = sanitizeText(String(req.body?.reason || '').trim()).slice(0, 300);
+    if (!runId) {
+      return fail(res, 'Valid payroll batch ID is required.', 422);
+    }
+    if (reason.length < 3) {
+      return fail(res, 'A void/reversal reason (minimum 3 characters) is required.', 422);
+    }
+
+    const finSnap = fastCloneSnapshotValue(finance.exportSnapshot());
+    const prevExpensesSnap = fastCloneSnapshotValue(finance.erpStore.expenses);
+    try {
+      const { duplicate, result } = await executeIdempotentMutation({
+        req,
+        res,
+        scope: `finance:payroll:void:${runId}`,
+        actorUserId: actor.userId,
+        lockKey: `finance:payroll:void:${runId}`,
+        run: async () => {
+          const run = finance.payrollRuns.find((r) => r.runId === runId);
+          if (!run) {
+            throw Object.assign(new Error(`Payroll batch ${runId} not found.`), { statusCode: 404 });
+          }
+          if (run.status === 'Voided' || run.status === 'REVERSED') {
+            throw Object.assign(new Error(`Payroll batch ${runId} is already voided.`), { statusCode: 400 });
+          }
+
+          const nowIso = new Date().toISOString();
+          const todayIst = new Date(Date.now() + 19800000).toISOString().slice(0, 10);
+          const atomicEntries: Parameters<typeof commitRecordRevisionsAtomic>[0]['entries'] = [];
+          let reversalVoucherNo: string | null = run.reversalVoucherNo ?? null;
+
+          const orig = finance.vouchers.find((x) => x.voucherNo === run.voucherNo);
+          if (orig && orig.status === 'Posted' && !orig.reversedVoucherNo) {
+            const reversal = finance.postSystemVoucher({
+              idempotencyKey: `payroll-void-rev:${runId}:${orig.voucherNo}`,
+              entityCode: orig.entityCode,
+              branchCode: orig.branchCode,
+              costCenter: orig.costCenter,
+              voucherDate: todayIst,
+              voucherType: 'Reversal',
+              referenceType: 'PAYROLL_REVERSAL',
+              referenceId: run.runId,
+              narration: `PAYROLL VOID REVERSAL of ${run.runId} (${orig.voucherNo}): ${reason}`,
+              createdBy: actor.userId,
+              approvedBy: actor.userId,
+              lines: orig.lines.map((l) => ({
+                accountCode: l.accountCode,
+                partyType: l.partyType,
+                partyId: l.partyId,
+                costCenter: l.costCenter,
+                debitAmount: l.creditAmount,
+                creditAmount: l.debitAmount,
+                description: `Contra reversal for voided payroll ${run.runId} (${orig.voucherNo})`,
+              })),
+            });
+            reversal.reversalOfVoucherNo = orig.voucherNo;
+            orig.status = 'Reversed';
+            orig.reversedVoucherNo = reversal.voucherNo;
+            reversalVoucherNo = reversal.voucherNo;
+
+            atomicEntries.push(
+              {
+                collection: 'financeVouchers',
+                docId: reversal.voucherNo,
+                record: reversal as unknown as Record<string, unknown>,
+                requireExpectedIfExisting: false,
+                uniqueRefs: [
+                  {
+                    namespace: 'voucher_reversal',
+                    key: orig.voucherNo,
+                    message: `Voucher ${orig.voucherNo} was already reversed in Cloud Firestore.`,
+                  },
+                ],
+              },
+              {
+                collection: 'financeVouchers',
+                docId: orig.voucherNo,
+                record: orig as unknown as Record<string, unknown>,
+                requireExpectedIfExisting: false,
+              }
+            );
+          }
+
+          let reversedExpenseNo: string | null = null;
+          if (run.expenseVoucherNo) {
+            const exp = finance.erpStore.expenses.find((e) => e.voucherNo === run.expenseVoucherNo);
+            if (exp && exp.status !== 'Reversed') {
+              exp.status = 'Reversed';
+              exp.reversedBy = actor.userId;
+              exp.updatedAt = nowIso;
+              reversedExpenseNo = exp.voucherNo;
+              atomicEntries.push({
+                collection: 'expenses',
+                docId: exp.voucherNo,
+                record: exp as unknown as Record<string, unknown>,
+                requireExpectedIfExisting: false,
+              });
+            }
+          }
+
+          run.status = 'Voided';
+          run.voidReason = reason;
+          run.voidedBy = actor.userId;
+          run.voidedAt = nowIso;
+          if (reversalVoucherNo) {
+            run.reversalVoucherNo = reversalVoucherNo;
+          }
+
+          atomicEntries.push({
+            collection: 'payrollRuns',
+            docId: run.runId,
+            record: run as unknown as Record<string, unknown>,
+            requireExpectedIfExisting: false,
+          });
+
+          finance.recomputeCounterBalances();
+          await commitRecordRevisionsAtomic({
+            req,
+            actorUserId: actor.userId,
+            entries: atomicEntries,
+          });
+          finance.saveEncryptedSnapshotToDisk();
+          finance.securityStore.addAuditLog({
+            actorUserId: actor.userId,
+            action: 'PAYROLL_BATCH_VOIDED',
+            targetType: 'payroll_run',
+            targetId: run.runId,
+            details: `Voided payroll batch ${run.runId} (${run.monthCode}) · Voucher: ${run.voucherNo}${reversalVoucherNo ? ` · Reversal: ${reversalVoucherNo}` : ''}${reversedExpenseNo ? ` · Expense reversed: ${reversedExpenseNo}` : ''} · Gross: ${run.grossTotal}, Deductions: ${run.totalDeductions}, Net: ${run.netPayableTotal} · Reason: ${reason}.`,
+            ipAddress: req.socket?.remoteAddress || '127.0.0.1',
+          });
+          return { run, reversalVoucherNo };
+        },
+      });
+      if (duplicate) {
+        return ok(res, result, `Payroll ${runId} already voided (idempotent replay).`, 200);
+      }
+      return ok(
+        res,
+        result,
+        result.reversalVoucherNo
+          ? `Payroll ${runId} voided & reversed via ${result.reversalVoucherNo}.`
+          : `Payroll ${runId} voided.`
+      );
+    } catch (err) {
+      if (!hasContextDurableOrUncertainWrites(operationContextStorage.getStore())) {
+        finance.hydrateSnapshot(finSnap);
+        finance.erpStore.expenses = prevExpensesSnap;
+      }
+      if (err instanceof FirestorePersistenceError) {
+        return fail(res, err.message, err.statusCode);
+      }
+      const statusCode = (err as { statusCode?: number })?.statusCode || 422;
+      return fail(res, err instanceof Error ? err.message : 'Payroll void failed.', statusCode);
+    }
+  });
+
+  app.delete('/api/finance/payroll/:runId', requireAuth, async (req: AuthedRequest, res) => {
+    const actor = requireFinancePerm(req, res, 'finance_engine', 'FINANCIAL');
+    if (!actor) return;
+    if (actor.role !== 'ADMIN') {
+      return fail(res, 'Admin privileges are required to permanently delete a payroll batch.', 403);
+    }
+
+    const runId = sanitizeText(String(req.params.runId || '').trim());
+    const confirmRunId = sanitizeText(String(req.body?.confirmRunId || '').trim());
+    const reason = sanitizeText(String(req.body?.reason || '').trim()).slice(0, 300);
+    if (!runId) {
+      return fail(res, 'Valid payroll batch ID is required.', 422);
+    }
+    if (confirmRunId !== runId) {
+      return fail(res, `Confirmation mismatch: type exact Batch ID "${runId}" to delete.`, 422);
+    }
+    if (reason.length < 3) {
+      return fail(res, 'A deletion reason (minimum 3 characters) is required.', 422);
+    }
+
+    const finSnap = fastCloneSnapshotValue(finance.exportSnapshot());
+    const prevExpensesSnap = fastCloneSnapshotValue(finance.erpStore.expenses);
+    try {
+      const { duplicate, result } = await executeIdempotentMutation({
+        req,
+        res,
+        scope: `finance:payroll:delete:${runId}`,
+        actorUserId: actor.userId,
+        lockKey: `finance:payroll:delete:${runId}`,
+        run: async () => {
+          const runIdx = finance.payrollRuns.findIndex((r) => r.runId === runId);
+          if (runIdx < 0) {
+            throw Object.assign(new Error(`Payroll batch ${runId} not found.`), { statusCode: 404 });
+          }
+          const run = finance.payrollRuns[runIdx];
+          const nowIso = new Date().toISOString();
+          const todayIst = new Date(Date.now() + 19800000).toISOString().slice(0, 10);
+          const atomicEntries: Parameters<typeof commitRecordRevisionsAtomic>[0]['entries'] = [];
+          let reversalVoucherNo: string | null = run.reversalVoucherNo ?? null;
+
+          const orig = finance.vouchers.find((x) => x.voucherNo === run.voucherNo);
+          if (orig && orig.status === 'Posted' && !orig.reversedVoucherNo) {
+            const reversal = finance.postSystemVoucher({
+              idempotencyKey: `payroll-del-rev:${runId}:${orig.voucherNo}`,
+              entityCode: orig.entityCode,
+              branchCode: orig.branchCode,
+              costCenter: orig.costCenter,
+              voucherDate: todayIst,
+              voucherType: 'Reversal',
+              referenceType: 'PAYROLL_DELETE_REVERSAL',
+              referenceId: run.runId,
+              narration: `PAYROLL DELETE REVERSAL of ${run.runId} (${orig.voucherNo}): ${reason}`,
+              createdBy: actor.userId,
+              approvedBy: actor.userId,
+              lines: orig.lines.map((l) => ({
+                accountCode: l.accountCode,
+                partyType: l.partyType,
+                partyId: l.partyId,
+                costCenter: l.costCenter,
+                debitAmount: l.creditAmount,
+                creditAmount: l.debitAmount,
+                description: `Contra reversal for deleted payroll ${run.runId} (${orig.voucherNo})`,
+              })),
+            });
+            reversal.reversalOfVoucherNo = orig.voucherNo;
+            orig.status = 'Reversed';
+            orig.reversedVoucherNo = reversal.voucherNo;
+            reversalVoucherNo = reversal.voucherNo;
+
+            atomicEntries.push(
+              {
+                collection: 'financeVouchers',
+                docId: reversal.voucherNo,
+                record: reversal as unknown as Record<string, unknown>,
+                requireExpectedIfExisting: false,
+                uniqueRefs: [
+                  {
+                    namespace: 'voucher_reversal',
+                    key: orig.voucherNo,
+                    message: `Voucher ${orig.voucherNo} was already reversed in Cloud Firestore.`,
+                  },
+                ],
+              },
+              {
+                collection: 'financeVouchers',
+                docId: orig.voucherNo,
+                record: orig as unknown as Record<string, unknown>,
+                requireExpectedIfExisting: false,
+              }
+            );
+          }
+
+          let reversedExpenseNo: string | null = null;
+          if (run.expenseVoucherNo) {
+            const exp = finance.erpStore.expenses.find((e) => e.voucherNo === run.expenseVoucherNo);
+            if (exp && exp.status !== 'Reversed') {
+              exp.status = 'Reversed';
+              exp.reversedBy = actor.userId;
+              exp.updatedAt = nowIso;
+              reversedExpenseNo = exp.voucherNo;
+              atomicEntries.push({
+                collection: 'expenses',
+                docId: exp.voucherNo,
+                record: exp as unknown as Record<string, unknown>,
+                requireExpectedIfExisting: false,
+              });
+            }
+          }
+
+          finance.payrollRuns.splice(runIdx, 1);
+          finance.recomputeCounterBalances();
+
+          if (atomicEntries.length > 0) {
+            await commitRecordRevisionsAtomic({
+              req,
+              actorUserId: actor.userId,
+              entries: atomicEntries,
+            });
+          }
+          await deleteDocInFirestore('payrollRuns', run.runId);
+          finance.saveEncryptedSnapshotToDisk();
+          finance.securityStore.addAuditLog({
+            actorUserId: actor.userId,
+            action: 'PAYROLL_BATCH_DELETED',
+            targetType: 'payroll_run',
+            targetId: run.runId,
+            details: `Permanently deleted payroll batch ${run.runId} (${run.monthCode}) · DeletedBy: ${actor.userId} · At: ${nowIso} · Voucher: ${run.voucherNo}${reversalVoucherNo ? ` · Reversal: ${reversalVoucherNo}` : ''}${reversedExpenseNo ? ` · Expense reversed: ${reversedExpenseNo}` : ''} · Employees: ${run.employeeCount} · Gross: ${run.grossTotal}, Deductions: ${run.totalDeductions}, Net: ${run.netPayableTotal} · Reason: ${reason}.`,
+            ipAddress: req.socket?.remoteAddress || '127.0.0.1',
+          });
+          return {
+            deletedRunId: run.runId,
+            voucherNo: run.voucherNo,
+            reversalVoucherNo,
+          };
+        },
+      });
+      if (duplicate) {
+        return ok(res, result, `Payroll ${runId} already deleted (idempotent replay).`, 200);
+      }
+      return ok(
+        res,
+        result,
+        result.reversalVoucherNo
+          ? `Payroll ${runId} permanently deleted; GL voucher ${result.voucherNo} reversed via ${result.reversalVoucherNo}.`
+          : `Payroll ${runId} permanently deleted.`
+      );
+    } catch (err) {
+      if (!hasContextDurableOrUncertainWrites(operationContextStorage.getStore())) {
+        finance.hydrateSnapshot(finSnap);
+        finance.erpStore.expenses = prevExpensesSnap;
+      }
+      if (err instanceof FirestorePersistenceError) {
+        return fail(res, err.message, err.statusCode);
+      }
+      const statusCode = (err as { statusCode?: number })?.statusCode || 422;
+      return fail(res, err instanceof Error ? err.message : 'Payroll delete failed.', statusCode);
     }
   });
 

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, ArrowLeft, Plus, Trash2, UserPlus } from 'lucide-react';
 import {
   DynamicFormFieldDef,
@@ -1474,16 +1474,44 @@ export const ApplicationCreateWizard: React.FC<ApplicationCreateWizardProps> = (
     }
   };
 
-  const filteredCustomers = useMemo(() => {
-    const q = customerSearch.trim().toLowerCase();
-    return customers.filter(
-      (c) =>
-        !q ||
-        c.fullName.toLowerCase().includes(q) ||
-        c.customerId.toLowerCase().includes(q) ||
-        c.mobile.toLowerCase().includes(q)
+  const doesCustomerMatchQuery = useCallback((c: ErpCustomerItem, rawQuery: string) => {
+    const q = rawQuery.trim().toLowerCase();
+    if (!q) return true;
+    const qDigits = q.replace(/\D/g, '');
+    const mobileLower = String(c.mobile || '').toLowerCase();
+    const mobileDigits = mobileLower.replace(/\D/g, '');
+    const haystack = [
+      c.fullName,
+      c.customerId,
+      c.mobile,
+      c.village,
+      c.presentAddress,
+      c.permanentAddress,
+      c.blockMunicipality,
+      c.district,
+      (c as ErpCustomerItem & { referenceNo?: string; customerRefNo?: string }).referenceNo,
+      (c as ErpCustomerItem & { referenceNo?: string; customerRefNo?: string }).customerRefNo,
+    ]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+    return (
+      haystack.includes(q) ||
+      (qDigits.length >= 2 && mobileDigits.includes(qDigits))
     );
-  }, [customers, customerSearch]);
+  }, []);
+
+  const filteredCustomers = useMemo(() => {
+    return customers.filter((c) => doesCustomerMatchQuery(c, customerSearch));
+  }, [customers, customerSearch, doesCustomerMatchQuery]);
+
+  const activeMatchedCustomer = useMemo(() => {
+    if (!selectedCustomer) return null;
+    if (!customerSearch.trim()) return selectedCustomer;
+    return doesCustomerMatchQuery(selectedCustomer, customerSearch)
+      ? selectedCustomer
+      : null;
+  }, [selectedCustomer, customerSearch, doesCustomerMatchQuery]);
 
   const filteredServices = useMemo(() => {
     const q = serviceSearch.trim().toLowerCase();
@@ -1752,24 +1780,86 @@ export const ApplicationCreateWizard: React.FC<ApplicationCreateWizardProps> = (
             </div>
           ) : (
             <>
-              <input
-                type="search"
-                value={customerSearch}
-                onChange={(e) => setCustomerSearch(e.target.value)}
-                placeholder="Filter customers by name, MCC ID or mobile..."
-                className="w-full h-8 px-2.5 border border-slate-300 dark:border-neutral-700 rounded bg-white dark:bg-[#070D1F]"
-              />
+              <div className="space-y-2">
+                <input
+                  type="search"
+                  value={customerSearch}
+                  onChange={(e) => {
+                    const nextQuery = e.target.value;
+                    setCustomerSearch(nextQuery);
+                    if (
+                      nextQuery.trim() &&
+                      selectedCustomer &&
+                      !doesCustomerMatchQuery(selectedCustomer, nextQuery)
+                    ) {
+                      setSelectedCustomerId('');
+                    }
+                  }}
+                  placeholder="Search name, MCC ID, mobile, village or address..."
+                  aria-label="Filter customers by name, MCC ID, mobile, village or address"
+                  className="w-full h-8 px-2.5 border border-slate-300 dark:border-neutral-700 rounded bg-white dark:bg-[#070D1F]"
+                />
+                {customerSearch.trim() && (
+                  <div className="rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#070D1F] max-h-44 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+                    {filteredCustomers.length === 0 ? (
+                      <div className="px-2.5 py-2 text-[11px] text-slate-500 dark:text-slate-400">
+                        No matching customers found for &ldquo;{customerSearch.trim()}&rdquo;.
+                      </div>
+                    ) : (
+                      filteredCustomers.slice(0, 50).map((c) => {
+                        const isChosen = activeMatchedCustomer?.customerId === c.customerId;
+                        return (
+                          <button
+                            key={c.customerId}
+                            type="button"
+                            onClick={() => {
+                              setSelectedCustomerId(c.customerId);
+                              setCustomerSearch('');
+                            }}
+                            className={`w-full text-left px-2.5 py-1.5 transition-colors cursor-pointer ${
+                              isChosen
+                                ? 'bg-[#0D2A6C]/10 dark:bg-blue-900/40 text-[#0D2A6C] dark:text-blue-200'
+                                : 'hover:bg-slate-50 dark:hover:bg-slate-800/70'
+                            }`}
+                          >
+                            <div className="font-semibold flex items-center justify-between gap-2">
+                              <span className="truncate">{c.fullName}</span>
+                              <span className="font-mono text-[10px] text-slate-500 shrink-0">
+                                {c.customerId}
+                              </span>
+                            </div>
+                            <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                              {formatIndianMobile(c.mobile)}
+                              {c.village || c.presentAddress
+                                ? ` · ${c.village || c.presentAddress}`
+                                : ''}
+                              {!isCustomerStatusActive(c.status) ? ` · [${c.status}]` : ''}
+                            </div>
+                          </button>
+                        );
+                      })
+                    )}
+                    {filteredCustomers.length > 50 && (
+                      <div className="px-2.5 py-1 text-[10px] text-slate-500 bg-slate-50 dark:bg-slate-900">
+                        Showing first 50 of {filteredCustomers.length} matches. Refine your search.
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
               <select
-                value={selectedCustomer?.customerId || selectedCustomerId}
+                value={activeMatchedCustomer?.customerId || ''}
                 onChange={(e) => setSelectedCustomerId(e.target.value)}
                 className="w-full h-9 px-2.5 border border-slate-300 dark:border-neutral-700 rounded bg-white dark:bg-[#070D1F]"
               >
-                <option value="">-- Choose Customer --</option>
-                {(selectedCustomer &&
-                !filteredCustomers.some((c) => c.customerId === selectedCustomer.customerId)
-                  ? [selectedCustomer, ...filteredCustomers]
-                  : filteredCustomers
-                ).map((c) => (
+                <option value="">
+                  {customerSearch.trim()
+                    ? filteredCustomers.length === 0
+                      ? '-- No matching customers --'
+                      : `-- Select from ${filteredCustomers.length} match${filteredCustomers.length === 1 ? '' : 'es'} --`
+                    : '-- Choose Customer --'}
+                </option>
+                {filteredCustomers.map((c) => (
                   <option key={c.customerId} value={c.customerId}>
                     {c.customerId} — {c.fullName} ({formatIndianMobile(c.mobile)})
                     {!isCustomerStatusActive(c.status) ? ` [${c.status}]` : ''}
@@ -1779,14 +1869,14 @@ export const ApplicationCreateWizard: React.FC<ApplicationCreateWizardProps> = (
             </>
           )}
 
-          {selectedCustomer && (
+          {activeMatchedCustomer && (
             <div className="p-2.5 bg-[#F4F6FA] dark:bg-[#070D1F] border border-slate-200 dark:border-slate-800 rounded space-y-0.5">
               <div className="font-semibold">
-                {selectedCustomer.fullName} · {selectedCustomer.customerId} · {formatIndianMobile(selectedCustomer.mobile)}
+                {activeMatchedCustomer.fullName} · {activeMatchedCustomer.customerId} · {formatIndianMobile(activeMatchedCustomer.mobile)}
               </div>
               <div className="text-neutral-500">
-                {selectedCustomer.presentAddress || selectedCustomer.village}
-                {selectedCustomer.country ? `, ${selectedCustomer.country}` : ', India'}
+                {activeMatchedCustomer.presentAddress || activeMatchedCustomer.village}
+                {activeMatchedCustomer.country ? `, ${activeMatchedCustomer.country}` : ', India'}
               </div>
             </div>
           )}

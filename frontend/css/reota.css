@@ -7,9 +7,9 @@
  * ============================================================================ */
 
 :root {
-  --mun-bg: #fafafa;
+  --mun-bg: #f4f7fc;
   --mun-surface: #ffffff;
-  --mun-border: #e5e7eb;
+  --mun-border: #e2e8f0;
   --mun-ink: #0f172a;
   --mun-muted: #64748b;
   --mun-navy: #0f172a;
@@ -18,11 +18,12 @@
 }
 
 .dark {
-  --mun-bg: #09090b;
-  --mun-surface: #111827;
-  --mun-border: #1f2937;
+  --mun-bg: #020617;
+  --mun-surface: #0f172a;
+  --mun-border: #1e293b;
   --mun-ink: #f8fafc;
   --mun-muted: #94a3b8;
+  color-scheme: dark;
 }
 
 @layer utilities {
@@ -75,12 +76,17 @@
 
 /* Workspace Canvas */
 html:not(.dark) body:not(:has(.mun-login-shell)) {
-  background-color: #fafafa;
+  background-color: #f4f7fc;
   color: #0f172a;
 }
 
+html.dark body:not(:has(.mun-login-shell)) {
+  background-color: #020617;
+  color: #f8fafc;
+}
+
 html:not(.dark) #root > div.min-h-screen.flex {
-  background-color: #fafafa !important;
+  background-color: #f4f7fc !important;
   color: #0f172a !important;
 }
 
@@ -90,20 +96,19 @@ html:not(.dark) div[role="dialog"][aria-label="Mobile Navigation"] > div.relativ
   background-color: #ffffff !important;
   background-image: none !important;
   color: #0f172a !important;
-  border-right: 1px solid #e5e7eb !important;
+  border-right: 1px solid #e2e8f0 !important;
 }
 
-/* Sidebar Brand Header & Quiet Footer */
-html:not(.dark) aside > div > div:first-child,
+/* Sidebar Brand Header (mobile drawer) & Quiet Footer */
 html:not(.dark) div[role="dialog"][aria-label="Mobile Navigation"] > div.relative > div > div:first-child {
   background-color: #ffffff !important;
-  border-bottom: 1px solid #e5e7eb !important;
+  border-bottom: 1px solid #e2e8f0 !important;
 }
 
-html:not(.dark) aside > div > div:last-child,
-html:not(.dark) div[role="dialog"][aria-label="Mobile Navigation"] > div.relative > div > div:last-child {
-  background-color: #fafafa !important;
-  border-top: 1px solid #e5e7eb !important;
+html:not(.dark) aside > div > div.mun-sidebar-footer,
+html:not(.dark) div[role="dialog"][aria-label="Mobile Navigation"] > div.relative > div > div.mun-sidebar-footer {
+  background-color: #ffffff !important;
+  border-top: 1px solid #e2e8f0 !important;
   color: #64748b !important;
 }
 
@@ -174,39 +179,30 @@ html:not(.dark) header.sticky.top-0 {
   background-color: #ffffff !important;
   background-image: none !important;
   color: #0f172a !important;
-  border-bottom: 1px solid #e5e7eb !important;
+  border-bottom: 1px solid #e2e8f0 !important;
 }
 
 html:not(.dark) header.sticky.top-0 h1,
-html:not(.dark) header.sticky.top-0 button[aria-label="Open navigation menu"] {
+html:not(.dark) header.sticky.top-0 button[aria-label="Open navigation menu"],
+html:not(.dark) header.sticky.top-0 button[aria-label="Toggle sidebar"] {
   color: #0f172a !important;
 }
 
-html:not(.dark) header.sticky.top-0 [class*="text-blue-"],
-html:not(.dark) header.sticky.top-0 [class*="text-slate-"] {
-  color: #64748b !important;
-}
-
 html:not(.dark) header.sticky.top-0 button[aria-label="Open navigation menu"],
+html:not(.dark) header.sticky.top-0 button[aria-label="Toggle sidebar"],
 html:not(.dark) header.sticky.top-0 button[aria-label="Notifications"],
-html:not(.dark) header.sticky.top-0 button[aria-label*="Switch to"],
-html:not(.dark) header.sticky.top-0 button[aria-label="User account menu"],
-html:not(.dark) header.sticky.top-0 div[aria-label="Language switcher"] {
+html:not(.dark) header.sticky.top-0 button[aria-label="User account menu"] {
   background-color: #ffffff !important;
-  border: 1px solid #e5e7eb !important;
+  border: 1px solid #e2e8f0 !important;
   color: #0f172a !important;
 }
 
 html:not(.dark) header.sticky.top-0 button[aria-label="Open navigation menu"]:hover,
+html:not(.dark) header.sticky.top-0 button[aria-label="Toggle sidebar"]:hover,
 html:not(.dark) header.sticky.top-0 button[aria-label="Notifications"]:hover,
-html:not(.dark) header.sticky.top-0 button[aria-label*="Switch to"]:hover,
 html:not(.dark) header.sticky.top-0 button[aria-label="User account menu"]:hover {
   background-color: #f8fafc !important;
   border-color: #cbd5e1 !important;
-}
-
-html:not(.dark) header.sticky.top-0 button[aria-label="User account menu"] .text-white {
-  color: #0f172a !important;
 }
 
 html:not(.dark) header.sticky.top-0 button[aria-label="User account menu"] > span:first-child {
@@ -215,40 +211,23 @@ html:not(.dark) header.sticky.top-0 button[aria-label="User account menu"] > spa
   border: 1px solid #e2e8f0 !important;
 }
 
-/* Top Navbar Global Search */
-html:not(.dark) header.sticky.top-0 input[type="search"] {
-  background-color: #fafafa !important;
-  border: 1px solid #e5e7eb !important;
-  color: #0f172a !important;
-}
-
-html:not(.dark) header.sticky.top-0 input[type="search"]::placeholder {
-  color: #94a3b8 !important;
-}
-
-html:not(.dark) header.sticky.top-0 input[type="search"]:focus {
-  background-color: #ffffff !important;
-  border-color: #94a3b8 !important;
-}
-
-html:not(.dark) header.sticky.top-0 kbd {
-  background-color: #ffffff !important;
-  border: 1px solid #e5e7eb !important;
-  color: #64748b !important;
-}
-
 /* Top Navbar Language Switcher Buttons */
+html:not(.dark) header.sticky.top-0 div[aria-label="Language switcher"] {
+  background-color: #f8fafc !important;
+  border: 1px solid #e2e8f0 !important;
+}
+
 html:not(.dark) header.sticky.top-0 div[aria-label="Language switcher"] button {
   color: #475569 !important;
   background-color: transparent !important;
 }
 
 html:not(.dark) header.sticky.top-0 div[aria-label="Language switcher"] button:hover {
-  background-color: #f8fafc !important;
+  background-color: #e2e8f0 !important;
   color: #0f172a !important;
 }
 
-html:not(.dark) header.sticky.top-0 div[aria-label="Language switcher"] button[class*="bg-white"] {
+html:not(.dark) header.sticky.top-0 div[aria-label="Language switcher"] button[data-active="true"] {
   background-color: #0f172a !important;
   color: #ffffff !important;
 }
@@ -388,14 +367,20 @@ html:not(.dark) main :is(section, .rounded-xl, .rounded-lg)[class*="border-slate
 }
 
 /* Dark Mode Flat Consistency (no gradients, no shadows, thin crisp borders) */
+html.dark .erp-shell {
+  background-color: #020617 !important;
+  color: #f8fafc !important;
+}
+
 html.dark aside > div,
 html.dark div[role="dialog"][aria-label="Mobile Navigation"] > div.relative > div,
 html.dark header.sticky.top-0,
-html.dark #root > div.min-h-screen.flex footer.no-print,
+html.dark footer.no-print,
 html.dark main section[class*="from-[#061A52]"] {
   background-image: none !important;
-  background-color: #111827 !important;
-  border-color: #1f2937 !important;
+  background-color: #0f172a !important;
+  border-color: #1e293b !important;
+  color: #f1f5f9 !important;
 }
 
 html.dark nav[aria-label="Primary Sidebar"] ul button[aria-current="page"] {

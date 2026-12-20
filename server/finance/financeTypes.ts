@@ -308,8 +308,12 @@ export interface PayrollRunRecord {
   voucherNo: string;
   paymentMode?: 'Cash' | 'Bank';
   expenseVoucherNo?: string;
-  status: 'Posted' | 'Paid';
+  status: 'Posted' | 'Paid' | 'Voided' | 'REVERSED';
   processedBy: string;
+  voidReason?: string;
+  voidedBy?: string;
+  voidedAt?: string;
+  reversalVoucherNo?: string;
   slips: Array<{
     empId: string;
     fullName: string;
@@ -603,6 +607,13 @@ export interface AttendanceRecord {
   markedBy: string;
   createdAt: string;
   updatedAt: string;
+  auditHistory?: Array<{
+    at: string;
+    actorUserId: string;
+    fromStatus: string | null;
+    toStatus: string;
+    reason?: string;
+  }>;
   // HR Phase 2 (smart attendance). All optional so legacy records stay valid.
   source?: 'Admin' | 'Self';
   shiftId?: string;

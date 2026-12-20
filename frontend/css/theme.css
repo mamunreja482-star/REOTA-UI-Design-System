@@ -96,6 +96,26 @@
     display: block !important;
   }
 
+  /* Isolate standalone appointment slip viewer when printing outside a modal */
+  body:not(.mun-printing-cr80):not(:has(> .mun-print-modal-backdrop)):has(.mun-slip-viewer-print) * {
+    visibility: hidden;
+  }
+  body:not(.mun-printing-cr80):not(:has(> .mun-print-modal-backdrop)):has(.mun-slip-viewer-print) .mun-slip-viewer-print,
+  body:not(.mun-printing-cr80):not(:has(> .mun-print-modal-backdrop)):has(.mun-slip-viewer-print) .mun-slip-viewer-print * {
+    visibility: visible;
+  }
+  body:not(.mun-printing-cr80):not(:has(> .mun-print-modal-backdrop)):has(.mun-slip-viewer-print) .mun-slip-viewer-print {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+  body:not(.mun-printing-cr80):not(:has(> .mun-print-modal-backdrop)):has(.mun-slip-viewer-print) .mun-slip-viewer-print .no-print {
+    display: none !important;
+  }
+
   /* Ensure clean crisp tables across multi-page A4 printouts */
   table {
     width: 100%;

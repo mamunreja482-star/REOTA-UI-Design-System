@@ -91,6 +91,9 @@ import {
 } from './GovernanceSecurityPanels';
 import { BlockMunicipalityMasterPanel } from './BlockMunicipalityMasterPanel';
 import { WardMasterPanel } from './WardMasterPanel';
+import { AnnapurnaSettingsAdminTab } from '../../components/annapurna/AnnapurnaSettingsAdminTab';
+import { annapurnaApi } from '../../services/annapurnaFirestore';
+import type { AnnapurnaCaseAuditEntry, AnnapurnaModuleSettings } from '../../../shared/annapurnaTypes';
 
 export type MasterSettingsSectionKey =
   | 'company-profile'
@@ -116,7 +119,9 @@ export type MasterSettingsSectionKey =
   | 'reports-config'
   | 'appearance'
   | 'maintenance'
-  | 'settings-history';
+  | 'settings-history'
+  | 'annapurna-settings'
+  | 'annapurna-audit';
 
 type CategoryFilter =
   | 'All'
@@ -158,6 +163,8 @@ const SECTIONS: SectionMeta[] = [
   { id: 'appearance', label: 'Appearance Settings', category: 'System & History', managerAllowed: true, icon: Palette },
   { id: 'maintenance', label: 'Maintenance Settings', category: 'System & History', managerAllowed: false, icon: Wrench },
   { id: 'settings-history', label: 'Settings History', category: 'System & History', managerAllowed: false, icon: History },
+  { id: 'annapurna-settings', label: 'Settings', category: 'System & History', managerAllowed: false, icon: Settings2 },
+  { id: 'annapurna-audit', label: 'Audit Logs', category: 'System & History', managerAllowed: true, icon: Shield },
 ];
 
 interface MasterSettingsHubProps {
@@ -215,6 +222,16 @@ export const MasterSettingsHub: React.FC<MasterSettingsHubProps> = ({
       'Governance & Security',
       'System & History',
     ];
+    if (initialCategory === 'annapurna-settings' && isAdmin) {
+      setCategoryFilter('System & History');
+      setActiveSection('annapurna-settings');
+      return;
+    }
+    if (initialCategory === 'annapurna-audit') {
+      setCategoryFilter('System & History');
+      setActiveSection('annapurna-audit');
+      return;
+    }
     if (initialCategory && valid.includes(initialCategory as CategoryFilter)) {
       const cat = initialCategory as CategoryFilter;
       setCategoryFilter(cat);
@@ -228,6 +245,42 @@ export const MasterSettingsHub: React.FC<MasterSettingsHubProps> = ({
       }
     }
   }, [initialCategory, initialTabSeq, isAdmin]);
+
+  const [annapurnaSettings, setAnnapurnaSettings] = useState<AnnapurnaModuleSettings | null>(null);
+  const [annapurnaAuditLogs, setAnnapurnaAuditLogs] = useState<AnnapurnaCaseAuditEntry[]>([]);
+  const [annapurnaLoading, setAnnapurnaLoading] = useState(false);
+
+  const loadAnnapurnaSettings = useCallback(async () => {
+    setAnnapurnaLoading(true);
+    try {
+      const res = await annapurnaApi.getSettings();
+      setAnnapurnaSettings(res.data.settings);
+    } catch (err) {
+      onShowToast('error', 'Load Failed', extractFriendlyErrorMessage(err));
+    } finally {
+      setAnnapurnaLoading(false);
+    }
+  }, [onShowToast]);
+
+  const loadAnnapurnaAuditLogs = useCallback(async () => {
+    setAnnapurnaLoading(true);
+    try {
+      const res = await annapurnaApi.getAuditLogs();
+      setAnnapurnaAuditLogs(Array.isArray(res.data) ? res.data : []);
+    } catch (err) {
+      onShowToast('error', 'Load Failed', extractFriendlyErrorMessage(err));
+    } finally {
+      setAnnapurnaLoading(false);
+    }
+  }, [onShowToast]);
+
+  useEffect(() => {
+    if (activeSection === 'annapurna-settings' && isAdmin) {
+      void loadAnnapurnaSettings();
+    } else if (activeSection === 'annapurna-audit') {
+      void loadAnnapurnaAuditLogs();
+    }
+  }, [activeSection, isAdmin, loadAnnapurnaSettings, loadAnnapurnaAuditLogs]);
   const [loading, setLoading] = useState(true);
 
   const [baseOverview, setBaseOverview] = useState<MasterSettingsOverview | null>(null);
@@ -840,6 +893,88 @@ export const MasterSettingsHub: React.FC<MasterSettingsHubProps> = ({
         );
       case 'settings-history':
         return <SettingsHistoryPanel history={history} />;
+      case 'annapurna-settings':
+        if (!isAdmin) {
+          return (
+            <div className="bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 rounded-lg p-6 text-xs text-slate-600 dark:text-slate-300">
+              Admin access is required to manage Annapurna module settings.
+            </div>
+          );
+        }
+        if (annapurnaLoading && !annapurnaSettings) {
+          return (
+            <div className="bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 rounded-lg p-6 text-xs text-slate-500">
+              Loading settings...
+            </div>
+          );
+        }
+        return annapurnaSettings ? (
+          <AnnapurnaSettingsAdminTab
+            settings={annapurnaSettings}
+            onSettingsUpdated={loadAnnapurnaSettings}
+            onShowToast={onShowToast}
+          />
+        ) : (
+          <div className="bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 rounded-lg p-6 text-xs text-slate-500">
+            Settings could not be loaded.
+          </div>
+        );
+      case 'annapurna-audit':
+        return (
+          <div className="bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold text-[#0B132B] dark:text-white">
+                Audit Logs (Append-Only)
+              </h3>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void loadAnnapurnaAuditLogs()}
+                loading={annapurnaLoading}
+              >
+                Refresh
+              </Button>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-left">
+                <thead className="bg-[#F4F6FA] dark:bg-[#070D1F] text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
+                  <tr>
+                    <th className="px-3 py-2 font-semibold">Time</th>
+                    <th className="px-3 py-2 font-semibold">Actor</th>
+                    <th className="px-3 py-2 font-semibold">Action</th>
+                    <th className="px-3 py-2 font-semibold">Case</th>
+                    <th className="px-3 py-2 font-semibold">Details</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {annapurnaAuditLogs.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="px-3 py-6 text-center text-slate-500">
+                        {annapurnaLoading ? 'Loading audit logs...' : 'No audit logs recorded yet.'}
+                      </td>
+                    </tr>
+                  ) : (
+                    annapurnaAuditLogs.map((entry, idx) => (
+                      <tr key={entry.auditId || `${entry.timestamp}-${idx}`} className="hover:bg-slate-50 dark:hover:bg-slate-900/50">
+                        <td className="px-3 py-2 font-mono whitespace-nowrap">
+                          {entry.timestamp ? new Date(entry.timestamp).toLocaleString('en-IN') : '—'}
+                        </td>
+                        <td className="px-3 py-2 font-mono whitespace-nowrap">
+                          {entry.actorUserId} ({entry.actorRole})
+                        </td>
+                        <td className="px-3 py-2 font-semibold whitespace-nowrap">{entry.action}</td>
+                        <td className="px-3 py-2 font-mono whitespace-nowrap">{entry.caseId || '—'}</td>
+                        <td className="px-3 py-2 text-slate-600 dark:text-slate-300">
+                          {entry.note || entry.reason || (entry.toStatus ? `${entry.fromStatus || '—'} → ${entry.toStatus}` : '—')}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        );
     }
   };
 

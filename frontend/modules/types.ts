@@ -420,11 +420,13 @@ export interface ApiResponseEnvelope<T> {
 
 export interface GlobalSearchResult {
   id: string;
-  type: 'Page' | 'Customer' | 'Application' | 'Transaction';
+  type: 'Page' | 'Customer' | 'Application' | 'Transaction' | 'Employee' | 'Payroll' | 'Voucher';
   title: string;
   subtitle: string;
   targetPage: PageKey;
+  submenuKey?: string;
   recordId?: number;
+  recordCode?: string;
 }
 
 // Phase 03 Master Settings Types

@@ -553,7 +553,7 @@ export class SecurityStore {
   private nextSvcSeq = 1;
 
   constructor(options: SecurityStoreOptions = {}) {
-    this.sessionTtlMs = options.sessionTtlMs ?? 60 * 60 * 1000; // 60 minutes standard/idle window
+    this.sessionTtlMs = options.sessionTtlMs ?? MAX_REMEMBER_ME_MS; // 4 hours (240 minutes) standard TTL — no inactivity logout
     // Remember Me is strictly capped at 240 minutes (4 hours) max server-side
     this.rememberMeTtlMs = Math.min(
       options.rememberMeTtlMs ?? MAX_REMEMBER_ME_MS,

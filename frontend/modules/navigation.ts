@@ -579,8 +579,6 @@ export const SIDEBAR_SUBMENUS: Partial<Record<PageKey, NavSubItemConfig[]>> = {
   'annapurna-yojana': [
     { key: 'cases', label: 'Cases', action: 'tab', tabValue: 'cases', isDefault: true },
     { key: 'calendar', label: 'Follow-up Calendar', action: 'tab', tabValue: 'calendar' },
-    { key: 'settings', label: 'Settings', action: 'tab', tabValue: 'settings', adminOnly: true },
-    { key: 'audit', label: 'Audit Logs', action: 'tab', tabValue: 'audit', managerOrAdminOnly: true },
   ],
   feedback: [
     { key: 'feedback', label: 'Feedback', action: 'tab', tabValue: 'feedback' },
@@ -664,6 +662,8 @@ export const SIDEBAR_SUBMENUS: Partial<Record<PageKey, NavSubItemConfig[]>> = {
     { key: 'Templates & Finance', label: 'Templates & Finance', action: 'tab', tabValue: 'Templates & Finance' },
     { key: 'Governance & Security', label: 'Governance & Security', action: 'tab', tabValue: 'Governance & Security' },
     { key: 'System & History', label: 'System & History', action: 'tab', tabValue: 'System & History' },
+    { key: 'annapurna-settings', label: 'Settings', action: 'tab', tabValue: 'annapurna-settings', adminOnly: true },
+    { key: 'annapurna-audit', label: 'Audit Logs', action: 'tab', tabValue: 'annapurna-audit', managerOrAdminOnly: true },
   ],
   settings: [
     { key: 'general', label: 'General & Architecture', action: 'tab', tabValue: 'general', isDefault: true },

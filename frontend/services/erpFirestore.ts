@@ -133,7 +133,11 @@ export interface PayrollRunDoc {
   totalTds?: number;
   totalNet?: number;
   slips: any[];
-  status: 'POSTED' | 'DRAFT' | 'REVERSED' | 'Paid' | 'Posted';
+  status: 'POSTED' | 'DRAFT' | 'REVERSED' | 'Voided' | 'Paid' | 'Posted';
+  voidReason?: string;
+  voidedBy?: string;
+  voidedAt?: string;
+  reversalVoucherNo?: string;
   postedBy?: string;
   createdAt?: string;
 }
@@ -954,6 +958,10 @@ export function mapFirestorePayrollRunDoc(
     totalNet,
     slips: Array.isArray(data.slips) ? data.slips : [],
     status: (data.status as PayrollRunDoc['status']) || 'POSTED',
+    ...(typeof data.voidReason === 'string' ? { voidReason: data.voidReason } : {}),
+    ...(typeof data.voidedBy === 'string' ? { voidedBy: data.voidedBy } : {}),
+    ...(typeof data.voidedAt === 'string' ? { voidedAt: data.voidedAt } : {}),
+    ...(typeof data.reversalVoucherNo === 'string' ? { reversalVoucherNo: data.reversalVoucherNo } : {}),
     postedBy: String(data.postedBy || data.processedBy || ''),
     createdAt: timestampToIso(data.createdAt),
   };

@@ -40,6 +40,7 @@ import {
 import { Button } from '../components/Button';
 import { ShopLogoContainer } from '../components/PrintLayout';
 import { AppointmentConfirmationSlipCard } from '../components/AppointmentConfirmationSlipCard';
+import { AppointmentSlipViewer } from '../components/AppointmentSlipViewer';
 import {
   formatAppointmentDateDDMMYYYY,
   formatINR,
@@ -1099,6 +1100,7 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
           </div>
         ) : tab === 'track' ? (
           /* PUBLIC TRACK & DOWNLOAD SLIP */
+          <>
           <div className="max-w-lg mx-auto bg-white border border-slate-200 rounded-xl p-6 shadow-sm space-y-5">
             <h2 className="text-base font-bold text-[#0B132B]">
               Track Appointment &amp; Download Slip
@@ -1209,6 +1211,19 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
               </React.Suspense>
             )}
           </div>
+
+          <div className="max-w-3xl mx-auto mt-6">
+            <AppointmentSlipViewer
+              mode="public"
+              expectedAppUrl={expectedAppUrl}
+              onScanQrClick={() => {
+                setTrackError(null);
+                setTrackNotice(null);
+                setQrScannerOpen(true);
+              }}
+            />
+          </div>
+          </>
         ) : !config?.publicBookingEnabled ? (
           <div className="max-w-xl mx-auto bg-white border border-amber-200 rounded-xl p-6 text-center space-y-3">
             <AlertCircle className="h-9 w-9 text-amber-600 mx-auto" />

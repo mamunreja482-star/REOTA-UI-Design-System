@@ -162,7 +162,7 @@ export class Phase08Store {
     otpMaxAttempts: 5,
     otpResendCooldownSeconds: 30,
     otpMaxResendsPerHour: 6,
-    maxConcurrentSessions: 3,
+    maxConcurrentSessions: 1,
     activeEncryptionKeyVersion: 'KEY-V1',
     backupRetentionPolicy: 'PERMANENT_VERSIONED',
     restoreAuthority: 'ADMIN_ONLY',

@@ -354,6 +354,24 @@ export const financeApi = {
       body: JSON.stringify({ monthCode, paymentMode, ...(runDate ? { runDate } : {}) }),
     }),
 
+  voidPayrollBatch: (runId: string, reason: string) =>
+    securityRequest<{ run: any; reversalVoucherNo: string | null }>(
+      `/api/finance/payroll/${encodeURIComponent(runId)}/void`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ reason }),
+      }
+    ),
+
+  deletePayrollBatch: (runId: string, confirmRunId: string, reason: string) =>
+    securityRequest<{ deletedRunId: string; voucherNo: string; reversalVoucherNo: string | null }>(
+      `/api/finance/payroll/${encodeURIComponent(runId)}`,
+      {
+        method: 'DELETE',
+        body: JSON.stringify({ confirmRunId, reason }),
+      }
+    ),
+
   getProducts: () => securityRequest<{ products: any[]; movements: any[] }>('/api/v1/products'),
 
   getInventory: () => securityRequest<{ inventory: any[]; movements: any[] }>('/api/v1/inventory'),

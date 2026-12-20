@@ -54,6 +54,10 @@ export const HeroWorkspaceHeader: React.FC<HeroWorkspaceHeaderProps> = ({
       ];
     }
 
+    if (activePage === 'dashboard') {
+      return [];
+    }
+
     const matchedNav = SIDEBAR_NAV_ITEMS.find((item) => item.id === activePage);
     if (matchedNav?.group !== 'Overview') {
       return [];

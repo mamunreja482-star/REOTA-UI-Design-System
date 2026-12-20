@@ -1259,15 +1259,22 @@ export async function assertTransactionDocNotStale(
 }
 
 const UI_PREFS_CACHE_KEY = 'mun_ui_prefs_v1';
+const THEME_FALLBACK_KEY = 'mun_theme';
 
 export function getCachedUiPrefs(): { theme?: ThemeMode; language?: LanguageCode } {
   if (typeof window === 'undefined') return {};
   try {
     const raw = window.localStorage.getItem(UI_PREFS_CACHE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as { theme?: string; language?: string };
+    const parsed = raw ? (JSON.parse(raw) as { theme?: string; language?: string }) : {};
+    const fallbackTheme = window.localStorage.getItem(THEME_FALLBACK_KEY);
+    const resolvedTheme =
+      parsed.theme === 'dark' || parsed.theme === 'light'
+        ? parsed.theme
+        : fallbackTheme === 'dark' || fallbackTheme === 'light'
+          ? fallbackTheme
+          : undefined;
     return {
-      theme: parsed.theme === 'dark' ? 'dark' : parsed.theme === 'light' ? 'light' : undefined,
+      theme: resolvedTheme,
       language:
         parsed.language === 'bn' || parsed.language === 'hi' || parsed.language === 'en'
           ? parsed.language
@@ -1282,7 +1289,15 @@ export function cacheUiPrefs(prefs: { theme?: ThemeMode; language?: LanguageCode
   if (typeof window === 'undefined') return;
   try {
     const current = getCachedUiPrefs();
-    window.localStorage.setItem(UI_PREFS_CACHE_KEY, JSON.stringify({ ...current, ...prefs }));
+    const next = { ...current, ...prefs };
+    window.localStorage.setItem(UI_PREFS_CACHE_KEY, JSON.stringify(next));
+    if (prefs.theme === 'dark' || prefs.theme === 'light') {
+      window.localStorage.setItem(THEME_FALLBACK_KEY, prefs.theme);
+      if (typeof document !== 'undefined') {
+        document.documentElement.classList.toggle('dark', prefs.theme === 'dark');
+        document.documentElement.style.colorScheme = prefs.theme;
+      }
+    }
   } catch {
     // Ignore storage failure
   }

@@ -229,8 +229,6 @@ export const CustomersCrmPage: React.FC<CustomersCrmPageProps> = ({
   onShowToastRef.current = onShowToast;
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [fieldNotices, setFieldNotices] = useState<Record<string, string>>({});
-  const [aiFillText, setAiFillText] = useState('');
-  const [aiFillStatus, setAiFillStatus] = useState<{ ok: boolean; message: string } | null>(null);
   const [reservedRegIds, setReservedRegIds] = useState<{ customerId: string; referenceNo: string } | null>(null);
 
   const [retryingPhotoUpload, setRetryingPhotoUpload] = useState(false);
@@ -3204,7 +3202,7 @@ export const CustomersCrmPage: React.FC<CustomersCrmPageProps> = ({
             </div>
           </div>
         ) : (
-          <form onSubmit={handleCreateCustomer} className="space-y-4" noValidate>
+          <form onSubmit={handleCreateCustomer} className="space-y-3" noValidate>
             {photoUploadStatus && savingCustomer && (
               <div className="px-3 py-2 text-xs rounded border border-[#0D2A6C]/25 dark:border-[#0D2A6C] bg-[#0D2A6C]/5 dark:bg-blue-950/40 text-[#0D2A6C] dark:text-blue-200">
                 {photoUploadStatus}
@@ -3320,138 +3318,6 @@ export const CustomersCrmPage: React.FC<CustomersCrmPageProps> = ({
             {fieldErrors.photo && (
               <p className="text-xs text-[#E61C24]">{fieldErrors.photo}</p>
             )}
-
-            <div className="p-3 rounded-md border border-slate-200 dark:border-slate-800 bg-[#F4F6FA] dark:bg-[#070D1F] space-y-2 text-xs">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="font-semibold text-[#0B132B] dark:text-white flex items-center gap-1.5">
-                  <Sparkles className="w-3.5 h-3.5 text-[#0D2A6C] dark:text-blue-400" />
-                  AI Auto-Fill &amp; Field Validation
-                </span>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const raw = aiFillText.trim();
-                      const next = { ...form };
-                      const extracted: string[] = [];
-                      if (raw) {
-                        const aadhaarMatch = raw.match(/\b(\d{4}\s?\d{4}\s?\d{4})\b/);
-                        if (aadhaarMatch) {
-                          next.aadhaarNumber = aadhaarMatch[1].replace(/\D/g, '');
-                          extracted.push('Aadhaar');
-                        }
-                        const panMatch = raw.match(/\b([A-Za-z]{5}\d{4}[A-Za-z])\b/);
-                        if (panMatch) {
-                          next.panNumber = panMatch[1].toUpperCase();
-                          extracted.push('PAN');
-                        }
-                        const strippedAadhaar = aadhaarMatch
-                          ? raw.replace(aadhaarMatch[0], ' ')
-                          : raw;
-                        const mobileMatch = strippedAadhaar.match(/(?:\+91[\s-]?)?\b([6-9]\d{9})\b/);
-                        if (mobileMatch) {
-                          next.mobile = mobileMatch[1];
-                          if (next.sameAsMobile) next.whatsapp = mobileMatch[1];
-                          extracted.push('Mobile');
-                        }
-                        const strippedMobile = mobileMatch
-                          ? strippedAadhaar.replace(mobileMatch[0], ' ')
-                          : strippedAadhaar;
-                        const pinMatch = strippedMobile.match(/\b([1-9]\d{5})\b/);
-                        if (pinMatch) {
-                          next.pinCode = pinMatch[1];
-                          extracted.push('PIN');
-                        }
-                      }
-                      if (!next.district.trim()) {
-                        next.district = 'Murshidabad';
-                        extracted.push('District (Murshidabad)');
-                      }
-                      setForm(next);
-                      const mobileErr = validateMobileNumber(next.mobile, true) || '';
-                      const aadhaarErr = validateAadhaarNumber(next.aadhaarNumber, false) || '';
-                      const panErr = validatePanNumber(next.panNumber, false) || '';
-                      const pinErr = validatePinCode(next.pinCode, false) || '';
-                      setFieldErrors((prev) => ({
-                        ...prev,
-                        mobile: mobileErr,
-                        aadhaarNumber: aadhaarErr,
-                        panNumber: panErr,
-                        pinCode: pinErr,
-                      }));
-                      const issues = [mobileErr, aadhaarErr, panErr, pinErr].filter(Boolean);
-                      if (issues.length > 0) {
-                        setAiFillStatus({
-                          ok: false,
-                          message: `${extracted.length ? `Filled: ${extracted.join(', ')}. ` : ''}Check: ${issues[0]}`,
-                        });
-                      } else {
-                        setAiFillStatus({
-                          ok: true,
-                          message: extracted.length
-                            ? `Auto-filled (${extracted.join(', ')}) and validated Mobile, Aadhaar, PAN, PIN.`
-                            : 'All 4 key fields valid (District: ' + next.district + ').',
-                        });
-                      }
-                    }}
-                    className="h-7 px-2.5 rounded bg-[#0D2A6C] hover:bg-[#0D2A6C]/90 text-white text-[11px] font-medium cursor-pointer"
-                  >
-                    Auto-Fill &amp; Validate
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const nextDistrict = form.district.trim() || 'Murshidabad';
-                      if (!form.district.trim()) {
-                        setForm((prev) => ({ ...prev, district: 'Murshidabad' }));
-                      }
-                      const mobileErr = validateMobileNumber(form.mobile, true) || '';
-                      const aadhaarErr = validateAadhaarNumber(form.aadhaarNumber, false) || '';
-                      const panErr = validatePanNumber(form.panNumber, false) || '';
-                      const pinErr = validatePinCode(form.pinCode, false) || '';
-                      setFieldErrors((prev) => ({
-                        ...prev,
-                        mobile: mobileErr,
-                        aadhaarNumber: aadhaarErr,
-                        panNumber: panErr,
-                        pinCode: pinErr,
-                      }));
-                      const issues = [mobileErr, aadhaarErr, panErr, pinErr].filter(Boolean);
-                      setAiFillStatus(
-                        issues.length > 0
-                          ? { ok: false, message: issues.join(' · ') }
-                          : {
-                              ok: true,
-                              message: `Validated 10-digit Mobile, 12-digit Aadhaar, 10-char PAN & 6-digit PIN (District: ${nextDistrict}).`,
-                            }
-                      );
-                    }}
-                    className="h-7 px-2.5 rounded border border-slate-300 dark:border-neutral-700 bg-white dark:bg-[#0B132B] text-[#0B132B] dark:text-neutral-200 text-[11px] font-medium cursor-pointer hover:bg-neutral-100 dark:hover:bg-neutral-800"
-                  >
-                    Validate Fields
-                  </button>
-                </div>
-              </div>
-              <input
-                type="text"
-                value={aiFillText}
-                onChange={(e) => setAiFillText(e.target.value)}
-                placeholder="Paste citizen text to extract 10-digit mobile, 12-digit Aadhaar, 10-char PAN, 6-digit PIN (defaults district to Murshidabad)"
-                aria-label="Paste citizen text for auto-fill"
-                className="w-full h-8 px-2.5 rounded border border-slate-300 dark:border-neutral-700 bg-white dark:bg-[#0B132B] text-[11px]"
-              />
-              {aiFillStatus && (
-                <p
-                  className={`text-[11px] ${
-                    aiFillStatus.ok
-                      ? 'text-emerald-700 dark:text-emerald-400'
-                      : 'text-[#E61C24] dark:text-red-400'
-                  }`}
-                >
-                  {aiFillStatus.message}
-                </p>
-              )}
-            </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
               <div>

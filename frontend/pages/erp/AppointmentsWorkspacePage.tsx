@@ -12,12 +12,14 @@ import {
   Edit3,
   ExternalLink,
   History,
+  Lock,
   Plus,
   Printer,
   QrCode,
   RefreshCw,
   Search,
   ShieldAlert,
+  Sparkles,
   UserCheck,
   X,
   XCircle,
@@ -69,6 +71,7 @@ import { clearFormDraft, loadFormDraft, saveFormDraft } from '../../utils/formDr
 import { Button } from '../../components/Button';
 import { Modal } from '../../components/Modal';
 import { AppointmentConfirmationSlipCard } from '../../components/AppointmentConfirmationSlipCard';
+import { AppointmentSlipViewer } from '../../components/AppointmentSlipViewer';
 import { AmPmTimePicker } from '../../components/annapurna/AmPmTimePicker';
 import {
   formatAppointmentDateDDMMYYYY,
@@ -691,6 +694,7 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
     capacityOverride: false,
     overrideReason: '',
   });
+  const [createSlotFilter, setCreateSlotFilter] = useState<'ALL' | 'Morning' | 'Afternoon' | 'Evening'>('ALL');
   const [creating, setCreating] = useState(false);
 
   // Edit Appointment Modal
@@ -746,6 +750,7 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
   // Admin / Manager Security Flags Modal
   const isAdminOrManager = currentUser.role === 'ADMIN' || currentUser.role === 'MANAGER';
   const [flagsOpen, setFlagsOpen] = useState(false);
+  const [slipLookupOpen, setSlipLookupOpen] = useState(false);
   const [securityFlags, setSecurityFlags] = useState<AppointmentSecurityFlag[]>([]);
   const [flagsLoading, setFlagsLoading] = useState(false);
   const [resolvingFlagId, setResolvingFlagId] = useState<string | null>(null);
@@ -1301,6 +1306,12 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
       onShowToast('error', 'Service Required', 'Select at least 1 service before confirming.');
       return;
     }
+    const firstOpenSlot = (createSlotsData?.slots || []).find((s) => s.status === 'AVAILABLE');
+    const resolvedSlotStartTime = createForm.slotStartTime || firstOpenSlot?.slotStartTime || '';
+    if (!resolvedSlotStartTime) {
+      onShowToast('error', 'Slot Required', 'No open slot is available for the selected date.');
+      return;
+    }
     setCreating(true);
     try {
       const res = await appointmentApi.createAdminAppointment({
@@ -1313,7 +1324,7 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
         referenceNumber: createForm.referenceNumber.trim() || undefined,
         remarks: createForm.remarks.trim() || undefined,
         appointmentDate: createForm.appointmentDate,
-        slotStartTime: createForm.slotStartTime,
+        slotStartTime: resolvedSlotStartTime,
         assignedStaffId: createForm.assignedStaffId || undefined,
         assignedCounterCode: createForm.assignedCounterCode || undefined,
         capacityOverride: createForm.capacityOverride,
@@ -1503,6 +1514,14 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
           Appointments &amp; Daily Queue Desk
         </h1>
         <div className="flex items-center gap-2 flex-wrap shrink-0">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setSlipLookupOpen(true)}
+            icon={<Search className="h-3.5 w-3.5" />}
+          >
+            Slip Lookup
+          </Button>
           <Button
             variant="outline"
             size="sm"
@@ -2141,31 +2160,225 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
                 className="w-full h-9 px-3 font-mono bg-white dark:bg-[#070D1F] border border-slate-300 dark:border-neutral-700 rounded-md"
               />
             </div>
-            <div>
-              <label className="block font-semibold mb-1">Slot Start Time (IST) *</label>
-              {createForm.capacityOverride ? (
-                <AmPmTimePicker
-                  value24={createForm.slotStartTime || '09:30'}
-                  onChange24={(next) => setCreateForm({ ...createForm, slotStartTime: next })}
-                  showPreview={false}
-                />
-              ) : (
-                <select
-                  required
-                  value={createForm.slotStartTime}
-                  onChange={(e) => setCreateForm({ ...createForm, slotStartTime: e.target.value })}
-                  className="w-full h-9 px-3 font-mono bg-white dark:bg-[#070D1F] border border-slate-300 dark:border-neutral-700 rounded-md"
-                >
-                  <option value="">Select open slot...</option>
-                  {(createSlotsData?.slots || [])
-                    .filter((s) => s.status === 'AVAILABLE')
-                    .map((s) => (
-                      <option key={s.slotStartTime} value={s.slotStartTime}>
-                        {s.label}
-                      </option>
-                    ))}
-                </select>
-              )}
+            <div className="sm:col-span-2 w-full space-y-2">
+              <label className="block font-semibold">Slot Start Time (IST) *</label>
+              {(() => {
+                const getPeriod = (hhmm: string): 'Morning' | 'Afternoon' | 'Evening' => {
+                  const [hStr, mStr] = String(hhmm || '').split(':');
+                  const total = (Number(hStr) || 0) * 60 + (Number(mStr) || 0);
+                  if (total < 12 * 60) return 'Morning';
+                  if (total < 17 * 60) return 'Afternoon';
+                  return 'Evening';
+                };
+                const allSlots = createSlotsData?.slots || [];
+                const availSlots = allSlots.filter((s) => s.status === 'AVAILABLE');
+                const firstAvail = availSlots[0] || null;
+                const buckets: Record<'Morning' | 'Afternoon' | 'Evening', typeof allSlots> = {
+                  Morning: [],
+                  Afternoon: [],
+                  Evening: [],
+                };
+                for (const sl of allSlots) {
+                  buckets[getPeriod(sl.slotStartTime)].push(sl);
+                }
+                const effectiveFilter =
+                  createSlotFilter !== 'ALL' && buckets[createSlotFilter].length === 0
+                    ? 'ALL'
+                    : createSlotFilter;
+                const visibleSlots =
+                  effectiveFilter === 'ALL' ? allSlots : buckets[effectiveFilter];
+                const chosenSlot = createForm.slotStartTime
+                  ? allSlots.find((s) => s.slotStartTime === createForm.slotStartTime) || null
+                  : null;
+                const summarySlot = chosenSlot || firstAvail;
+                const isAutoAssigned = !createForm.slotStartTime || (firstAvail && createForm.slotStartTime === firstAvail.slotStartTime);
+                const dayClosedOrPast = Boolean(
+                  createSlotsData?.isClosed ||
+                    (createSlotsData && !createSlotsData.isWorkingDay) ||
+                    createSlotsData?.isPastDate
+                );
+
+                return (
+                  <div className="space-y-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-[#F4F6FA]/60 dark:bg-[#070D1F]/60 p-2.5">
+                    {/* Auto-Assign Next Available Slot Header Bar */}
+                    <button
+                      type="button"
+                      disabled={!firstAvail}
+                      onClick={() => {
+                        if (!firstAvail) return;
+                        setCreateForm((prev) => ({ ...prev, slotStartTime: firstAvail.slotStartTime }));
+                      }}
+                      className={`w-full flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-md border text-left text-[11px] font-medium transition-colors ${
+                        !firstAvail
+                          ? 'bg-slate-100 dark:bg-slate-900 text-slate-400 border-slate-200 dark:border-slate-800 cursor-not-allowed'
+                          : isAutoAssigned
+                            ? 'bg-[#0D2A6C] text-white border-[#0D2A6C] cursor-pointer'
+                            : 'bg-white dark:bg-[#0B132B] text-[#0B132B] dark:text-slate-100 border-slate-200 dark:border-neutral-700 hover:border-[#0D2A6C] cursor-pointer'
+                      }`}
+                    >
+                      <span className="inline-flex items-center gap-1.5 font-semibold">
+                        <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                        Auto-Assign Next Available Slot
+                      </span>
+                      <span className="font-mono text-[10px] opacity-90">
+                        {firstAvail
+                          ? `${firstAvail.label} (${firstAvail.bookedCount}/${Math.max(1, Number(firstAvail.maxCustomersPerSlot ?? 1) || 1)})`
+                          : createSlotsData
+                            ? 'No open slot'
+                            : 'Loading slots...'}
+                      </span>
+                    </button>
+
+                    {/* Filter Pills */}
+                    {allSlots.length > 0 && (
+                      <div
+                        className="flex flex-wrap items-center gap-1.5"
+                        role="tablist"
+                        aria-label="Filter appointment slots by time of day"
+                      >
+                        {(['ALL', 'Morning', 'Afternoon', 'Evening'] as const).map((period) => {
+                          const bucket = period === 'ALL' ? allSlots : buckets[period];
+                          const openCnt = bucket.filter((s) => s.status === 'AVAILABLE').length;
+                          const isEmpty = period !== 'ALL' && bucket.length === 0;
+                          const isActive = effectiveFilter === period;
+                          const label = period === 'ALL' ? 'All' : period;
+                          return (
+                            <button
+                              key={period}
+                              type="button"
+                              role="tab"
+                              aria-selected={isActive}
+                              disabled={isEmpty}
+                              onClick={() => {
+                                if (!isEmpty) setCreateSlotFilter(period);
+                              }}
+                              className={`h-7 px-2.5 rounded border text-[10px] font-medium whitespace-nowrap transition-colors ${
+                                isEmpty
+                                  ? 'bg-slate-50 dark:bg-[#0B132B] text-slate-400 border-slate-200 dark:border-slate-800 cursor-not-allowed'
+                                  : isActive
+                                    ? 'bg-[#0D2A6C]/10 dark:bg-blue-900/40 text-[#0D2A6C] dark:text-blue-200 border-[#0D2A6C] cursor-pointer'
+                                    : 'bg-white dark:bg-[#070D1F] text-neutral-600 dark:text-neutral-300 border-slate-200 dark:border-slate-700 hover:border-slate-400 cursor-pointer'
+                              }`}
+                            >
+                              {label} ({openCnt}/{bucket.length})
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {/* Responsive 15-min IST Slot Cards Grid */}
+                    {visibleSlots.length > 0 ? (
+                      <div
+                        role="group"
+                        aria-label="Available appointment time slots"
+                        className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2"
+                      >
+                        {visibleSlots.map((slot) => {
+                          const cap = Math.max(1, Number(slot.maxCustomersPerSlot ?? 1) || 1);
+                          const booked = Math.max(0, Number(slot.bookedCount ?? 0) || 0);
+                          const isAvailable = slot.status === 'AVAILABLE';
+                          const isFull = slot.status === 'BOOKED' || booked >= cap;
+                          const canOverrideSlot =
+                            canInternalOverride && createForm.capacityOverride && isFull && !dayClosedOrPast;
+                          const canPick = isAvailable || canOverrideSlot;
+                          const isSelected = createForm.slotStartTime === slot.slotStartTime;
+                          const capLabel = isAvailable
+                            ? `${booked}/${cap} available`
+                            : slot.status === 'CLOSED'
+                              ? 'Closed'
+                              : slot.status === 'PAST'
+                                ? 'Past'
+                                : `${booked}/${cap} full`;
+
+                          return (
+                            <button
+                              key={slot.slotStartTime}
+                              type="button"
+                              disabled={!canPick}
+                              aria-pressed={isSelected}
+                              onClick={() =>
+                                setCreateForm((prev) => ({
+                                  ...prev,
+                                  slotStartTime: slot.slotStartTime,
+                                }))
+                              }
+                              className={`p-2 rounded-md border text-left transition-colors ${
+                                isSelected
+                                  ? 'bg-[#0D2A6C] text-white border-[#0D2A6C] ring-1 ring-[#0D2A6C]/30 cursor-pointer'
+                                  : isAvailable
+                                    ? 'bg-white dark:bg-[#070D1F] border-slate-200 dark:border-slate-700 hover:border-[#0D2A6C] hover:bg-[#0D2A6C]/5 cursor-pointer'
+                                    : canOverrideSlot
+                                      ? 'bg-amber-50 dark:bg-amber-950/30 border-amber-400 dark:border-amber-700 text-amber-900 dark:text-amber-200 hover:bg-amber-100 cursor-pointer'
+                                      : 'bg-slate-100 dark:bg-[#0B132B] border-slate-200 dark:border-slate-800 text-slate-400 cursor-not-allowed opacity-80'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-1">
+                                <span className="font-mono font-semibold text-[10px] leading-tight">
+                                  {slot.label}
+                                </span>
+                                {!isAvailable && (
+                                  <Lock className="w-3 h-3 shrink-0 opacity-75" aria-hidden="true" />
+                                )}
+                              </div>
+                              <div
+                                className={`text-[10px] font-mono leading-tight ${
+                                  isSelected
+                                    ? 'text-blue-100'
+                                    : isAvailable
+                                      ? 'text-emerald-700 dark:text-emerald-400'
+                                      : canOverrideSlot
+                                        ? 'text-amber-800 dark:text-amber-300'
+                                        : 'text-slate-400'
+                                }`}
+                              >
+                                {capLabel}
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <div className="px-2.5 py-2 rounded bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 text-[11px] text-neutral-500">
+                        {createSlotsData ? 'No slots generated for this date.' : 'Loading available slots...'}
+                      </div>
+                    )}
+
+                    {/* Bottom Summary Strip */}
+                    {summarySlot && (
+                      <div className="px-2.5 py-1.5 rounded bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-900 text-[11px] text-emerald-900 dark:text-emerald-200 flex flex-wrap items-center justify-between gap-1.5">
+                        <span>
+                          {isAutoAssigned ? 'Auto-assigned' : 'Selected'}:{' '}
+                          <span className="font-mono font-semibold">{createForm.appointmentDate}</span>
+                          {' · '}
+                          <span className="font-mono font-semibold">{summarySlot.label}</span>
+                          {' · '}
+                          <span className="font-medium">{getPeriod(summarySlot.slotStartTime)}</span>
+                          {' · '}
+                          <span className="font-mono">
+                            {summarySlot.bookedCount}/{Math.max(1, Number(summarySlot.maxCustomersPerSlot ?? 1) || 1)}
+                            {summarySlot.status !== 'AVAILABLE' && createForm.capacityOverride ? ' (Override)' : ''}
+                          </span>
+                        </span>
+                      </div>
+                    )}
+
+                    {/* Manual off-schedule time picker when override is enabled */}
+                    {createForm.capacityOverride && (
+                      <div className="pt-1 border-t border-amber-200 dark:border-amber-800/60">
+                        <span className="block text-[10px] font-semibold text-amber-900 dark:text-amber-200 mb-1">
+                          Custom Override Time (Optional)
+                        </span>
+                        <AmPmTimePicker
+                          value24={createForm.slotStartTime || '09:30'}
+                          onChange24={(next) => setCreateForm({ ...createForm, slotStartTime: next })}
+                          showPreview={false}
+                        />
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
             <div>
               <label className="block font-semibold mb-1">Assign Counter</label>
@@ -2903,6 +3116,16 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
             </div>
           )}
         </div>
+      </Modal>
+
+      {/* Modal: Staff Slip Lookup, Print & PDF */}
+      <Modal
+        isOpen={slipLookupOpen}
+        onClose={() => setSlipLookupOpen(false)}
+        title="Appointment Slip Lookup — Print & PDF"
+        size="lg"
+      >
+        <AppointmentSlipViewer mode="staff" />
       </Modal>
     </div>
   );

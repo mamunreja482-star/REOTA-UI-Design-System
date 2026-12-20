@@ -112,6 +112,13 @@ export interface AttendanceDoc {
   markedBy: string;
   createdAt?: string;
   updatedAt?: string;
+  auditHistory?: Array<{
+    at: string;
+    actorUserId: string;
+    fromStatus: string | null;
+    toStatus: string;
+    reason?: string;
+  }>;
   source?: 'Admin' | 'Self';
   shiftId?: string;
   checkInDistanceM?: number;
@@ -534,6 +541,10 @@ export function mapFirestoreAttendanceDoc(
     status: (data.status as AttendanceDoc['status']) || 'Present',
     remarks: typeof data.remarks === 'string' ? data.remarks : undefined,
     markedBy: String(data.markedBy || ''),
+    ...(data.source === 'Admin' || data.source === 'Self'
+      ? { source: data.source }
+      : {}),
+    ...(Array.isArray(data.auditHistory) ? { auditHistory: data.auditHistory as AttendanceDoc['auditHistory'] } : {}),
     createdAt: timestampToIso(data.createdAt),
     updatedAt: updatedAtIso,
   };

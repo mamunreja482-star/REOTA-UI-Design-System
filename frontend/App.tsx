@@ -535,7 +535,6 @@ const SYSTEM_ROUTE_PATHS: Partial<Record<PageKey, string>> = {
   customers: '/customers',
 };
 
-const INACTIVITY_TIMEOUT_MS = 60 * 60 * 1000; // 60 minutes
 
 export function MunComputerApp() {
   const [publicVerifyCustomerId, setPublicVerifyCustomerId] = useState<string | null>(() =>
@@ -945,8 +944,11 @@ export function MunComputerApp() {
 
     void hydrateSession(true);
 
-    const handleAuthExpired = () => {
+    const handleAuthExpired = (evt?: Event) => {
       if (!active) return;
+      const reasonMsg =
+        evt instanceof CustomEvent && typeof evt.detail === 'string' ? evt.detail : '';
+      const loggedInElsewhere = /logged in elsewhere/i.test(reasonMsg);
       clearClientAuthSessionStorage();
       setActiveServerApiSession({ authenticated: false });
       setCustomerCacheSession({ authenticated: false });
@@ -962,7 +964,13 @@ export function MunComputerApp() {
       setAuthReadyForData(false);
       setSessionExpiresAt(null);
       setSessionRememberMe(false);
-      showToast('error', 'Session Expired', 'Please sign in again to continue.');
+      showToast(
+        'error',
+        loggedInElsewhere ? 'Signed Out' : 'Session Expired',
+        loggedInElsewhere
+          ? 'You were signed out because your account logged in elsewhere.'
+          : 'Please sign in again to continue.'
+      );
     };
     const handleFirebaseAuthLost = () => {
       if (!active) return;
@@ -1936,7 +1944,7 @@ export function MunComputerApp() {
     [showToast, wipeSensitiveUiState]
   );
 
-  // Absolute server session expiry watcher (240-min Remember Me or 60-min standard cap)
+  // Absolute server session expiry watcher (4-hour / 240-minute TTL, no idle logout)
   useEffect(() => {
     if (!currentUser || !sessionExpiresAt) return;
     const expiryMs = Date.parse(sessionExpiresAt);
@@ -1946,9 +1954,7 @@ export function MunComputerApp() {
       if (Date.now() >= expiryMs) {
         performLogout(
           'Session Expired',
-          sessionRememberMe
-            ? 'Your 4-hour (240-minute) Remember Me session has expired. Please sign in again.'
-            : 'Your session expired. Please sign in again.'
+          'Your 4-hour (240-minute) session has expired. Please sign in again.'
         );
       }
     };
@@ -1957,37 +1963,6 @@ export function MunComputerApp() {
     const timer = setInterval(checkExpiry, 15_000);
     return () => clearInterval(timer);
   }, [Boolean(currentUser), sessionExpiresAt, sessionRememberMe, performLogout]);
-
-  // 60-minute inactivity auto-logout timer
-  useEffect(() => {
-    if (!currentUser || typeof window === 'undefined') return;
-    let timeoutId: ReturnType<typeof setTimeout>;
-
-    const resetTimer = () => {
-      clearTimeout(timeoutId);
-      timeoutId = setTimeout(() => {
-        performLogout(
-          'Session Timed Out',
-          'Automatically signed out after 60 minutes of inactivity.'
-        );
-      }, INACTIVITY_TIMEOUT_MS);
-    };
-
-    const events: Array<keyof WindowEventMap> = [
-      'mousemove',
-      'mousedown',
-      'keydown',
-      'scroll',
-      'touchstart',
-    ];
-    events.forEach((evt) => window.addEventListener(evt, resetTimer, { passive: true }));
-    resetTimer();
-
-    return () => {
-      clearTimeout(timeoutId);
-      events.forEach((evt) => window.removeEventListener(evt, resetTimer));
-    };
-  }, [Boolean(currentUser), performLogout]);
 
   const handleChangeTheme = useCallback(
     async (nextTheme: ThemeMode) => {

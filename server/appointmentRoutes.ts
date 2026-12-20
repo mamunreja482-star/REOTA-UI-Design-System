@@ -190,6 +190,21 @@ function maskMobile(mobile: string): string {
   return `${mobile.slice(0, 2)}XXXXXX${mobile.slice(-2)}`;
 }
 
+function maskCustomerName(name: string): string {
+  const parts = String(name || '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (parts.length === 0) return 'Applicant';
+  return parts
+    .map((part) => {
+      if (part.length <= 1) return '*';
+      if (part.length === 2) return `${part[0]}*`;
+      return `${part[0]}${'*'.repeat(Math.min(4, part.length - 1))}`;
+    })
+    .join(' ');
+}
+
 export function getTodayIstDate(now = new Date()): string {
   try {
     const parts = new Intl.DateTimeFormat('en-CA', {
@@ -839,13 +854,34 @@ function getNextAvailableDates(
 async function generateAppointmentSlipPdfBuffer(
   record: AppointmentRecord,
   p3: Phase03Store,
-  options?: { publicMasked?: boolean; trackingToken?: string | null }
+  options?: {
+    publicMasked?: boolean;
+    trackingToken?: string | null;
+    maskCustomerName?: boolean;
+    paymentStatusLabel?: string;
+  }
 ): Promise<Buffer> {
   const { default: PDFDocument } = await import('pdfkit');
   const isPublicMasked = Boolean(options?.publicMasked);
-  const slip = isPublicMasked
+  const baseSlip = isPublicMasked
     ? buildPublicConfirmationSlip(record, p3, { revealVerifiedFields: Boolean(options?.trackingToken) })
     : buildConfirmationSlip(record, p3);
+  const slip = options?.maskCustomerName
+    ? {
+        ...baseSlip,
+        customerName: maskCustomerName(baseSlip.customerName),
+        mobile: maskMobile(record.mobile),
+        existingCustomerId: '',
+        referenceNumber: '',
+        auditHistory: (baseSlip.auditHistory || []).map((ev) => ({
+          ...ev,
+          actorUserId: isPublicMasked ? 'MUN COMPUTER Desk' : ev.actorUserId,
+          actorRole: isPublicMasked ? undefined : ev.actorRole,
+          reason: isPublicMasked ? '' : ev.reason,
+          notes: isPublicMasked ? 'Status recorded' : ev.notes,
+        })),
+      }
+    : baseSlip;
   const qrContent = buildAppointmentQrUrl({
     appUrl: resolveConfiguredAppBaseUrl(),
     appointmentId: record.appointmentId,
@@ -921,14 +957,16 @@ async function generateAppointmentSlipPdfBuffer(
       });
 
     // Status badge
-    const statusText = String(slip.status || 'CONFIRMED').toUpperCase();
-    const badgeW = Math.max(68, statusText.length * 6.5 + 16);
+    const statusText = options?.paymentStatusLabel
+      ? `${String(slip.status || 'CONFIRMED').toUpperCase()} · ${options.paymentStatusLabel.toUpperCase()}`
+      : String(slip.status || 'CONFIRMED').toUpperCase();
+    const badgeW = Math.max(68, Math.min(240, statusText.length * 5.6 + 18));
     doc
       .roundedRect(555 - badgeW, 100, badgeW, 16, 3)
       .fillAndStroke('#ecfdf5', '#0f172a');
     doc
       .font('Helvetica-Bold')
-      .fontSize(8)
+      .fontSize(7.5)
       .fillColor('#0f172a')
       .text(statusText, 555 - badgeW, 104, { width: badgeW, align: 'center' });
 
@@ -2760,6 +2798,326 @@ export function registerAppointmentRoutes(
     return undefined;
   };
 
+  const computeAppointmentLedgerSummary = (record: AppointmentRecord) => {
+    const cleanRef = String(record.referenceNumber || '').trim().toUpperCase();
+    const cleanCid = String(record.existingCustomerId || '').trim().toUpperCase();
+    const cleanAptId = String(record.appointmentId || '').trim().toUpperCase();
+    const linkedCustomer = erp.customers.find((c) => {
+      if (c.deletedAt) return false;
+      if (cleanCid && c.customerId.toUpperCase() === cleanCid) return true;
+      if (cleanRef && getCustomerReferenceNo(c).toUpperCase() === cleanRef) return true;
+      return Boolean(record.mobile && c.mobile.slice(-10) === record.mobile.slice(-10));
+    });
+    const resolvedCid = cleanCid || linkedCustomer?.customerId || '';
+    const linkedApps = erp.applications.filter((appItem) => {
+      const appNo = String(appItem.applicationNo || '').trim().toUpperCase();
+      if (cleanRef && appNo === cleanRef) return true;
+      if (cleanAptId && appNo === cleanAptId) return true;
+      return Boolean(resolvedCid && appItem.customerId.toUpperCase() === resolvedCid.toUpperCase());
+    });
+    const appNos = new Set(linkedApps.map((a) => a.applicationNo.toUpperCase()));
+    if (cleanRef) appNos.add(cleanRef);
+    const linkedPayments = erp.payments.filter((pmt) => {
+      if (pmt.isVoided || pmt.isReversed) return false;
+      if (pmt.verificationStatus === 'Rejected' || pmt.verificationStatus === 'Voided' || pmt.verificationStatus === 'Reversed') {
+        return false;
+      }
+      if (appNos.has(String(pmt.applicationNo || '').toUpperCase())) return true;
+      return Boolean(resolvedCid && String(pmt.customerId || '').toUpperCase() === resolvedCid.toUpperCase());
+    });
+    const estimatedFee = Number(
+      record.totalFee ?? record.estimatedCharge ?? 0
+    );
+    const totalBilled = linkedApps.reduce(
+      (sum, a) => {
+        const gross = Number(a.grossBillAmount ?? a.serviceSnapshot?.customerChargeSnapshot ?? 0);
+        const discount = Number(a.discountAmount ?? 0);
+        return sum + Math.max(0, gross - discount);
+      },
+      0
+    );
+    const totalPaid = linkedPayments.reduce(
+      (sum, p) => sum + Number(p.signedAmount ?? p.amount ?? 0),
+      0
+    );
+    const effectiveBase = totalBilled > 0 ? totalBilled : estimatedFee;
+    const totalDue = Math.max(0, Number((effectiveBase - totalPaid).toFixed(2)));
+    let paymentStatus: 'Paid' | 'Partially Paid' | 'Pay at Counter' | 'Pending' = 'Pay at Counter';
+    if (effectiveBase > 0 && totalPaid >= effectiveBase) {
+      paymentStatus = 'Paid';
+    } else if (totalPaid > 0 && totalPaid < effectiveBase) {
+      paymentStatus = 'Partially Paid';
+    } else if (totalBilled > 0) {
+      paymentStatus = 'Pending';
+    }
+    return {
+      linkedCustomer: linkedCustomer
+        ? {
+            customerId: linkedCustomer.customerId,
+            referenceNo: getCustomerReferenceNo(linkedCustomer),
+            fullName: linkedCustomer.fullName,
+            mobile: linkedCustomer.mobile,
+            whatsapp: linkedCustomer.whatsapp || '',
+            village: linkedCustomer.village || '',
+            status: linkedCustomer.status,
+            verificationStatus: linkedCustomer.verificationStatus,
+          }
+        : null,
+      estimatedFee: Number(estimatedFee.toFixed(2)),
+      totalBilled: Number(totalBilled.toFixed(2)),
+      totalPaid: Number(totalPaid.toFixed(2)),
+      totalDue,
+      paymentStatus,
+      linkedApplications: linkedApps.slice(0, 20).map((a) => ({
+        applicationNo: a.applicationNo,
+        status: a.status,
+        serviceName: a.serviceSnapshot?.name || '',
+        billAmount: Math.max(
+          0,
+          Number(a.grossBillAmount ?? a.serviceSnapshot?.customerChargeSnapshot ?? 0) -
+            Number(a.discountAmount ?? 0)
+        ),
+        createdAt: a.createdAt,
+      })),
+      linkedPayments: linkedPayments.slice(0, 20).map((p) => ({
+        transactionId: p.transactionId,
+        receiptNo: p.receiptNo,
+        applicationNo: p.applicationNo,
+        amount: Number(p.signedAmount ?? p.amount ?? 0),
+        paymentMethod: p.paymentMethod,
+        verificationStatus: p.verificationStatus,
+        recordedAt: p.recordedAt,
+      })),
+    };
+  };
+
+  const redactPublicAuditActor = (ev: { action: string; actorRole?: string; at: string }) => {
+    const role = String(ev.actorRole || '').toUpperCase();
+    const actorLabel =
+      role === 'PUBLIC' || role === 'GUEST'
+        ? 'Online Booking'
+        : role === 'CUSTOMER'
+          ? 'Customer Portal'
+          : 'MUN COMPUTER Desk';
+    return {
+      action: ev.action,
+      actorUserId: actorLabel,
+      at: ev.at,
+    };
+  };
+
+  const buildPublicSlipLookupMatch = (
+    record: AppointmentRecord,
+    matchedBy: 'trackingToken' | 'appointmentIdAndMobile',
+    trackingTokenProvided: boolean
+  ) => {
+    const base = buildPublicConfirmationSlip(record, p3, { revealVerifiedFields: false });
+    const ledger = computeAppointmentLedgerSummary(record);
+    const maskedName = maskCustomerName(record.customerName);
+    const maskedMobile = maskMobile(record.mobile);
+    return {
+      mode: 'public' as const,
+      masked: true,
+      matchedBy,
+      trackingTokenProvided,
+      appointment: {
+        ...sanitizePublicAppointment(record),
+        customerName: maskedName,
+        customerNameMasked: maskedName,
+        mobile: maskedMobile,
+        mobileMasked: maskedMobile,
+        existingCustomerId: '',
+        referenceNumber: '',
+        paymentStatus: ledger.paymentStatus,
+      },
+      slip: {
+        ...base,
+        customerName: maskedName,
+        customerNameMasked: maskedName,
+        mobile: maskedMobile,
+        mobileMasked: maskedMobile,
+        existingCustomerId: '',
+        referenceNumber: '',
+        paymentStatus: ledger.paymentStatus,
+        auditHistory: (base.auditHistory || []).map(redactPublicAuditActor),
+      },
+      payment: {
+        status: ledger.paymentStatus,
+        estimatedFee: ledger.estimatedFee,
+      },
+    };
+  };
+
+  const resolvePublicSlipLookupRecord = async (
+    req: Request,
+    res: Response
+  ): Promise<
+    | {
+        ok: true;
+        record: AppointmentRecord;
+        matchedBy: 'trackingToken' | 'appointmentIdAndMobile';
+        trackingTokenProvided: boolean;
+      }
+    | { ok: false }
+  > => {
+    if (rateLimitOptions?.enableRateLimit !== false) {
+      const trackPolicy = resolveRateLimitPolicies().public_appointment_track;
+      const ipDecision = await evaluateRequestRateLimit({
+        req,
+        policy: trackPolicy,
+        backend: rateLimitOptions?.rateLimitBackend,
+        localBucketsMap: securityStore.rateLimitBuckets,
+        dedupeKey: 'public_appointment_slip_lookup',
+      });
+      applyRateLimitHeaders(res, ipDecision);
+      if (!ipDecision.allowed) {
+        if (ipDecision.unavailable) {
+          fail(res, formatRateLimitUnavailableMessage(ipDecision), 503);
+          return { ok: false };
+        }
+        fail(res, trackPolicy.message, 429);
+        return { ok: false };
+      }
+    }
+
+    const appointmentId = sanitizeText(
+      String(req.query.appointmentId || req.query.bookingId || req.query.trackAppointment || '')
+    ).toUpperCase();
+    const trackingToken = String(
+      req.query.trackingToken || req.query.token || req.query.t || ''
+    ).trim();
+    const rawMobile = String(req.query.mobile || '').trim();
+
+    if (!trackingToken && !(appointmentId && rawMobile)) {
+      fail(
+        res,
+        'Provide a valid Tracking Token, or both Appointment ID and registered 10-digit Mobile Number.',
+        400
+      );
+      return { ok: false };
+    }
+
+    let normalizedMobile = '';
+    if (rawMobile) {
+      const mobCheck = normalizeAppointmentMobile(rawMobile);
+      if (!mobCheck.valid) {
+        fail(res, mobCheck.message || 'Enter a valid 10-digit Indian mobile number.', 400);
+        return { ok: false };
+      }
+      normalizedMobile = mobCheck.mobile;
+    }
+
+    if (trackingToken) {
+      const record = appointmentId
+        ? await findAppointmentRecordForPublicTracking(appointmentId)
+        : await findAppointmentRecordByTrackingToken(trackingToken);
+
+      if (!record) {
+        fail(res, 'No matching appointment slip found.', 404);
+        return { ok: false };
+      }
+
+      const tokenMatches =
+        Boolean(record.trackingTokenHash) &&
+        verifyTimingSafeHex(record.trackingTokenHash!, sha256(trackingToken));
+
+      if (!tokenMatches) {
+        void phase1Store.recordSecurityFlag(getPhase1Firestore(), {
+          type: 'TRACKING_TOKEN_INVALID',
+          severity: 'MEDIUM',
+          ip: getClientIp(req),
+          appointmentId: appointmentId || record.appointmentId,
+          reason: 'Invalid tracking token presented on public slip-lookup',
+        });
+        fail(res, 'No matching appointment slip found.', 404);
+        return { ok: false };
+      }
+
+      if (isTrackingTokenExpired(record)) {
+        void phase1Store.recordSecurityFlag(getPhase1Firestore(), {
+          type: 'TRACKING_TOKEN_EXPIRED',
+          severity: 'LOW',
+          ip: getClientIp(req),
+          appointmentId: record.appointmentId,
+          reason: 'Expired tracking token presented on public slip-lookup',
+        });
+        fail(
+          res,
+          'Tracking link has expired. Please contact MUN COMPUTER desk for assistance.',
+          410
+        );
+        return { ok: false };
+      }
+
+      if (normalizedMobile && record.mobile !== normalizedMobile) {
+        fail(res, 'No matching appointment slip found.', 404);
+        return { ok: false };
+      }
+
+      return {
+        ok: true,
+        record,
+        matchedBy: 'trackingToken',
+        trackingTokenProvided: true,
+      };
+    }
+
+    // Appointment ID + exact 10-digit mobile match (no enumeration on mismatch)
+    const record = await findAppointmentRecordForPublicTracking(appointmentId);
+    if (!record || record.mobile !== normalizedMobile) {
+      fail(res, 'No matching appointment slip found.', 404);
+      return { ok: false };
+    }
+
+    return {
+      ok: true,
+      record,
+      matchedBy: 'appointmentIdAndMobile',
+      trackingTokenProvided: false,
+    };
+  };
+
+  app.get('/api/public/appointments/slip-lookup', async (req, res) => {
+    const resolved = await resolvePublicSlipLookupRecord(req, res);
+    if (!resolved.ok) return;
+    const match = buildPublicSlipLookupMatch(
+      resolved.record,
+      resolved.matchedBy,
+      resolved.trackingTokenProvided
+    );
+    return ok(res, {
+      ...match,
+      count: 1,
+      results: [match],
+    });
+  });
+
+  app.get('/api/public/appointments/slip-lookup.pdf', async (req, res) => {
+    const resolved = await resolvePublicSlipLookupRecord(req, res);
+    if (!resolved.ok) return;
+    const ledger = computeAppointmentLedgerSummary(resolved.record);
+    try {
+      const pdfBuf = await generateAppointmentSlipPdfBuffer(resolved.record, p3, {
+        publicMasked: true,
+        trackingToken: null,
+        maskCustomerName: true,
+        paymentStatusLabel: ledger.paymentStatus,
+      });
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="MUN_Appointment_${resolved.record.appointmentId}.pdf"`
+      );
+      return res.status(200).send(pdfBuf);
+    } catch (err) {
+      return fail(
+        res,
+        err instanceof Error ? err.message : 'Unable to generate PDF slip.',
+        500
+      );
+    }
+  });
+
   app.get('/api/public/appointments/track', async (req, res) => {
     if (rateLimitOptions?.enableRateLimit !== false) {
       const trackPolicy = resolveRateLimitPolicies().public_appointment_track;
@@ -2956,6 +3314,142 @@ export function registerAppointmentRoutes(
   // =========================================================================
   // ADMIN / STAFF PROTECTED APPOINTMENT ROUTES
   // =========================================================================
+
+  app.get('/api/appointments/slip-lookup', requireAuth, requireAppointmentPerm('VIEW'), async (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (actor.role === 'CUSTOMER') {
+      return fail(
+        res,
+        'Forbidden: Customers cannot run staff appointment slip lookups.',
+        403
+      );
+    }
+
+    const rawQ = String(req.query.q || '').trim();
+    const explicitAppId = sanitizeText(
+      String(req.query.appointmentId || req.query.bookingId || '')
+    ).toUpperCase();
+    const explicitToken = String(
+      req.query.trackingToken || req.query.token || req.query.t || ''
+    ).trim();
+    const explicitMobile = String(req.query.mobile || '').trim();
+
+    if (!rawQ && !explicitAppId && !explicitToken && !explicitMobile) {
+      return fail(
+        res,
+        'Enter an Appointment ID, Tracking Token, or 10-digit Mobile Number to search.',
+        400
+      );
+    }
+
+    let matchedRecords: AppointmentRecord[] = [];
+    let matchedBy: 'appointmentId' | 'trackingToken' | 'mobile' = 'appointmentId';
+
+    const matchByAppointmentId = async (candidate: string) => {
+      const upper = sanitizeText(candidate).toUpperCase();
+      if (!upper) return [];
+      const found = await findAppointmentRecordForPublicTracking(upper);
+      return found ? [found] : [];
+    };
+
+    const matchByToken = async (candidate: string) => {
+      const clean = candidate.trim();
+      if (!clean) return [];
+      const found = await findAppointmentRecordByTrackingToken(clean);
+      return found ? [found] : [];
+    };
+
+    const matchByMobile = (candidate: string) => {
+      const mobCheck = normalizeAppointmentMobile(candidate);
+      if (!mobCheck.valid) return [];
+      return erp.appointments
+        .filter((a) => a.mobile === mobCheck.mobile)
+        .sort((a, b) => {
+          if (a.appointmentDate !== b.appointmentDate) {
+            return b.appointmentDate.localeCompare(a.appointmentDate);
+          }
+          return (b.tokenSequence || 0) - (a.tokenSequence || 0);
+        });
+    };
+
+    if (explicitAppId) {
+      matchedRecords = await matchByAppointmentId(explicitAppId);
+      matchedBy = 'appointmentId';
+    } else if (explicitToken) {
+      matchedRecords = await matchByToken(explicitToken);
+      matchedBy = 'trackingToken';
+    } else if (explicitMobile) {
+      const mobCheck = normalizeAppointmentMobile(explicitMobile);
+      if (!mobCheck.valid) {
+        return fail(res, mobCheck.message || 'Enter a valid 10-digit Indian mobile number.', 400);
+      }
+      matchedRecords = matchByMobile(mobCheck.mobile);
+      matchedBy = 'mobile';
+    } else {
+      // Unified smart lookup across Appointment ID -> Mobile Number -> Tracking Token
+      const digitsOnly = rawQ.replace(/\D/g, '');
+      const mobCheck = normalizeAppointmentMobile(rawQ);
+      if (mobCheck.valid && digitsOnly.length >= 10 && digitsOnly.length <= 12) {
+        matchedRecords = matchByMobile(mobCheck.mobile);
+        matchedBy = 'mobile';
+      }
+      if (matchedRecords.length === 0) {
+        matchedRecords = await matchByAppointmentId(rawQ);
+        matchedBy = 'appointmentId';
+      }
+      if (matchedRecords.length === 0) {
+        matchedRecords = await matchByToken(rawQ);
+        matchedBy = 'trackingToken';
+      }
+    }
+
+    if (matchedRecords.length === 0) {
+      return fail(res, 'No matching appointment slip found.', 404);
+    }
+
+    const results = matchedRecords.map((record) => {
+      const ledger = computeAppointmentLedgerSummary(record);
+      const slip = buildConfirmationSlip(record, p3);
+      return {
+        mode: 'staff' as const,
+        masked: false,
+        matchedBy,
+        appointment: {
+          ...sanitizeAppointmentForResponse(record),
+          existingCustomerId:
+            record.existingCustomerId || ledger.linkedCustomer?.customerId || '',
+          referenceNumber:
+            record.referenceNumber || ledger.linkedCustomer?.referenceNo || '',
+          paymentStatus: ledger.paymentStatus,
+        },
+        slip: {
+          ...slip,
+          existingCustomerId:
+            slip.existingCustomerId || ledger.linkedCustomer?.customerId || '',
+          referenceNumber:
+            slip.referenceNumber || ledger.linkedCustomer?.referenceNo || '',
+          paymentStatus: ledger.paymentStatus,
+        },
+        customer: ledger.linkedCustomer,
+        ledger: {
+          paymentStatus: ledger.paymentStatus,
+          estimatedFee: ledger.estimatedFee,
+          totalBilled: ledger.totalBilled,
+          totalPaid: ledger.totalPaid,
+          totalDue: ledger.totalDue,
+          linkedApplications: ledger.linkedApplications,
+          linkedPayments: ledger.linkedPayments,
+        },
+      };
+    });
+
+    return ok(res, {
+      ...results[0],
+      query: rawQ || explicitAppId || explicitMobile || '[token]',
+      count: results.length,
+      results,
+    });
+  });
 
   app.get('/api/appointments/settings', requireAuth, requireAppointmentPerm('VIEW'), (_req, res) => {
     return ok(res, {

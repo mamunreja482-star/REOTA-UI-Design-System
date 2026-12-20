@@ -568,10 +568,15 @@ export async function securityRequest<T>(
     }
 
     let parsed = await parseResponsePayload(response);
+    const isDisplacedSession =
+      response.status === 401 &&
+      typeof parsed.payload?.message === 'string' &&
+      /logged in elsewhere/i.test(parsed.payload.message);
 
     // HTTP 401 is strictly pre-commit (rejected by auth middleware before executing any mutation handler).
     if (
       response.status === 401 &&
+      !isDisplacedSession &&
       !hasRetriedAuth &&
       shouldAttemptSessionRefresh &&
       !fetchOptions.signal?.aborted
@@ -660,7 +665,10 @@ export async function securityRequest<T>(
         });
       }
 
-      if (response.status === 401 && shouldAttemptSessionRefresh && !lastRefreshFailureTransient) {
+      if (
+        response.status === 401 &&
+        (isDisplacedSession || (shouldAttemptSessionRefresh && !lastRefreshFailureTransient))
+      ) {
         setAuthToken(null);
         setCsrfToken(null);
         clearSecurityReadCache();

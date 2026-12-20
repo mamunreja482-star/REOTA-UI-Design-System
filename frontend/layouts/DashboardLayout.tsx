@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Sidebar } from './Sidebar';
 import { TopNavbar } from './TopNavbar';
 import { HeroWorkspaceHeader } from './HeroWorkspaceHeader';
@@ -74,6 +74,14 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
 }) => {
   const cloudSync = useCloudSync();
   const { brightness } = useScreenBrightness();
+  const [desktopSidebarCollapsed, setDesktopSidebarCollapsed] = useState(false);
+
+  // Guarantee html.dark and native color-scheme stay synced with active theme
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+    document.documentElement.style.colorScheme = theme === 'dark' ? 'dark' : 'light';
+  }, [theme]);
 
   useIsomorphicLayoutEffect(() => {
     if (typeof document === 'undefined') return;
@@ -125,99 +133,107 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
   const showExpiryWarning = remainingMinutes !== null && remainingMinutes <= 10;
 
   return (
-    <div className="erp-shell h-dvh min-h-0 overflow-hidden print:h-auto print:overflow-visible flex bg-[#EFF4FB] dark:bg-[#070D1F] text-[#0B132B] dark:text-slate-100 transition-colors">
+    <div className="erp-shell h-dvh min-h-0 overflow-hidden print:h-auto print:overflow-visible flex flex-col bg-[#F4F7FC] dark:bg-slate-950 text-slate-900 dark:text-slate-100 transition-colors">
       <ScreenBrightnessOverlay />
-      <Sidebar
+
+      {/* Full-width Clean Top Header Bar */}
+      <TopNavbar
         activePage={activePage}
-        activeSubmenu={activeSubmenu}
-        liveCounts={liveCounts}
         user={user}
+        customers={customers}
+        applications={applications}
+        transactions={transactions}
+        notifications={notifications}
+        theme={theme}
+        onChangeTheme={onChangeTheme}
+        onChangeLanguage={onChangeLanguage}
+        onOpenMobileMenu={() => onSetMobileMenuOpen(true)}
+        onToggleDesktopSidebar={() => setDesktopSidebarCollapsed((prev) => !prev)}
         onNavigate={onNavigate}
         onNavigateSubmenu={onNavigateSubmenu}
-        mobileOpen={mobileMenuOpen}
-        onCloseMobile={() => onSetMobileMenuOpen(false)}
-        unreadNotifications={unreadNotifications}
+        onOpenQuickCreate={onOpenQuickCreate}
+        onSelectApplication={onSelectApplication}
+        onMarkAllRead={onMarkAllRead}
         logoSrc={logoSrc}
+        onRequestLogout={onRequestLogout}
       />
 
-      <div className="flex-1 flex flex-col min-w-0 min-h-0">
-        <TopNavbar
+      {/* Below Header: Clean Left Sidebar + Main Scrollable Workspace */}
+      <div className="flex-1 flex min-w-0 min-h-0">
+        <Sidebar
           activePage={activePage}
+          activeSubmenu={activeSubmenu}
+          liveCounts={liveCounts}
           user={user}
-          customers={customers}
-          applications={applications}
-          transactions={transactions}
-          notifications={notifications}
-          theme={theme}
-          onChangeTheme={onChangeTheme}
-          onChangeLanguage={onChangeLanguage}
-          onOpenMobileMenu={() => onSetMobileMenuOpen(true)}
           onNavigate={onNavigate}
-          onOpenQuickCreate={onOpenQuickCreate}
-          onSelectApplication={onSelectApplication}
-          onMarkAllRead={onMarkAllRead}
+          onNavigateSubmenu={onNavigateSubmenu}
+          mobileOpen={mobileMenuOpen}
+          desktopCollapsed={desktopSidebarCollapsed}
+          onCloseMobile={() => onSetMobileMenuOpen(false)}
+          unreadNotifications={unreadNotifications}
           logoSrc={logoSrc}
-          onRequestLogout={onRequestLogout}
         />
 
-        {showExpiryWarning && (
-          <div className="no-print bg-amber-50 dark:bg-amber-950/50 border-b border-amber-200 dark:border-amber-900 px-4 sm:px-6 lg:px-8 py-2 text-xs text-amber-900 dark:text-amber-200 flex items-center justify-between gap-2">
-            <span>
-              Security Notice: Your session expires in{' '}
-              <strong className="font-mono">{remainingMinutes} minute(s)</strong>
-              {sessionRememberMe ? ' (240-min Remember Me maximum).' : '.'} Save pending work before automatic logout.
-            </span>
-            <button
-              type="button"
-              onClick={() => onNavigate('sessions')}
-              className="font-semibold underline cursor-pointer shrink-0"
-            >
-              Manage Session
-            </button>
+        <div className="flex-1 flex flex-col min-w-0 min-h-0">
+          {showExpiryWarning && (
+            <div className="no-print bg-amber-50 dark:bg-amber-950/50 border-b border-amber-200 dark:border-amber-900 px-4 sm:px-6 lg:px-8 py-2 text-xs text-amber-900 dark:text-amber-200 flex items-center justify-between gap-2">
+              <span>
+                Security Notice: Your session expires in{' '}
+                <strong className="font-mono">{remainingMinutes} minute(s)</strong>
+                {' (4-hour / 240-min maximum).' } Save pending work before automatic logout.
+              </span>
+              <button
+                type="button"
+                onClick={() => onNavigate('sessions')}
+                className="font-semibold underline cursor-pointer shrink-0"
+              >
+                Manage Session
+              </button>
+            </div>
+          )}
+
+          {cloudSync.status === 'offline' && (
+            <div className="no-print border-b px-4 sm:px-6 lg:px-8 py-2 text-xs flex flex-wrap items-center justify-between gap-2 bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-900 text-amber-900 dark:text-amber-200">
+              <span>
+                Offline Mode: Internet connection lost. Reconnect before saving records.
+              </span>
+            </div>
+          )}
+
+          {cloudSync.status === 'error' && cloudSync.errorMessage && (
+            <div className="no-print border-b px-4 sm:px-6 lg:px-8 py-2 text-xs flex flex-wrap items-center justify-between gap-2 bg-[#E61C24]/5 dark:bg-[#E61C24]/15 border-[#E61C24]/25 dark:border-[#E61C24]/40 text-[#E61C24] dark:text-red-200">
+              <span>Cloud Sync Notice: {cloudSync.errorMessage}</span>
+            </div>
+          )}
+
+          <HeroWorkspaceHeader
+            activePage={activePage}
+            user={user}
+            onNavigate={onNavigate}
+          />
+
+          <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden print:overflow-visible flex flex-col">
+            <main className="min-w-0 flex-1 px-4 sm:px-6 lg:px-7 pt-5 pb-6 max-w-[1600px] w-full mx-auto">
+              {children}
+            </main>
+
+            <footer className="no-print border-t border-slate-200 dark:border-slate-800 px-4 sm:px-6 lg:px-7 py-3 text-xs text-slate-500 dark:text-slate-400 flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-white dark:bg-slate-900 transition-colors">
+              <span className="tabular-nums">
+                <strong className="font-bold text-slate-900 dark:text-white">MUN COMPUTER ERP</strong> · v{BRAND.version} · Updated {BRAND.builtAtLabel}
+                {remainingMinutes !== null ? ` · Session TTL: ${remainingMinutes}m` : ''}
+              </span>
+              <span>
+                {BRAND.copyright}{' '}
+                <a
+                  href={BRAND.websiteUrl}
+                  className="hover:underline text-blue-600 dark:text-blue-400 font-medium"
+                >
+                  www.muncomputer.org
+                </a>{' '}
+                · All rights reserved.
+              </span>
+            </footer>
           </div>
-        )}
-
-        {cloudSync.status === 'offline' && (
-          <div className="no-print border-b px-4 sm:px-6 lg:px-8 py-2 text-xs flex flex-wrap items-center justify-between gap-2 bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-900 text-amber-900 dark:text-amber-200">
-            <span>
-              Offline Mode: Internet connection lost. Reconnect before saving records.
-            </span>
-          </div>
-        )}
-
-        {cloudSync.status === 'error' && cloudSync.errorMessage && (
-          <div className="no-print border-b px-4 sm:px-6 lg:px-8 py-2 text-xs flex flex-wrap items-center justify-between gap-2 bg-[#E61C24]/5 dark:bg-[#E61C24]/15 border-[#E61C24]/25 dark:border-[#E61C24]/40 text-[#E61C24] dark:text-red-200">
-            <span>Cloud Sync Notice: {cloudSync.errorMessage}</span>
-          </div>
-        )}
-
-        <HeroWorkspaceHeader
-          activePage={activePage}
-          user={user}
-          onNavigate={onNavigate}
-        />
-
-        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden print:overflow-visible flex flex-col">
-        <main className="min-w-0 flex-1 px-4 sm:px-6 lg:px-8 pt-3 pb-5 max-w-[1440px] w-full mx-auto">
-          {children}
-        </main>
-
-        <footer className="no-print border-t border-[#12337A] px-4 sm:px-6 lg:px-8 py-3 text-xs text-blue-100/85 flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-gradient-to-r from-[#06143D] via-[#081C52] to-[#06143D]">
-          <span className="tabular-nums">
-            <strong className="font-bold text-white">MUN COMPUTER ERP</strong> · v{BRAND.version} · Updated {BRAND.builtAtLabel}
-            {remainingMinutes !== null ? ` · Session TTL: ${remainingMinutes}m` : ''}
-          </span>
-          <span>
-            {BRAND.copyright}{' '}
-            <a
-              href={BRAND.websiteUrl}
-              className="hover:underline text-blue-300 font-medium"
-            >
-              www.muncomputer.org
-            </a>{' '}
-            · All rights reserved.
-          </span>
-        </footer>
         </div>
       </div>
     </div>

@@ -143,6 +143,8 @@ export interface ServerUser {
   passwordChanged?: boolean;
   passwordHistory?: string[];
   firebaseUid?: string;
+  activeSessionId?: string;
+  sessionVersion?: number;
 }
 
 export interface ServerSession {
@@ -164,6 +166,7 @@ export interface ServerSession {
   maxAllowedExpiresAt: number;
   /** Short-lived window after password/OTP re-authentication for sensitive operations */
   reauthenticatedUntil?: number | null;
+  revokedReason?: string;
 }
 
 export interface OtpChallenge {

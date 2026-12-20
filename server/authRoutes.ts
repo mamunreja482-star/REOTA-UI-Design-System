@@ -1571,22 +1571,26 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
       );
       const prevCooldown = store.otpStep1Cooldowns.get(user.userId);
 
-      // Enforce concurrent session limit cleanly (evict oldest session beyond limit)
+      // Enforce strict single-session login per user (including ADMIN / MC2627110001):
+      // revoke ALL previous active sessions and token hashes before issuing the new session.
+      const prevRevokedTokenHashes = new Set(store.revokedTokenHashes);
       const evictedSessions: ServerSession[] = [];
       const activeUserSessions = Array.from(store.sessions.values())
-        .filter((s) => s.userId === user.userId && s.status === 'ACTIVE' && s.expiresAt > Date.now())
+        .filter((s) => s.userId === user.userId && s.status === 'ACTIVE')
         .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-      while (activeUserSessions.length >= phase08Store.settings.maxConcurrentSessions) {
-        const oldest = activeUserSessions.shift();
-        if (oldest) {
-          oldest.status = 'REVOKED';
-          evictedSessions.push(oldest);
-        }
+      for (const oldSession of activeUserSessions) {
+        oldSession.status = 'REVOKED';
+        oldSession.revokedReason = 'LOGGED_IN_ELSEWHERE';
+        store.revokedTokenHashes.add(oldSession.tokenHash);
+        evictedSessions.push(oldSession);
       }
 
       // Issue brand-new cryptographically secure Session ID + self-hydrating sealed token
       const sessionId = generateToken(12);
       const csrfToken = generateToken(24);
+      const nextSessionVersion = (typeof user.sessionVersion === 'number' ? user.sessionVersion : 0) + 1;
+      user.sessionVersion = nextSessionVersion;
+      user.activeSessionId = sessionId;
       const ttl = challenge.rememberMe
         ? Math.min(store.rememberMeTtlMs, MAX_REMEMBER_ME_MS)
         : store.sessionTtlMs;
@@ -1597,6 +1601,7 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
       const rawToken = sealChallengeToken('sess1' as never, {
         r: generateToken(6),
         sid: sessionId,
+        sv: nextSessionVersion,
         u: user.userId,
         role: user.role,
         rm: Boolean(challenge.rememberMe),
@@ -1642,6 +1647,8 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
         Object.assign(user, prevUserSnap);
         store.sessions.clear();
         prevSessionsSnap.forEach((s, k) => store.sessions.set(k, s));
+        store.revokedTokenHashes.clear();
+        prevRevokedTokenHashes.forEach((h) => store.revokedTokenHashes.add(h));
         if (prevCooldown !== undefined) store.otpStep1Cooldowns.set(user.userId, prevCooldown);
         const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
         return apiError(
@@ -1654,6 +1661,17 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
       persistSecurityState?.();
       setSessionCookies(res, rawToken, csrfToken, ttl);
       appendDeviceBindingCookie(req, res, device.deviceId);
+
+      for (const oldSession of evictedSessions) {
+        store.addSecurityLog({
+          actorUserId: user.userId,
+          eventType: 'SESSION_REVOKED',
+          result: 'SUCCESS',
+          ipAddress: getClientIp(req),
+          deviceInfo: getDeviceInfo(req),
+          summary: `Session ${oldSession.id} revoked automatically because user logged in on another device/session (${session.id}).`,
+        });
+      }
 
       store.addSecurityLog({
         actorUserId: user.userId,
@@ -2501,13 +2519,19 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
       Array.from(store.sessions.entries()).map(([k, s]) => [k, structuredClone(s)])
     );
 
+    const prevActiveSessionId = actor.activeSessionId;
+    const prevSessionVersion = actor.sessionVersion;
     const nowMs = Date.now();
     const remainingTtlMs = Math.max(1000, currentSession.maxAllowedExpiresAt - nowMs);
     const rotatedSessionId = generateToken(12);
+    const rotatedSessionVersion = typeof actor.sessionVersion === 'number' ? actor.sessionVersion : 1;
+    actor.activeSessionId = rotatedSessionId;
+    actor.sessionVersion = rotatedSessionVersion;
     const reauthenticatedUntil = nowMs + 10 * 60_000;
     const rotatedRawToken = sealChallengeToken('sess1' as never, {
       r: generateToken(6),
       sid: rotatedSessionId,
+      sv: rotatedSessionVersion,
       u: actor.userId,
       role: actor.role,
       rm: Boolean(currentSession.rememberMe),
@@ -2539,6 +2563,7 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
     try {
       await assertRequiredAdminFirestoreWrite(`reauthenticate ${rotatedSession.id}`, () =>
         Promise.all([
+          syncUserRecordToFirebase(actor),
           syncSessionRecordToFirebase(currentSession),
           syncSessionRecordToFirebase(rotatedSession),
         ])
@@ -2546,6 +2571,8 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
       recordDirectWriteInActiveContext('auth_sessions', currentSession.tokenHash);
       recordDirectWriteInActiveContext('auth_sessions', rotatedSession.tokenHash);
     } catch (err) {
+      actor.activeSessionId = prevActiveSessionId;
+      actor.sessionVersion = prevSessionVersion;
       store.revokedTokenHashes.clear();
       prevRevoked.forEach((h) => store.revokedTokenHashes.add(h));
       store.sessions.clear();

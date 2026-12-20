@@ -78,6 +78,67 @@ export interface AppointmentConfirmationSlip extends BaseAppointmentConfirmation
   totalFee?: number;
   totalDurationMinutes?: number;
   totalCapacityUnits?: number;
+  paymentStatus?: string;
+  customerNameMasked?: string;
+  mobileMasked?: string;
+}
+
+export interface AppointmentSlipLedgerSummary {
+  paymentStatus: 'Paid' | 'Partially Paid' | 'Pay at Counter' | 'Pending';
+  estimatedFee: number;
+  totalBilled: number;
+  totalPaid: number;
+  totalDue: number;
+  linkedApplications: Array<{
+    applicationNo: string;
+    status: string;
+    serviceName: string;
+    billAmount: number;
+    createdAt: string;
+  }>;
+  linkedPayments: Array<{
+    transactionId: string;
+    receiptNo: string;
+    applicationNo: string;
+    amount: number;
+    paymentMethod: string;
+    verificationStatus: string;
+    recordedAt: string;
+  }>;
+}
+
+export interface AppointmentSlipLookupMatch {
+  mode: 'public' | 'staff';
+  masked: boolean;
+  matchedBy: 'trackingToken' | 'appointmentIdAndMobile' | 'appointmentId' | 'mobile';
+  trackingTokenProvided?: boolean;
+  appointment: AppointmentRecord & {
+    paymentStatus?: string;
+    customerNameMasked?: string;
+    mobileMasked?: string;
+  };
+  slip: AppointmentConfirmationSlip;
+  payment?: {
+    status: string;
+    estimatedFee: number;
+  };
+  customer?: {
+    customerId: string;
+    referenceNo: string;
+    fullName: string;
+    mobile: string;
+    whatsapp: string;
+    village: string;
+    status: string;
+    verificationStatus: string;
+  } | null;
+  ledger?: AppointmentSlipLedgerSummary;
+}
+
+export interface AppointmentSlipLookupResponse extends AppointmentSlipLookupMatch {
+  query?: string;
+  count: number;
+  results: AppointmentSlipLookupMatch[];
 }
 
 export interface PublicAppointmentServiceItem {
@@ -420,6 +481,64 @@ export const appointmentApi = {
     }>(`/api/public/appointments/track?${q.toString()}`);
   },
 
+  lookupPublicSlip: (params: {
+    appointmentId?: string;
+    mobile?: string;
+    trackingToken?: string;
+  }) => {
+    const q = new URLSearchParams();
+    if (params.appointmentId) q.set('appointmentId', params.appointmentId);
+    if (params.mobile) q.set('mobile', params.mobile);
+    if (params.trackingToken) q.set('trackingToken', params.trackingToken);
+    return parsePublicJson<AppointmentSlipLookupResponse>(
+      `/api/public/appointments/slip-lookup?${q.toString()}`
+    );
+  },
+
+  downloadPublicSlipLookupPdf: async (params: {
+    appointmentId?: string;
+    mobile?: string;
+    trackingToken?: string;
+  }) => {
+    const q = new URLSearchParams();
+    if (params.appointmentId) q.set('appointmentId', params.appointmentId);
+    if (params.mobile) q.set('mobile', params.mobile);
+    if (params.trackingToken) q.set('trackingToken', params.trackingToken);
+    const res = await fetch(
+      resolveApiUrl(`/api/public/appointments/slip-lookup.pdf?${q.toString()}`),
+      {
+        credentials: 'include',
+        headers: buildApiHeaders({
+          contentType: null,
+          accept: 'application/pdf, application/json',
+          includeAuth: false,
+          includeCsrf: false,
+        }),
+      }
+    );
+    if (!res.ok) {
+      const json = await res.json().catch(() => ({}));
+      const details = extractApiErrorDetails(
+        res.status,
+        json,
+        'Unable to download PDF slip.'
+      );
+      const err = new Error(details.message) as Error & { status?: number; code?: string };
+      err.status = details.status;
+      err.code = details.code;
+      throw err;
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `MUN_Appointment_${params.appointmentId || 'Slip'}.pdf`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  },
+
   downloadPublicSlipPdf: async (params: {
     appointmentId: string;
     mobile?: string;
@@ -524,6 +643,22 @@ export const appointmentApi = {
       method: 'PATCH',
       body: JSON.stringify(payload),
     }),
+
+  lookupStaffSlip: (params: {
+    q?: string;
+    appointmentId?: string;
+    trackingToken?: string;
+    mobile?: string;
+  }) => {
+    const q = new URLSearchParams();
+    if (params.q) q.set('q', params.q);
+    if (params.appointmentId) q.set('appointmentId', params.appointmentId);
+    if (params.trackingToken) q.set('trackingToken', params.trackingToken);
+    if (params.mobile) q.set('mobile', params.mobile);
+    return apiRequest<AppointmentSlipLookupResponse>(
+      `/api/appointments/slip-lookup?${q.toString()}`
+    );
+  },
 
   // Admin / Staff Protected Routes
   listAppointments: (params?: {
