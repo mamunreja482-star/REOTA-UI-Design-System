@@ -54,21 +54,106 @@ import {
   FolderTree,
   ListTree,
   Zap,
+  PlusCircle,
+  Files,
+  UserCheck2,
+  Inbox,
+  FileCheck2,
+  AlertTriangle,
+  Repeat2,
+  Sliders,
+  ListOrdered,
+  CalendarDays,
+  Wallet,
+  Sparkles,
+  Tag,
+  Banknote,
+  Building2,
+  DatabaseBackup,
+  HardDrive,
 } from 'lucide-react';
 import { BrandLogo } from '../components/BrandLogo';
 import { BRAND } from '../assets/brand';
-import { SIDEBAR_NAV_ITEMS } from '../modules/navigation';
+import {
+  NavLiveCountKey,
+  NavSubItemConfig,
+  SIDEBAR_NAV_ITEMS,
+  SIDEBAR_SUBMENUS,
+} from '../modules/navigation';
 import { PageKey, UserProfile } from '../modules/types';
 import { useLanguage } from '../i18n/translations';
 
 interface SidebarProps {
   activePage: PageKey;
+  activeSubmenu?: string | null;
+  liveCounts?: Partial<Record<NavLiveCountKey, number>>;
   user: UserProfile;
   onNavigate: (page: PageKey) => void;
+  onNavigateSubmenu?: (page: PageKey, subItem: NavSubItemConfig) => void;
   mobileOpen: boolean;
   onCloseMobile: () => void;
   unreadNotifications: number;
   logoSrc?: string | null;
+}
+
+const SUBMENU_ICON_MAP: Record<string, React.ComponentType<{ className?: string }>> = {
+  new: PlusCircle,
+  all: Files,
+  mine: UserCheck2,
+  unassigned: Inbox,
+  pending_docs: FileCheck2,
+  overdue: AlertTriangle,
+  reassignments: Repeat2,
+  ref_config: Sliders,
+  calendar: CalendarDays,
+  queue: ListOrdered,
+  register: ClipboardList,
+  cases: FolderKanban,
+  settings: Settings,
+  audit: ShieldAlert,
+  feedback: Star,
+  dashboard: LayoutDashboard,
+  'scratch-cards': Sparkles,
+  wallets: Wallet,
+  'pos-redemption': CreditCard,
+  campaigns: Tag,
+  expiry: Clock,
+  transactions: ArrowLeftRight,
+  reports: BarChart3,
+  form: FileText,
+  docs: FileCheck2,
+  sla: Clock,
+  automation: Zap,
+  pricing: Banknote,
+  statements: BarChart3,
+  'ar-ap-tax': Receipt,
+  treasury: Landmark,
+  'governance-portal': ShieldCheck,
+  'audit-94': CheckSquare,
+  vouchers: FileSpreadsheet,
+  coa: ListTree,
+  ledger: BookOpen,
+  periods: CalendarClock,
+  'pnb-csp': Building2,
+  counters: Banknote,
+  brs: ArrowLeftRight,
+  payroll: Banknote,
+  attendance: CalendarCheckIcon,
+  employeeMgmt: Users,
+  leave: CalendarClock,
+  staffAttendance: UserCheck,
+  devices: Smartphone,
+  otp: KeyRound,
+  FIREBASE_CLOUD: HardDriveDownload,
+  ERP_VAULT: HardDrive,
+  'Business & Rates': Building2,
+  'Templates & Finance': FileText,
+  'Governance & Security': Shield,
+  'System & History': DatabaseBackup,
+};
+
+function CalendarCheckIcon({ className }: { className?: string }) {
+  return <CalendarDays className={className} />;
 }
 
 const ICON_MAP: Record<PageKey, React.ComponentType<{ className?: string }>> = {
@@ -153,8 +238,11 @@ const GROUPS: Array<
 
 export const Sidebar: React.FC<SidebarProps> = ({
   activePage,
+  activeSubmenu = null,
+  liveCounts,
   user,
   onNavigate,
+  onNavigateSubmenu,
   mobileOpen,
   onCloseMobile,
   unreadNotifications,
@@ -162,9 +250,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
 }) => {
   const { t } = useLanguage();
   const [collapsedGroups, setCollapsedGroups] = React.useState<Record<string, boolean>>({});
+  const [expandedParents, setExpandedParents] = React.useState<Record<string, boolean>>(() =>
+    SIDEBAR_SUBMENUS[activePage] ? { [activePage]: true } : {}
+  );
+
+  React.useEffect(() => {
+    if (SIDEBAR_SUBMENUS[activePage]) {
+      setExpandedParents((prev) => (prev[activePage] ? prev : { ...prev, [activePage]: true }));
+    }
+  }, [activePage]);
 
   const toggleGroup = (group: string) => {
     setCollapsedGroups((prev) => ({ ...prev, [group]: !prev[group] }));
+  };
+
+  const toggleParent = (pageId: PageKey) => {
+    setExpandedParents((prev) => ({ ...prev, [pageId]: !prev[pageId] }));
   };
 
   const canSeeNav = (itemId: PageKey, requiredPerm?: string): boolean => {
@@ -178,6 +279,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
     if (!requiredPerm) return true;
     if (user.role === 'ADMIN') return true;
     return Boolean(user.permissions?.[requiredPerm]);
+  };
+
+  const canSeeSubItem = (sub: NavSubItemConfig): boolean => {
+    if (sub.adminOnly && user.role !== 'ADMIN') return false;
+    if (
+      sub.managerOrAdminOnly &&
+      user.role !== 'ADMIN' &&
+      user.role !== 'MANAGER' &&
+      user.role !== 'AUDITOR'
+    ) {
+      return false;
+    }
+    if (sub.requiredPermission && user.role !== 'ADMIN') {
+      return Boolean(user.permissions?.[sub.requiredPermission]);
+    }
+    return true;
   };
 
   const navContent = (
@@ -231,55 +348,195 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   className="w-full flex items-center justify-between px-2.5 py-1.5 rounded bg-white/[0.05] hover:bg-white/[0.1] text-[10.5px] font-bold text-blue-200/85 tracking-wider uppercase transition-colors cursor-pointer"
                 >
                   <span className="truncate">{t.navGroups[group] ?? group}</span>
-                  {isCollapsed ? (
-                    <ChevronRight className="h-3.5 w-3.5 text-blue-300/75 shrink-0" />
-                  ) : (
-                    <ChevronDown className="h-3.5 w-3.5 text-blue-300/75 shrink-0" />
-                  )}
+                  <ChevronDown
+                    className={`h-3.5 w-3.5 text-blue-300/75 shrink-0 transition-transform duration-200 ${
+                      isCollapsed ? '-rotate-90' : 'rotate-0'
+                    }`}
+                  />
                 </button>
               )}
-              {!isCollapsed && (
-                <ul className="space-y-0.5">
-                  {items.map((item) => {
-                    const Icon = ICON_MAP[item.id];
-                    const isActive = activePage === item.id;
-                    return (
-                      <li key={item.id}>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onNavigate(item.id);
-                            onCloseMobile();
-                          }}
-                          aria-current={isActive ? 'page' : undefined}
-                          className={`w-full flex items-center justify-between gap-2.5 px-3 py-2 rounded-md text-[13px] transition-colors duration-150 cursor-pointer whitespace-nowrap ${
-                            isActive
-                              ? 'bg-gradient-to-r from-[#1460E0] to-[#0D4BBF] text-white font-semibold shadow-sm'
-                              : 'text-slate-200/90 hover:bg-white/10 hover:text-white'
-                          }`}
-                        >
-                          <span className="flex items-center gap-2.5 min-w-0">
-                            <Icon
-                              className={`h-4 w-4 shrink-0 ${
-                                isActive ? 'text-white' : 'text-blue-200/80'
-                              }`}
-                            />
-                            <span className="truncate">
-                              {t.navLabels[item.id] ?? item.label}
-                            </span>
-                          </span>
+              <div
+                className={`grid transition-[grid-template-rows,opacity] duration-200 ease-out ${
+                  isCollapsed ? 'grid-rows-[0fr] opacity-0' : 'grid-rows-[1fr] opacity-100'
+                }`}
+              >
+                <div className="overflow-hidden">
+                  <ul className="space-y-0.5">
+                    {items.map((item) => {
+                      const Icon = ICON_MAP[item.id];
+                      const isActive = activePage === item.id;
+                      const visibleSubItems = (SIDEBAR_SUBMENUS[item.id] ?? []).filter(canSeeSubItem);
+                      const hasSubmenus = visibleSubItems.length > 0;
+                      const isParentExpanded = Boolean(expandedParents[item.id]);
+                      const defaultSubItem =
+                        visibleSubItems.find((s) => s.isDefault) ?? visibleSubItems[0];
+                      const parentLiveCount = visibleSubItems.reduce((sum, s) => {
+                        if (!s.liveCountKey) return sum;
+                        const val = liveCounts?.[s.liveCountKey];
+                        return typeof val === 'number' && val > 0 ? sum + val : sum;
+                      }, 0);
 
-                          {item.id === 'notifications' && unreadNotifications > 0 && (
-                            <span className="text-[10px] font-mono tabular-nums font-bold px-1.5 py-0.5 rounded bg-[#E61C24] text-white">
-                              {unreadNotifications}
-                            </span>
+                      const handleParentClick = () => {
+                        if (!hasSubmenus) {
+                          onNavigate(item.id);
+                          onCloseMobile();
+                          return;
+                        }
+                        if (!isActive) {
+                          setExpandedParents((prev) => ({ ...prev, [item.id]: true }));
+                          if (defaultSubItem && onNavigateSubmenu) {
+                            onNavigateSubmenu(item.id, defaultSubItem);
+                          } else {
+                            onNavigate(item.id);
+                          }
+                          return;
+                        }
+                        toggleParent(item.id);
+                      };
+
+                      return (
+                        <li key={item.id}>
+                          <div className="flex items-center">
+                            <button
+                              type="button"
+                              onClick={handleParentClick}
+                              aria-current={isActive && !hasSubmenus ? 'page' : undefined}
+                              aria-expanded={hasSubmenus ? isParentExpanded : undefined}
+                              className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-md text-[13px] transition-colors duration-150 cursor-pointer whitespace-nowrap ${
+                                isActive
+                                  ? 'bg-gradient-to-r from-[#1460E0] to-[#0D4BBF] text-white font-semibold shadow-sm'
+                                  : 'text-slate-200/90 hover:bg-white/10 hover:text-white'
+                              }`}
+                            >
+                              <span className="flex items-center gap-2.5 min-w-0">
+                                <Icon
+                                  className={`h-4 w-4 shrink-0 ${
+                                    isActive ? 'text-white' : 'text-blue-200/80'
+                                  }`}
+                                />
+                                <span className="truncate">
+                                  {t.navLabels[item.id] ?? item.label}
+                                </span>
+                              </span>
+
+                              <span className="flex items-center gap-1.5 shrink-0">
+                                {item.id === 'notifications' && unreadNotifications > 0 && (
+                                  <span className="text-[10px] font-mono tabular-nums font-bold px-1.5 py-0.5 rounded bg-[#E61C24] text-white">
+                                    {unreadNotifications}
+                                  </span>
+                                )}
+                                {hasSubmenus && !isParentExpanded && parentLiveCount > 0 && (
+                                  <span
+                                    title="Pending requests"
+                                    className="text-[10px] font-mono tabular-nums font-bold px-1.5 py-0.5 rounded bg-amber-500 text-[#040E2B]"
+                                  >
+                                    {parentLiveCount}
+                                  </span>
+                                )}
+                                {hasSubmenus && (
+                                  <span
+                                    role="button"
+                                    tabIndex={0}
+                                    aria-label={isParentExpanded ? `Collapse ${item.label}` : `Expand ${item.label}`}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      toggleParent(item.id);
+                                    }}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter' || e.key === ' ') {
+                                        e.preventDefault();
+                                        e.stopPropagation();
+                                        toggleParent(item.id);
+                                      }
+                                    }}
+                                    className="p-0.5 rounded hover:bg-white/15"
+                                  >
+                                    <ChevronDown
+                                      className={`h-3.5 w-3.5 transition-transform duration-200 ${
+                                        isActive ? 'text-white/90' : 'text-blue-200/75'
+                                      } ${isParentExpanded ? 'rotate-0' : '-rotate-90'}`}
+                                    />
+                                  </span>
+                                )}
+                              </span>
+                            </button>
+                          </div>
+
+                          {hasSubmenus && (
+                            <div
+                              className={`grid transition-[grid-template-rows,opacity] duration-200 ease-out ${
+                                isParentExpanded
+                                  ? 'grid-rows-[1fr] opacity-100 mt-0.5'
+                                  : 'grid-rows-[0fr] opacity-0'
+                              }`}
+                            >
+                              <div className="overflow-hidden">
+                                <ul className="ml-4 pl-2.5 border-l border-blue-400/25 space-y-0.5 py-0.5">
+                                  {visibleSubItems.map((sub) => {
+                                    const SubIcon = SUBMENU_ICON_MAP[sub.key] ?? ChevronRight;
+                                    const isSubActive =
+                                      isActive &&
+                                      (activeSubmenu
+                                        ? activeSubmenu === sub.key ||
+                                          (sub.tabValue && activeSubmenu === sub.tabValue)
+                                        : Boolean(sub.isDefault));
+                                    const liveVal = sub.liveCountKey
+                                      ? liveCounts?.[sub.liveCountKey]
+                                      : undefined;
+
+                                    return (
+                                      <li key={sub.key}>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            if (onNavigateSubmenu) {
+                                              onNavigateSubmenu(item.id, sub);
+                                            } else {
+                                              onNavigate(item.id);
+                                            }
+                                            onCloseMobile();
+                                          }}
+                                          aria-current={isSubActive ? 'page' : undefined}
+                                          className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md text-[12px] transition-colors duration-150 cursor-pointer whitespace-nowrap ${
+                                            isSubActive
+                                              ? 'bg-[#1D6BFF]/30 text-white font-semibold ring-1 ring-inset ring-blue-300/35'
+                                              : 'text-blue-100/78 hover:bg-white/10 hover:text-white'
+                                          }`}
+                                        >
+                                          <span className="flex items-center gap-2 min-w-0">
+                                            <SubIcon
+                                              className={`h-3.5 w-3.5 shrink-0 ${
+                                                isSubActive ? 'text-blue-200' : 'text-blue-300/65'
+                                              }`}
+                                            />
+                                            <span className="truncate">{sub.label}</span>
+                                          </span>
+                                          {typeof liveVal === 'number' && (
+                                            <span
+                                              data-testid={`sidebar-count-${item.id}-${sub.key}`}
+                                              className={`text-[10px] font-mono tabular-nums font-bold px-1.5 py-0.5 rounded shrink-0 ${
+                                                liveVal > 0
+                                                  ? 'bg-amber-500 text-[#040E2B]'
+                                                  : 'bg-white/10 text-blue-200/80'
+                                              }`}
+                                            >
+                                              {liveVal}
+                                            </span>
+                                          )}
+                                        </button>
+                                      </li>
+                                    );
+                                  })}
+                                </ul>
+                              </div>
+                            </div>
                           )}
-                        </button>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              </div>
             </div>
           );
         })}

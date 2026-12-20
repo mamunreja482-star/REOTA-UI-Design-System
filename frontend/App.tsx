@@ -16,7 +16,7 @@ import {
   UserProfile,
 } from './modules/types';
 import { computeApplicationPaymentState } from '../shared/paymentLedger';
-import { SIDEBAR_NAV_ITEMS } from './modules/navigation';
+import { NavSubItemConfig, SIDEBAR_NAV_ITEMS, SIDEBAR_SUBMENUS } from './modules/navigation';
 import {
   cacheUiPrefs,
   extractFriendlyErrorMessage,
@@ -298,6 +298,9 @@ const AnnapurnaYojanaPage = lazy(() =>
 const CustomerPortalPage = lazy(() =>
   import('./pages/csc/CustomerPortalPage').then((m) => ({ default: m.CustomerPortalPage }))
 );
+const IndianOilLpgPage = lazy(() =>
+  import('./pages/lpg/IndianOilLpgPage').then((m) => ({ default: m.IndianOilLpgPage }))
+);
 
 const PageLoadingFallback: React.FC = () => (
   <div className="p-6 space-y-4 animate-pulse">
@@ -469,7 +472,15 @@ export function MunComputerApp() {
     selectedAppNo?: string | null;
     selectedAppTab?: 'overview' | 'print';
     startWizard?: boolean;
+    scopeSeq?: number;
+    wizardSeq?: number;
   }>({});
+  const [pageSubmenuState, setPageSubmenuState] = useState<
+    Partial<Record<PageKey, { key: string; seq: number }>>
+  >({});
+  const [pendingReassignmentsCount, setPendingReassignmentsCount] = useState<number | undefined>(
+    undefined
+  );
   const [pendingCustomerProfileId, setPendingCustomerProfileId] = useState<string | null>(null);
   const [quickReportKey, setQuickReportKey] = useState<string | null>(null);
   const [cscLaunchServiceId, setCscLaunchServiceId] = useState<string | null>(null);
@@ -1908,6 +1919,79 @@ export function MunComputerApp() {
     }
   }, [loadPhase03Workspace]);
 
+  const setSubmenuForPage = useCallback((page: PageKey, key: string) => {
+    setPageSubmenuState((prev) => ({
+      ...prev,
+      [page]: { key, seq: (prev[page]?.seq ?? 0) + 1 },
+    }));
+  }, []);
+
+  const handleNavigateSubmenu = useCallback(
+    (page: PageKey, subItem: NavSubItemConfig) => {
+      if (page === 'applications') {
+        if (subItem.action === 'wizard') {
+          setAppLaunchContext((prev) => ({
+            scope: prev.scope || 'all',
+            customerId: null,
+            serviceId: null,
+            selectedAppNo: null,
+            selectedAppTab: undefined,
+            startWizard: true,
+            wizardSeq: (prev.wizardSeq ?? 0) + 1,
+          }));
+          setActivePage('applications');
+          return;
+        }
+        const targetScope = subItem.tabValue || 'all';
+        setAppLaunchContext((prev) => ({
+          ...prev,
+          scope: targetScope,
+          startWizard: false,
+          selectedAppNo: null,
+          selectedAppTab: undefined,
+          scopeSeq: (prev.scopeSeq ?? 0) + 1,
+        }));
+        setSubmenuForPage('applications', targetScope);
+        setActivePage('applications');
+        return;
+      }
+      const nextKey = subItem.tabValue ?? subItem.key;
+      setSubmenuForPage(page, nextKey);
+      handleNavigate(page);
+    },
+    [handleNavigate, setSubmenuForPage]
+  );
+
+  // Fetch real pending reassignment request count from backend API (RBAC-filtered server-side)
+  useEffect(() => {
+    if (!currentUser || currentUser.role === 'CUSTOMER') {
+      setPendingReassignmentsCount(undefined);
+      return;
+    }
+    const canViewApps =
+      currentUser.role === 'ADMIN' || Boolean(currentUser.permissions?.['applications.VIEW']);
+    if (!canViewApps) {
+      setPendingReassignmentsCount(undefined);
+      return;
+    }
+    let cancelled = false;
+    erpApi
+      .listReassignmentRequests()
+      .then((res) => {
+        if (cancelled) return;
+        const count = Array.isArray(res.data)
+          ? res.data.filter((r) => r.status === 'Pending').length
+          : 0;
+        setPendingReassignmentsCount(count);
+      })
+      .catch(() => {
+        // Keep previous live value if transient failure; never fabricate a count
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser, activePage]);
+
   const handleOpenQuickCreate = (mode: QuickCreateMode) => {
     if (mode === 'application') {
       setAppLaunchContext({
@@ -2223,6 +2307,9 @@ export function MunComputerApp() {
         return (
           <CustomerFeedbackPage
             currentUser={user}
+            initialWorkspaceTab={pageSubmenuState.feedback?.key as any}
+            initialTabSeq={pageSubmenuState.feedback?.seq}
+            onWorkspaceTabChange={(tab) => setSubmenuForPage('feedback', tab)}
             onShowToast={showToast}
           />
         );
@@ -2230,15 +2317,19 @@ export function MunComputerApp() {
         return (
           <ServicesCatalogPage
             currentUser={user}
+            initialSubTab={pageSubmenuState.services?.key as any}
+            initialTabSeq={pageSubmenuState.services?.seq}
+            onSubTabChange={(tab) => setSubmenuForPage('services', tab)}
             onStartApplicationForService={(serviceId) => {
-              setAppLaunchContext({
+              setAppLaunchContext((prev) => ({
                 scope: 'all',
                 customerId: null,
                 serviceId,
                 selectedAppNo: null,
                 selectedAppTab: undefined,
                 startWizard: true,
-              });
+                wizardSeq: (prev.wizardSeq ?? 0) + 1,
+              }));
               setActivePage('applications');
             }}
             onOpenAnnapurnaCases={(opts) => {
@@ -2258,6 +2349,13 @@ export function MunComputerApp() {
             initialSelectedAppNo={appLaunchContext.selectedAppNo}
             initialSelectedTab={appLaunchContext.selectedAppTab}
             startWizardOnOpen={appLaunchContext.startWizard}
+            scopeLaunchSeq={appLaunchContext.scopeSeq}
+            wizardLaunchSeq={appLaunchContext.wizardSeq}
+            onScopeChange={(scope) => {
+              setAppLaunchContext((prev) => ({ ...prev, scope }));
+              setSubmenuForPage('applications', scope);
+            }}
+            onPendingReassignmentsChange={setPendingReassignmentsCount}
             onConsumeWizardLaunch={handleConsumeWizardLaunch}
             onOpenCustomerProfile={handleOpenCustomerProfile}
             onShowToast={showToast}
@@ -2268,6 +2366,9 @@ export function MunComputerApp() {
           <AppointmentsWorkspacePage
             currentUser={user}
             companyProfile={masterOverview?.companyProfile}
+            initialTab={pageSubmenuState.appointments?.key as any}
+            initialTabSeq={pageSubmenuState.appointments?.seq}
+            onTabChange={(tab) => setSubmenuForPage('appointments', tab)}
             onShowToast={showToast}
           />
         );
@@ -2297,10 +2398,22 @@ export function MunComputerApp() {
             onShowToast={showToast}
           />
         );
+      case 'indianoil-lpg':
+        return (
+          <IndianOilLpgPage
+            onNavigate={handleNavigate}
+            initialTab={pageSubmenuState['indianoil-lpg']?.key as any}
+            initialTabSeq={pageSubmenuState['indianoil-lpg']?.seq}
+            onTabChange={(tab) => setSubmenuForPage('indianoil-lpg', tab)}
+          />
+        );
       case 'finance-hub':
         return (
           <FinanceEngineHubPage
             currentUser={user}
+            initialTab={pageSubmenuState['finance-hub']?.key as any}
+            initialTabSeq={pageSubmenuState['finance-hub']?.seq}
+            onTabChange={(tab) => setSubmenuForPage('finance-hub', tab)}
             onNavigate={handleNavigate}
             onShowToast={showToast}
           />
@@ -2309,6 +2422,9 @@ export function MunComputerApp() {
         return (
           <ChartOfAccountsPage
             currentUser={user}
+            initialTab={pageSubmenuState['chart-of-accounts']?.key as any}
+            initialTabSeq={pageSubmenuState['chart-of-accounts']?.seq}
+            onTabChange={(tab) => setSubmenuForPage('chart-of-accounts', tab)}
             onShowToast={showToast}
           />
         );
@@ -2316,6 +2432,9 @@ export function MunComputerApp() {
         return (
           <BankingAndCspPage
             currentUser={user}
+            initialTab={pageSubmenuState['banking-csp']?.key as any}
+            initialTabSeq={pageSubmenuState['banking-csp']?.seq}
+            onTabChange={(tab) => setSubmenuForPage('banking-csp', tab)}
             onShowToast={showToast}
           />
         );
@@ -2323,6 +2442,9 @@ export function MunComputerApp() {
         return (
           <PayrollEmployeesPage
             currentUser={user}
+            initialTab={pageSubmenuState.employees?.key as any}
+            initialTabSeq={pageSubmenuState.employees?.seq}
+            onTabChange={(tab) => setSubmenuForPage('employees', tab)}
             onShowToast={showToast}
           />
         );
@@ -2386,6 +2508,9 @@ export function MunComputerApp() {
           <MasterSettingsHub
             currentUser={user}
             theme={theme}
+            initialCategory={pageSubmenuState['master-settings']?.key}
+            initialTabSeq={pageSubmenuState['master-settings']?.seq}
+            onCategoryChange={(cat) => setSubmenuForPage('master-settings', cat)}
             onChangeTheme={handleChangeTheme}
             onChangeLanguage={handleChangeLanguage}
             onNavigate={handleNavigate}
@@ -2478,9 +2603,25 @@ export function MunComputerApp() {
       case 'security-dashboard':
         return <SecurityDashboardPage currentUser={user} onShowToast={showToast} />;
       case 'device-monitoring':
-        return <DeviceMonitoringPage currentUser={user} onShowToast={showToast} />;
+        return (
+          <DeviceMonitoringPage
+            currentUser={user}
+            initialTab={pageSubmenuState['device-monitoring']?.key as any}
+            initialTabSeq={pageSubmenuState['device-monitoring']?.seq}
+            onTabChange={(tab) => setSubmenuForPage('device-monitoring', tab)}
+            onShowToast={showToast}
+          />
+        );
       case 'backup-recovery':
-        return <BackupRecoveryPage currentUser={user} onShowToast={showToast} />;
+        return (
+          <BackupRecoveryPage
+            currentUser={user}
+            initialTab={pageSubmenuState['backup-recovery']?.key as any}
+            initialTabSeq={pageSubmenuState['backup-recovery']?.seq}
+            onTabChange={(tab) => setSubmenuForPage('backup-recovery', tab)}
+            onShowToast={showToast}
+          />
+        );
       case 'data-recovery':
         return <DataRecoveryPage currentUser={user} onShowToast={showToast} />;
       case 'qa-dashboard':
@@ -2552,6 +2693,9 @@ export function MunComputerApp() {
           <AnnapurnaYojanaPage
             currentUser={user}
             autoOpenCreate={annapurnaAutoOpenCreate}
+            initialTab={pageSubmenuState['annapurna-yojana']?.key as any}
+            initialTabSeq={pageSubmenuState['annapurna-yojana']?.seq}
+            onTabChange={(tab) => setSubmenuForPage('annapurna-yojana', tab)}
             onConsumeAutoOpenCreate={handleConsumeAnnapurnaAutoOpen}
             onShowToast={showToast}
           />
@@ -2712,6 +2856,20 @@ export function MunComputerApp() {
           <Suspense fallback={<PageLoadingFallback />}>
             <DashboardLayout
               activePage={activePage}
+              activeSubmenu={
+                activePage === 'applications'
+                  ? appLaunchContext.scope || pageSubmenuState.applications?.key || 'all'
+                  : SIDEBAR_SUBMENUS[activePage]
+                    ? pageSubmenuState[activePage]?.key ??
+                      SIDEBAR_SUBMENUS[activePage]?.find((s) => s.isDefault)?.key ??
+                      null
+                    : null
+              }
+              liveCounts={
+                typeof pendingReassignmentsCount === 'number'
+                  ? { pendingReassignments: pendingReassignmentsCount }
+                  : undefined
+              }
               user={currentUser}
               customers={customers}
               applications={applications}
@@ -2726,6 +2884,7 @@ export function MunComputerApp() {
               onChangeLanguage={handleChangeLanguage}
               onSetMobileMenuOpen={setMobileMenuOpen}
               onNavigate={handleNavigate}
+              onNavigateSubmenu={handleNavigateSubmenu}
               onOpenQuickCreate={handleOpenQuickCreate}
               onSelectApplication={setSelectedApplication}
               onMarkAllRead={handleMarkAllRead}

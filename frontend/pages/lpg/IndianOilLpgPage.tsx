@@ -31,10 +31,23 @@ export const LPG_TABS: Array<{ id: LpgTabKey; label: string }> = [
 
 interface IndianOilLpgPageProps {
   onNavigate: (page: PageKey) => void;
+  initialTab?: LpgTabKey;
+  initialTabSeq?: number;
+  onTabChange?: (tab: LpgTabKey) => void;
 }
 
-export const IndianOilLpgPage: React.FC<IndianOilLpgPageProps> = ({ onNavigate }) => {
-  const [activeTab, setActiveTab] = useState<LpgTabKey>('overview');
+export const IndianOilLpgPage: React.FC<IndianOilLpgPageProps> = ({
+  onNavigate,
+  initialTab,
+  initialTabSeq = 0,
+  onTabChange,
+}) => {
+  const [activeTab, setActiveTab] = useState<LpgTabKey>(initialTab ?? 'overview');
+  useEffect(() => {
+    if (initialTab) {
+      setActiveTab(initialTab);
+    }
+  }, [initialTab, initialTabSeq]);
   const [data, setData] = useState<LpgOverviewPayload | null>(null);
   const [consumers, setConsumers] = useState<LpgCrmConsumerSnapshot[]>([]);
   const [loading, setLoading] = useState(true);
@@ -151,7 +164,10 @@ export const IndianOilLpgPage: React.FC<IndianOilLpgPageProps> = ({ onNavigate }
                 type="button"
                 role="tab"
                 aria-selected={isActive}
-                onClick={() => setActiveTab(t.id)}
+                onClick={() => {
+                  setActiveTab(t.id);
+                  onTabChange?.(t.id);
+                }}
                 className={`px-3 py-2.5 text-xs font-semibold border-b-2 transition-colors cursor-pointer shrink-0 whitespace-nowrap ${
                   isActive
                     ? 'border-[#E61C24] text-[#0D2A6C] dark:text-white bg-[#F4F7FC]/70 dark:bg-white/5'

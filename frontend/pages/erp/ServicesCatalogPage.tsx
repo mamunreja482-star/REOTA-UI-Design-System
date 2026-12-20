@@ -75,6 +75,9 @@ interface ServicesCatalogPageProps {
   currentUser: UserProfile;
   onStartApplicationForService: (serviceId: string) => void;
   onOpenAnnapurnaCases?: (options?: { openNewCase?: boolean }) => void;
+  initialSubTab?: 'form' | 'docs' | 'sla' | 'automation' | 'pricing';
+  initialTabSeq?: number;
+  onSubTabChange?: (tab: 'form' | 'docs' | 'sla' | 'automation' | 'pricing') => void;
   onShowToast: (type: 'success' | 'error' | 'info', title: string, description?: string) => void;
 }
 
@@ -188,6 +191,9 @@ export const ServicesCatalogPage: React.FC<ServicesCatalogPageProps> = ({
   currentUser,
   onStartApplicationForService,
   onOpenAnnapurnaCases,
+  initialSubTab,
+  initialTabSeq = 0,
+  onSubTabChange,
   onShowToast,
 }) => {
   // Backend RBAC: ADMIN owns master service/category/subcategory configuration; MANAGER can view & sync baseline
@@ -433,7 +439,12 @@ export const ServicesCatalogPage: React.FC<ServicesCatalogPageProps> = ({
 
   const [activeSubTab, setActiveSubTab] = useState<
     'form' | 'docs' | 'sla' | 'automation' | 'pricing'
-  >('form');
+  >(initialSubTab ?? 'form');
+  useEffect(() => {
+    if (initialSubTab) {
+      setActiveSubTab(initialSubTab);
+    }
+  }, [initialSubTab, initialTabSeq]);
 
   // Modals & Form Submit States
   const [newServiceOpen, setNewServiceOpen] = useState(false);
@@ -2667,7 +2678,10 @@ export const ServicesCatalogPage: React.FC<ServicesCatalogPageProps> = ({
                   <button
                     key={key}
                     type="button"
-                    onClick={() => setActiveSubTab(key)}
+                    onClick={() => {
+                      setActiveSubTab(key);
+                      onSubTabChange?.(key);
+                    }}
                     className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border cursor-pointer ${
                       activeSubTab === key
                         ? 'bg-[#0B132B] text-white border-[#0B132B] dark:bg-[#0D2A6C] dark:text-white font-medium'

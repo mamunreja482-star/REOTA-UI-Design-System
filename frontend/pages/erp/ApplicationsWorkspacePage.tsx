@@ -29,6 +29,10 @@ interface ApplicationsWorkspacePageProps {
   initialSelectedAppNo?: string | null;
   initialSelectedTab?: 'overview' | 'print';
   startWizardOnOpen?: boolean;
+  scopeLaunchSeq?: number;
+  wizardLaunchSeq?: number;
+  onScopeChange?: (scope: string) => void;
+  onPendingReassignmentsChange?: (count: number) => void;
   onConsumeWizardLaunch?: () => void;
   onOpenCustomerProfile?: (customerId: string) => void;
   onShowToast: (type: 'success' | 'error' | 'info', title: string, description?: string) => void;
@@ -57,6 +61,10 @@ export const ApplicationsWorkspacePage: React.FC<ApplicationsWorkspacePageProps>
   initialSelectedAppNo = null,
   initialSelectedTab = 'overview',
   startWizardOnOpen = false,
+  scopeLaunchSeq = 0,
+  wizardLaunchSeq = 0,
+  onScopeChange,
+  onPendingReassignmentsChange,
   onConsumeWizardLaunch,
   onOpenCustomerProfile,
   onShowToast,
@@ -120,7 +128,7 @@ export const ApplicationsWorkspacePage: React.FC<ApplicationsWorkspacePageProps>
       setWizardOpen(true);
       onConsumeWizardLaunchRef.current?.();
     }
-  }, [startWizardOnOpen]);
+  }, [startWizardOnOpen, wizardLaunchSeq]);
 
   useEffect(() => {
     if (initialSelectedAppNo) {
@@ -131,10 +139,19 @@ export const ApplicationsWorkspacePage: React.FC<ApplicationsWorkspacePageProps>
   }, [initialSelectedAppNo, initialSelectedTab]);
 
   useEffect(() => {
-    if (initialScope && ['all', 'mine', 'unassigned', 'pending_docs', 'overdue'].includes(initialScope)) {
+    if (!initialScope) return;
+    if (
+      ['all', 'mine', 'unassigned', 'pending_docs', 'overdue', 'reassignments'].includes(initialScope) ||
+      (initialScope === 'ref_config' && currentUser.role === 'ADMIN')
+    ) {
       setScope(initialScope as typeof scope);
+      setPage(1);
     }
-  }, [initialScope]);
+  }, [initialScope, scopeLaunchSeq, currentUser.role]);
+
+  useEffect(() => {
+    onPendingReassignmentsChange?.(reassignments.filter((r) => r.status === 'Pending').length);
+  }, [reassignments, onPendingReassignmentsChange]);
 
   const loadMeta = useCallback(async () => {
     try {
@@ -504,6 +521,7 @@ export const ApplicationsWorkspacePage: React.FC<ApplicationsWorkspacePageProps>
             onClick={() => {
               setScope(key);
               setPage(1);
+              onScopeChange?.(key);
             }}
             className={`px-3 py-1.5 rounded border font-medium cursor-pointer ${
               scope === key

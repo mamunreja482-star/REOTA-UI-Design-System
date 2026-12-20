@@ -14,11 +14,17 @@ import {
 
 interface BankingAndCspPageProps {
   currentUser: UserProfile;
+  initialTab?: 'counters' | 'brs' | 'pnb-csp';
+  initialTabSeq?: number;
+  onTabChange?: (tab: 'counters' | 'brs' | 'pnb-csp') => void;
   onShowToast: (type: 'success' | 'error' | 'info', title: string, description?: string) => void;
 }
 
 export const BankingAndCspPage: React.FC<BankingAndCspPageProps> = ({
   currentUser,
+  initialTab,
+  initialTabSeq = 0,
+  onTabChange,
   onShowToast,
 }) => {
   const cloudSync = useCloudSync();
@@ -26,7 +32,12 @@ export const BankingAndCspPage: React.FC<BankingAndCspPageProps> = ({
   const [cloudPnbCsp, setCloudPnbCsp] = useState<any[]>([]);
   const [cloudStatements, setCloudStatements] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
-  const [tab, setTab] = useState<'counters' | 'brs' | 'pnb-csp'>('pnb-csp');
+  const [tab, setTab] = useState<'counters' | 'brs' | 'pnb-csp'>(initialTab ?? 'pnb-csp');
+  useEffect(() => {
+    if (initialTab) {
+      setTab(initialTab);
+    }
+  }, [initialTab, initialTabSeq]);
 
   const [cspModal, setCspModal] = useState(false);
   const [cspForm, setCspForm] = useState({
@@ -168,7 +179,11 @@ export const BankingAndCspPage: React.FC<BankingAndCspPageProps> = ({
           <button
             key={t.id}
             type="button"
-            onClick={() => setTab(t.id as any)}
+            onClick={() => {
+              const next = t.id as typeof tab;
+              setTab(next);
+              onTabChange?.(next);
+            }}
             className={`px-3 py-1.5 text-xs font-medium rounded-md border cursor-pointer ${
               tab === t.id
                 ? 'bg-[#0B132B] text-white border-[#0B132B] dark:bg-white dark:text-[#0B132B] dark:border-white'

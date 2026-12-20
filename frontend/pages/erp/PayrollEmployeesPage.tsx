@@ -31,14 +31,27 @@ import { MobileNumberInput } from '../../components/MobileNumberInput';
 
 interface PayrollEmployeesPageProps {
   currentUser: UserProfile;
+  initialTab?: 'payroll' | 'attendance' | 'employeeMgmt' | 'leave' | 'staffAttendance';
+  initialTabSeq?: number;
+  onTabChange?: (tab: 'payroll' | 'attendance' | 'employeeMgmt' | 'leave' | 'staffAttendance') => void;
   onShowToast: (type: 'success' | 'error' | 'info', title: string, description?: string) => void;
 }
 
 export const PayrollEmployeesPage: React.FC<PayrollEmployeesPageProps> = ({
   currentUser,
+  initialTab,
+  initialTabSeq = 0,
+  onTabChange,
   onShowToast,
 }) => {
-  const [activeTab, setActiveTab] = useState<'payroll' | 'attendance' | 'employeeMgmt' | 'leave' | 'staffAttendance'>('payroll');
+  const [activeTab, setActiveTab] = useState<'payroll' | 'attendance' | 'employeeMgmt' | 'leave' | 'staffAttendance'>(
+    initialTab ?? 'payroll'
+  );
+  useEffect(() => {
+    if (initialTab) {
+      setActiveTab(initialTab);
+    }
+  }, [initialTab, initialTabSeq]);
   const { companyProfile, printSettings } = useCompanyBranding();
   const [baseEmployees, setBaseEmployees] = useState<any[]>([]);
   const [basePayrollRuns, setBasePayrollRuns] = useState<any[]>([]);
@@ -425,7 +438,7 @@ export const PayrollEmployeesPage: React.FC<PayrollEmployeesPageProps> = ({
             type="button"
             role="tab"
             aria-selected={activeTab === 'payroll'}
-            onClick={() => setActiveTab('payroll')}
+            onClick={() => { setActiveTab('payroll'); onTabChange?.('payroll'); }}
             className={`px-3.5 py-2.5 text-xs font-semibold border-b-2 transition-colors cursor-pointer inline-flex items-center gap-1.5 shrink-0 ${
               activeTab === 'payroll'
                 ? 'border-[#E61C24] text-[#0D2A6C] dark:text-white bg-[#F4F7FC]/70 dark:bg-white/5'
@@ -439,7 +452,7 @@ export const PayrollEmployeesPage: React.FC<PayrollEmployeesPageProps> = ({
             type="button"
             role="tab"
             aria-selected={activeTab === 'attendance'}
-            onClick={() => setActiveTab('attendance')}
+            onClick={() => { setActiveTab('attendance'); onTabChange?.('attendance'); }}
             className={`px-3.5 py-2.5 text-xs font-semibold border-b-2 transition-colors cursor-pointer inline-flex items-center gap-1.5 shrink-0 ${
               activeTab === 'attendance'
                 ? 'border-[#E61C24] text-[#0D2A6C] dark:text-white bg-[#F4F7FC]/70 dark:bg-white/5'
@@ -461,7 +474,7 @@ export const PayrollEmployeesPage: React.FC<PayrollEmployeesPageProps> = ({
               type="button"
               role="tab"
               aria-selected={activeTab === id}
-              onClick={() => setActiveTab(id)}
+              onClick={() => { setActiveTab(id); onTabChange?.(id); }}
               className={`px-3.5 py-2.5 text-xs font-semibold border-b-2 transition-colors cursor-pointer inline-flex items-center gap-1.5 shrink-0 ${
                 activeTab === id
                   ? 'border-[#E61C24] text-[#0D2A6C] dark:text-white bg-[#F4F7FC]/70 dark:bg-white/5'

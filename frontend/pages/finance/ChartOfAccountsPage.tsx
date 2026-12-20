@@ -15,11 +15,17 @@ import {
 
 interface ChartOfAccountsPageProps {
   currentUser: UserProfile;
+  initialTab?: 'coa' | 'vouchers' | 'ledger' | 'periods';
+  initialTabSeq?: number;
+  onTabChange?: (tab: 'coa' | 'vouchers' | 'ledger' | 'periods') => void;
   onShowToast: (type: 'success' | 'error' | 'info', title: string, description?: string) => void;
 }
 
 export const ChartOfAccountsPage: React.FC<ChartOfAccountsPageProps> = ({
   currentUser,
+  initialTab,
+  initialTabSeq = 0,
+  onTabChange,
   onShowToast,
 }) => {
   const cloudSync = useCloudSync();
@@ -28,7 +34,12 @@ export const ChartOfAccountsPage: React.FC<ChartOfAccountsPageProps> = ({
   const [cloudVouchers, setCloudVouchers] = useState<any[]>([]);
   const [cloudPeriods, setCloudPeriods] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
-  const [tab, setTab] = useState<'coa' | 'vouchers' | 'ledger' | 'periods'>('vouchers');
+  const [tab, setTab] = useState<'coa' | 'vouchers' | 'ledger' | 'periods'>(initialTab ?? 'vouchers');
+  useEffect(() => {
+    if (initialTab) {
+      setTab(initialTab);
+    }
+  }, [initialTab, initialTabSeq]);
   const [search, setSearch] = useState('');
 
   const [coaModal, setCoaModal] = useState(false);
@@ -197,7 +208,11 @@ export const ChartOfAccountsPage: React.FC<ChartOfAccountsPageProps> = ({
           <button
             key={tItem.id}
             type="button"
-            onClick={() => setTab(tItem.id as any)}
+            onClick={() => {
+              const next = tItem.id as typeof tab;
+              setTab(next);
+              onTabChange?.(next);
+            }}
             className={`px-3 py-1.5 text-xs font-medium rounded-md border cursor-pointer ${
               tab === tItem.id
                 ? 'bg-[#0B132B] text-white border-[#0B132B] dark:bg-white dark:text-[#0B132B] dark:border-white'

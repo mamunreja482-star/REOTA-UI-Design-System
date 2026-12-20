@@ -342,6 +342,9 @@ interface AppointmentsWorkspacePageProps {
   services?: ErpServiceItem[];
   customers?: ErpCustomerItem[];
   companyProfile?: CompanyProfileSettings;
+  initialTab?: 'calendar' | 'queue' | 'register';
+  initialTabSeq?: number;
+  onTabChange?: (tab: 'calendar' | 'queue' | 'register') => void;
   onShowToast: (type: ToastMessage['type'], title: string, description?: string) => void;
 }
 
@@ -614,6 +617,9 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
   services: servicesProp,
   customers: customersProp,
   companyProfile,
+  initialTab,
+  initialTabSeq = 0,
+  onTabChange,
   onShowToast,
 }) => {
   const cloudSync = useCloudSync();
@@ -648,7 +654,14 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
     });
     return merged.filter((c) => !c.deletedAt && !c.isArchived);
   }, [fsCustomers, apiCustomers, cachedCustomers, customersProp]);
-  const [activeTab, setActiveTab] = useState<'calendar' | 'queue' | 'register'>('calendar');
+  const [activeTab, setActiveTab] = useState<'calendar' | 'queue' | 'register'>(
+    initialTab ?? 'calendar'
+  );
+  useEffect(() => {
+    if (initialTab && ['calendar', 'queue', 'register'].includes(initialTab)) {
+      setActiveTab(initialTab);
+    }
+  }, [initialTab, initialTabSeq]);
 
   const [selectedDate, setSelectedDate] = useState<string>(() => getTodayIsoIST());
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
@@ -1599,7 +1612,11 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
               <button
                 key={t.key}
                 type="button"
-                onClick={() => setActiveTab(t.key as typeof activeTab)}
+                onClick={() => {
+                  const next = t.key as typeof activeTab;
+                  setActiveTab(next);
+                  onTabChange?.(next);
+                }}
                 className={`px-3.5 py-2 text-xs font-semibold rounded-md whitespace-nowrap shrink-0 transition-colors ${
                   activeTab === t.key
                     ? 'bg-[#0B132B] text-white dark:bg-[#0D2A6C] dark:text-white'

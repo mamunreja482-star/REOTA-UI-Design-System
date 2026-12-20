@@ -12,6 +12,7 @@ import {
   UserProfile,
 } from '../modules/types';
 import { QuickCreateMode } from '../components/QuickCreateModal';
+import { NavLiveCountKey, NavSubItemConfig } from '../modules/navigation';
 import { ScreenBrightnessOverlay } from '../components/ScreenBrightnessControl';
 import { LanguageCode } from '../i18n/translations';
 import { useCloudSync } from '../services/cloudSync';
@@ -22,6 +23,8 @@ const useIsomorphicLayoutEffect =
 
 interface DashboardLayoutProps {
   activePage: PageKey;
+  activeSubmenu?: string | null;
+  liveCounts?: Partial<Record<NavLiveCountKey, number>>;
   user: UserProfile;
   customers: CustomerRecord[];
   applications: ApplicationRecord[];
@@ -36,6 +39,7 @@ interface DashboardLayoutProps {
   onChangeLanguage: (lang: LanguageCode) => void;
   onSetMobileMenuOpen: (open: boolean) => void;
   onNavigate: (page: PageKey) => void;
+  onNavigateSubmenu?: (page: PageKey, subItem: NavSubItemConfig) => void;
   onOpenQuickCreate: (mode: QuickCreateMode) => void;
   onSelectApplication: (app: ApplicationRecord) => void;
   onMarkAllRead: () => void;
@@ -45,6 +49,8 @@ interface DashboardLayoutProps {
 
 export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
   activePage,
+  activeSubmenu = null,
+  liveCounts,
   user,
   customers,
   applications,
@@ -59,6 +65,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
   onChangeLanguage,
   onSetMobileMenuOpen,
   onNavigate,
+  onNavigateSubmenu,
   onOpenQuickCreate,
   onSelectApplication,
   onMarkAllRead,
@@ -122,8 +129,11 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
       <ScreenBrightnessOverlay />
       <Sidebar
         activePage={activePage}
+        activeSubmenu={activeSubmenu}
+        liveCounts={liveCounts}
         user={user}
         onNavigate={onNavigate}
+        onNavigateSubmenu={onNavigateSubmenu}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => onSetMobileMenuOpen(false)}
         unreadNotifications={unreadNotifications}

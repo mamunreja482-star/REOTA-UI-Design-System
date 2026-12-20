@@ -28,6 +28,20 @@ export interface NavItemConfig {
   requiredPermission?: string;
 }
 
+export type NavLiveCountKey = 'pendingReassignments';
+
+export interface NavSubItemConfig {
+  key: string;
+  label: string;
+  action?: 'wizard' | 'tab';
+  tabValue?: string;
+  isDefault?: boolean;
+  adminOnly?: boolean;
+  managerOrAdminOnly?: boolean;
+  requiredPermission?: string;
+  liveCountKey?: NavLiveCountKey;
+}
+
 export const SIDEBAR_NAV_ITEMS: NavItemConfig[] = [
   {
     id: 'dashboard',
@@ -527,3 +541,116 @@ export const SIDEBAR_NAV_ITEMS: NavItemConfig[] = [
     requiredPermission: 'settings.VIEW',
   },
 ];
+
+export const SIDEBAR_SUBMENUS: Partial<Record<PageKey, NavSubItemConfig[]>> = {
+  applications: [
+    { key: 'new', label: 'New Application', action: 'wizard' },
+    { key: 'all', label: 'All Applications', action: 'tab', tabValue: 'all', isDefault: true },
+    { key: 'mine', label: 'My Applications', action: 'tab', tabValue: 'mine' },
+    { key: 'unassigned', label: 'Unassigned Queue', action: 'tab', tabValue: 'unassigned' },
+    { key: 'pending_docs', label: 'Document Verification', action: 'tab', tabValue: 'pending_docs' },
+    { key: 'overdue', label: 'Overdue SLA', action: 'tab', tabValue: 'overdue' },
+    {
+      key: 'reassignments',
+      label: 'Reassignments',
+      action: 'tab',
+      tabValue: 'reassignments',
+      liveCountKey: 'pendingReassignments',
+    },
+    {
+      key: 'ref_config',
+      label: 'Reference Fields Config',
+      action: 'tab',
+      tabValue: 'ref_config',
+      adminOnly: true,
+    },
+  ],
+  services: [
+    { key: 'form', label: 'Form Builder', action: 'tab', tabValue: 'form', isDefault: true },
+    { key: 'docs', label: 'Required Documents', action: 'tab', tabValue: 'docs' },
+    { key: 'sla', label: 'SLA Timeline', action: 'tab', tabValue: 'sla' },
+    { key: 'automation', label: 'Automation Rules', action: 'tab', tabValue: 'automation' },
+    { key: 'pricing', label: 'Pricing & Rates', action: 'tab', tabValue: 'pricing' },
+  ],
+  appointments: [
+    { key: 'calendar', label: 'Booking & Calendar', action: 'tab', tabValue: 'calendar', isDefault: true },
+    { key: 'queue', label: "Today's Queue & Tokens", action: 'tab', tabValue: 'queue' },
+    { key: 'register', label: 'Appointment Slips / Register', action: 'tab', tabValue: 'register' },
+  ],
+  'annapurna-yojana': [
+    { key: 'cases', label: 'Cases', action: 'tab', tabValue: 'cases', isDefault: true },
+    { key: 'calendar', label: 'Follow-up Calendar', action: 'tab', tabValue: 'calendar' },
+    { key: 'settings', label: 'Settings', action: 'tab', tabValue: 'settings', adminOnly: true },
+    { key: 'audit', label: 'Audit Logs', action: 'tab', tabValue: 'audit', managerOrAdminOnly: true },
+  ],
+  feedback: [
+    { key: 'feedback', label: 'Feedback', action: 'tab', tabValue: 'feedback', isDefault: true },
+    { key: 'dashboard', label: 'Rewards Dashboard', action: 'tab', tabValue: 'dashboard' },
+    { key: 'scratch-cards', label: 'Scratch Cards', action: 'tab', tabValue: 'scratch-cards' },
+    { key: 'wallets', label: 'Customer Wallets', action: 'tab', tabValue: 'wallets' },
+    { key: 'pos-redemption', label: 'POS Redemption', action: 'tab', tabValue: 'pos-redemption' },
+    { key: 'campaigns', label: 'Campaigns', action: 'tab', tabValue: 'campaigns' },
+    { key: 'expiry', label: 'Expiry', action: 'tab', tabValue: 'expiry' },
+    { key: 'transactions', label: 'Ledger History', action: 'tab', tabValue: 'transactions' },
+    { key: 'reports', label: 'Reports & MIS', action: 'tab', tabValue: 'reports' },
+    { key: 'audit', label: 'Audit & Security', action: 'tab', tabValue: 'audit' },
+    { key: 'settings', label: 'Settings', action: 'tab', tabValue: 'settings' },
+  ],
+  'indianoil-lpg': [
+    { key: 'overview', label: 'Overview', action: 'tab', tabValue: 'overview', isDefault: true },
+    { key: 'consumers', label: 'Consumer Management', action: 'tab', tabValue: 'consumers' },
+    { key: 'connections', label: 'LPG Connections', action: 'tab', tabValue: 'connections' },
+    { key: 'bookings', label: 'Booking Management', action: 'tab', tabValue: 'bookings' },
+    { key: 'booking-ref', label: 'Booking Reference', action: 'tab', tabValue: 'booking-ref' },
+    { key: 'deliveries', label: 'Delivery Management', action: 'tab', tabValue: 'deliveries' },
+    { key: 'reminders', label: 'LPG Reminders', action: 'tab', tabValue: 'reminders' },
+    { key: 'followups', label: 'Follow-up Management', action: 'tab', tabValue: 'followups' },
+    { key: 'services-products', label: 'Services & Products', action: 'tab', tabValue: 'services-products' },
+    { key: 'replacements', label: 'Product Replacement', action: 'tab', tabValue: 'replacements' },
+    { key: 'payments', label: 'Payment & Due', action: 'tab', tabValue: 'payments' },
+    { key: 'cash-register', label: 'Daily Cash Register', action: 'tab', tabValue: 'cash-register' },
+    { key: 'passbook', label: 'Digital Passbook', action: 'tab', tabValue: 'passbook' },
+    { key: 'distributors', label: 'Distributor Management', action: 'tab', tabValue: 'distributors' },
+    { key: 'complaints', label: 'Complaints & Feedback', action: 'tab', tabValue: 'complaints' },
+    { key: 'ai-assistant', label: 'AI Assistant', action: 'tab', tabValue: 'ai-assistant' },
+  ],
+  'finance-hub': [
+    { key: 'statements', label: 'Statements & What-If', action: 'tab', tabValue: 'statements', isDefault: true },
+    { key: 'ar-ap-tax', label: 'AR/AP & GST/TDS', action: 'tab', tabValue: 'ar-ap-tax' },
+    { key: 'treasury', label: 'Assets, Loans & Treasury', action: 'tab', tabValue: 'treasury' },
+    { key: 'governance-portal', label: 'Governance, OCR & AI', action: 'tab', tabValue: 'governance-portal' },
+    { key: 'audit-94', label: 'Audit Verification (94)', action: 'tab', tabValue: 'audit-94' },
+  ],
+  'chart-of-accounts': [
+    { key: 'vouchers', label: 'Journal Vouchers', action: 'tab', tabValue: 'vouchers', isDefault: true },
+    { key: 'coa', label: 'Chart of Accounts', action: 'tab', tabValue: 'coa' },
+    { key: 'ledger', label: 'Trial Balance & GL', action: 'tab', tabValue: 'ledger' },
+    { key: 'periods', label: 'Fiscal Years & Locks', action: 'tab', tabValue: 'periods' },
+  ],
+  'banking-csp': [
+    { key: 'pnb-csp', label: 'PNB CSP Isolated Ledger', action: 'tab', tabValue: 'pnb-csp', isDefault: true },
+    { key: 'counters', label: 'Cash Counters & Modes', action: 'tab', tabValue: 'counters' },
+    { key: 'brs', label: 'Bank Accounts & BRS', action: 'tab', tabValue: 'brs' },
+  ],
+  employees: [
+    { key: 'payroll', label: 'Payroll Runs', action: 'tab', tabValue: 'payroll', isDefault: true },
+    { key: 'attendance', label: 'Daily Attendance', action: 'tab', tabValue: 'attendance' },
+    { key: 'employeeMgmt', label: 'Employee Management', action: 'tab', tabValue: 'employeeMgmt' },
+    { key: 'leave', label: 'Leave Management', action: 'tab', tabValue: 'leave' },
+    { key: 'staffAttendance', label: 'Staff Attendance', action: 'tab', tabValue: 'staffAttendance' },
+  ],
+  'device-monitoring': [
+    { key: 'devices', label: 'Registered Devices', action: 'tab', tabValue: 'devices', isDefault: true },
+    { key: 'otp', label: 'OTP Delivery Logs', action: 'tab', tabValue: 'otp' },
+  ],
+  'backup-recovery': [
+    { key: 'FIREBASE_CLOUD', label: 'Firebase Cloud Backup', action: 'tab', tabValue: 'FIREBASE_CLOUD', isDefault: true },
+    { key: 'ERP_VAULT', label: 'ERP Vault & Schedules', action: 'tab', tabValue: 'ERP_VAULT' },
+  ],
+  'master-settings': [
+    { key: 'Business & Rates', label: 'Business & Rates', action: 'tab', tabValue: 'Business & Rates', isDefault: true },
+    { key: 'Templates & Finance', label: 'Templates & Finance', action: 'tab', tabValue: 'Templates & Finance' },
+    { key: 'Governance & Security', label: 'Governance & Security', action: 'tab', tabValue: 'Governance & Security' },
+    { key: 'System & History', label: 'System & History', action: 'tab', tabValue: 'System & History' },
+  ],
+};

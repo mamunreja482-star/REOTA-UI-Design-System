@@ -30,14 +30,27 @@ import { FirebaseCloudBackupPanel } from './FirebaseCloudBackupPanel';
 
 interface BackupRecoveryPageProps {
   currentUser: UserProfile;
+  initialTab?: 'FIREBASE_CLOUD' | 'ERP_VAULT';
+  initialTabSeq?: number;
+  onTabChange?: (tab: 'FIREBASE_CLOUD' | 'ERP_VAULT') => void;
   onShowToast: (type: 'success' | 'error' | 'info', title: string, description?: string) => void;
 }
 
 export const BackupRecoveryPage: React.FC<BackupRecoveryPageProps> = ({
   currentUser,
+  initialTab,
+  initialTabSeq = 0,
+  onTabChange,
   onShowToast,
 }) => {
-  const [activeTab, setActiveTab] = useState<'FIREBASE_CLOUD' | 'ERP_VAULT'>('FIREBASE_CLOUD');
+  const [activeTab, setActiveTab] = useState<'FIREBASE_CLOUD' | 'ERP_VAULT'>(
+    initialTab ?? 'FIREBASE_CLOUD'
+  );
+  useEffect(() => {
+    if (initialTab) {
+      setActiveTab(initialTab);
+    }
+  }, [initialTab, initialTabSeq]);
   const [schedules, setSchedules] = useState<BackupScheduleItem[]>([]);
   const [storages, setStorages] = useState<BackupStorageLocationItem[]>([]);
   const [backups, setBackups] = useState<Phase08BackupItem[]>([]);
@@ -229,7 +242,7 @@ export const BackupRecoveryPage: React.FC<BackupRecoveryPageProps> = ({
         <div className="inline-flex border border-slate-200 dark:border-slate-700 rounded-md overflow-hidden self-start sm:self-auto">
           <button
             type="button"
-            onClick={() => setActiveTab('FIREBASE_CLOUD')}
+            onClick={() => { setActiveTab('FIREBASE_CLOUD'); onTabChange?.('FIREBASE_CLOUD'); }}
             className={`px-3.5 py-2 text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 ${
               activeTab === 'FIREBASE_CLOUD'
                 ? 'bg-[#0B132B] text-white dark:bg-white dark:text-[#0B132B]'
@@ -241,7 +254,7 @@ export const BackupRecoveryPage: React.FC<BackupRecoveryPageProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => setActiveTab('ERP_VAULT')}
+            onClick={() => { setActiveTab('ERP_VAULT'); onTabChange?.('ERP_VAULT'); }}
             className={`px-3.5 py-2 text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 border-l border-slate-200 dark:border-slate-700 ${
               activeTab === 'ERP_VAULT'
                 ? 'bg-[#0B132B] text-white dark:bg-white dark:text-[#0B132B]'

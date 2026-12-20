@@ -163,6 +163,9 @@ const SECTIONS: SectionMeta[] = [
 interface MasterSettingsHubProps {
   currentUser: UserProfile;
   theme: ThemeMode;
+  initialCategory?: string;
+  initialTabSeq?: number;
+  onCategoryChange?: (category: string) => void;
   onChangeTheme: (theme: ThemeMode) => void;
   onChangeLanguage: (lang: LanguageCode) => void;
   onNavigate: (page: PageKey) => void;
@@ -173,6 +176,9 @@ interface MasterSettingsHubProps {
 export const MasterSettingsHub: React.FC<MasterSettingsHubProps> = ({
   currentUser,
   theme,
+  initialCategory,
+  initialTabSeq = 0,
+  onCategoryChange,
   onChangeTheme,
   onChangeLanguage,
   onNavigate,
@@ -189,7 +195,39 @@ export const MasterSettingsHub: React.FC<MasterSettingsHubProps> = ({
   );
   const [wardMunicipalityFilter, setWardMunicipalityFilter] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
-  const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('All');
+  const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>(() => {
+    const valid: CategoryFilter[] = [
+      'All',
+      'Business & Rates',
+      'Templates & Finance',
+      'Governance & Security',
+      'System & History',
+    ];
+    return initialCategory && valid.includes(initialCategory as CategoryFilter)
+      ? (initialCategory as CategoryFilter)
+      : 'All';
+  });
+  useEffect(() => {
+    const valid: CategoryFilter[] = [
+      'All',
+      'Business & Rates',
+      'Templates & Finance',
+      'Governance & Security',
+      'System & History',
+    ];
+    if (initialCategory && valid.includes(initialCategory as CategoryFilter)) {
+      const cat = initialCategory as CategoryFilter;
+      setCategoryFilter(cat);
+      if (cat !== 'All') {
+        const firstAllowed = SECTIONS.find(
+          (s) => s.category === cat && (isAdmin || s.managerAllowed)
+        );
+        if (firstAllowed) {
+          setActiveSection(firstAllowed.id);
+        }
+      }
+    }
+  }, [initialCategory, initialTabSeq, isAdmin]);
   const [loading, setLoading] = useState(true);
 
   const [baseOverview, setBaseOverview] = useState<MasterSettingsOverview | null>(null);
@@ -826,7 +864,11 @@ export const MasterSettingsHub: React.FC<MasterSettingsHubProps> = ({
           </div>
           <select
             value={categoryFilter}
-            onChange={(e) => setCategoryFilter(e.target.value as CategoryFilter)}
+            onChange={(e) => {
+              const next = e.target.value as CategoryFilter;
+              setCategoryFilter(next);
+              onCategoryChange?.(next);
+            }}
             className="h-9 px-3 text-xs bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-700 rounded-md"
           >
             <option value="All">All Categories</option>

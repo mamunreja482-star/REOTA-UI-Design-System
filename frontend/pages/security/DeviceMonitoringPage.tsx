@@ -26,17 +26,32 @@ import { StatusText } from '../../components/StatusText';
 
 interface DeviceMonitoringPageProps {
   currentUser: UserProfile;
+  initialTab?: 'devices' | 'otp';
+  initialTabSeq?: number;
+  onTabChange?: (tab: 'devices' | 'otp') => void;
   onShowToast: (type: 'success' | 'error' | 'info', title: string, description?: string) => void;
 }
 
 export const DeviceMonitoringPage: React.FC<DeviceMonitoringPageProps> = ({
   currentUser,
+  initialTab,
+  initialTabSeq = 0,
+  onTabChange,
   onShowToast,
 }) => {
   const [devices, setDevices] = useState<RegisteredDeviceItem[]>([]);
   const [quota, setQuota] = useState<DeviceQuotaSummary | null>(null);
   const [otpLogs, setOtpLogs] = useState<OtpLogItem[]>([]);
   const [tab, setTab] = useState<'devices' | 'otp'>('devices');
+  const canSeeOtpLogsSync = currentUser.role === 'ADMIN' || currentUser.role === 'MANAGER' || currentUser.role === 'AUDITOR';
+  useEffect(() => {
+    if (!initialTab) return;
+    if (initialTab === 'devices') {
+      setTab('devices');
+    } else if (initialTab === 'otp' && canSeeOtpLogsSync) {
+      setTab('otp');
+    }
+  }, [initialTab, initialTabSeq, canSeeOtpLogsSync]);
   const [loading, setLoading] = useState(true);
 
   const [approvalModalDevice, setApprovalModalDevice] = useState<{
@@ -378,7 +393,7 @@ export const DeviceMonitoringPage: React.FC<DeviceMonitoringPageProps> = ({
       <div className="flex items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-2">
         <button
           type="button"
-          onClick={() => setTab('devices')}
+          onClick={() => { setTab('devices'); onTabChange?.('devices'); }}
           className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
             tab === 'devices'
               ? 'bg-[#0B132B] text-white dark:bg-white dark:text-[#0B132B]'
@@ -391,7 +406,7 @@ export const DeviceMonitoringPage: React.FC<DeviceMonitoringPageProps> = ({
         {canSeeOtpLogs && (
           <button
             type="button"
-            onClick={() => setTab('otp')}
+            onClick={() => { setTab('otp'); onTabChange?.('otp'); }}
             className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
               tab === 'otp'
                 ? 'bg-[#0B132B] text-white dark:bg-white dark:text-[#0B132B]'

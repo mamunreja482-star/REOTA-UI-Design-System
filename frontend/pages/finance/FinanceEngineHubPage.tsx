@@ -34,6 +34,9 @@ import {
 
 interface FinanceEngineHubPageProps {
   currentUser: UserProfile;
+  initialTab?: 'statements' | 'ar-ap-tax' | 'treasury' | 'governance-portal' | 'audit-94';
+  initialTabSeq?: number;
+  onTabChange?: (tab: 'statements' | 'ar-ap-tax' | 'treasury' | 'governance-portal' | 'audit-94') => void;
   onNavigate: (page: PageKey) => void;
   onShowToast: (type: 'success' | 'error' | 'info', title: string, description?: string) => void;
 }
@@ -142,6 +145,9 @@ const REGISTRY_94_MODULES: Array<{
 
 export const FinanceEngineHubPage: React.FC<FinanceEngineHubPageProps> = ({
   currentUser,
+  initialTab,
+  initialTabSeq = 0,
+  onTabChange,
   onNavigate,
   onShowToast,
 }) => {
@@ -155,7 +161,14 @@ export const FinanceEngineHubPage: React.FC<FinanceEngineHubPageProps> = ({
   const [cloudTasks, setCloudTasks] = useState<any[]>([]);
   const [cloudFraudAlerts, setCloudFraudAlerts] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
-  const [tab, setTab] = useState<'statements' | 'ar-ap-tax' | 'treasury' | 'governance-portal' | 'audit-94'>('statements');
+  const [tab, setTab] = useState<'statements' | 'ar-ap-tax' | 'treasury' | 'governance-portal' | 'audit-94'>(
+    initialTab ?? 'statements'
+  );
+  useEffect(() => {
+    if (initialTab) {
+      setTab(initialTab);
+    }
+  }, [initialTab, initialTabSeq]);
   const [mobileCompact, setMobileCompact] = useState(false);
 
   // What-if simulator
@@ -412,7 +425,11 @@ export const FinanceEngineHubPage: React.FC<FinanceEngineHubPageProps> = ({
           <button
             key={item.id}
             type="button"
-            onClick={() => setTab(item.id as any)}
+            onClick={() => {
+              const next = item.id as typeof tab;
+              setTab(next);
+              onTabChange?.(next);
+            }}
             className={`px-3 py-1.5 text-xs font-medium rounded-md border cursor-pointer ${
               tab === item.id
                 ? 'bg-[#0B132B] text-white border-[#0B132B] dark:bg-white dark:text-[#0B132B] dark:border-white'

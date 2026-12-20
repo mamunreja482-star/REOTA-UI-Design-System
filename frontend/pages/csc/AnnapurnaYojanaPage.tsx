@@ -78,6 +78,9 @@ import { clearFormDraft, loadFormDraft, saveFormDraft } from '../../utils/formDr
 interface AnnapurnaYojanaPageProps {
   currentUser: UserProfile;
   autoOpenCreate?: boolean;
+  initialTab?: 'cases' | 'calendar' | 'settings' | 'audit';
+  initialTabSeq?: number;
+  onTabChange?: (tab: 'cases' | 'calendar' | 'settings' | 'audit') => void;
   onConsumeAutoOpenCreate?: () => void;
   onShowToast: (type: 'success' | 'error' | 'info', title: string, description?: string) => void;
 }
@@ -133,11 +136,16 @@ function formatTime12hIST(iso?: string | null): string {
 export const AnnapurnaYojanaPage: React.FC<AnnapurnaYojanaPageProps> = ({
   currentUser,
   autoOpenCreate = false,
+  initialTab,
+  initialTabSeq = 0,
+  onTabChange,
   onConsumeAutoOpenCreate,
   onShowToast,
 }) => {
   const cloudSync = useCloudSync();
-  const [activeTab, setActiveTab] = useState<'cases' | 'calendar' | 'settings' | 'audit'>('cases');
+  const [activeTab, setActiveTab] = useState<'cases' | 'calendar' | 'settings' | 'audit'>(
+    initialTab === 'calendar' ? 'calendar' : 'cases'
+  );
   const [followUpBucket, setFollowUpBucket] = useState<'overdue' | 'today' | 'upcoming' | 'completed'>('today');
 
   const [baseCases, setBaseCases] = useState<AnnapurnaCaseRecord[]>([]);
@@ -248,6 +256,17 @@ export const AnnapurnaYojanaPage: React.FC<AnnapurnaYojanaPageProps> = ({
   const canEditCases = hasPerm('editCase');
   const canFollowUp = hasPerm('createFollowUp');
   const canViewAuditLogs = hasPerm('viewAuditLogs');
+
+  useEffect(() => {
+    if (!initialTab) return;
+    if (initialTab === 'cases' || initialTab === 'calendar') {
+      setActiveTab(initialTab);
+    } else if (initialTab === 'settings' && isAdmin) {
+      setActiveTab('settings');
+    } else if (initialTab === 'audit' && canViewAuditLogs) {
+      setActiveTab('audit');
+    }
+  }, [initialTab, initialTabSeq, isAdmin, canViewAuditLogs]);
 
   const cases = useMemo(() => {
     const map = new Map<string, AnnapurnaCaseRecord>();
@@ -1628,7 +1647,7 @@ export const AnnapurnaYojanaPage: React.FC<AnnapurnaYojanaPageProps> = ({
       <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-200 dark:border-slate-800 pb-2 text-xs">
         <button
           type="button"
-          onClick={() => setActiveTab('cases')}
+          onClick={() => { setActiveTab('cases'); onTabChange?.('cases'); }}
           className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md font-medium cursor-pointer ${
             activeTab === 'cases'
               ? 'bg-[#0B132B] text-white dark:bg-[#0D2A6C] dark:text-white'
@@ -1640,7 +1659,7 @@ export const AnnapurnaYojanaPage: React.FC<AnnapurnaYojanaPageProps> = ({
         </button>
         <button
           type="button"
-          onClick={() => setActiveTab('calendar')}
+          onClick={() => { setActiveTab('calendar'); onTabChange?.('calendar'); }}
           className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md font-medium cursor-pointer ${
             activeTab === 'calendar'
               ? 'bg-[#0B132B] text-white dark:bg-[#0D2A6C] dark:text-white'
@@ -1653,7 +1672,7 @@ export const AnnapurnaYojanaPage: React.FC<AnnapurnaYojanaPageProps> = ({
         {isAdmin && (
           <button
             type="button"
-            onClick={() => setActiveTab('settings')}
+            onClick={() => { setActiveTab('settings'); onTabChange?.('settings'); }}
             className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md font-medium cursor-pointer ${
               activeTab === 'settings'
                 ? 'bg-[#0B132B] text-white dark:bg-[#0D2A6C] dark:text-white'
@@ -1667,7 +1686,7 @@ export const AnnapurnaYojanaPage: React.FC<AnnapurnaYojanaPageProps> = ({
         {canViewAuditLogs && (
           <button
             type="button"
-            onClick={() => setActiveTab('audit')}
+            onClick={() => { setActiveTab('audit'); onTabChange?.('audit'); }}
             className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md font-medium cursor-pointer ${
               activeTab === 'audit'
                 ? 'bg-[#0B132B] text-white dark:bg-[#0D2A6C] dark:text-white'

@@ -21,6 +21,9 @@ import {
 
 interface CustomerFeedbackPageProps {
   currentUser: UserProfile;
+  initialWorkspaceTab?: RewardsWorkspaceTab;
+  initialTabSeq?: number;
+  onWorkspaceTabChange?: (tab: RewardsWorkspaceTab) => void;
   onShowToast: (type: 'success' | 'error' | 'info', title: string, description?: string) => void;
 }
 
@@ -39,10 +42,20 @@ const RATING_LABELS: Record<number, { text: string; color: string }> = {
 
 export const CustomerFeedbackPage: React.FC<CustomerFeedbackPageProps> = ({
   currentUser,
+  initialWorkspaceTab,
+  initialTabSeq = 0,
+  onWorkspaceTabChange,
   onShowToast,
 }) => {
   const isAdminOrManager = currentUser.role === 'ADMIN' || currentUser.role === 'MANAGER' || currentUser.role === 'AUDITOR';
-  const [workspaceTab, setWorkspaceTab] = useState<RewardsWorkspaceTab>('feedback');
+  const [workspaceTab, setWorkspaceTab] = useState<RewardsWorkspaceTab>(
+    initialWorkspaceTab ?? 'feedback'
+  );
+  useEffect(() => {
+    if (initialWorkspaceTab) {
+      setWorkspaceTab(initialWorkspaceTab);
+    }
+  }, [initialWorkspaceTab, initialTabSeq]);
   const [activeTab, setActiveTab] = useState<'submit' | 'management'>(isAdminOrManager ? 'management' : 'submit');
   const cloudSync = useCloudSync();
 
@@ -251,7 +264,10 @@ export const CustomerFeedbackPage: React.FC<CustomerFeedbackPageProps> = ({
           <button
             key={tab.id}
             type="button"
-            onClick={() => setWorkspaceTab(tab.id)}
+            onClick={() => {
+              setWorkspaceTab(tab.id);
+              onWorkspaceTabChange?.(tab.id);
+            }}
             className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
               workspaceTab === tab.id
                 ? 'bg-[#0B132B] text-white dark:bg-[#2563EB]'
