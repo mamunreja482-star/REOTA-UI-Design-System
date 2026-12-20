@@ -47,6 +47,11 @@ export interface PublicOtpGateEvaluation {
 
 export interface PublicBookingDraft {
   mobile: string;
+  customerName?: string;
+  fatherOrHusbandName?: string;
+  existingCustomerId?: string;
+  referenceNumber?: string;
+  remarks?: string;
   selectedServiceIds: string[];
   selectedDate: string;
   currentStep?: 1 | 2 | 3 | 4 | 5;
@@ -330,6 +335,10 @@ export function clearPublicOtpProof(bookingSessionId: string, storage?: Storage 
   }
 }
 
+function sanitizeDraftText(value: unknown, maxLen: number): string {
+  return typeof value === 'string' ? value.slice(0, maxLen) : '';
+}
+
 export function savePublicBookingDraft(
   bookingSessionId: string,
   draft: PublicBookingDraft,
@@ -338,12 +347,26 @@ export function savePublicBookingDraft(
   const store = storage ?? getSafeSessionStorage();
   if (!store || !bookingSessionId) return;
   try {
+    // Strictly allowlist draft fields — never persist OTP codes or verification tokens here.
+    const cleanDraft: PublicBookingDraft = {
+      mobile: normalizeIndianMobile10(draft.mobile),
+      customerName: sanitizeDraftText(draft.customerName, 120),
+      fatherOrHusbandName: sanitizeDraftText(draft.fatherOrHusbandName, 120),
+      existingCustomerId: sanitizeDraftText(draft.existingCustomerId, 64),
+      referenceNumber: sanitizeDraftText(draft.referenceNumber, 80),
+      remarks: sanitizeDraftText(draft.remarks, 400),
+      selectedServiceIds: Array.isArray(draft.selectedServiceIds)
+        ? draft.selectedServiceIds.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+        : [],
+      selectedDate: typeof draft.selectedDate === 'string' ? draft.selectedDate : '',
+      ...(draft.currentStep && [1, 2, 3, 4, 5].includes(draft.currentStep)
+        ? { currentStep: draft.currentStep }
+        : {}),
+      savedAtMs: typeof draft.savedAtMs === 'number' ? draft.savedAtMs : Date.now(),
+    };
     store.setItem(
       `${PUBLIC_BOOKING_DRAFT_PREFIX}${bookingSessionId}`,
-      JSON.stringify({
-        ...draft,
-        mobile: normalizeIndianMobile10(draft.mobile),
-      })
+      JSON.stringify(cleanDraft)
     );
   } catch {
     // Ignore
@@ -368,6 +391,11 @@ export function loadPublicBookingDraft(
     }
     return {
       mobile: normalizeIndianMobile10(parsed.mobile),
+      customerName: sanitizeDraftText(parsed.customerName, 120),
+      fatherOrHusbandName: sanitizeDraftText(parsed.fatherOrHusbandName, 120),
+      existingCustomerId: sanitizeDraftText(parsed.existingCustomerId, 64),
+      referenceNumber: sanitizeDraftText(parsed.referenceNumber, 80),
+      remarks: sanitizeDraftText(parsed.remarks, 400),
       selectedServiceIds: Array.isArray(parsed.selectedServiceIds)
         ? parsed.selectedServiceIds.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
         : [],

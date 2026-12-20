@@ -1270,15 +1270,24 @@ export const erpApi = {
       body: JSON.stringify(payload),
     }),
 
-  getRewardsReports: (params?: { dateFrom?: string; dateTo?: string; serviceName?: string }) => {
+  getRewardsReports: (params?: {
+    dateFrom?: string;
+    dateTo?: string;
+    serviceName?: string;
+    customerId?: string;
+    staffUserId?: string;
+  }) => {
     const qs = new URLSearchParams();
     if (params?.dateFrom) qs.set('dateFrom', params.dateFrom);
     if (params?.dateTo) qs.set('dateTo', params.dateTo);
     if (params?.serviceName) qs.set('serviceName', params.serviceName);
+    if (params?.customerId) qs.set('customerId', params.customerId);
+    if (params?.staffUserId) qs.set('staffUserId', params.staffUserId);
     const qStr = qs.toString();
     return securityRequest<{
       filters: { dateFrom: string; dateTo: string; serviceName: string };
       dailyPoolToday: DailyScratchPoolStats;
+      canExportReports?: boolean;
       scratchSummary: {
         totalIssued: number;
         winnersCount: number;
@@ -1321,6 +1330,23 @@ export const erpApi = {
       cards: ScratchCardRecord[];
       referrals: ReferralEarningRecord[];
     }>(`/api/erp/rewards/reports${qStr ? `?${qStr}` : ''}`);
+  },
+
+  exportRewardsReportsCsv: (params?: {
+    dateFrom?: string;
+    dateTo?: string;
+    serviceName?: string;
+    customerId?: string;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.dateFrom) qs.set('dateFrom', params.dateFrom);
+    if (params?.dateTo) qs.set('dateTo', params.dateTo);
+    if (params?.serviceName) qs.set('serviceName', params.serviceName);
+    if (params?.customerId) qs.set('customerId', params.customerId);
+    const qStr = qs.toString();
+    return securityRequest<{ filename: string; csv: string }>(
+      `/api/erp/rewards/reports/export${qStr ? `?${qStr}` : ''}`
+    );
   },
 
   // Notifications & MIS Reports

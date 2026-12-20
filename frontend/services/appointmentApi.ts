@@ -347,13 +347,21 @@ async function parsePublicJson<T>(url: string, init?: RequestInit): Promise<T> {
       json,
       `Request failed (${res.status})`
     );
-    const err = new Error(details.message) as Error & {
+    const structErr =
+      json && typeof json === 'object' && json.error && typeof json.error === 'object'
+        ? (json.error as { code?: string; field?: string | null; step?: number; message?: string })
+        : null;
+    const err = new Error(structErr?.message || details.message) as Error & {
       status?: number;
       code?: string;
+      field?: string | null;
+      step?: number;
       data?: unknown;
     };
     err.status = details.status;
-    err.code = details.code;
+    err.code = structErr?.code || details.code;
+    err.field = structErr?.field ?? null;
+    err.step = structErr?.step;
     err.data = details.data;
     throw err;
   }
@@ -366,8 +374,6 @@ export const appointmentApi = {
 
   sendPublicOtp: (payload: {
     mobile: string;
-    serviceId?: string;
-    serviceIds?: string[];
     bookingSessionId: string;
   }) =>
     parsePublicJson<{

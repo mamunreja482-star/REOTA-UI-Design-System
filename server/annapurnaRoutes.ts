@@ -1,5 +1,4 @@
 import { Express, Request, RequestHandler, Response } from 'express';
-import { formatUniversalRef, parseUniversalRef } from '../shared/referenceRegistry.js';
 import {
   ADMIN_MANAGER_ONLY_ANNAPURNA_STATUSES,
   ALL_ANNAPURNA_CASE_STATUSES,
@@ -2062,34 +2061,16 @@ export function registerAnnapurnaRoutes(
                       const seqData = (seqSnap.exists ? seqSnap.data() : {}) as {
                         caseCounter?: number;
                         fyCounters?: Record<string, number>;
-                        universalCounter?: number | string;
                       };
                       const fyCounters = { ...(seqData.fyCounters || {}) };
-                      const useUniversalAn = annapurnaStore.isUniversalCaseRefEnabled();
                       const memSeq = annapurnaStore.getFyCounter(fy);
                       const fsSeq = Number(seqData.fyCounters?.[fy] || 0);
                       const nextSeq = Math.max(memSeq, fsSeq) + 1;
                       const nextCaseCounter = Math.max(Number(seqData.caseCounter || 0) + 1, nextSeq);
-                      let allocatedId: string;
-                      let nextUnivCounter = Number(seqData.universalCounter || 0);
-                      if (useUniversalAn) {
-                        const docSeq = annapurnaStore.getDocumentSequence();
-                        let memUniv = Number(docSeq?.universal.getLastSerial('AN') || 0);
-                        for (const existing of annapurnaStore.cases) {
-                          const parsed = parseUniversalRef(existing.caseId || '');
-                          if (parsed?.prefix === 'AN') {
-                            memUniv = Math.max(memUniv, Number(parsed.serialNumber));
-                          }
-                        }
-                        nextUnivCounter = Math.max(memUniv, nextUnivCounter) + 1;
-                        allocatedId = formatUniversalRef('AN', nextUnivCounter);
-                        docSeq?.universal.seedCounter('AN', nextUnivCounter);
-                      } else {
-                        allocatedId = `ANN-${fy}-${String(nextSeq).padStart(6, '0')}`;
-                        fyCounters[fy] = nextSeq;
-                        annapurnaStore.seedFyCounter(fy, nextSeq);
-                      }
+                      const allocatedId = `ANN-${fy}-${String(nextSeq).padStart(6, '0')}`;
+                      fyCounters[fy] = nextSeq;
                       caseId = allocatedId;
+                      annapurnaStore.seedFyCounter(fy, nextSeq);
                       annapurnaStore.syncCaseCounter(nextCaseCounter);
 
                       savedCase = buildRecordWithCaseId(allocatedId);
@@ -2097,9 +2078,8 @@ export function registerAnnapurnaRoutes(
                       tx.set(seqRef, {
                         caseCounter: nextCaseCounter,
                         fyCounters,
-                        ...(useUniversalAn ? { universalCounter: nextUnivCounter } : {}),
                         updatedAt: now,
-                      }, { merge: true });
+                      });
                       tx.set(
                         firestore.collection('annapurnaCases').doc(allocatedId),
                         stripUndefinedDeep(savedCase) as unknown as Record<string, unknown>
@@ -2353,34 +2333,16 @@ export function registerAnnapurnaRoutes(
                           const seqData = (seqSnap.exists ? seqSnap.data() : {}) as {
                             caseCounter?: number;
                             fyCounters?: Record<string, number>;
-                            universalCounter?: number | string;
                           };
                           const fyCounters = { ...(seqData.fyCounters || {}) };
-                          const useUniversalAn = annapurnaStore.isUniversalCaseRefEnabled();
                           const memSeq = annapurnaStore.getFyCounter(fy);
                           const fsSeq = Number(seqData.fyCounters?.[fy] || 0);
                           const nextSeq = Math.max(memSeq, fsSeq) + 1;
                           const nextCaseCounter = Math.max(Number(seqData.caseCounter || 0) + 1, nextSeq);
-                          let allocatedId: string;
-                          let nextUnivCounter = Number(seqData.universalCounter || 0);
-                          if (useUniversalAn) {
-                            const docSeq = annapurnaStore.getDocumentSequence();
-                            let memUniv = Number(docSeq?.universal.getLastSerial('AN') || 0);
-                            for (const existing of annapurnaStore.cases) {
-                              const parsed = parseUniversalRef(existing.caseId || '');
-                              if (parsed?.prefix === 'AN') {
-                                memUniv = Math.max(memUniv, Number(parsed.serialNumber));
-                              }
-                            }
-                            nextUnivCounter = Math.max(memUniv, nextUnivCounter) + 1;
-                            allocatedId = formatUniversalRef('AN', nextUnivCounter);
-                            docSeq?.universal.seedCounter('AN', nextUnivCounter);
-                          } else {
-                            allocatedId = `ANN-${fy}-${String(nextSeq).padStart(6, '0')}`;
-                            fyCounters[fy] = nextSeq;
-                            annapurnaStore.seedFyCounter(fy, nextSeq);
-                          }
+                          const allocatedId = `ANN-${fy}-${String(nextSeq).padStart(6, '0')}`;
+                          fyCounters[fy] = nextSeq;
                           caseId = allocatedId;
+                          annapurnaStore.seedFyCounter(fy, nextSeq);
                           annapurnaStore.syncCaseCounter(nextCaseCounter);
 
                           const capData = (capSnap.exists ? capSnap.data() : {}) as {
@@ -2417,9 +2379,8 @@ export function registerAnnapurnaRoutes(
                           tx.set(seqRef, {
                             caseCounter: nextCaseCounter,
                             fyCounters,
-                            ...(useUniversalAn ? { universalCounter: nextUnivCounter } : {}),
                             updatedAt: now,
-                          }, { merge: true });
+                          });
                           tx.set(capRef, { dayBooked: liveDayCount + 1, slots: txSlots, updatedAt: now });
                           tx.set(
                             firestore.collection('appointments').doc(prep.apptRecord.appointmentId),

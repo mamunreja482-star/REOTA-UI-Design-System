@@ -1016,6 +1016,16 @@ export function subscribePayrollRunsFromFirestore(
 // ============================================================================
 // 5. Customer Feedback & Testimonials
 // ============================================================================
+export function normalizeFeedbackDisplayStatus(
+  status?: string | null,
+  reviewed?: boolean
+): 'Submitted' | 'Reviewed' | 'Archived' {
+  const raw = String(status || (reviewed ? 'Reviewed' : 'Submitted'));
+  if (raw === 'Hidden' || raw === 'Archived') return 'Archived';
+  if (raw === 'Reviewed' || reviewed) return 'Reviewed';
+  return 'Submitted';
+}
+
 export function mapFirestoreFeedbackDoc(
   docId: string,
   data: Record<string, unknown>
@@ -1055,14 +1065,7 @@ export function mapFirestoreFeedbackDoc(
     comments: String(data.comments || ''),
     testimonialConsent: Boolean(data.testimonialConsent),
     reviewed,
-    status:
-      rawStatus === 'Archived'
-        ? 'Archived'
-        : rawStatus === 'Hidden'
-          ? 'Hidden'
-          : rawStatus === 'Reviewed'
-            ? 'Reviewed'
-            : 'Submitted',
+    status: normalizeFeedbackDisplayStatus(rawStatus, reviewed),
     isPrivate: data.isPrivate !== false,
     allowAdminEdit: Boolean(data.allowAdminEdit),
     internalRemarks:

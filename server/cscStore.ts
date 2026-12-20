@@ -2,7 +2,6 @@ import { round2 } from './finance/accountingEngine.js';
 import { sanitizeText } from './crypto.js';
 import { compareCustomerFreshness } from './customerIntegrity.js';
 import { fastCloneSnapshotValue } from './snapshotClone.js';
-import type { DocumentSequenceGenerator } from './phase03Store.js';
 import {
   ALL_CSC_APPLICATION_STATUSES,
   ALL_GRIEVANCE_STATUSES,
@@ -129,11 +128,6 @@ export class CscStore {
   private customSvcSeq = 1000;
   private shopSeq = 1;
   private custSeq = 1;
-  private docSequenceRef: DocumentSequenceGenerator | null = null;
-
-  public setDocumentSequence(seq: DocumentSequenceGenerator | null): void {
-    this.docSequenceRef = seq;
-  }
 
   constructor() {
     const now = new Date().toISOString();
@@ -145,9 +139,6 @@ export class CscStore {
   }
 
   private nextOrderId(): string {
-    if (this.docSequenceRef?.universal?.isNewReferenceEnabled('CO')) {
-      return this.docSequenceRef.universal.allocateSync('CO').referenceNo;
-    }
     const yr = new Date().getFullYear();
     return `CSC-ORD-${yr}-${String(this.orderSeq++).padStart(4, '0')}`;
   }
@@ -166,9 +157,6 @@ export class CscStore {
   }
 
   private nextPvcOrderId(_mode?: 'INDIVIDUAL' | 'WHOLESALE'): string {
-    if (this.docSequenceRef?.universal?.isNewReferenceEnabled('PO')) {
-      return this.docSequenceRef.universal.allocateSync('PO').referenceNo;
-    }
     const yr = String(new Date().getFullYear());
     this.syncPvcYearSequencesFromOrders();
     let nextSerial = (this.pvcOrderYearSeq[yr] ?? 0) + 1;
@@ -183,17 +171,11 @@ export class CscStore {
   }
 
   private nextGrievanceId(): string {
-    if (this.docSequenceRef?.universal?.isNewReferenceEnabled('GR')) {
-      return this.docSequenceRef.universal.allocateSync('GR').referenceNo;
-    }
     const yr = new Date().getFullYear();
     return `GRV-${yr}-${String(this.grievanceSeq++).padStart(4, '0')}`;
   }
 
   private nextReceiptNo(): string {
-    if (this.docSequenceRef?.universal?.isNewReferenceEnabled('CR')) {
-      return this.docSequenceRef.universal.allocateSync('CR').referenceNo;
-    }
     const yr = new Date().getFullYear();
     return `CSCRCP-${yr}-${String(this.receiptSeq++).padStart(5, '0')}`;
   }

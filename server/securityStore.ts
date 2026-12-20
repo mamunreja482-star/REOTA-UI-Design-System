@@ -339,6 +339,64 @@ export const CSC_OPERATOR_PERMISSION_KEYS = [
 
 export type CscOperatorPermissionKey = (typeof CSC_OPERATOR_PERMISSION_KEYS)[number];
 
+export const FEEDBACK_REWARDS_PERMISSION_KEYS = [
+  'feedback_rewards.view',
+  'feedback_rewards.moderate',
+  'feedback_rewards.redeem',
+  'feedback_rewards.adjust',
+  'feedback_rewards.export',
+] as const;
+
+export type FeedbackRewardsPermissionKey = (typeof FEEDBACK_REWARDS_PERMISSION_KEYS)[number];
+
+export const DEFAULT_FEEDBACK_REWARDS_PERMISSION_MATRIX: Record<
+  RoleName,
+  Record<FeedbackRewardsPermissionKey, boolean>
+> = {
+  ADMIN: {
+    'feedback_rewards.view': true,
+    'feedback_rewards.moderate': true,
+    'feedback_rewards.redeem': true,
+    'feedback_rewards.adjust': false, // Direct adjust stays Master-Admin exclusive unless explicitly granted
+    'feedback_rewards.export': true,
+  },
+  MANAGER: {
+    'feedback_rewards.view': true,
+    'feedback_rewards.moderate': true,
+    'feedback_rewards.redeem': true,
+    'feedback_rewards.adjust': false,
+    'feedback_rewards.export': true,
+  },
+  STAFF: {
+    'feedback_rewards.view': true,
+    'feedback_rewards.moderate': false,
+    'feedback_rewards.redeem': true,
+    'feedback_rewards.adjust': false,
+    'feedback_rewards.export': false,
+  },
+  EMPLOYEE: {
+    'feedback_rewards.view': false,
+    'feedback_rewards.moderate': false,
+    'feedback_rewards.redeem': false,
+    'feedback_rewards.adjust': false,
+    'feedback_rewards.export': false,
+  },
+  AUDITOR: {
+    'feedback_rewards.view': true,
+    'feedback_rewards.moderate': false,
+    'feedback_rewards.redeem': false,
+    'feedback_rewards.adjust': false,
+    'feedback_rewards.export': true,
+  },
+  CUSTOMER: {
+    'feedback_rewards.view': false,
+    'feedback_rewards.moderate': false,
+    'feedback_rewards.redeem': false,
+    'feedback_rewards.adjust': false,
+    'feedback_rewards.export': false,
+  },
+};
+
 export const DEFAULT_CSC_PERMISSION_MATRIX: Record<
   RoleName,
   Record<CscOperatorPermissionKey, boolean>
@@ -969,6 +1027,36 @@ export class SecurityStore {
       }
     }
 
+    const fbDefaults = hasKnownRole
+      ? DEFAULT_FEEDBACK_REWARDS_PERMISSION_MATRIX[user.role]
+      : undefined;
+    for (const fKey of FEEDBACK_REWARDS_PERMISSION_KEYS) {
+      if (isMaster) {
+        effective[fKey] = true;
+      } else if (hasKnownRole && Object.prototype.hasOwnProperty.call(user.customPermissions, fKey)) {
+        effective[fKey] = Boolean(user.customPermissions[fKey]);
+      } else {
+        let fallback = false;
+        if (fKey === 'feedback_rewards.moderate') {
+          fallback =
+            Boolean(effective['applications.APPROVE']) || Boolean(effective['customers.EDIT']);
+        } else if (fKey === 'feedback_rewards.view') {
+          fallback =
+            Boolean(effective['applications.VIEW']) ||
+            Boolean(effective['customers.VIEW']) ||
+            Boolean(effective['reports.VIEW']);
+        } else if (fKey === 'feedback_rewards.redeem') {
+          fallback =
+            Boolean(effective['applications.APPROVE']) ||
+            Boolean(effective['customers.EDIT']) ||
+            Boolean(effective['receipts.ADD']);
+        } else if (fKey === 'feedback_rewards.export') {
+          fallback = Boolean(effective['reports.EXPORT']);
+        }
+        effective[fKey] = Boolean(fbDefaults?.[fKey]) || fallback;
+      }
+    }
+
     // Merge Phase 08 Custom Role & Active Temporary Permissions
     if (!isMaster && this.externalPermissionResolver) {
       const extra = this.externalPermissionResolver(user.userId, user.customRoleCode);
@@ -996,6 +1084,18 @@ export class SecurityStore {
   public hasReportPermission(
     user: ServerUser,
     permissionKey: ReportGranularPermissionKey
+  ): boolean {
+    if (user.status !== 'ACTIVE') return false;
+    if (this.isMasterAdminUser(user)) {
+      return true;
+    }
+    const effective = this.getEffectivePermissions(user);
+    return Boolean(effective[permissionKey]);
+  }
+
+  public hasFeedbackRewardsPermission(
+    user: ServerUser,
+    permissionKey: FeedbackRewardsPermissionKey
   ): boolean {
     if (user.status !== 'ACTIVE') return false;
     if (this.isMasterAdminUser(user)) {

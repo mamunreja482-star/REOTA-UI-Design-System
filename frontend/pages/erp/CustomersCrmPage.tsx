@@ -4761,7 +4761,38 @@ export const CustomersCrmPage: React.FC<CustomersCrmPageProps> = ({
                 {crmRewardsLoading ? (
                   <div className="p-6 text-center text-slate-500">Loading reward wallet...</div>
                 ) : crmRewardsError ? (
-                  <div className="p-6 text-center text-red-600">{crmRewardsError}</div>
+                  <div className="p-6 text-center rounded-lg border border-dashed border-red-300 dark:border-red-900 bg-red-50/50 dark:bg-red-950/20 space-y-2">
+                    <div className="font-semibold text-red-700 dark:text-red-300">
+                      {/forbidden|permission|403|unauthorized/i.test(crmRewardsError)
+                        ? 'Permission Denied'
+                        : /network|fetch|timeout|offline/i.test(crmRewardsError)
+                          ? 'Network Error'
+                          : 'Unable to Load Rewards'}
+                    </div>
+                    <div className="text-red-600 dark:text-red-300">{crmRewardsError}</div>
+                    {!/forbidden|permission|403|unauthorized/i.test(crmRewardsError) &&
+                      profileData?.customer?.customerId && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => {
+                            setCrmRewardsLoading(true);
+                            setCrmRewardsError(null);
+                            void erpApi
+                              .getCustomerRewards(profileData.customer.customerId)
+                              .then((res) => setCrmRewards(res.data))
+                              .catch((err) =>
+                                setCrmRewardsError(
+                                  err instanceof Error ? err.message : 'Failed to load rewards.'
+                                )
+                              )
+                              .finally(() => setCrmRewardsLoading(false));
+                          }}
+                        >
+                          Retry
+                        </Button>
+                      )}
+                  </div>
                 ) : !crmRewards ? (
                   <div className="p-6 text-center text-slate-500">No reward summary loaded yet.</div>
                 ) : (
@@ -4798,10 +4829,10 @@ export const CustomersCrmPage: React.FC<CustomersCrmPageProps> = ({
                           <div className="p-3 text-slate-500">No scratch cards issued.</div>
                         ) : (
                           crmRewards.scratchCards.map((c) => (
-                            <div key={c.cardId} className="px-3 py-2 flex items-center justify-between font-mono">
-                              <span>{c.cardId} · {c.status}</span>
-                              <span>
-                                {c.unrevealed || (c.status === 'UNSCRATCHED' && typeof c.prizeAmount !== 'number')
+                            <div key={c.cardId} className="px-3 py-2 flex items-center justify-between gap-2 font-mono">
+                              <span className="truncate">{c.cardId} · {c.status}</span>
+                              <span className="whitespace-nowrap">
+                                {c.status === 'UNSCRATCHED' || c.unrevealed
                                   ? 'Scratch to reveal'
                                   : c.outcome === 'WON'
                                     ? `₹${Number(c.prizeAmount ?? 0).toFixed(2)} (rem ₹${Number(c.remainingAmount ?? 0).toFixed(2)})`

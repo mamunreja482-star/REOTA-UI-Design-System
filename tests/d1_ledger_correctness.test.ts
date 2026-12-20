@@ -265,7 +265,7 @@ test('D1.2: Partial payments, VOID correction (preserved receipt, GL contra, rew
     );
     assert.equal(voidRes.status, 201, JSON.stringify(voidRes.body));
     const correction = voidRes.body.data.correction;
-    assert.match(correction.correctionId, /^MC-PC-\d{9,}$/);
+    assert.match(correction.correctionId, /^MCPC-\d{4}-\d{2}-\d{6}$/);
     assert.equal(correction.status, 'Approved');
 
     // Receipt must still exist in store (not deleted), flagged isVoided: true

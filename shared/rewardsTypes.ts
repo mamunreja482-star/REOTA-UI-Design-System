@@ -5,7 +5,8 @@ export type RewardLedgerEntryType =
   | 'REDEEM'
   | 'ADJUSTMENT'
   | 'REVERSAL'
-  | 'EXPIRY';
+  | 'EXPIRY'
+  | 'RECOVERY_DUE';
 
 export type RewardLedgerStatus =
   | 'ACTIVE'
@@ -123,6 +124,12 @@ export type ClientScratchCardRecord = Omit<
   message?: string;
 };
 
+export interface RewardLedgerCardAllocation {
+  cardId: string;
+  amount: number;
+  amountPaisa: number;
+}
+
 export interface RewardLedgerEntry {
   ledgerId: string;
   customerId: string;
@@ -140,6 +147,7 @@ export interface RewardLedgerEntry {
   invoiceNo?: string;
   applicationNo?: string;
   cardId?: string;
+  cardAllocations?: RewardLedgerCardAllocation[];
   relatedCustomerId?: string;
   status: RewardLedgerStatus;
   expiresAt?: string | null;
@@ -264,6 +272,10 @@ export type RewardExceptionType =
   | 'REDEMPTION_WITHOUT_INVOICE'
   | 'BUDGET_OVERRUN'
   | 'EXPIRY_WRITE_FAILED'
+  | 'EXPIRY_WITHOUT_EARN'
+  | 'REVERSAL_CARD_EXPIRED'
+  | 'LEGACY_REVERSAL_FALLBACK'
+  | 'SPENT_PRIZE_RECOVERY_DUE'
   | 'RECONCILIATION_ERROR';
 
 export interface RewardExceptionRecord {

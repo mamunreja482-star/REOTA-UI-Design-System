@@ -302,7 +302,20 @@ test('Permanent Firebase Storage Repair Suite: Auth, Privacy, RBAC, Admin SDK, L
     expSessionObj.status = 'ACTIVE';
     expSessionObj.expiresAt = Date.now() + 3600_000; // restore for RBAC check below
 
-    // 3. Unauthorized role checks -> HTTP 403
+    // 3. Revoked session -> HTTP 401 immediately (zero cache bypass)
+    const revLogin = await performFourLayerLogin(baseUrl, store, custAUser.userId, custAUser.password);
+    const logoutRes = await apiJson(baseUrl, 'POST', '/api/auth/logout', {}, revLogin.cookies);
+    assert.equal(logoutRes.status, 200);
+    const revokedRes = await apiJson(
+      baseUrl,
+      'GET',
+      '/api/erp/storage/files/customers/MCC-2026-27-000501/own.png',
+      undefined,
+      revLogin.cookies
+    );
+    assert.equal(revokedRes.status, 401);
+
+    // 4. Unauthorized role checks -> HTTP 403
     const custAssetUpload = await apiJson(
       baseUrl,
       'POST',
@@ -327,7 +340,7 @@ test('Permanent Firebase Storage Repair Suite: Auth, Privacy, RBAC, Admin SDK, L
     );
     assert.equal(restrictedStaffDownload.status, 403);
 
-    // 4. Cross-customer access blocked -> HTTP 403
+    // 5. Cross-customer access blocked -> HTTP 403
     const crossCustomerDownload = await apiJson(
       baseUrl,
       'GET',
@@ -351,19 +364,6 @@ test('Permanent Firebase Storage Repair Suite: Auth, Privacy, RBAC, Admin SDK, L
       custALogin.cookies
     );
     assert.equal(crossCustomerUpload.status, 403);
-
-    // 5. Revoked session -> HTTP 401 immediately (zero cache bypass)
-    const revLogin = await performFourLayerLogin(baseUrl, store, custAUser.userId, custAUser.password);
-    const logoutRes = await apiJson(baseUrl, 'POST', '/api/auth/logout', {}, revLogin.cookies);
-    assert.equal(logoutRes.status, 200);
-    const revokedRes = await apiJson(
-      baseUrl,
-      'GET',
-      '/api/erp/storage/files/customers/MCC-2026-27-000501/own.png',
-      undefined,
-      revLogin.cookies
-    );
-    assert.equal(revokedRes.status, 401);
 
     // 6. Path traversal & SSRF blocked -> HTTP 403
     const traversalUpload = await apiJson(

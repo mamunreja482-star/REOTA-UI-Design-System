@@ -163,6 +163,24 @@ function fail(
   });
 }
 
+function failOtp(
+  res: Response,
+  status: number,
+  code: string,
+  field: string | null,
+  step: number,
+  message: string,
+  data: unknown = null
+) {
+  return res.status(status).json({
+    success: false,
+    message,
+    data,
+    error: { code, field, step, message },
+    meta: { timestamp: new Date().toISOString() },
+  });
+}
+
 export function normalizeAppointmentMobile(raw: unknown): {
   valid: boolean;
   mobile: string;
@@ -1529,7 +1547,14 @@ export function registerAppointmentRoutes(
   app.post('/api/public/appointments/otp/send', async (req, res) => {
     pruneEphemMaps();
     if (!erp.appointmentSettings.publicBookingEnabled) {
-      return fail(res, 'Public online appointment booking is currently disabled by the center.', 403);
+      return failOtp(
+        res,
+        403,
+        'PUBLIC_BOOKING_DISABLED',
+        null,
+        1,
+        'Public online appointment booking is currently disabled by the center.'
+      );
     }
 
     if (rateLimitOptions?.enableRateLimit !== false) {
@@ -1544,37 +1569,53 @@ export function registerAppointmentRoutes(
       applyRateLimitHeaders(res, ipDecision);
       if (!ipDecision.allowed) {
         if (ipDecision.unavailable) {
-          return fail(
+          return failOtp(
             res,
-            formatRateLimitUnavailableMessage(ipDecision),
-            503
+            503,
+            'RATE_LIMIT_UNAVAILABLE',
+            null,
+            1,
+            'Service is temporarily unavailable. Please try again shortly.'
           );
         }
-        return fail(res, otpPolicy.message, 429);
+        return failOtp(res, 429, 'OTP_IP_RATE_LIMIT', 'mobile', 1, otpPolicy.message);
       }
     }
 
-    const serviceId = sanitizeText(String(req.body?.serviceId || ''));
+    // OTP send intentionally accepts ONLY mobile & bookingSessionId (never requires/validates services).
     const bookingSessionId = sanitizeText(String(req.body?.bookingSessionId || ''));
-    const mobCheck = normalizeAppointmentMobile(req.body?.mobile);
+    const rawMobileInput = String(req.body?.mobile ?? '').trim();
+    if (!rawMobileInput || !/^[+\d\s\-()]+$/.test(rawMobileInput)) {
+      return failOtp(
+        res,
+        400,
+        'INVALID_MOBILE',
+        'mobile',
+        1,
+        'Enter a valid 10-digit Indian mobile number starting with 6-9.'
+      );
+    }
+    const mobCheck = normalizeAppointmentMobile(rawMobileInput);
 
     if (!mobCheck.valid) {
-      return fail(res, mobCheck.message || 'Valid 10-digit mobile number is required.', 400);
-    }
-    if (serviceId) {
-      const service = erp.services.find(
-        (s) =>
-          s.serviceId === serviceId &&
-          s.status === 'Active' &&
-          s.availability === 'Available' &&
-          !s.deletedAt
+      return failOtp(
+        res,
+        400,
+        'INVALID_MOBILE',
+        'mobile',
+        1,
+        mobCheck.message || 'Enter a valid 10-digit Indian mobile number starting with 6-9.'
       );
-      if (!service) {
-        return fail(res, 'Selected service is not available for appointment booking.', 400);
-      }
     }
     if (!bookingSessionId || bookingSessionId.length < 8 || bookingSessionId.length > 120) {
-      return fail(res, 'Invalid booking session identifier. Please refresh and try again.', 400);
+      return failOtp(
+        res,
+        400,
+        'INVALID_SESSION',
+        'bookingSessionId',
+        1,
+        'Invalid booking session identifier. Please refresh and try again.'
+      );
     }
 
     const now = Date.now();
@@ -1585,7 +1626,14 @@ export function registerAppointmentRoutes(
       otpDb = getAppointmentOtpFirestore();
     } catch (err) {
       const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
-      return fail(res, err instanceof Error ? err.message : 'Appointment OTP persistence unavailable.', status);
+      return failOtp(
+        res,
+        status,
+        'OTP_SERVICE_UNAVAILABLE',
+        null,
+        1,
+        'Verification service is temporarily unavailable. Please try again shortly.'
+      );
     }
 
     let mobRecent: number[] = [];
@@ -1602,10 +1650,13 @@ export function registerAppointmentRoutes(
             now - data.lastSentAtMs < OTP_RESEND_COOLDOWN_MS
           ) {
             const retryAfter = Math.ceil((OTP_RESEND_COOLDOWN_MS - (now - data.lastSentAtMs)) / 1000);
-            return fail(
+            return failOtp(
               res,
-              `Please wait ${retryAfter} seconds before requesting another OTP.`,
               429,
+              'OTP_RESEND_COOLDOWN',
+              'mobile',
+              1,
+              `Please wait ${retryAfter} seconds before requesting another OTP.`,
               { retryAfterSeconds: retryAfter }
             );
           }
@@ -1615,10 +1666,13 @@ export function registerAppointmentRoutes(
         }
       } catch (err) {
         const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
-        return fail(
+        return failOtp(
           res,
-          err instanceof Error ? err.message : 'Unable to read appointment OTP rate-limit state.',
-          status
+          status,
+          'OTP_SERVICE_UNAVAILABLE',
+          null,
+          1,
+          'Unable to process OTP request right now. Please try again shortly.'
         );
       }
     } else {
@@ -1630,10 +1684,13 @@ export function registerAppointmentRoutes(
           now - ch.createdAtMs < OTP_RESEND_COOLDOWN_MS
         ) {
           const retryAfter = Math.ceil((OTP_RESEND_COOLDOWN_MS - (now - ch.createdAtMs)) / 1000);
-          return fail(
+          return failOtp(
             res,
-            `Please wait ${retryAfter} seconds before requesting another OTP.`,
             429,
+            'OTP_RESEND_COOLDOWN',
+            'mobile',
+            1,
+            `Please wait ${retryAfter} seconds before requesting another OTP.`,
             { retryAfterSeconds: retryAfter }
           );
         }
@@ -1654,10 +1711,13 @@ export function registerAppointmentRoutes(
         reason: `Exceeded ${MOBILE_MAX_SENDS_PER_WINDOW} OTP sends in 10 minutes`,
         count: mobRecent.length,
       });
-      return fail(
+      return failOtp(
         res,
-        'Too many OTP requests for this mobile number. Please wait 10 minutes before retrying.',
-        429
+        429,
+        'OTP_MOBILE_RATE_LIMIT',
+        'mobile',
+        1,
+        'Too many OTP requests for this mobile number. Please wait 10 minutes before retrying.'
       );
     }
 
@@ -1665,18 +1725,24 @@ export function registerAppointmentRoutes(
     await hydratePhase03IntegrationsFromFirebase(p3);
     const smsCfg = p3.getSmsGatewayConfig();
     if (!isFast2SmsConfigured(smsCfg)) {
-      return fail(
+      return failOtp(
         res,
-        'SMS OTP service is not configured on the server. Please configure FAST2SMS_API_KEY in deployment env or Master Settings → API Integrations.',
-        503
+        503,
+        'SMS_GATEWAY_UNAVAILABLE',
+        null,
+        1,
+        'SMS OTP service is temporarily unavailable. Please try again later.'
       );
     }
     const route = String(smsCfg.route || 'dlt').trim().toLowerCase();
     if ((route === 'dlt' || route === 'dlt_manual') && !resolveFast2SmsTemplateId('PORTAL_LOGIN_OTP', smsCfg)) {
-      return fail(
+      return failOtp(
         res,
-        'SMS OTP DLT template is not configured on the server. Public OTP delivery cannot proceed.',
-        503
+        503,
+        'SMS_TEMPLATE_UNAVAILABLE',
+        null,
+        1,
+        'SMS OTP service is temporarily unavailable. Please try again later.'
       );
     }
 
@@ -1707,10 +1773,13 @@ export function registerAppointmentRoutes(
     });
 
     if (!smsResult.sent || smsResult.sandboxMode) {
-      return fail(
+      return failOtp(
         res,
-        smsResult.detail || 'Unable to deliver SMS OTP via Fast2SMS gateway.',
-        smsResult.providerConfigured ? 502 : 503
+        smsResult.providerConfigured ? 502 : 503,
+        smsResult.providerConfigured ? 'SMS_DELIVERY_FAILED' : 'SMS_GATEWAY_UNAVAILABLE',
+        null,
+        1,
+        'Unable to deliver SMS OTP right now. Please try again shortly.'
       );
     }
 
@@ -1736,10 +1805,13 @@ export function registerAppointmentRoutes(
         void cleanupExpiredAppointmentOtpDocs(otpDb);
       } catch (err) {
         const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
-        return fail(
+        return failOtp(
           res,
-          err instanceof Error ? err.message : 'Unable to persist appointment OTP challenge.',
-          status
+          status,
+          'OTP_SERVICE_UNAVAILABLE',
+          null,
+          1,
+          'Unable to process OTP request right now. Please try again shortly.'
         );
       }
     } else {
@@ -1763,7 +1835,14 @@ export function registerAppointmentRoutes(
   app.post('/api/public/appointments/otp/verify', async (req, res) => {
     pruneEphemMaps();
     if (!erp.appointmentSettings.publicBookingEnabled) {
-      return fail(res, 'Public online appointment booking is currently disabled.', 403);
+      return failOtp(
+        res,
+        403,
+        'PUBLIC_BOOKING_DISABLED',
+        null,
+        1,
+        'Public online appointment booking is currently disabled.'
+      );
     }
 
     if (rateLimitOptions?.enableRateLimit !== false) {
@@ -1778,23 +1857,36 @@ export function registerAppointmentRoutes(
       applyRateLimitHeaders(res, ipDecision);
       if (!ipDecision.allowed) {
         if (ipDecision.unavailable) {
-          return fail(
+          return failOtp(
             res,
-            formatRateLimitUnavailableMessage(ipDecision),
-            503
+            503,
+            'RATE_LIMIT_UNAVAILABLE',
+            null,
+            1,
+            'Service is temporarily unavailable. Please try again shortly.'
           );
         }
-        return fail(res, otpVerifyPolicy.message, 429);
+        return failOtp(res, 429, 'OTP_VERIFY_RATE_LIMIT', 'otp', 1, otpVerifyPolicy.message);
       }
     }
 
     const challengeId = sanitizeText(String(req.body?.challengeId || ''));
     const bookingSessionId = sanitizeText(String(req.body?.bookingSessionId || ''));
     const rawOtp = String(req.body?.otp || '').replace(/\D/g, '');
-    const mobCheck = normalizeAppointmentMobile(req.body?.mobile);
+    const rawMobileInput = String(req.body?.mobile ?? '').trim();
+    const mobCheck =
+      rawMobileInput && /^[+\d\s\-()]+$/.test(rawMobileInput)
+        ? normalizeAppointmentMobile(rawMobileInput)
+        : { valid: false, mobile: '', message: 'Enter a valid 10-digit Indian mobile number starting with 6-9.' };
 
-    if (!challengeId || !mobCheck.valid || !/^\d{6}$/.test(rawOtp)) {
-      return fail(res, 'Challenge ID, valid 10-digit mobile, and 6-digit OTP are required.', 400);
+    if (!challengeId) {
+      return failOtp(res, 400, 'OTP_CHALLENGE_REQUIRED', 'challengeId', 1, 'Please send an OTP to your mobile number first.');
+    }
+    if (!mobCheck.valid) {
+      return failOtp(res, 400, 'INVALID_MOBILE', 'mobile', 1, mobCheck.message || 'Enter a valid 10-digit Indian mobile number starting with 6-9.');
+    }
+    if (!/^\d{6}$/.test(rawOtp)) {
+      return failOtp(res, 400, 'INVALID_OTP_FORMAT', 'otp', 1, 'Enter the 6-digit OTP received via SMS.');
     }
 
     let otpDb: ReturnType<typeof getAppointmentOtpFirestore> = null;
@@ -1802,7 +1894,14 @@ export function registerAppointmentRoutes(
       otpDb = getAppointmentOtpFirestore();
     } catch (err) {
       const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
-      return fail(res, err instanceof Error ? err.message : 'Appointment OTP persistence unavailable.', status);
+      return failOtp(
+        res,
+        status,
+        'OTP_SERVICE_UNAVAILABLE',
+        null,
+        1,
+        'Verification service is temporarily unavailable. Please try again shortly.'
+      );
     }
 
     const now = Date.now();
@@ -1812,21 +1911,51 @@ export function registerAppointmentRoutes(
         const txResult = await otpDb.runTransaction(async (tx) => {
           const snap = await tx.get(challengeRef);
           if (!snap.exists) {
-            return { ok: false as const, status: 400, message: 'OTP challenge is invalid or has expired. Please request a new OTP.' };
+            return {
+              ok: false as const,
+              status: 400,
+              code: 'OTP_CHALLENGE_NOT_FOUND',
+              field: 'otp',
+              message: 'OTP challenge is invalid or has expired. Please request a new OTP.',
+            };
           }
           const ch = snap.data() as PublicOtpChallengeRecord;
           if (now > ch.expiresAtMs) {
             tx.delete(challengeRef);
-            return { ok: false as const, status: 410, message: 'OTP has expired. Please request a new 6-digit OTP.' };
+            return {
+              ok: false as const,
+              status: 410,
+              code: 'OTP_EXPIRED',
+              field: 'otp',
+              message: 'OTP has expired. Please request a new 6-digit OTP.',
+            };
           }
           if (ch.consumed || ch.verified) {
-            return { ok: false as const, status: 400, message: 'This OTP has already been used. Please request a new OTP if needed.' };
+            return {
+              ok: false as const,
+              status: 400,
+              code: 'OTP_ALREADY_USED',
+              field: 'otp',
+              message: 'This OTP has already been used. Please request a new OTP if needed.',
+            };
           }
           if (ch.mobile !== mobCheck.mobile || ch.bookingSessionId !== bookingSessionId) {
-            return { ok: false as const, status: 403, message: 'Mobile number or booking session does not match the OTP request.' };
+            return {
+              ok: false as const,
+              status: 403,
+              code: 'OTP_SESSION_MISMATCH',
+              field: 'mobile',
+              message: 'Mobile number or booking session does not match the OTP request.',
+            };
           }
           if (ch.attempts >= ch.maxAttempts) {
-            return { ok: false as const, status: 429, message: 'Maximum OTP verification attempts exceeded. Request a new OTP.' };
+            return {
+              ok: false as const,
+              status: 429,
+              code: 'OTP_MAX_ATTEMPTS',
+              field: 'otp',
+              message: 'Maximum OTP verification attempts exceeded. Request a new OTP.',
+            };
           }
 
           const candidateHash = hmacOtp(rawOtp, `${ch.challengeId}:${ch.salt}`);
@@ -1835,9 +1964,21 @@ export function registerAppointmentRoutes(
             tx.set(challengeRef, { ...ch, attempts: nextAttempts });
             const remaining = Math.max(0, ch.maxAttempts - nextAttempts);
             if (remaining === 0) {
-              return { ok: false as const, status: 429, message: 'Maximum OTP verification attempts exceeded. Request a new OTP.' };
+              return {
+                ok: false as const,
+                status: 429,
+                code: 'OTP_MAX_ATTEMPTS',
+                field: 'otp',
+                message: 'Maximum OTP verification attempts exceeded. Request a new OTP.',
+              };
             }
-            return { ok: false as const, status: 400, message: `Incorrect OTP. ${remaining} attempt${remaining === 1 ? '' : 's'} remaining.` };
+            return {
+              ok: false as const,
+              status: 400,
+              code: 'OTP_INVALID',
+              field: 'otp',
+              message: `Incorrect OTP. ${remaining} attempt${remaining === 1 ? '' : 's'} remaining.`,
+            };
           }
 
           const bookingToken = `apt_tok_${generateToken(24)}`;
@@ -1879,7 +2020,7 @@ export function registerAppointmentRoutes(
               reason: txResult.message,
             });
           }
-          return fail(res, txResult.message, txResult.status);
+          return failOtp(res, txResult.status, txResult.code, txResult.field, 1, txResult.message);
         }
         const slotSessionToken = `apt_slot_${generateToken(24)}`;
         await phase1Store.saveSlotSession(getPhase1Firestore(), {
@@ -1907,25 +2048,49 @@ export function registerAppointmentRoutes(
         );
       } catch (err) {
         const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
-        return fail(
+        return failOtp(
           res,
-          err instanceof Error ? err.message : 'Unable to verify appointment OTP against Cloud Firestore.',
-          status
+          status,
+          'OTP_SERVICE_UNAVAILABLE',
+          null,
+          1,
+          'Unable to verify OTP right now. Please try again shortly.'
         );
       }
     }
 
     const ch = publicOtpChallenges.get(challengeId);
     if (!ch) {
-      return fail(res, 'OTP challenge is invalid or has expired. Please request a new OTP.', 400);
+      return failOtp(
+        res,
+        400,
+        'OTP_CHALLENGE_NOT_FOUND',
+        'otp',
+        1,
+        'OTP challenge is invalid or has expired. Please request a new OTP.'
+      );
     }
 
     if (now > ch.expiresAtMs) {
       publicOtpChallenges.delete(challengeId);
-      return fail(res, 'OTP has expired. Please request a new 6-digit OTP.', 410);
+      return failOtp(
+        res,
+        410,
+        'OTP_EXPIRED',
+        'otp',
+        1,
+        'OTP has expired. Please request a new 6-digit OTP.'
+      );
     }
     if (ch.consumed || ch.verified) {
-      return fail(res, 'This OTP has already been used. Please request a new OTP if needed.', 400);
+      return failOtp(
+        res,
+        400,
+        'OTP_ALREADY_USED',
+        'otp',
+        1,
+        'This OTP has already been used. Please request a new OTP if needed.'
+      );
     }
     if (ch.mobile !== mobCheck.mobile || ch.bookingSessionId !== bookingSessionId) {
       void phase1Store.recordSecurityFlag(getPhase1Firestore(), {
@@ -1936,7 +2101,14 @@ export function registerAppointmentRoutes(
         bookingSessionId,
         reason: 'Mobile or session mismatch on OTP verify',
       });
-      return fail(res, 'Mobile number or booking session does not match the OTP request.', 403);
+      return failOtp(
+        res,
+        403,
+        'OTP_SESSION_MISMATCH',
+        'mobile',
+        1,
+        'Mobile number or booking session does not match the OTP request.'
+      );
     }
     if (ch.attempts >= ch.maxAttempts) {
       void phase1Store.recordSecurityFlag(getPhase1Firestore(), {
@@ -1948,7 +2120,14 @@ export function registerAppointmentRoutes(
         reason: 'OTP challenge attempts exhausted',
         count: ch.attempts,
       });
-      return fail(res, 'Maximum OTP verification attempts exceeded. Request a new OTP.', 429);
+      return failOtp(
+        res,
+        429,
+        'OTP_MAX_ATTEMPTS',
+        'otp',
+        1,
+        'Maximum OTP verification attempts exceeded. Request a new OTP.'
+      );
     }
 
     const candidateHash = hmacOtp(rawOtp, `${ch.challengeId}:${ch.salt}`);
@@ -1965,9 +2144,23 @@ export function registerAppointmentRoutes(
           reason: 'Maximum OTP verification attempts exceeded',
           count: ch.attempts,
         });
-        return fail(res, 'Maximum OTP verification attempts exceeded. Request a new OTP.', 429);
+        return failOtp(
+          res,
+          429,
+          'OTP_MAX_ATTEMPTS',
+          'otp',
+          1,
+          'Maximum OTP verification attempts exceeded. Request a new OTP.'
+        );
       }
-      return fail(res, `Incorrect OTP. ${remaining} attempt${remaining === 1 ? '' : 's'} remaining.`, 400);
+      return failOtp(
+        res,
+        400,
+        'OTP_INVALID',
+        'otp',
+        1,
+        `Incorrect OTP. ${remaining} attempt${remaining === 1 ? '' : 's'} remaining.`
+      );
     }
 
     ch.verified = true;
@@ -3206,7 +3399,12 @@ export function registerAppointmentRoutes(
     }
 
     return ok(res, {
-      appointment: sanitizePublicAppointment(record),
+      appointment: {
+        ...sanitizePublicAppointment(record),
+        mobile: record.mobile,
+        existingCustomerId: record.existingCustomerId || '',
+        referenceNumber: record.referenceNumber || '',
+      },
       slip: buildPublicConfirmationSlip(record, p3, { revealVerifiedFields: true }),
     });
   });

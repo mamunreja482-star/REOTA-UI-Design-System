@@ -1,6 +1,5 @@
 import { securityRequest } from './securityApi';
 import type {
-  LpgAgencyType,
   LpgAiAuditLogRecord,
   LpgAuditLogRecord,
   LpgBookingEventRecord,
@@ -11,17 +10,14 @@ import type {
   LpgCollectionRecord,
   LpgComplaintRecord,
   LpgConnectionRecord,
-  LpgCylinderVariant,
   LpgDeliveryRecord,
   LpgDistributorRecord,
-  LpgDistributorStatus,
   LpgExpenseRecord,
   LpgFollowUpRecord,
   LpgNotificationRecord,
   LpgPaymentCategory,
   LpgPaymentMode,
   LpgPaymentTransactionRecord,
-  LpgPortalReference,
   LpgProductHistoryRecord,
   LpgProductRecord,
   LpgRefVerificationStatus,
@@ -31,13 +27,7 @@ import type {
   LpgReminderScope,
   LpgServiceRecord,
   LpgSettingsRecord,
-  LpgStockBucket,
-  LpgStockMovementRecord,
-  LpgStockMovementType,
-  LpgStockSummaryPayload,
-  LpgStockVerificationRecord,
 } from '../../shared/lpgTypes';
-import { istTodayIso } from '../../shared/lpgTypes';
 
 export interface LpgCrmConsumerSnapshot {
   customerId: string;
@@ -72,56 +62,12 @@ export interface LpgOverviewPayload {
   paymentTransactions: LpgPaymentTransactionRecord[];
   cashRegister: LpgCashRegisterRecord;
   cashClosings: LpgCashClosingRecord[];
-  stock: LpgStockSummaryPayload;
   expenses: LpgExpenseRecord[];
   notifications: LpgNotificationRecord[];
   complaints: LpgComplaintRecord[];
   aiAuditLogs: LpgAiAuditLogRecord[];
   auditLogs: LpgAuditLogRecord[];
   settings: LpgSettingsRecord;
-}
-
-export type LpgErrorCategory = 'NOT_FOUND_404' | 'OFFLINE' | 'SERVER_5XX' | 'CLIENT_ERROR';
-export type LpgFallbackMode = 'none' | 'offline-draft' | 'server-error';
-
-export function classifyLpgError(err: unknown): LpgErrorCategory {
-  if (!err || typeof err !== 'object') {
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) return 'OFFLINE';
-    return 'CLIENT_ERROR';
-  }
-  const e = err as { status?: number; name?: string; code?: string; message?: string };
-  const status = typeof e.status === 'number' ? e.status : undefined;
-  const msg = String(e.message ?? '');
-
-  // HTTP 404 must ALWAYS be surfaced as a real error — never swallowed into a local draft.
-  if (status === 404 || /\bHTTP\s*404\b/i.test(msg) || /\b404\b.*not found/i.test(msg)) {
-    return 'NOT_FOUND_404';
-  }
-
-  // Server 5xx errors may fall back to a clearly badged draft snapshot.
-  if (status !== undefined && status >= 500 && status < 600) {
-    return 'SERVER_5XX';
-  }
-  if (/\bHTTP\s*5\d{2}\b/i.test(msg) || /\b5\d{2}\b.*(?:internal server|bad gateway|service unavailable|gateway timeout)/i.test(msg)) {
-    return 'SERVER_5XX';
-  }
-
-  // Other explicit HTTP 4xx errors must be shown as real errors.
-  if (status !== undefined && status >= 400 && status < 500) {
-    return 'CLIENT_ERROR';
-  }
-
-  // Network offline errors (status 0, fetch TypeError, or browser offline).
-  if (
-    status === 0 ||
-    (typeof navigator !== 'undefined' && navigator.onLine === false) ||
-    e.name === 'TypeError' ||
-    /failed to fetch|networkerror|network request failed|load failed|offline|econnrefused|enotfound/i.test(msg)
-  ) {
-    return 'OFFLINE';
-  }
-
-  return 'CLIENT_ERROR';
 }
 
 function unwrap<T>(res: { success?: boolean; data?: T; message?: string; error?: unknown }): T {
@@ -140,7 +86,7 @@ export function isLpgEndpointNotFoundError(err: unknown): boolean {
 }
 
 export function createEmptyLpgOverview(role = 'STAFF'): LpgOverviewPayload {
-  const todayIst = istTodayIso();
+  const todayIst = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
   return {
     role,
     distributors: [],
@@ -170,18 +116,6 @@ export function createEmptyLpgOverview(role = 'STAFF'): LpgOverviewPayload {
       updatedAt: '',
     },
     cashClosings: [],
-    stock: {
-      asOfDate: todayIst,
-      variants: [
-        { variant: '14.2 kg', filled: 0, empty: 0, total: 0, receivedFilledToday: 0, deliveredFilledToday: 0, emptiesInToday: 0, emptiesReturnedToday: 0, lastVerification: null, varianceStatus: 'Not verified' },
-        { variant: '5.0 kg', filled: 0, empty: 0, total: 0, receivedFilledToday: 0, deliveredFilledToday: 0, emptiesInToday: 0, emptiesReturnedToday: 0, lastVerification: null, varianceStatus: 'Not verified' },
-        { variant: '19 kg', filled: 0, empty: 0, total: 0, receivedFilledToday: 0, deliveredFilledToday: 0, emptiesInToday: 0, emptiesReturnedToday: 0, lastVerification: null, varianceStatus: 'Not verified' },
-      ],
-      totals: { filled: 0, empty: 0, total: 0 },
-      overallStatus: 'Not verified',
-      movements: [],
-      verifications: [],
-    },
     expenses: [],
     notifications: [],
     complaints: [],
@@ -199,112 +133,25 @@ export function createEmptyLpgOverview(role = 'STAFF'): LpgOverviewPayload {
   };
 }
 
-export function resolveOverviewFallback(err: unknown): {
-  overview: LpgOverviewPayload;
-  fallbackMode: LpgFallbackMode;
-  statusMessage: string;
-  /** @deprecated Always false — HTTP 404 now throws as a real error instead of returning a draft fallback. */
-  readonly endpointMissing404: false;
-} | null {
-  const category = classifyLpgError(err);
-  if (category === 'OFFLINE') {
-    return {
-      overview: createEmptyLpgOverview(),
-      fallbackMode: 'offline-draft',
-      statusMessage: 'Offline draft — network unavailable. Showing local draft shell until connection returns.',
-      endpointMissing404: false,
-    };
-  }
-  if (category === 'SERVER_5XX') {
-    return {
-      overview: createEmptyLpgOverview(),
-      fallbackMode: 'server-error',
-      statusMessage: 'Server error (5xx) — showing temporary local draft view while the server recovers.',
-      endpointMissing404: false,
-    };
-  }
-  // 404 and other 4xx errors MUST throw as real errors.
-  return null;
-}
-
 export const lpgApi = {
   async getOverview(): Promise<LpgOverviewPayload> {
     const res = await securityRequest<LpgOverviewPayload>('/api/v1/lpg/overview');
     return unwrap(res);
   },
 
-  async getOverviewSafe(loader: () => Promise<LpgOverviewPayload> = () => lpgApi.getOverview()): Promise<{
+  async getOverviewSafe(): Promise<{
     overview: LpgOverviewPayload;
-    fallbackMode: LpgFallbackMode;
-    statusMessage: string;
-    /** @deprecated Always false — HTTP 404 now throws as a real error instead of returning a draft fallback. */
-    readonly endpointMissing404: false;
+    endpointMissing404: boolean;
   }> {
     try {
-      const overview = await loader();
-      return { overview, fallbackMode: 'none', statusMessage: '', endpointMissing404: false };
+      const overview = await lpgApi.getOverview();
+      return { overview, endpointMissing404: false };
     } catch (err) {
-      const fallback = resolveOverviewFallback(err);
-      if (fallback) return fallback;
+      if (isLpgEndpointNotFoundError(err)) {
+        return { overview: createEmptyLpgOverview(), endpointMissing404: true };
+      }
       throw err;
     }
-  },
-
-  async getDistributors(): Promise<LpgDistributorRecord[]> {
-    const res = await securityRequest<LpgDistributorRecord[]>('/api/v1/lpg/distributors');
-    return unwrap(res);
-  },
-
-  async getStock(date?: string): Promise<LpgStockSummaryPayload> {
-    const qs = date ? `?date=${encodeURIComponent(date)}` : '';
-    const res = await securityRequest<LpgStockSummaryPayload>(`/api/v1/lpg/stock${qs}`);
-    return unwrap(res);
-  },
-
-  async recordStockMovement(payload: {
-    date?: string;
-    variant: LpgCylinderVariant;
-    bucket: LpgStockBucket;
-    movementType: LpgStockMovementType;
-    quantity: number;
-    referenceId?: string;
-    reason: string;
-  }): Promise<LpgStockMovementRecord> {
-    const res = await securityRequest<LpgStockMovementRecord>('/api/v1/lpg/stock/movements', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
-    return unwrap(res);
-  },
-
-  async verifyStock(payload: {
-    date?: string;
-    variant: LpgCylinderVariant;
-    countedFilled: number;
-    countedEmpty: number;
-    notes?: string;
-  }): Promise<LpgStockVerificationRecord> {
-    const res = await securityRequest<LpgStockVerificationRecord>('/api/v1/lpg/stock/verify', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
-    return unwrap(res);
-  },
-
-  async reverseStockMovement(movementId: string, reason: string): Promise<LpgStockMovementRecord> {
-    const res = await securityRequest<LpgStockMovementRecord>(
-      `/api/v1/lpg/stock/movements/${encodeURIComponent(movementId)}/reverse`,
-      {
-        method: 'POST',
-        body: JSON.stringify({ reason }),
-      }
-    );
-    return unwrap(res);
-  },
-
-  async getAuditLogs(): Promise<LpgAuditLogRecord[]> {
-    const res = await securityRequest<LpgAuditLogRecord[]>('/api/v1/lpg/audit-logs');
-    return unwrap(res);
   },
 
   async searchConsumers(q = ''): Promise<LpgCrmConsumerSnapshot[]> {
@@ -316,8 +163,6 @@ export const lpgApi = {
   async createDistributor(payload: {
     name: string;
     code: string;
-    agencyType?: LpgAgencyType;
-    status?: LpgDistributorStatus;
     contactPerson: string;
     phone: string;
     areaCovered: string;
@@ -343,15 +188,6 @@ export const lpgApi = {
     kycStatus: LpgConnectionRecord['kycStatus'];
     appRegistrationStatus: LpgConnectionRecord['appRegistrationStatus'];
     appRegistrationNote: string;
-    cscFee?: number;
-    govtFee?: number;
-    portalReferences?: LpgPortalReference[];
-    followUpSlot?: string;
-    nextRefillDueDate?: string | null;
-    aadhaarLast4?: string;
-    remarks?: string;
-    smsConsent?: boolean;
-    whatsappConsent?: boolean;
   }): Promise<LpgConnectionRecord> {
     const res = await securityRequest<LpgConnectionRecord>('/api/v1/lpg/connections', {
       method: 'POST',

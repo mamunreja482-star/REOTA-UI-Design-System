@@ -131,7 +131,7 @@ export function registerRewardsRoutes(
       (c) =>
         c.outcome === 'WON' &&
         c.status !== 'REVERSED' &&
-        (isMasterAdmin || c.status !== 'UNSCRATCHED')
+        c.status !== 'UNSCRATCHED'
     );
     const totalScratchWonAmount = round2(visibleWonCards.reduce((s, c) => s + c.prizeAmount, 0));
     const totalScratchRedeemedAmount = round2(
@@ -167,9 +167,10 @@ export function registerRewardsRoutes(
       campaignAuditLogs: erp.campaignAuditLogs.slice(0, 100),
       recentScratchCards: erp.scratchCards
         .slice(0, 120)
-        .map((c) => redactScratchCardForClient(c, { allowUnrevealedPrize: isMasterAdmin })),
+        .map((c) => redactScratchCardForClient(c, { allowUnrevealedPrize: false })),
       recentReferralEarnings: erp.referralEarnings.slice(0, 120),
       recentLedger: erp.rewardLedger.slice(0, 150),
+      canExportReports: securityStore.hasFeedbackRewardsPermission(actor, 'feedback_rewards.export'),
       pendingAdjustmentRequestsCount: erp.rewardAdjustmentRequests.filter((r) => r.status === 'PENDING').length,
       openExceptionsCount: erp.rewardExceptions.filter((e) => e.status === 'OPEN').length,
       kpis: {
@@ -208,7 +209,7 @@ export function registerRewardsRoutes(
     }
 
     const overview = getCustomerRewardsOverview(erp, targetCustomerId, {
-      includeUnrevealedPrize: isMasterAdmin,
+      includeUnrevealedPrize: false,
     });
     if (!overview) return fail(res, 'Customer not found.', 404);
     return ok(res, overview);
@@ -226,6 +227,7 @@ export function registerRewardsRoutes(
         return fail(res, 'Forbidden: customers can only preview discounts for their own wallet.', 403);
       }
     } else if (
+      !securityStore.hasFeedbackRewardsPermission(actor, 'feedback_rewards.redeem') &&
       !securityStore.hasPermission(actor, 'customers', 'VIEW') &&
       !securityStore.hasPermission(actor, 'applications', 'VIEW') &&
       !securityStore.hasPermission(actor, 'receipts', 'VIEW') &&
@@ -272,7 +274,7 @@ export function registerRewardsRoutes(
     try {
       const result = await revealScratchCard(erp, cardId, actor.userId);
       const overview = getCustomerRewardsOverview(erp, card.customerId, {
-        includeUnrevealedPrize: isMasterAdmin,
+        includeUnrevealedPrize: false,
       });
       onPersistRuntime?.();
       return ok(
@@ -329,10 +331,13 @@ export function registerRewardsRoutes(
   app.post('/api/erp/rewards/adjust', requireAuth, async (req: AuthedRequest, res) => {
     const actor = req.authUser!;
     const isMasterAdmin = securityStore.isMasterAdminUser(actor);
+    const hasAdjustKey =
+      actor.role !== 'CUSTOMER' &&
+      securityStore.hasFeedbackRewardsPermission(actor, 'feedback_rewards.adjust');
     const allowManagerSubmit =
       actor.role === 'MANAGER' && Boolean(erp.rewardCampaignSettings.allowManagerSubmitAdjustment);
 
-    if (!isMasterAdmin && !allowManagerSubmit) {
+    if (!isMasterAdmin && !allowManagerSubmit && !hasAdjustKey) {
       securityStore.addSecurityLog({
         actorUserId: actor.userId,
         eventType: 'UNAUTHORIZED_ACCESS',
@@ -427,7 +432,7 @@ export function registerRewardsRoutes(
         onPersistRuntime?.();
       }
       const overview = getCustomerRewardsOverview(erp, entry.customerId, {
-        includeUnrevealedPrize: isMasterAdmin,
+        includeUnrevealedPrize: false,
       });
       return ok(
         res,
@@ -601,6 +606,8 @@ export function registerRewardsRoutes(
     const dateFrom = typeof req.query.dateFrom === 'string' ? req.query.dateFrom.trim() : '';
     const dateTo = typeof req.query.dateTo === 'string' ? req.query.dateTo.trim() : '';
     const serviceName = typeof req.query.serviceName === 'string' ? req.query.serviceName.trim() : '';
+    const customerIdFilter = typeof req.query.customerId === 'string' ? req.query.customerId.trim().toLowerCase() : '';
+    const staffUserIdFilter = typeof req.query.staffUserId === 'string' ? req.query.staffUserId.trim().toLowerCase() : '';
 
     const inDateRange = (iso?: string | null) => {
       const d = String(iso || '').slice(0, 10);
@@ -615,27 +622,48 @@ export function registerRewardsRoutes(
       if (serviceName && serviceName !== 'ALL' && !(c.serviceName || '').toLowerCase().includes(serviceName.toLowerCase())) {
         return false;
       }
+      if (customerIdFilter && !`${c.customerId} ${c.customerName}`.toLowerCase().includes(customerIdFilter)) {
+        return false;
+      }
+      if (staffUserIdFilter && !String((c as unknown as { issuedBy?: string }).issuedBy || '').toLowerCase().includes(staffUserIdFilter)) {
+        return false;
+      }
       return true;
     });
-    const visibleCards = isMasterAdmin ? cards : cards.filter((c) => c.status !== 'UNSCRATCHED');
+    // C1 Security Rule: NEVER expose individual unrevealed prize amounts to ANY role
+    const visibleCards = cards.filter((c) => c.status !== 'UNSCRATCHED');
 
     const referrals = erp.referralEarnings.filter((r) => {
       if (!inDateRange(r.createdAt)) return false;
       if (serviceName && serviceName !== 'ALL' && !(r.serviceName || '').toLowerCase().includes(serviceName.toLowerCase())) {
         return false;
       }
+      if (customerIdFilter && !`${r.referrerCustomerId} ${r.referredCustomerId}`.toLowerCase().includes(customerIdFilter)) {
+        return false;
+      }
       return true;
     });
 
-    const ledgerFiltered = erp.rewardLedger.filter((e) => inDateRange(e.createdAt));
+    const ledgerFiltered = erp.rewardLedger.filter((e) => {
+      if (!inDateRange(e.createdAt)) return false;
+      if (customerIdFilter && !e.customerId.toLowerCase().includes(customerIdFilter)) return false;
+      if (staffUserIdFilter && !String(e.actorUserId || '').toLowerCase().includes(staffUserIdFilter)) return false;
+      return true;
+    });
 
     const discountedApps = erp.applications.filter((a) => {
       if (!inDateRange(a.createdAt)) return false;
+      if (customerIdFilter) {
+        const custName = erp.customers.find((c) => c.customerId === a.customerId)?.fullName || '';
+        if (!`${a.customerId} ${custName}`.toLowerCase().includes(customerIdFilter)) return false;
+      }
+      if (staffUserIdFilter && !String(a.createdBy || '').toLowerCase().includes(staffUserIdFilter)) return false;
       const rewardDisc = Number(a.totalRewardDiscountAmount ?? 0);
       return rewardDisc > 0;
     });
     const discountedCscOrders = (cscStore?.orders || []).filter((o) => {
       if (!inDateRange(o.orderDate || o.createdAt)) return false;
+      if (customerIdFilter && !`${o.customerId || ''} ${o.customerName || ''}`.toLowerCase().includes(customerIdFilter)) return false;
       return Number(o.totalRewardDiscountAmount ?? 0) > 0;
     });
 
@@ -742,8 +770,81 @@ export function registerRewardsRoutes(
       campaignAuditLogs: erp.campaignAuditLogs.filter((l) => inDateRange(l.createdAt)).slice(0, 100),
       cards: cards
         .slice(0, 150)
-        .map((c) => redactScratchCardForClient(c, { allowUnrevealedPrize: isMasterAdmin }) as ScratchCardRecord),
+        .map((c) => redactScratchCardForClient(c, { allowUnrevealedPrize: false }) as ScratchCardRecord),
       referrals: referrals.slice(0, 150),
+      canExportReports: securityStore.hasFeedbackRewardsPermission(actor, 'feedback_rewards.export'),
     });
+  });
+
+  // 8. Dedicated CSV Export Endpoint (Separate feedback_rewards.export Permission, Zero Unrevealed Prizes)
+  app.get('/api/erp/rewards/reports/export', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (
+      actor.role === 'CUSTOMER' ||
+      !securityStore.hasFeedbackRewardsPermission(actor, 'feedback_rewards.export')
+    ) {
+      return fail(res, 'Forbidden: Exporting rewards reports requires feedback_rewards.export permission.', 403);
+    }
+
+    const csvCell = (val: unknown): string => {
+      const s = String(val ?? '');
+      // Formula-injection neutralization
+      const safe = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+      return `"${safe.replace(/"/g, '""')}"`;
+    };
+
+    const dateFrom = typeof req.query.dateFrom === 'string' ? req.query.dateFrom.trim() : '';
+    const dateTo = typeof req.query.dateTo === 'string' ? req.query.dateTo.trim() : '';
+    const serviceName = typeof req.query.serviceName === 'string' ? req.query.serviceName.trim() : '';
+    const customerIdFilter = typeof req.query.customerId === 'string' ? req.query.customerId.trim().toLowerCase() : '';
+    const inDateRange = (iso?: string | null) => {
+      const d = String(iso || '').slice(0, 10);
+      if (!d) return true;
+      if (dateFrom && d < dateFrom) return false;
+      if (dateTo && d > dateTo) return false;
+      return true;
+    };
+
+    const cards = erp.scratchCards.filter((c) => {
+      if (!inDateRange(c.campaignDate || c.issuedAt)) return false;
+      if (serviceName && serviceName !== 'ALL' && !(c.serviceName || '').toLowerCase().includes(serviceName.toLowerCase())) return false;
+      if (customerIdFilter && !`${c.customerId} ${c.customerName}`.toLowerCase().includes(customerIdFilter)) return false;
+      return true;
+    });
+    const revealedCards = cards.filter((c) => c.status !== 'UNSCRATCHED');
+    const referrals = erp.referralEarnings.filter((r) => inDateRange(r.createdAt));
+    const discountedApps = erp.applications.filter((a) => inDateRange(a.createdAt) && Number(a.totalRewardDiscountAmount ?? 0) > 0);
+    const totalDiscount = round2(discountedApps.reduce((s, a) => s + Number(a.totalRewardDiscountAmount ?? 0), 0));
+    const poolToday = getDailyScratchPoolStats(erp, undefined, { revealedOnly: false });
+
+    const rows: unknown[][] = [
+      ['Section', 'Metric', 'Value'],
+      ['Aggregate Liability', 'Daily Pool Budget', poolToday.dailyPoolAmount],
+      ['Aggregate Liability', 'Total Allocated Today (Aggregate)', poolToday.totalAllocatedToday],
+      ['Aggregate Liability', 'Remaining Pool Budget', poolToday.remainingBudget],
+      ['Scratch Summary', 'Total Issued', cards.length],
+      ['Scratch Summary', 'Unscratched (Prize Hidden)', cards.filter((c) => c.status === 'UNSCRATCHED').length],
+      ['Scratch Summary', 'Revealed Winners', revealedCards.filter((c) => c.outcome === 'WON' && c.status !== 'REVERSED').length],
+      ['Scratch Summary', 'Revealed Won Amount', round2(revealedCards.filter((c) => c.outcome === 'WON' && c.status !== 'REVERSED').reduce((s, c) => s + c.prizeAmount, 0))],
+      ['Scratch Summary', 'Total Redeemed Amount', round2(revealedCards.reduce((s, c) => s + c.redeemedAmount, 0))],
+      ['Referral Summary', 'Total Earning Events', referrals.length],
+      ['Referral Summary', 'Total Credited Amount', round2(referrals.filter((r) => r.status === 'CREDITED').reduce((s, r) => s + r.earnedAmount, 0))],
+      ['Referral Summary', 'Total Reversed Amount', round2(referrals.filter((r) => r.status === 'REVERSED').reduce((s, r) => s + r.earnedAmount, 0))],
+      ['Discount Summary', 'Discounted Invoices', discountedApps.length],
+      ['Discount Summary', 'Total Reward Discount Granted', totalDiscount],
+    ];
+    const csv = rows.map((r) => r.map(csvCell).join(',')).join('\n');
+    const filename = `feedback-rewards-mis-${dateFrom || 'all'}-to-${dateTo || 'all'}.csv`;
+
+    securityStore.addAuditLog({
+      actorUserId: actor.userId,
+      action: 'EXPORT_REWARDS_REPORT_CSV',
+      targetType: 'rewards_report',
+      targetId: filename,
+      details: `Exported rewards MIS CSV (${dateFrom || 'all'} to ${dateTo || 'all'}).`,
+      ipAddress: getIp(req),
+    });
+
+    return ok(res, { filename, csv }, 'CSV report generated.');
   });
 }

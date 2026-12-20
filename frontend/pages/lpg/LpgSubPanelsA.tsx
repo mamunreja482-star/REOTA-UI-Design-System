@@ -1,16 +1,14 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Lock, MessageCircle, Plus, Search, ShieldAlert, Truck } from 'lucide-react';
+import { Lock, Plus, Search, ShieldAlert } from 'lucide-react';
 import type { LpgCrmConsumerSnapshot, LpgOverviewPayload } from '../../services/lpgApi';
 import { lpgApi } from '../../services/lpgApi';
 import type { PageKey } from '../../modules/types';
-import {
-  buildLpgWhatsAppUrl,
-  istTodayIso,
-  type LpgBookingStatus,
-  type LpgCategory,
-  type LpgConnectionType,
-  type LpgReminderBasis,
-  type LpgReminderScope,
+import type {
+  LpgBookingStatus,
+  LpgCategory,
+  LpgConnectionType,
+  LpgReminderBasis,
+  LpgReminderScope,
 } from '../../../shared/lpgTypes';
 
 export type LpgTabKey =
@@ -72,8 +70,6 @@ interface PanelsAProps {
   onNavigateTab: (tab: LpgTabKey) => void;
   onNavigateErp: (page: PageKey) => void;
   onSearchConsumers: (q: string) => Promise<void>;
-  onOpenNewConsumer?: () => void;
-  onOpenAddDistributor?: () => void;
 }
 
 export const LpgSubPanelsA: React.FC<PanelsAProps> = ({
@@ -87,11 +83,9 @@ export const LpgSubPanelsA: React.FC<PanelsAProps> = ({
   canManage,
   onRefresh,
   onError,
-  onNavigateTab: _onNavigateTab,
+  onNavigateTab,
   onNavigateErp,
   onSearchConsumers,
-  onOpenNewConsumer,
-  onOpenAddDistributor,
 }) => {
   const [consumerQ, setConsumerQ] = useState('');
   const [selectedCustId, setSelectedCustId] = useState('');
@@ -122,7 +116,7 @@ export const LpgSubPanelsA: React.FC<PanelsAProps> = ({
   const [rInterval, setRInterval] = useState(String(activeRule?.intervalDays ?? 25));
   const [rAdvance, setRAdvance] = useState(String(activeRule?.advanceDays ?? 3));
   const [rScope, setRScope] = useState<LpgReminderScope>(activeRule?.scope ?? 'All Domestic');
-  const [rEffective, setREffective] = useState(istTodayIso());
+  const [rEffective, setREffective] = useState(new Date().toISOString().slice(0, 10));
   const [rReason, setRReason] = useState('');
   useEffect(() => {
     if (!activeRule) return;
@@ -139,11 +133,9 @@ export const LpgSubPanelsA: React.FC<PanelsAProps> = ({
   const [dlStaff, setDlStaff] = useState('');
 
   const customerMap = useMemo(() => new Map(consumers.map((c) => [c.customerId, c])), [consumers]);
-  const distributorMap = useMemo(
-    () => new Map(data.distributors.map((d) => [d.distributorId, d])),
-    [data.distributors]
-  );
   const activeCust = customerMap.get(selectedCustId) ?? consumers[0];
+  const pendingRefCount = data.bookings.filter((b) => b.refVerificationStatus === 'Pending Verification').length;
+  const dueSoonCount = data.reminders.filter((r) => r.status !== 'Upcoming').length;
 
   const submitConnection = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -157,7 +149,7 @@ export const LpgSubPanelsA: React.FC<PanelsAProps> = ({
         category: connCat,
         distributorId: connDistId || data.distributors[0]?.distributorId || '',
         svNumber: connSv,
-        connectionDate: istTodayIso(),
+        connectionDate: new Date().toISOString().slice(0, 10),
         kycStatus: 'Pending',
         appRegistrationStatus: connAppStatus,
         appRegistrationNote: 'Credentials intentionally never collected.',
@@ -185,7 +177,7 @@ export const LpgSubPanelsA: React.FC<PanelsAProps> = ({
             : conn.connectionType === 'Domestic 5 kg'
             ? '5 kg Domestic'
             : '14.2 kg Domestic',
-        bookingDate: istTodayIso(),
+        bookingDate: new Date().toISOString().slice(0, 10),
         status: bkStatus,
         officialBookingRef: bkOfficialRef,
         cylinderAmount: Number(bkCylAmt) || 0,
@@ -227,7 +219,7 @@ export const LpgSubPanelsA: React.FC<PanelsAProps> = ({
       await lpgApi.saveDelivery({
         bookingId: booking.bookingId,
         connectionId: booking.connectionId,
-        deliveryDate: istTodayIso(),
+        deliveryDate: new Date().toISOString().slice(0, 10),
         cylinderSerialOut: dlSerialOut,
         cylinderSerialIn: dlSerialIn,
         deliveryStaff: dlStaff,
@@ -245,6 +237,52 @@ export const LpgSubPanelsA: React.FC<PanelsAProps> = ({
 
   return (
     <>
+      {tab === 'overview' && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-4">
+              <p className="text-xs text-slate-500 dark:text-slate-400">LPG Connections</p>
+              <p className="mt-1 text-2xl font-bold tabular-nums text-slate-900 dark:text-white">{data.connections.length}</p>
+              <p className="mt-1 text-xs text-slate-500">Linked to Existing Customer CRM</p>
+            </div>
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-4">
+              <p className="text-xs text-slate-500 dark:text-slate-400">Total Bookings</p>
+              <p className="mt-1 text-2xl font-bold tabular-nums text-slate-900 dark:text-white">{data.bookings.length}</p>
+              <p className="mt-1 text-xs text-slate-500">{pendingRefCount} pending official ref verification</p>
+            </div>
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-4">
+              <p className="text-xs text-slate-500 dark:text-slate-400">Refill Reminders Due / Overdue</p>
+              <p className="mt-1 text-2xl font-bold tabular-nums text-[#DC2626] dark:text-red-400">{dueSoonCount}</p>
+              <p className="mt-1 text-xs text-slate-500">
+                Rule v{activeRule?.version ?? 1} · {activeRule?.basis ?? 'Delivery Date'} +{activeRule?.intervalDays ?? 25}d
+              </p>
+            </div>
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-4">
+              <p className="text-xs text-slate-500 dark:text-slate-400">Expected Closing Cash</p>
+              <p className="mt-1 text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
+                ₹{data.cashRegister.expectedClosingCash.toLocaleString('en-IN')}
+              </p>
+              <p className="mt-1 text-xs text-slate-500">Live from Daily Cash Register</p>
+            </div>
+          </div>
+
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-5 space-y-3 text-xs">
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Quick Workspace Navigation</h2>
+            <div className="flex flex-wrap gap-2">
+              {(['consumers', 'connections', 'bookings', 'booking-ref', 'reminders', 'cash-register'] as LpgTabKey[]).map((t) => (
+                <button
+                  key={t}
+                  type="button"
+                  onClick={() => onNavigateTab(t)}
+                  className="px-3 py-2 rounded-md border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 font-semibold text-slate-800 dark:text-slate-200 cursor-pointer"
+                >
+                  Open {t.replace('-', ' ')}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
 
       {tab === 'consumers' && (
         <div className="space-y-4">
@@ -261,7 +299,7 @@ export const LpgSubPanelsA: React.FC<PanelsAProps> = ({
               Open Existing Customer CRM
             </button>
           </div>
-          <div className="flex flex-wrap gap-2">
+          <div className="flex gap-2">
             <div className="relative flex-1 max-w-md">
               <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
@@ -280,15 +318,6 @@ export const LpgSubPanelsA: React.FC<PanelsAProps> = ({
             >
               Search CRM
             </button>
-            {canOperate && onOpenNewConsumer && (
-              <button
-                type="button"
-                onClick={onOpenNewConsumer}
-                className="inline-flex items-center gap-1 px-3 py-2 rounded bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
-              >
-                <Plus className="h-3.5 w-3.5" /> New LPG Consumer
-              </button>
-            )}
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -390,56 +419,28 @@ export const LpgSubPanelsA: React.FC<PanelsAProps> = ({
                   {data.distributors.map((d) => <option key={d.distributorId} value={d.distributorId}>{d.name}</option>)}
                 </select>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <button type="submit" className="px-4 py-2 rounded bg-[#0D2A6C] text-white font-semibold cursor-pointer inline-flex items-center gap-1.5">
-                  <Plus className="h-3.5 w-3.5" /> Save Connection
-                </button>
-                {onOpenNewConsumer && (
-                  <button type="button" onClick={onOpenNewConsumer} className="px-3 py-2 rounded border border-emerald-600 text-emerald-700 dark:text-emerald-300 font-semibold cursor-pointer">
-                    Full A–F Form
-                  </button>
-                )}
-                {canManage && onOpenAddDistributor && (
-                  <button type="button" onClick={onOpenAddDistributor} className="inline-flex items-center gap-1 px-3 py-2 rounded border border-slate-300 dark:border-slate-700 font-semibold cursor-pointer">
-                    <Truck className="h-3.5 w-3.5" /> + Add Distributor
-                  </button>
-                )}
-              </div>
+              <button type="submit" className="px-4 py-2 rounded bg-[#0D2A6C] text-white font-semibold cursor-pointer inline-flex items-center gap-1.5">
+                <Plus className="h-3.5 w-3.5" /> Save Connection
+              </button>
             </form>
           )}
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800">
-                <tr>
-                  <th className="px-4 py-2.5">LPG Consumer ID</th>
-                  <th className="px-4 py-2.5">Consumer No.</th>
-                  <th className="px-4 py-2.5">CRM CID / Distributor</th>
-                  <th className="px-4 py-2.5">Type / Category</th>
-                  <th className="px-4 py-2.5">Aadhaar</th>
-                  <th className="px-4 py-2.5">App Status</th>
-                  <th className="px-4 py-2.5">Last / Next Refill</th>
-                </tr>
+                <tr><th className="px-4 py-2.5">Consumer No.</th><th className="px-4 py-2.5">CRM Customer ID</th><th className="px-4 py-2.5">Type / Category</th><th className="px-4 py-2.5">App Status</th><th className="px-4 py-2.5">Last Delivered</th></tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                 {data.connections.length === 0 ? (
-                  <tr><td colSpan={7} className="px-4 py-8 text-center text-slate-500">No LPG connections recorded yet.</td></tr>
-                ) : data.connections.map((cn) => {
-                  const dist = distributorMap.get(cn.distributorId);
-                  return (
-                    <tr key={cn.connectionId}>
-                      <td className="px-4 py-2.5 font-mono text-[#0D2A6C] dark:text-blue-300 font-semibold">{cn.lpgConsumerId || cn.connectionId}</td>
-                      <td className="px-4 py-2.5 font-mono font-semibold">{cn.consumerNumber}</td>
-                      <td className="px-4 py-2.5 font-mono">{cn.customerId}{dist ? <div className="text-[11px] font-sans text-slate-500">{dist.name}</div> : null}</td>
-                      <td className="px-4 py-2.5">{cn.connectionType} · {cn.category}</td>
-                      <td className="px-4 py-2.5 font-mono text-slate-500">{cn.aadhaarLast4 ? `XXXX-XXXX-${cn.aadhaarLast4}` : '—'}</td>
-                      <td className="px-4 py-2.5">{cn.appRegistrationStatus}</td>
-                      <td className="px-4 py-2.5 font-mono tabular-nums">
-                        {cn.lastDeliveredDate ?? '—'}
-                        {cn.nextRefillDueDate ? <div className="text-[11px] text-emerald-700 dark:text-emerald-400">Due: {cn.nextRefillDueDate}</div> : null}
-                      </td>
-                    </tr>
-                  );
-                })}
+                  <tr><td colSpan={5} className="px-4 py-8 text-center text-slate-500">No LPG connections recorded yet.</td></tr>
+                ) : data.connections.map((cn) => (
+                  <tr key={cn.connectionId}>
+                    <td className="px-4 py-2.5 font-mono font-semibold">{cn.consumerNumber}</td>
+                    <td className="px-4 py-2.5 font-mono">{cn.customerId}</td>
+                    <td className="px-4 py-2.5">{cn.connectionType} · {cn.category}</td>
+                    <td className="px-4 py-2.5">{cn.appRegistrationStatus}</td>
+                    <td className="px-4 py-2.5 font-mono tabular-nums">{cn.lastDeliveredDate ?? '—'}</td>
+                  </tr>
+                ))}
               </tbody>
             </table>
           </div>
@@ -598,48 +599,23 @@ export const LpgSubPanelsA: React.FC<PanelsAProps> = ({
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800">
-                <tr><th className="px-4 py-2.5">Consumer</th><th className="px-4 py-2.5">Basis Date</th><th className="px-4 py-2.5">Remind On</th><th className="px-4 py-2.5">Due Date</th><th className="px-4 py-2.5">Status</th><th className="px-4 py-2.5">Ignored</th><th className="px-4 py-2.5 text-right">WhatsApp</th></tr>
+                <tr><th className="px-4 py-2.5">Consumer</th><th className="px-4 py-2.5">Basis Date</th><th className="px-4 py-2.5">Remind On</th><th className="px-4 py-2.5">Due Date</th><th className="px-4 py-2.5">Status</th><th className="px-4 py-2.5">Ignored Draft/Cancel</th></tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                 {data.reminders.length === 0 ? (
-                  <tr><td colSpan={7} className="px-4 py-8 text-center text-slate-500">No reminders computed yet.</td></tr>
-                ) : data.reminders.map((r) => {
-                  const cust = customerMap.get(r.customerId);
-                  const conn = data.connections.find((c) => c.connectionId === r.connectionId);
-                  const hasConsent = Boolean(cust?.whatsappConsent || conn?.whatsappConsent);
-                  const waUrl = hasConsent && cust?.mobile
-                    ? buildLpgWhatsAppUrl(
-                        cust.mobile,
-                        `Namaskar ${cust.fullName}, your IndianOil LPG refill for consumer ${r.consumerNumber} is due on ${r.dueDate}. - MUN COMPUTER`
-                      )
-                    : '';
-                  return (
-                    <tr key={r.connectionId}>
-                      <td className="px-4 py-2.5">
-                        {resolveLpgCustomerName(r as any, customerMap)} · <span className="font-mono">{r.consumerNumber}</span>
-                      </td>
-                      <td className="px-4 py-2.5 font-mono tabular-nums">{r.basisDate}</td>
-                      <td className="px-4 py-2.5 font-mono tabular-nums">{r.remindOnDate}</td>
-                      <td className="px-4 py-2.5 font-mono tabular-nums font-semibold">{r.dueDate}</td>
-                      <td className="px-4 py-2.5 font-semibold">{r.status}</td>
-                      <td className="px-4 py-2.5 tabular-nums">{r.ignoredDraftCancelledCount}</td>
-                      <td className="px-4 py-2.5 text-right">
-                        {waUrl ? (
-                          <a
-                            href={waUrl}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded bg-emerald-600 text-white text-[11px] font-semibold hover:bg-emerald-500"
-                          >
-                            <MessageCircle className="h-3 w-3" /> Send
-                          </a>
-                        ) : (
-                          <span className="text-[11px] text-slate-400">No consent</span>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
+                  <tr><td colSpan={6} className="px-4 py-8 text-center text-slate-500">No reminders computed yet.</td></tr>
+                ) : data.reminders.map((r) => (
+                  <tr key={r.connectionId}>
+                    <td className="px-4 py-2.5">
+                      {resolveLpgCustomerName(r as any, customerMap)} · <span className="font-mono">{r.consumerNumber}</span>
+                    </td>
+                    <td className="px-4 py-2.5 font-mono tabular-nums">{r.basisDate}</td>
+                    <td className="px-4 py-2.5 font-mono tabular-nums">{r.remindOnDate}</td>
+                    <td className="px-4 py-2.5 font-mono tabular-nums font-semibold">{r.dueDate}</td>
+                    <td className="px-4 py-2.5 font-semibold">{r.status}</td>
+                    <td className="px-4 py-2.5 tabular-nums">{r.ignoredDraftCancelledCount}</td>
+                  </tr>
+                ))}
               </tbody>
             </table>
           </div>

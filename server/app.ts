@@ -40,6 +40,7 @@ import {
   ALL_MODULES,
   ALL_PERMISSION_TYPES,
   CSC_OPERATOR_PERMISSION_KEYS,
+  FEEDBACK_REWARDS_PERMISSION_KEYS,
   MAX_REMEMBER_ME_MS,
   REPORT_PERMISSION_KEYS,
   ROLE_PERMISSION_MATRIX,
@@ -360,10 +361,8 @@ export function createApp(
   const financeStore = options.financeStore ?? new FinanceStore(store, phase03Store, erpStore);
   const reportStore = options.reportStore ?? new ReportStore();
   const cscStore = options.cscStore ?? new CscStore();
-  cscStore.setDocumentSequence(phase03Store.docSequence);
   financeStore.setCscStore(cscStore);
   const annapurnaStore = options.annapurnaStore ?? new AnnapurnaStore();
-  annapurnaStore.setDocumentSequence(phase03Store.docSequence);
   const lpgStore = options.lpgStore ?? new LpgStore();
   const reportDataEngine = new ReportDataEngine(
     store,
@@ -2271,16 +2270,16 @@ export function createApp(
   };
 
   const clearSessionCookies = (res: Response) => {
-    const isHttps = isHttpsResponse(res);
-    const sameSite = isHttps ? 'SameSite=None; Secure; Partitioned' : 'SameSite=Lax';
     const existing = res.getHeader('Set-Cookie');
     const preserved = (Array.isArray(existing) ? existing : existing ? [String(existing)] : [])
       .map(String)
       .filter((c) => !c.startsWith(`${SESSION_COOKIE}=`) && !c.startsWith(`${CSRF_COOKIE}=`));
     res.setHeader('Set-Cookie', [
       ...preserved,
-      `${SESSION_COOKIE}=; HttpOnly; ${sameSite}; Path=/; Max-Age=0`,
-      `${CSRF_COOKIE}=; ${sameSite}; Path=/; Max-Age=0`,
+      `${SESSION_COOKIE}=; HttpOnly; SameSite=None; Secure; Partitioned; Path=/; Max-Age=0`,
+      `${SESSION_COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0`,
+      `${CSRF_COOKIE}=; SameSite=None; Secure; Partitioned; Path=/; Max-Age=0`,
+      `${CSRF_COOKIE}=; SameSite=Lax; Path=/; Max-Age=0`,
     ]);
   };
 
@@ -4503,6 +4502,7 @@ export function createApp(
       modules: ALL_MODULES,
       permissionTypes: ALL_PERMISSION_TYPES,
       reportPermissions: REPORT_PERMISSION_KEYS,
+      feedbackRewardsPermissions: FEEDBACK_REWARDS_PERMISSION_KEYS,
       matrix: ROLE_PERMISSION_MATRIX,
       history: store.permissionHistory,
     });
@@ -4561,9 +4561,10 @@ export function createApp(
       for (const [key, val] of Object.entries(updates)) {
         const isReportPerm = (REPORT_PERMISSION_KEYS as readonly string[]).includes(key);
         const isCscPerm = (CSC_OPERATOR_PERMISSION_KEYS as readonly string[]).includes(key);
+        const isFeedbackRewardsPerm = (FEEDBACK_REWARDS_PERMISSION_KEYS as readonly string[]).includes(key);
         const [mod, perm] = key.split('.') as [ModuleKey, PermissionType];
         const isModulePerm = ALL_MODULES.includes(mod) && ALL_PERMISSION_TYPES.includes(perm);
-        if (!isModulePerm && !isReportPerm && !isCscPerm) {
+        if (!isModulePerm && !isReportPerm && !isCscPerm && !isFeedbackRewardsPerm) {
           continue;
         }
         const boolVal = Boolean(val);

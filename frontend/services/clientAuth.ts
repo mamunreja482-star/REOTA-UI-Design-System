@@ -444,9 +444,22 @@ export async function loadVerifiedClientFirebaseSession(): Promise<ClientVerifie
   }
 }
 
+export const CACHED_USER_PROFILE_KEY = 'mun_cached_user_profile';
+export const AUTH_LOCAL_CACHE_KEYS = [
+  CACHED_USER_PROFILE_KEY,
+  'mun_wbsedcl_config_cache_v1',
+] as const;
+
+export function clearAuthLocalStorage(): void {
+  for (const key of AUTH_LOCAL_CACHE_KEYS) {
+    removeStorageItem('local', key);
+  }
+}
+
 export function clearClientAuthSessionStorage(): void {
   removeStorageItem('session', CLIENT_STEP1_CHALLENGE_KEY);
   removeStorageItem('session', CLIENT_STEP2_CHALLENGE_KEY);
   removeStorageItem('session', CLIENT_VERIFIED_SESSION_KEY);
+  clearAuthLocalStorage();
   clearActiveCloudUserContext();
 }

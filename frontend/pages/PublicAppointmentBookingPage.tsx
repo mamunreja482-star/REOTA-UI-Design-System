@@ -68,6 +68,7 @@ import {
   savePublicOtpProof,
 } from '../../shared/appointmentOtpState';
 import type { AppointmentQrScanResult } from '../components/AppointmentQrScannerModal';
+import { useLanguage } from '../i18n/translations';
 
 const AppointmentQrScannerModal = React.lazy(() =>
   import('../components/AppointmentQrScannerModal').then((m) => ({
@@ -112,6 +113,13 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
   initialTrackToken = null,
   onExitToPortal,
 }) => {
+  const { t } = useLanguage();
+  const pbCopy = t.publicBooking ?? {
+    sendOtpDisabledReason: 'Enter a valid 10-digit mobile number.',
+    step1VerifyOtpHint: 'Verify your mobile number with SMS OTP to continue.',
+    step1NameRequiredHint: 'Enter Applicant Full Name to continue to Step 2.',
+    step2SelectServiceReason: 'Please select at least one service to continue.',
+  };
   const [tab, setTab] = useState<'book' | 'track'>(
     initialTrackAppointmentId || initialTrackToken ? 'track' : initialMode
   );
@@ -134,11 +142,19 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
   const [mobile, setMobile] = useState<string>(
     initialOtpLoadRef.current.proof?.verifiedPhone || initialDraftRef.current?.mobile || ''
   );
-  const [customerName, setCustomerName] = useState('');
-  const [fatherOrHusbandName, setFatherOrHusbandName] = useState('');
-  const [existingCustomerId, setExistingCustomerId] = useState('');
-  const [referenceNumber, setReferenceNumber] = useState('');
-  const [remarks, setRemarks] = useState('');
+  const [customerName, setCustomerName] = useState(
+    initialDraftRef.current?.customerName || ''
+  );
+  const [fatherOrHusbandName, setFatherOrHusbandName] = useState(
+    initialDraftRef.current?.fatherOrHusbandName || ''
+  );
+  const [existingCustomerId, setExistingCustomerId] = useState(
+    initialDraftRef.current?.existingCustomerId || ''
+  );
+  const [referenceNumber, setReferenceNumber] = useState(
+    initialDraftRef.current?.referenceNumber || ''
+  );
+  const [remarks, setRemarks] = useState(initialDraftRef.current?.remarks || '');
 
   // OTP Verification State
   const [otpProof, setOtpProof] = useState<PublicOtpProof | null>(
@@ -319,17 +335,34 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
       (!slotsRequireOtp || otpGate.unlocked)
   );
 
-  // Persist lightweight draft so reloads / ?public=booking query updates keep wizard state
+  // Persist lightweight draft in sessionStorage (never stores OTP code or verification tokens)
   useEffect(() => {
     if (confirmedSlip) return;
     savePublicBookingDraft(bookingSessionId, {
       mobile: cleanMobile10,
+      customerName,
+      fatherOrHusbandName,
+      existingCustomerId,
+      referenceNumber,
+      remarks,
       selectedServiceIds,
       selectedDate,
       currentStep,
       savedAtMs: Date.now(),
     });
-  }, [bookingSessionId, cleanMobile10, selectedServiceIds, selectedDate, currentStep, confirmedSlip]);
+  }, [
+    bookingSessionId,
+    cleanMobile10,
+    customerName,
+    fatherOrHusbandName,
+    existingCustomerId,
+    referenceNumber,
+    remarks,
+    selectedServiceIds,
+    selectedDate,
+    currentStep,
+    confirmedSlip,
+  ]);
 
   const mergedConfigServices = useMemo<PublicAppointmentServiceItem[]>(() => {
     const base = config?.services ?? [];
@@ -1325,7 +1358,7 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                     </div>
 
                     {otpRequired && (
-                      <div className="md:col-span-4">
+                      <div className="md:col-span-4 space-y-1">
                         <Button
                           type="button"
                           variant="outline"
@@ -1340,6 +1373,11 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                               ? 'Resend OTP'
                               : 'Send SMS OTP'}
                         </Button>
+                        {!isValidIndianMobile10(cleanMobile10) && !otpGate.unlocked && (
+                          <p className="text-[11px] text-slate-600" role="status">
+                            {pbCopy.sendOtpDisabledReason}
+                          </p>
+                        )}
                       </div>
                     )}
                   </div>
@@ -1479,7 +1517,16 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                   Customer ID and Reference No are stored only if entered manually above.
                 </p>
 
-                <div className="pt-2 flex justify-end border-t border-slate-100">
+                <div className="pt-2 flex flex-col sm:flex-row sm:items-center justify-end gap-2 border-t border-slate-100">
+                  {!step1Done && (
+                    <span className="text-xs text-slate-600" role="status">
+                      {!isValidIndianMobile10(cleanMobile10)
+                        ? pbCopy.sendOtpDisabledReason
+                        : otpRequired && !otpGate.unlocked
+                          ? pbCopy.step1VerifyOtpHint
+                          : pbCopy.step1NameRequiredHint}
+                    </span>
+                  )}
                   <Button
                     type="button"
                     variant="primary"
@@ -1624,7 +1671,7 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                   )}
                 </div>
 
-                <div className="pt-2 flex items-center justify-between gap-2 border-t border-slate-100">
+                <div className="pt-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-t border-slate-100">
                   <Button
                     type="button"
                     variant="outline"
@@ -1633,15 +1680,22 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                   >
                     Back: Mobile &amp; OTP
                   </Button>
-                  <Button
-                    type="button"
-                    variant="primary"
-                    disabled={selectedServiceIds.length === 0}
-                    onClick={() => setCurrentStep(3)}
-                    icon={<ArrowRight className="h-4 w-4" />}
-                  >
-                    Next: Date &amp; Available Slot
-                  </Button>
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                    {selectedServiceIds.length === 0 && (
+                      <span className="text-xs text-amber-800" role="alert">
+                        {pbCopy.step2SelectServiceReason}
+                      </span>
+                    )}
+                    <Button
+                      type="button"
+                      variant="primary"
+                      disabled={selectedServiceIds.length === 0}
+                      onClick={() => setCurrentStep(3)}
+                      icon={<ArrowRight className="h-4 w-4" />}
+                    >
+                      Next: Date &amp; Available Slot
+                    </Button>
+                  </div>
                 </div>
               </section>
             )}

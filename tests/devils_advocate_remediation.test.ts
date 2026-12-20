@@ -861,33 +861,20 @@ test('DA-P1-5 [MockFirestore][Integration]: Cross-instance OTP token replay bloc
     const instA = createTestBundle(mockDb);
     const instB = createTestBundle(mockDb);
 
-    // Sync Master Admin (MC2627110001) for Instance A and built-in Manager (MC2627110002) for Instance B
-    // so both strict single-session enforcement and single-designated-admin rules remain honored.
-    const totpSecretA = new OTPAuth.Secret({ size: 20 });
-    const totpSecretB = new OTPAuth.Secret({ size: 20 });
+    // Sync Admin credentials across A and B
+    const totpSecret = new OTPAuth.Secret({ size: 20 });
     const sharedPwdHash = hashPassword('AuditPass#12345');
-    const sharedTotpEncA = encryptTotpSecret(totpSecretA.base32);
-    const sharedTotpEncB = encryptTotpSecret(totpSecretB.base32);
+    const sharedTotpEnc = encryptTotpSecret(totpSecret.base32);
     for (const s of [instA.securityStore, instB.securityStore]) {
       const adm = s.findUserByUserId('MC2627110001')!;
       adm.passwordHash = sharedPwdHash;
       adm.passwordAlgo = 'bcrypt-12';
       adm.totpEnabled = true;
-      adm.totpSecretEncrypted = sharedTotpEncA;
+      adm.totpSecretEncrypted = sharedTotpEnc;
       adm.mustChangePassword = false;
       adm.passwordMigrationRequired = false;
       adm.isFirstLogin = false;
       adm.passwordChanged = true;
-
-      const mgr = s.findUserByUserId('MC2627110002')!;
-      mgr.passwordHash = sharedPwdHash;
-      mgr.passwordAlgo = 'bcrypt-12';
-      mgr.totpEnabled = true;
-      mgr.totpSecretEncrypted = sharedTotpEncB;
-      mgr.mustChangePassword = false;
-      mgr.passwordMigrationRequired = false;
-      mgr.isFirstLogin = false;
-      mgr.passwordChanged = true;
     }
 
     const custA1 = seedSimpleCustomer(instA.erpStore, 1, { mobile: '9800000001' });
@@ -906,10 +893,20 @@ test('DA-P1-5 [MockFirestore][Integration]: Cross-instance OTP token replay bloc
       'MC2627110001',
       'AuditPass#12345'
     );
+    // Allow independent test setup login on Instance B within the same 30s TOTP window
+    const syncedAdm = mockDb.getDocRaw('auth_users', 'MC2627110001');
+    if (syncedAdm) {
+      syncedAdm.lastTotpStepUsed = null;
+      mockDb.setDocRaw('auth_users', 'MC2627110001', syncedAdm);
+    }
+    const instBAdm = instB.securityStore.findUserByUserId('MC2627110001');
+    if (instBAdm) {
+      instBAdm.lastTotpStepUsed = undefined;
+    }
     const loginB = await performFourLayerLogin(
       urlB,
       instB.securityStore,
-      'MC2627110002',
+      'MC2627110001',
       'AuditPass#12345'
     );
 
@@ -958,7 +955,7 @@ test('DA-P1-5 [MockFirestore][Integration]: Cross-instance OTP token replay bloc
       { newMobile: '9811112222', verificationToken: mobTokenId },
       loginB.cookies
     );
-    assert.equal(crossInstanceReplay.status, 422, crossInstanceReplay.text);
+    assert.equal(crossInstanceReplay.status, 422);
 
     // 2. registration-requests mobileVerificationToken consumed cross-instance
     const regTokenId = 'OTP-REG-REPLAY-002';

@@ -70,6 +70,111 @@ export interface RewardsSummaryPayload {
     totalFeedbacks: number;
     avgRating: number;
   };
+  canExportReports?: boolean;
+}
+
+export type ClientFeedbackRewardsPermissionKey =
+  | 'feedback_rewards.view'
+  | 'feedback_rewards.moderate'
+  | 'feedback_rewards.redeem'
+  | 'feedback_rewards.adjust'
+  | 'feedback_rewards.export';
+
+export function classifyRequestErrorKind(err: unknown): 'denied' | 'network' | 'error' {
+  const msg = err instanceof Error ? err.message : String(err || '');
+  const status = (err as { status?: number; statusCode?: number } | null)?.status
+    ?? (err as { status?: number; statusCode?: number } | null)?.statusCode;
+  if (status === 403 || status === 401 || /forbidden|permission denied|unauthorized|403/i.test(msg)) {
+    return 'denied';
+  }
+  if (
+    /failed to fetch|network|offline|timeout|econnrefused|load failed|connection/i.test(msg)
+  ) {
+    return 'network';
+  }
+  return 'error';
+}
+
+export function hasClientRewardPermission(
+  user: Pick<UserProfile, 'role' | 'isMasterAdmin' | 'permissions'>,
+  key: ClientFeedbackRewardsPermissionKey
+): boolean {
+  if (user.isMasterAdmin === true) return true;
+  if (user.role === 'CUSTOMER') return false;
+  const perms = user.permissions;
+  if (perms && Object.prototype.hasOwnProperty.call(perms, key)) {
+    return Boolean(perms[key]);
+  }
+  switch (key) {
+    case 'feedback_rewards.view':
+      return (
+        user.role === 'ADMIN' ||
+        user.role === 'MANAGER' ||
+        user.role === 'STAFF' ||
+        user.role === 'AUDITOR' ||
+        Boolean(perms?.['applications.VIEW'] || perms?.['customers.VIEW'] || perms?.['reports.VIEW'])
+      );
+    case 'feedback_rewards.moderate':
+      return (
+        user.role === 'ADMIN' ||
+        user.role === 'MANAGER' ||
+        Boolean(perms?.['applications.APPROVE'] || perms?.['customers.EDIT'])
+      );
+    case 'feedback_rewards.redeem':
+      return (
+        user.role === 'ADMIN' ||
+        user.role === 'MANAGER' ||
+        user.role === 'STAFF' ||
+        Boolean(perms?.['applications.APPROVE'] || perms?.['customers.EDIT'] || perms?.['receipts.ADD'])
+      );
+    case 'feedback_rewards.adjust':
+      return false;
+    case 'feedback_rewards.export':
+      return (
+        user.role === 'ADMIN' ||
+        user.role === 'MANAGER' ||
+        user.role === 'AUDITOR' ||
+        Boolean(perms?.['reports.EXPORT'])
+      );
+    default:
+      return false;
+  }
+}
+
+export function canAccessRewardsTab(
+  user: Pick<UserProfile, 'role' | 'isMasterAdmin' | 'permissions'>,
+  tab: RewardsWorkspaceTab
+): boolean {
+  if (user.isMasterAdmin === true) return true;
+  if (tab === 'feedback') return true; // Customers can submit/view own feedback; staff view all
+  if (user.role === 'CUSTOMER') {
+    return (
+      tab === 'dashboard' ||
+      tab === 'scratch-cards' ||
+      tab === 'wallets' ||
+      tab === 'pos-redemption' ||
+      tab === 'expiry' ||
+      tab === 'transactions'
+    );
+  }
+  switch (tab) {
+    case 'dashboard':
+    case 'scratch-cards':
+    case 'wallets':
+    case 'expiry':
+    case 'transactions':
+      return hasClientRewardPermission(user, 'feedback_rewards.view');
+    case 'pos-redemption':
+      return hasClientRewardPermission(user, 'feedback_rewards.redeem');
+    case 'reports':
+      return user.role === 'ADMIN' || user.role === 'MANAGER' || user.role === 'AUDITOR' || Boolean(user.permissions?.['reports.VIEW']);
+    case 'campaigns':
+    case 'audit':
+    case 'settings':
+      return user.role === 'ADMIN';
+    default:
+      return false;
+  }
 }
 
 interface RewardsWorkspacePanelsProps {
@@ -100,17 +205,20 @@ const CardBox: React.FC<{ title: string; subtitle?: string; right?: React.ReactN
 );
 
 const StateBanner: React.FC<{
-  kind: 'loading' | 'error' | 'denied' | 'empty';
+  kind: 'loading' | 'error' | 'network' | 'denied' | 'empty';
   message: string;
   onRetry?: () => void;
 }> = ({ kind, message, onRetry }) => (
   <div className="p-8 text-center rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-white/60 dark:bg-[#0B132B]/60 space-y-2">
     {kind === 'loading' && <RefreshCw className="h-5 w-5 animate-spin text-[#0D2A6C] mx-auto" />}
-    {kind === 'error' && <AlertTriangle className="h-6 w-6 text-red-600 mx-auto" />}
+    {(kind === 'error' || kind === 'network') && <AlertTriangle className="h-6 w-6 text-red-600 mx-auto" />}
     {kind === 'denied' && <Lock className="h-6 w-6 text-amber-600 mx-auto" />}
     {kind === 'empty' && <Gift className="h-6 w-6 text-slate-400 mx-auto" />}
+    {kind === 'network' && (
+      <div className="text-xs font-semibold text-red-700 dark:text-red-300">Network Connection Issue</div>
+    )}
     <p className="text-xs text-slate-600 dark:text-slate-300 max-w-md mx-auto">{message}</p>
-    {onRetry && kind === 'error' && (
+    {onRetry && (kind === 'error' || kind === 'network') && (
       <div className="pt-1">
         <Button size="sm" variant="outline" onClick={onRetry} icon={<RefreshCw className="h-3.5 w-3.5" />}>
           Retry
@@ -125,13 +233,26 @@ export const RewardsWorkspacePanels: React.FC<RewardsWorkspacePanelsProps> = ({
   currentUser,
   onShowToast,
 }) => {
-  const isAdmin = currentUser.role === 'ADMIN';
-  const isManagerOrAdmin = currentUser.role === 'ADMIN' || currentUser.role === 'MANAGER';
+  const isAdmin = currentUser.role === 'ADMIN' || currentUser.isMasterAdmin === true;
+  const isManagerOrAdmin = isAdmin || currentUser.role === 'MANAGER';
   const isStaffLike = currentUser.role !== 'CUSTOMER';
+  const canAdjustWallet =
+    isManagerOrAdmin || hasClientRewardPermission(currentUser, 'feedback_rewards.adjust');
+  const canExportCsv =
+    hasClientRewardPermission(currentUser, 'feedback_rewards.export');
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [errorKind, setErrorKind] = useState<'error' | 'network' | 'denied'>('error');
   const [summary, setSummary] = useState<RewardsSummaryPayload | null>(null);
+  const [exportingCsv, setExportingCsv] = useState(false);
+
+  // Table Filters (date / campaign / staff / customer)
+  const [filterDateFrom, setFilterDateFrom] = useState('');
+  const [filterDateTo, setFilterDateTo] = useState('');
+  const [filterCampaign, setFilterCampaign] = useState('');
+  const [filterStaff, setFilterStaff] = useState('');
+  const [filterCustomer, setFilterCustomer] = useState('');
 
   // Wallet lookup & adjustment
   const [lookupCustomerId, setLookupCustomerId] = useState('');
@@ -186,6 +307,8 @@ export const RewardsWorkspacePanels: React.FC<RewardsWorkspacePanelsProps> = ({
   // Reports
   const [reportFrom, setReportFrom] = useState('');
   const [reportTo, setReportTo] = useState('');
+  const [reportCustomer, setReportCustomer] = useState('');
+  const [reportStaff, setReportStaff] = useState('');
   const [reportData, setReportData] = useState<Record<string, any> | null>(null);
   const [reportLoading, setReportLoading] = useState(false);
 
@@ -221,6 +344,7 @@ export const RewardsWorkspacePanels: React.FC<RewardsWorkspacePanelsProps> = ({
   const loadSummary = useCallback(async () => {
     setLoading(true);
     setError(null);
+    setErrorKind('error');
     try {
       const res = await erpApi.getRewardsSummary();
       setSummary(res.data);
@@ -242,6 +366,7 @@ export const RewardsWorkspacePanels: React.FC<RewardsWorkspacePanelsProps> = ({
         setCustomerOverview(res.data.customerOverview);
       }
     } catch (err) {
+      setErrorKind(classifyRequestErrorKind(err));
       setError(extractFriendlyErrorMessage(err, 'Failed to load rewards data.'));
     } finally {
       setLoading(false);
@@ -290,9 +415,39 @@ export const RewardsWorkspacePanels: React.FC<RewardsWorkspacePanelsProps> = ({
     return summary?.recentLedger || [];
   }, [summary]);
 
+  const filteredCards = useMemo(() => {
+    const custNeedle = filterCustomer.trim().toLowerCase();
+    const campNeedle = filterCampaign.trim().toLowerCase();
+    return allCards.filter((c) => {
+      const dateStr = String(c.campaignDate || c.issuedAt || '').slice(0, 10);
+      if (filterDateFrom && dateStr && dateStr < filterDateFrom) return false;
+      if (filterDateTo && dateStr && dateStr > filterDateTo) return false;
+      if (campNeedle && !`${c.campaignDate || ''} ${c.serviceName || ''} ${c.cardId}`.toLowerCase().includes(campNeedle)) {
+        return false;
+      }
+      if (custNeedle && !`${c.customerId} ${c.customerName}`.toLowerCase().includes(custNeedle)) {
+        return false;
+      }
+      return true;
+    });
+  }, [allCards, filterDateFrom, filterDateTo, filterCampaign, filterCustomer]);
+
+  const filteredLedger = useMemo(() => {
+    const custNeedle = filterCustomer.trim().toLowerCase();
+    const staffNeedle = filterStaff.trim().toLowerCase();
+    return allLedger.filter((e) => {
+      const dateStr = String(e.createdAt || '').slice(0, 10);
+      if (filterDateFrom && dateStr && dateStr < filterDateFrom) return false;
+      if (filterDateTo && dateStr && dateStr > filterDateTo) return false;
+      if (custNeedle && !`${e.customerId} ${e.reason}`.toLowerCase().includes(custNeedle)) return false;
+      if (staffNeedle && !String(e.actorUserId || '').toLowerCase().includes(staffNeedle)) return false;
+      return true;
+    });
+  }, [allLedger, filterDateFrom, filterDateTo, filterCustomer, filterStaff]);
+
   const expiringCards = useMemo(
     () =>
-      allCards.filter((c) => {
+      filteredCards.filter((c) => {
         if (c.status === 'EXPIRED') return true;
         if (c.status === 'SCRATCHED' || c.status === 'UNSCRATCHED') {
           const diffDays = (Date.parse(c.expiresAt) - Date.now()) / (86400 * 1000);
@@ -300,17 +455,37 @@ export const RewardsWorkspacePanels: React.FC<RewardsWorkspacePanelsProps> = ({
         }
         return false;
       }),
-    [allCards]
+    [filteredCards]
   );
 
   const ledgerPag = usePagination({
     moduleKey: 'rewards_ledger',
-    totalItems: allLedger.length,
-    resetDeps: [activeTab],
+    totalItems: filteredLedger.length,
+    resetDeps: [activeTab, filterDateFrom, filterDateTo, filterCustomer, filterStaff],
   });
   const cardPag = usePagination({
     moduleKey: 'rewards_cards',
-    totalItems: allCards.length,
+    totalItems: filteredCards.length,
+    resetDeps: [activeTab, filterDateFrom, filterDateTo, filterCampaign, filterCustomer],
+  });
+  const expiryPag = usePagination({
+    moduleKey: 'rewards_expiry',
+    totalItems: expiringCards.length,
+    resetDeps: [activeTab, filterDateFrom, filterDateTo, filterCampaign, filterCustomer],
+  });
+  const adjPag = usePagination({
+    moduleKey: 'rewards_adj_queue',
+    totalItems: adjustRequests.length,
+    resetDeps: [activeTab],
+  });
+  const excPag = usePagination({
+    moduleKey: 'rewards_exceptions',
+    totalItems: exceptions.length,
+    resetDeps: [activeTab],
+  });
+  const smsPag = usePagination({
+    moduleKey: 'rewards_sms_outbox',
+    totalItems: smsOutbox.length,
     resetDeps: [activeTab],
   });
 
@@ -451,12 +626,41 @@ export const RewardsWorkspacePanels: React.FC<RewardsWorkspacePanelsProps> = ({
       const res = await erpApi.getRewardsReports({
         dateFrom: reportFrom || undefined,
         dateTo: reportTo || undefined,
+        customerId: reportCustomer.trim() || undefined,
+        staffUserId: reportStaff.trim() || undefined,
       });
       setReportData(res.data as unknown as Record<string, any>);
     } catch (err) {
       onShowToast('error', 'Report Failed', extractFriendlyErrorMessage(err));
     } finally {
       setReportLoading(false);
+    }
+  };
+
+  const handleExportReportsCsv = async () => {
+    if (!canExportCsv) {
+      onShowToast('error', 'Permission Denied', 'Exporting CSV requires feedback_rewards.export permission.');
+      return;
+    }
+    setExportingCsv(true);
+    try {
+      const res = await erpApi.exportRewardsReportsCsv({
+        dateFrom: reportFrom || undefined,
+        dateTo: reportTo || undefined,
+        customerId: reportCustomer.trim() || undefined,
+      });
+      const blob = new Blob([res.data.csv], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = res.data.filename;
+      a.click();
+      URL.revokeObjectURL(url);
+      onShowToast('success', 'CSV Exported', 'Feedback & Rewards MIS report downloaded.');
+    } catch (err) {
+      onShowToast('error', 'Export Failed', extractFriendlyErrorMessage(err));
+    } finally {
+      setExportingCsv(false);
     }
   };
 
@@ -494,8 +698,49 @@ export const RewardsWorkspacePanels: React.FC<RewardsWorkspacePanelsProps> = ({
     return <StateBanner kind="loading" message="Loading rewards data securely from server..." />;
   }
   if (error) {
-    return <StateBanner kind="error" message={error} onRetry={() => void loadSummary()} />;
+    return <StateBanner kind={errorKind} message={error} onRetry={errorKind === 'denied' ? undefined : () => void loadSummary()} />;
   }
+
+  const sharedFilterBar = (opts?: { showCampaign?: boolean; showStaff?: boolean }) => (
+    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 mb-3 text-xs">
+      <input
+        type="date"
+        aria-label="Filter from date"
+        value={filterDateFrom}
+        onChange={(e) => setFilterDateFrom(e.target.value)}
+        className="h-8 px-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#070D1F]"
+      />
+      <input
+        type="date"
+        aria-label="Filter to date"
+        value={filterDateTo}
+        onChange={(e) => setFilterDateTo(e.target.value)}
+        className="h-8 px-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#070D1F]"
+      />
+      <input
+        value={filterCustomer}
+        onChange={(e) => setFilterCustomer(e.target.value)}
+        placeholder="Filter customer ID / name"
+        className="h-8 px-2.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#070D1F]"
+      />
+      {opts?.showCampaign && (
+        <input
+          value={filterCampaign}
+          onChange={(e) => setFilterCampaign(e.target.value)}
+          placeholder="Filter campaign / service"
+          className="h-8 px-2.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#070D1F]"
+        />
+      )}
+      {opts?.showStaff && (
+        <input
+          value={filterStaff}
+          onChange={(e) => setFilterStaff(e.target.value)}
+          placeholder="Filter staff user ID"
+          className="h-8 px-2.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#070D1F]"
+        />
+      )}
+    </div>
+  );
 
   // Non-cash policy disclaimer shared across wallet & redemption views
   const nonCashNotice = (
@@ -552,25 +797,26 @@ export const RewardsWorkspacePanels: React.FC<RewardsWorkspacePanelsProps> = ({
   }
 
   if (activeTab === 'scratch-cards') {
-    const visible = cardPag.pageItems(allCards);
+    const visible = cardPag.pageItems(filteredCards);
     return (
       <CardBox
         title="Digital Scratch Cards"
-        subtitle="Unrevealed card prizes remain hidden until scratched via the server."
+        subtitle="Unrevealed card prizes remain hidden from all roles (aggregate liability only on Dashboard)."
         right={
           <Button size="sm" variant="outline" onClick={() => void loadSummary()} icon={<RefreshCw className="h-3.5 w-3.5" />}>
             Refresh
           </Button>
         }
       >
-        {allCards.length === 0 ? (
-          <StateBanner kind="empty" message="No scratch cards issued yet." />
+        {sharedFilterBar({ showCampaign: true })}
+        {filteredCards.length === 0 ? (
+          <StateBanner kind="empty" message="No scratch cards match the current filters." />
         ) : (
           <div className="space-y-4">
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
               {visible.map((c) => {
                 const isUnrevealed = c.status === 'UNSCRATCHED';
-                const hiddenPrize = isUnrevealed && (c.unrevealed || typeof c.prizeAmount !== 'number');
+                const hiddenPrize = isUnrevealed || Boolean(c.unrevealed);
                 return (
                   <div
                     key={c.cardId}
@@ -613,7 +859,7 @@ export const RewardsWorkspacePanels: React.FC<RewardsWorkspacePanelsProps> = ({
               })}
             </div>
             <DataTablePagination
-              totalItems={allCards.length}
+              totalItems={filteredCards.length}
               page={cardPag.page}
               pageSize={cardPag.pageSize}
               onPageChange={cardPag.setPage}
@@ -680,7 +926,7 @@ export const RewardsWorkspacePanels: React.FC<RewardsWorkspacePanelsProps> = ({
           <StateBanner kind="empty" message="Select or look up a customer to inspect reward wallets." />
         )}
 
-        {isManagerOrAdmin && customerOverview && (
+        {canAdjustWallet && customerOverview && (
           <CardBox title="Manual Wallet Adjustment (Idempotent + Maker-Checker)" subtitle="Adjustments above the configured threshold queue for Master Admin approval.">
             <form onSubmit={(e) => void handleSubmitAdjustment(e)} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
               <select
@@ -739,7 +985,7 @@ export const RewardsWorkspacePanels: React.FC<RewardsWorkspacePanelsProps> = ({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                    {adjustRequests.map((r) => (
+                    {adjPag.pageItems(adjustRequests).map((r) => (
                       <tr key={r.requestId}>
                         <td className="px-3 py-2 font-mono">{r.requestId}</td>
                         <td className="px-3 py-2">{r.customerName} ({r.customerId})</td>
@@ -764,6 +1010,13 @@ export const RewardsWorkspacePanels: React.FC<RewardsWorkspacePanelsProps> = ({
                     ))}
                   </tbody>
                 </table>
+                <DataTablePagination
+                  totalItems={adjustRequests.length}
+                  page={adjPag.page}
+                  pageSize={adjPag.pageSize}
+                  onPageChange={adjPag.setPage}
+                  onPageSizeChange={adjPag.setPageSize}
+                />
               </div>
             )}
           </CardBox>
@@ -938,32 +1191,43 @@ export const RewardsWorkspacePanels: React.FC<RewardsWorkspacePanelsProps> = ({
   }
 
   if (activeTab === 'expiry') {
+    const visibleExp = expiryPag.pageItems(expiringCards);
     return (
       <CardBox title="Expiry Management" subtitle="Scratch cards expired or expiring within 14 days.">
+        {sharedFilterBar({ showCampaign: true })}
         {expiringCards.length === 0 ? (
           <StateBanner kind="empty" message="No cards expired or expiring soon." />
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs text-left">
-              <thead className="bg-slate-50 dark:bg-[#070D1F] text-slate-500">
-                <tr>
-                  <th className="px-3 py-2">Card ID</th>
-                  <th className="px-3 py-2">Customer</th>
-                  <th className="px-3 py-2">Status</th>
-                  <th className="px-3 py-2">Expires At</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {expiringCards.map((c) => (
-                  <tr key={c.cardId}>
-                    <td className="px-3 py-2 font-mono">{c.cardId}</td>
-                    <td className="px-3 py-2">{c.customerName}</td>
-                    <td className="px-3 py-2">{c.status}</td>
-                    <td className="px-3 py-2 font-mono">{new Date(c.expiresAt).toLocaleString()}</td>
+          <div className="space-y-3">
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-left">
+                <thead className="bg-slate-50 dark:bg-[#070D1F] text-slate-500">
+                  <tr>
+                    <th className="px-3 py-2">Card ID</th>
+                    <th className="px-3 py-2">Customer</th>
+                    <th className="px-3 py-2">Status</th>
+                    <th className="px-3 py-2">Expires At</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {visibleExp.map((c) => (
+                    <tr key={c.cardId}>
+                      <td className="px-3 py-2 font-mono">{c.cardId}</td>
+                      <td className="px-3 py-2">{c.customerName}</td>
+                      <td className="px-3 py-2">{c.status}</td>
+                      <td className="px-3 py-2 font-mono">{new Date(c.expiresAt).toLocaleString()}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <DataTablePagination
+              totalItems={expiringCards.length}
+              page={expiryPag.page}
+              pageSize={expiryPag.pageSize}
+              onPageChange={expiryPag.setPage}
+              onPageSizeChange={expiryPag.setPageSize}
+            />
           </div>
         )}
       </CardBox>
@@ -971,11 +1235,12 @@ export const RewardsWorkspacePanels: React.FC<RewardsWorkspacePanelsProps> = ({
   }
 
   if (activeTab === 'transactions') {
-    const visible = ledgerPag.pageItems(allLedger);
+    const visible = ledgerPag.pageItems(filteredLedger);
     return (
-      <CardBox title="Immutable Reward Ledger History" subtitle="Append-only integer-paisa backed credit, redemption, reversal, adjustment, and expiry entries.">
-        {allLedger.length === 0 ? (
-          <StateBanner kind="empty" message="No reward ledger entries recorded yet." />
+      <CardBox title="Transaction History" subtitle="Append-only integer-paisa backed credit, redemption, reversal, adjustment, and expiry entries.">
+        {sharedFilterBar({ showStaff: true })}
+        {filteredLedger.length === 0 ? (
+          <StateBanner kind="empty" message="No reward ledger entries match the current filters." />
         ) : (
           <div className="space-y-3">
             <div className="overflow-x-auto">
@@ -1009,7 +1274,7 @@ export const RewardsWorkspacePanels: React.FC<RewardsWorkspacePanelsProps> = ({
               </table>
             </div>
             <DataTablePagination
-              totalItems={allLedger.length}
+              totalItems={filteredLedger.length}
               page={ledgerPag.page}
               pageSize={ledgerPag.pageSize}
               onPageChange={ledgerPag.setPage}
@@ -1031,38 +1296,19 @@ export const RewardsWorkspacePanels: React.FC<RewardsWorkspacePanelsProps> = ({
         subtitle="Filter by date range to inspect scratch cards, referrals, discounts, and feedback analytics."
         right={
           <div className="flex flex-wrap items-center gap-2">
-            <input type="date" value={reportFrom} onChange={(e) => setReportFrom(e.target.value)} className="h-8 px-2 text-xs rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#070D1F]" />
-            <input type="date" value={reportTo} onChange={(e) => setReportTo(e.target.value)} className="h-8 px-2 text-xs rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#070D1F]" />
+            <input type="date" aria-label="Report from date" value={reportFrom} onChange={(e) => setReportFrom(e.target.value)} className="h-8 px-2 text-xs rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#070D1F]" />
+            <input type="date" aria-label="Report to date" value={reportTo} onChange={(e) => setReportTo(e.target.value)} className="h-8 px-2 text-xs rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#070D1F]" />
+            <input value={reportCustomer} onChange={(e) => setReportCustomer(e.target.value)} placeholder="Customer" className="h-8 px-2 text-xs w-28 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#070D1F]" />
+            <input value={reportStaff} onChange={(e) => setReportStaff(e.target.value)} placeholder="Staff ID" className="h-8 px-2 text-xs w-24 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#070D1F]" />
             <Button size="sm" variant="primary" loading={reportLoading} onClick={() => void handleLoadReports()} icon={<BarChart3 className="h-3.5 w-3.5" />}>
               Generate Report
             </Button>
-            {reportData && (
+            {reportData && canExportCsv && (
               <Button
                 size="sm"
                 variant="outline"
-                onClick={() => {
-                  const rows = [
-                    ['Metric Group', 'Metric', 'Value'],
-                    ['Scratch Summary', 'Total Issued', String(reportData.scratchSummary?.totalIssued ?? 0)],
-                    ['Scratch Summary', 'Winners Count', String(reportData.scratchSummary?.winnersCount ?? 0)],
-                    ['Scratch Summary', 'Total Won Amount', String(reportData.scratchSummary?.totalWonAmount ?? 0)],
-                    ['Scratch Summary', 'Total Redeemed Amount', String(reportData.scratchSummary?.totalRedeemedAmount ?? 0)],
-                    ['Referral Summary', 'Total Earning Events', String(reportData.referralSummary?.totalEarningEvents ?? 0)],
-                    ['Referral Summary', 'Total Credited Amount', String(reportData.referralSummary?.totalCreditedAmount ?? 0)],
-                    ['Referral Summary', 'Total Reversed Amount', String(reportData.referralSummary?.totalReversedAmount ?? 0)],
-                    ['Discount Summary', 'Discounted Invoices', String(reportData.discountSummary?.discountedInvoicesCount ?? 0)],
-                    ['Discount Summary', 'Total Reward Discount Granted', String(reportData.discountSummary?.totalRewardDiscountGranted ?? 0)],
-                  ];
-                  const csv = rows.map((r) => r.map((v) => `"${v.replace(/"/g, '""')}"`).join(',')).join('\n');
-                  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-                  const url = URL.createObjectURL(blob);
-                  const a = document.createElement('a');
-                  a.href = url;
-                  a.download = `feedback-rewards-mis-${reportFrom || 'all'}-to-${reportTo || 'all'}.csv`;
-                  a.click();
-                  URL.revokeObjectURL(url);
-                  onShowToast('success', 'CSV Exported', 'Feedback & Rewards MIS report downloaded.');
-                }}
+                loading={exportingCsv}
+                onClick={() => void handleExportReportsCsv()}
               >
                 Export CSV
               </Button>
@@ -1132,7 +1378,7 @@ export const RewardsWorkspacePanels: React.FC<RewardsWorkspacePanelsProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {exceptions.map((ex) => (
+                {excPag.pageItems(exceptions).map((ex) => (
                   <tr key={ex.exceptionId}>
                     <td className="px-3 py-2 font-bold">{ex.severity}</td>
                     <td className="px-3 py-2 font-mono">{ex.type}</td>
@@ -1149,6 +1395,13 @@ export const RewardsWorkspacePanels: React.FC<RewardsWorkspacePanelsProps> = ({
                 ))}
               </tbody>
             </table>
+            <DataTablePagination
+              totalItems={exceptions.length}
+              page={excPag.page}
+              pageSize={excPag.pageSize}
+              onPageChange={excPag.setPage}
+              onPageSizeChange={excPag.setPageSize}
+            />
           </div>
         )}
       </CardBox>
@@ -1169,7 +1422,7 @@ export const RewardsWorkspacePanels: React.FC<RewardsWorkspacePanelsProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {smsOutbox.map((s) => (
+                {smsPag.pageItems(smsOutbox).map((s) => (
                   <tr key={s.outboxId}>
                     <td className="px-3 py-2">{s.category}</td>
                     <td className="px-3 py-2 font-mono">{s.templateKey}</td>
@@ -1180,6 +1433,13 @@ export const RewardsWorkspacePanels: React.FC<RewardsWorkspacePanelsProps> = ({
                 ))}
               </tbody>
             </table>
+            <DataTablePagination
+              totalItems={smsOutbox.length}
+              page={smsPag.page}
+              pageSize={smsPag.pageSize}
+              onPageChange={smsPag.setPage}
+              onPageSizeChange={smsPag.setPageSize}
+            />
           </div>
         )}
       </CardBox>
@@ -1190,13 +1450,13 @@ export const RewardsWorkspacePanels: React.FC<RewardsWorkspacePanelsProps> = ({
 export const REWARDS_TAB_META: Array<{ id: RewardsWorkspaceTab; label: string; icon: React.ReactNode }> = [
   { id: 'feedback', label: 'Feedback', icon: <CheckCircle2 className="h-3.5 w-3.5" /> },
   { id: 'dashboard', label: 'Rewards Dashboard', icon: <Gift className="h-3.5 w-3.5" /> },
-  { id: 'scratch-cards', label: 'Scratch Cards', icon: <Ticket className="h-3.5 w-3.5" /> },
-  { id: 'wallets', label: 'Customer Wallets', icon: <Wallet className="h-3.5 w-3.5" /> },
-  { id: 'pos-redemption', label: 'POS Redemption', icon: <Sparkles className="h-3.5 w-3.5" /> },
-  { id: 'campaigns', label: 'Campaigns', icon: <Gift className="h-3.5 w-3.5" /> },
-  { id: 'expiry', label: 'Expiry', icon: <Clock className="h-3.5 w-3.5" /> },
-  { id: 'transactions', label: 'Ledger History', icon: <History className="h-3.5 w-3.5" /> },
+  { id: 'scratch-cards', label: 'Digital Scratch Cards', icon: <Ticket className="h-3.5 w-3.5" /> },
+  { id: 'wallets', label: 'Customer Rewards Wallet', icon: <Wallet className="h-3.5 w-3.5" /> },
+  { id: 'pos-redemption', label: 'POS Reward Redemption', icon: <Sparkles className="h-3.5 w-3.5" /> },
+  { id: 'campaigns', label: 'Reward Campaigns', icon: <Gift className="h-3.5 w-3.5" /> },
+  { id: 'expiry', label: 'Expiry Management', icon: <Clock className="h-3.5 w-3.5" /> },
+  { id: 'transactions', label: 'Transaction History', icon: <History className="h-3.5 w-3.5" /> },
   { id: 'reports', label: 'Reports & MIS', icon: <BarChart3 className="h-3.5 w-3.5" /> },
-  { id: 'audit', label: 'Audit & Security', icon: <ShieldAlert className="h-3.5 w-3.5" /> },
+  { id: 'audit', label: 'Reward Audit & Security', icon: <ShieldAlert className="h-3.5 w-3.5" /> },
   { id: 'settings', label: 'Settings', icon: <Settings className="h-3.5 w-3.5" /> },
 ];

@@ -50,6 +50,12 @@ export interface TranslationDictionary {
   exportPdf: string;
   exportCsv: string;
   exportExcel: string;
+  publicBooking?: {
+    sendOtpDisabledReason: string;
+    step1VerifyOtpHint: string;
+    step1NameRequiredHint: string;
+    step2SelectServiceReason: string;
+  };
 }
 
 export const TRANSLATIONS: Record<LanguageCode, TranslationDictionary> = {
@@ -175,6 +181,12 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationDictionary> = {
     exportPdf: 'Print / Save PDF',
     exportCsv: 'Export CSV',
     exportExcel: 'Export Excel (.xls)',
+    publicBooking: {
+      sendOtpDisabledReason: 'Enter a valid 10-digit mobile number.',
+      step1VerifyOtpHint: 'Verify your mobile number with SMS OTP to continue.',
+      step1NameRequiredHint: 'Enter Applicant Full Name to continue to Step 2.',
+      step2SelectServiceReason: 'Please select at least one service to continue.',
+    },
   },
   bn: {
     appTagline: 'ব্যবসা পরিচালনা সিস্টেম',
@@ -298,6 +310,12 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationDictionary> = {
     exportPdf: 'প্রিন্ট / PDF সংরক্ষণ',
     exportCsv: 'CSV ডাউনলোড',
     exportExcel: 'Excel (.xls) ডাউনলোড',
+    publicBooking: {
+      sendOtpDisabledReason: 'সঠিক ১০ সংখ্যার মোবাইল নম্বর লিখুন।',
+      step1VerifyOtpHint: 'এগিয়ে যেতে SMS OTP দিয়ে আপনার মোবাইল নম্বর যাচাই করুন।',
+      step1NameRequiredHint: 'ধাপ ২-এ যেতে আবেদনকারীর পুরো নাম লিখুন।',
+      step2SelectServiceReason: 'এগিয়ে যেতে কমপক্ষে একটি পরিষেবা নির্বাচন করুন।',
+    },
   },
   hi: {
     appTagline: 'बिज़नेस मैनेजमेंट सूट',
@@ -353,7 +371,7 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationDictionary> = {
       services: 'सेवाएं',
       applications: 'आवेदन',
       appointments: 'अपॉइंटमेंट',
-      feedback: 'फीडबैक और रिवॉर्ड्स',
+      feedback: 'फीडबैक और रिवार्ड्स',
       transactions: 'लेनदेन',
       'bills-receipts': 'बिल और रसीद',
       'wbsedcl-billing': 'WBSEDCL बिल भुगतान',
@@ -421,6 +439,12 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationDictionary> = {
     exportPdf: 'प्रिंट / PDF सहेजें',
     exportCsv: 'CSV एक्सपोर्ट',
     exportExcel: 'Excel (.xls) एक्सपोर्ट',
+    publicBooking: {
+      sendOtpDisabledReason: 'एक मान्य 10 अंकों का मोबाइल नंबर दर्ज करें।',
+      step1VerifyOtpHint: 'आगे बढ़ने के लिए SMS OTP से अपना मोबाइल नंबर सत्यापित करें।',
+      step1NameRequiredHint: 'चरण 2 पर जाने के लिए आवेदक का पूरा नाम दर्ज करें।',
+      step2SelectServiceReason: 'आगे बढ़ने के लिए कम से कम एक सेवा चुनें।',
+    },
   },
 };
 

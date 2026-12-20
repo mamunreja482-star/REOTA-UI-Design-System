@@ -242,7 +242,7 @@ test('Annapurna Case Management E2E: Customer link & sync prompt, Financial/Rati
     );
     assert.equal(createRes.status, 201);
     const createdCase = createRes.body.data;
-    assert.match(createdCase.caseId, /^MC-AN-\d{9,}$/);
+    assert.match(createdCase.caseId, /^ANN-\d{4}-\d{2}-\d{6}$/);
     assert.equal(env.erpStore.customers.length, initialCustomerCount);
     assert.equal(createdCase.serviceCharge, null);
     assert.equal(createdCase.govtFee, null);

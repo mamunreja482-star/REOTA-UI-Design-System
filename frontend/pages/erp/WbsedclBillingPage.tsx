@@ -68,15 +68,29 @@ export const WbsedclBillingPage: React.FC<WbsedclBillingPageProps> = ({
   });
   const [savingSlab, setSavingSlab] = useState(false);
   const [disablingSlabId, setDisablingSlabId] = useState<string | null>(null);
+  const [configMeta, setConfigMeta] = useState<{
+    currentVersion: number;
+    effectiveDate: string;
+    receiptCharge: number;
+    overflowRule: { stepAmount: number; chargePerStep: number; description: string };
+  } | null>(null);
 
   const loadSlabsAndCustomers = useCallback(async () => {
     setLoading(true);
     try {
-      const [slabsRes, customersRes] = await Promise.all([
-        wbsedclApi.getSlabs(),
+      const [cfgRes, customersRes] = await Promise.all([
+        wbsedclApi.getConfig(),
         erpApi.listCustomers().catch(() => null),
       ]);
-      setSlabs(slabsRes.data || []);
+      setSlabs(cfgRes.data?.config?.slabs || []);
+      if (cfgRes.data?.config) {
+        setConfigMeta({
+          currentVersion: cfgRes.data.config.currentVersion,
+          effectiveDate: cfgRes.data.config.effectiveDate,
+          receiptCharge: cfgRes.data.config.receiptCharge,
+          overflowRule: cfgRes.data.config.overflowRule,
+        });
+      }
       if (customersRes?.data) {
         setCustomers(customersRes.data);
       }
@@ -97,8 +111,14 @@ export const WbsedclBillingPage: React.FC<WbsedclBillingPageProps> = ({
   }, [billAmountText]);
 
   const feePreview = useMemo(
-    () => estimateWbsedclFeeBreakdown(slabs, parsedBillAmount),
-    [slabs, parsedBillAmount]
+    () =>
+      estimateWbsedclFeeBreakdown(slabs, parsedBillAmount, {
+        overflowRule: configMeta?.overflowRule,
+        receiptCharge: configMeta?.receiptCharge,
+        currentVersion: configMeta?.currentVersion,
+        effectiveDate: configMeta?.effectiveDate,
+      }),
+    [slabs, parsedBillAmount, configMeta]
   );
 
   const matchedCustomer = useMemo(() => {
@@ -264,7 +284,7 @@ export const WbsedclBillingPage: React.FC<WbsedclBillingPageProps> = ({
               Collect WBSEDCL Payment
             </h2>
             <span className="text-[11px] font-mono text-neutral-500">
-              Service: WBSEDCL-BILL
+              MCS-2026-27-000328{configMeta ? ` · v${configMeta.currentVersion} (${configMeta.effectiveDate})` : ''}
             </span>
           </div>
 

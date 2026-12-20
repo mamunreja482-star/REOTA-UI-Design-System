@@ -3,6 +3,7 @@ import {
   ALL_MODULES,
   ALL_PERMISSION_TYPES,
   CSC_OPERATOR_PERMISSION_KEYS,
+  FEEDBACK_REWARDS_PERMISSION_KEYS,
   REPORT_PERMISSION_KEYS,
   SecurityStore,
 } from '../securityStore.js';
@@ -49,6 +50,7 @@ interface AuthedRequest extends Request {
 function isValidPermissionKey(key: string): boolean {
   if ((REPORT_PERMISSION_KEYS as readonly string[]).includes(key)) return true;
   if ((CSC_OPERATOR_PERMISSION_KEYS as readonly string[]).includes(key)) return true;
+  if ((FEEDBACK_REWARDS_PERMISSION_KEYS as readonly string[]).includes(key)) return true;
   const parts = key.split('.');
   if (parts.length !== 2) return false;
   const [mod, perm] = parts as [ModuleKey, PermissionType];

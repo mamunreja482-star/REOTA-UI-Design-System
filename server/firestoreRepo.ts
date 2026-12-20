@@ -4043,6 +4043,7 @@ function buildDomainOps(domain: RepoDomain, stores: StoreBundle): PendingDocOp[]
           nextSeq: p3.exportCounters().blockMunicipalityNextSeq,
         },
       ],
+      ['wbsedclSlabConfig', p3.wbsedclSlabConfig as unknown as Record<string, unknown>],
     ];
     for (const [docId, docData] of masterDocs) {
       ops.push({ collection: 'masterSettings', id: docId, data: { ...docData, docId } });
@@ -4193,10 +4194,7 @@ function buildDomainOps(domain: RepoDomain, stores: StoreBundle): PendingDocOp[]
       collectArrayDocs(ops, 'refunds', erp.refunds, (r) => String(r.refundId || r.id));
       collectArrayDocs(ops, 'expenses', erp.expenses, (e) => String(e.voucherNo || e.id));
       collectArrayDocs(ops, 'income', erp.incomeVouchers, (v) => String(v.incomeNo || v.id));
-      collectArrayDocs(ops, 'feedbacks', erp.feedbacks, (f) => {
-        const rawId = String(f.id || f.feedbackNo || '');
-        return /^MC-FD-\d{9,}$/.test(rawId) ? rawId : `FB-${rawId}`;
-      });
+      collectArrayDocs(ops, 'feedbacks', erp.feedbacks, (f) => `FB-${String(f.id)}`);
       collectArrayDocs(ops, 'notifications', erp.notifications, (n) =>
         `NOTIF-${String(n.id)}`
       );
@@ -4215,6 +4213,7 @@ function buildDomainOps(domain: RepoDomain, stores: StoreBundle): PendingDocOp[]
           recoveryFollowUps: erp.recoveryFollowUps,
           reminderEvents: erp.reminderEvents,
           paymentAuditLogs: erp.paymentAuditLogs,
+          wbsedclTransactions: erp.wbsedclTransactions,
           activities: erp.activities,
           exportLogs: erp.exportLogs,
           deletedCategoryCodes: Array.from(erp.deletedCategoryCodes),
@@ -5794,6 +5793,9 @@ export async function hydrateAllStoresFromFirestore(
     ...(typeof bmMasterDoc?.nextSeq === 'number'
       ? { blockMunicipalityNextSeq: bmMasterDoc.nextSeq }
       : {}),
+    ...(masterMap.get('wbsedclSlabConfig')
+      ? { wbsedclSlabConfig: masterMap.get('wbsedclSlabConfig') as never }
+      : {}),
     ...(serviceRates.length > 0 ? { serviceRates: serviceRates.map((d) => d.data as never) } : {}),
     ...(branches.length > 0 ? { branches: branches.map((d) => d.data as never) } : {}),
     ...(counters.length > 0 ? { counters: counters.map((d) => d.data as never) } : {}),
@@ -6056,6 +6058,9 @@ export async function hydrateAllStoresFromFirestore(
         ...(paymentAuditLogs.length > 0 ? { paymentAuditLogs: paymentAuditLogs as never } : {}),
       };
     })(),
+    ...(Array.isArray(erpAux.wbsedclTransactions)
+      ? { wbsedclTransactions: erpAux.wbsedclTransactions as never }
+      : {}),
     ...(Array.isArray(erpAux.activities) ? { activities: erpAux.activities as never } : {}),
     ...(Array.isArray(erpAux.exportLogs) ? { exportLogs: erpAux.exportLogs as never } : {}),
     ...(Array.isArray(erpAux.deletedCategoryCodes)
@@ -6936,6 +6941,9 @@ export function resolveDomainsForApiPath(method: string, reqPath: string): RepoD
   }
   if (clean.startsWith('/api/erp/services') || clean.startsWith('/api/services')) {
     return ['erp', 'phase03', 'csc', 'phase08'];
+  }
+  if (clean.startsWith('/api/wbsedcl')) {
+    return ['phase03', 'erp', 'phase08'];
   }
   if (
     clean === '/api/erp/payments' ||

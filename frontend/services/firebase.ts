@@ -1031,9 +1031,50 @@ export async function waitForFirebaseAuthReady(): Promise<User | null> {
   });
 }
 
-export async function signOutFirebase(): Promise<void> {
-  if (!authInstance) return;
-  await signOut(authInstance);
+export interface SignOutFirebaseDeps {
+  getAuthInstance?: () => Auth | null;
+  initAuthInstance?: () => Auth | null;
+  signOutFn?: (auth: Auth) => Promise<void>;
+}
+
+function getOrInitAuthInstance(): Auth | null {
+  if (authInstance) return authInstance;
+  if (blockedProductionTarget) return null;
+  if (!resolvedFirebaseConfig.apiKey || !resolvedFirebaseConfig.projectId) return null;
+  try {
+    const existingDefaultApp = getApps().find((a) => a.name === '[DEFAULT]');
+    const targetApp =
+      app ??
+      existingDefaultApp ??
+      initializeApp({
+        apiKey: resolvedFirebaseConfig.apiKey,
+        authDomain: resolvedFirebaseConfig.authDomain,
+        projectId: resolvedFirebaseConfig.projectId,
+        storageBucket: resolvedFirebaseConfig.storageBucket || undefined,
+        messagingSenderId: resolvedFirebaseConfig.messagingSenderId || undefined,
+        appId: resolvedFirebaseConfig.appId || undefined,
+        measurementId: resolvedFirebaseConfig.measurementId || undefined,
+      });
+    app = targetApp;
+    authInstance = getAuth(targetApp);
+    return authInstance;
+  } catch (err) {
+    console.warn('Firebase Auth lazy initialization during signOut failed:', err);
+    return null;
+  }
+}
+
+export async function signOutFirebase(deps?: SignOutFirebaseDeps): Promise<void> {
+  try {
+    const resolveExisting = deps?.getAuthInstance ?? (() => authInstance);
+    const resolveOrInit = deps?.initAuthInstance ?? getOrInitAuthInstance;
+    const performSignOut = deps?.signOutFn ?? signOut;
+    const targetAuth = resolveExisting() ?? resolveOrInit();
+    if (!targetAuth) return;
+    await performSignOut(targetAuth);
+  } catch (err) {
+    console.warn('Firebase signOut warning (continuing local logout):', err);
+  }
 }
 
 /**

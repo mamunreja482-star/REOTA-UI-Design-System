@@ -314,7 +314,7 @@ test('Appointments: Fail-closed OTP gateway, real OTP verify, atomic confirm, QR
     assert.equal(bookRes.status, 201);
     const bookedApt = bookRes.body.data.appointment;
     const trackingToken = bookRes.body.data.trackingToken as string;
-    assert.match(bookedApt.appointmentId, /^MC-AT-\d{9,}$/);
+    assert.match(bookedApt.appointmentId, /^MAP-\d{4}-\d{2}-\d{6}$/);
     assert.equal(bookedApt.tokenNumber, 'T-001');
     assert.equal(bookedApt.status, 'Confirmed');
     assert.equal(bookedApt.bookingSource, 'Public Online Booking');
@@ -831,7 +831,7 @@ test('Appointments: Complete Section 4 (Edit, Customer REF NO linking, Daily Tok
     assert.equal(createRes.status, 201);
     const apt1 = createRes.body.data.appointment;
     const slip1 = createRes.body.data.slip;
-    assert.match(apt1.appointmentId, /^MC-AT-\d{9,}$/);
+    assert.match(apt1.appointmentId, /^MAP-\d{4}-\d{2}-\d{6}$/);
     assert.equal(apt1.tokenNumber, 'T-001');
     assert.equal(apt1.existingCustomerId, seededCust.customerId);
     assert.equal(apt1.referenceNumber, expectedRefNo);

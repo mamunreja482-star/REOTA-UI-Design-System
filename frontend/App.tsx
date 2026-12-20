@@ -549,27 +549,32 @@ export function MunComputerApp() {
 
   const [initialBootstrap] = useState(() => {
     const cachedPrefs = getCachedUiPrefs();
-    let cachedUser: UserProfile | null = null;
-    try {
-      const raw = typeof window !== 'undefined' ? localStorage.getItem('mun_cached_user_profile') : null;
-      if (raw) cachedUser = JSON.parse(raw);
-    } catch {}
     const sysRoute = resolveSystemRouteFromLocation();
-    const initialPage = (
-      cachedUser?.role === 'CUSTOMER'
-        ? 'customer-portal'
-        : sysRoute?.page ?? 'dashboard'
-    ) as PageKey;
+    const initialPage = (sysRoute?.page ?? 'dashboard') as PageKey;
     return {
-      initialUser: cachedUser,
-      readyForData: Boolean(cachedUser),
-      authChecking: !cachedUser,
+      initialUser: null as UserProfile | null,
+      readyForData: false,
+      authChecking: true,
       initialPage,
       initialSystemRoute: sysRoute,
       theme: (cachedPrefs.theme ?? 'light') as ThemeMode,
       language: (cachedPrefs.language ?? 'en') as LanguageCode,
     };
   });
+
+  const redirectToLoginPath = useCallback(() => {
+    if (typeof window === 'undefined') return;
+    if (
+      parseVerifyCustomerIdFromLocation() ||
+      parsePublicAppointmentFromLocation() ||
+      parseFirebaseResetOobCodeFromLocation()
+    ) {
+      return;
+    }
+    if (window.location.pathname !== '/login') {
+      window.history.replaceState({}, '', '/login');
+    }
+  }, []);
 
   const [authChecking, setAuthChecking] = useState(initialBootstrap.authChecking);
   const [authReadyForData, setAuthReadyForData] = useState(initialBootstrap.readyForData);
@@ -845,6 +850,7 @@ export function MunComputerApp() {
                   res.data.device.verificationStatus !== 'SUSPICIOUS'))
           );
           if (!hasCompleteUser || !res.data.user) {
+            clearClientAuthSessionStorage();
             setActiveServerApiSession({ authenticated: false });
             setCustomerCacheSession({ authenticated: false });
             setRuntimeSyncSession({ authenticated: false });
@@ -855,9 +861,7 @@ export function MunComputerApp() {
             setAuthReadyForData(false);
             setSessionExpiresAt(null);
             setSessionRememberMe(false);
-            try {
-              localStorage.removeItem('mun_cached_user_profile');
-            } catch {}
+            redirectToLoginPath();
             return;
           }
           setCsrfToken(res.data.csrfToken ?? null);
@@ -921,6 +925,7 @@ export function MunComputerApp() {
           if (!isAuthoritativeUnauth) {
             return;
           }
+          clearClientAuthSessionStorage();
           setActiveServerApiSession({ authenticated: false });
           setCustomerCacheSession({ authenticated: false });
           setRuntimeSyncSession({ authenticated: false });
@@ -929,9 +934,7 @@ export function MunComputerApp() {
           setAuthToken(null);
           setCurrentUser(null);
           setAuthReadyForData(false);
-          try {
-            localStorage.removeItem('mun_cached_user_profile');
-          } catch {}
+          redirectToLoginPath();
         })
         .finally(() => {
           if (active) setAuthChecking(false);
@@ -1938,10 +1941,11 @@ export function MunComputerApp() {
         setLogoutConfirmOpen(false);
         setLoggingOut(false);
         signingOutRef.current = false;
+        redirectToLoginPath();
         showToast('info', title, description);
       }
     },
-    [showToast, wipeSensitiveUiState]
+    [redirectToLoginPath, showToast, wipeSensitiveUiState]
   );
 
   // Absolute server session expiry watcher (4-hour / 240-minute TTL, no idle logout)
@@ -2048,7 +2052,11 @@ export function MunComputerApp() {
     setInspectedUser(null);
     setSessionExpiresAt(sessionMeta?.expiresAt ?? null);
     setSessionRememberMe(rememberMe);
-    setActivePage(user.role === 'CUSTOMER' ? 'customer-portal' : 'dashboard');
+    const nextPage: PageKey = user.role === 'CUSTOMER' ? 'customer-portal' : 'dashboard';
+    setActivePage(nextPage);
+    if (typeof window !== 'undefined' && window.location.pathname === '/login') {
+      window.history.replaceState({}, '', SYSTEM_ROUTE_PATHS[nextPage] ?? '/');
+    }
     setAuthReadyForData(true);
     loadedWorkspaceKeyRef.current = `${user.userId}:${user.role}`;
     void loadPhase03Workspace(user.role, { applyUiPrefs: true });
@@ -3014,7 +3022,14 @@ export function MunComputerApp() {
     );
   }
 
-  if (authChecking && !currentUser) {
+  if (
+    authChecking ||
+    (currentUser &&
+      !authReadyForData &&
+      !currentUser.mustChangePassword &&
+      !currentUser.passwordMigrationRequired &&
+      currentUser.isFirstLogin !== true)
+  ) {
     return (
       <div className="min-h-screen bg-white dark:bg-neutral-950 flex flex-col">
         <div className="h-14 border-b border-neutral-200 dark:border-neutral-800 px-6 flex items-center justify-between">

@@ -10,14 +10,44 @@ import {
 } from 'lucide-react';
 import { UserProfile } from '../modules/types';
 import { erpApi } from '../services/erpApi';
-import type { FeedbackRecord } from '../services/erpFirestore';
+import { normalizeFeedbackDisplayStatus, type FeedbackRecord } from '../services/erpFirestore';
 import { extractFriendlyErrorMessage } from '../services/firebase';
 import { Button } from '../components/Button';
-import { RewardsWorkspacePanels, type RewardsWorkspaceTab } from './rewards/RewardsWorkspacePanels';
+import { usePagination } from '../hooks/usePagination';
+import { DataTablePagination } from '../components/DataTablePagination';
+import {
+  REWARDS_TAB_META,
+  RewardsWorkspacePanels,
+  canAccessRewardsTab,
+  classifyRequestErrorKind,
+  type RewardsWorkspaceTab,
+} from './rewards/RewardsWorkspacePanels';
 
-export type FeedbackSidebarTab = Exclude<RewardsWorkspaceTab, 'audit' | 'settings'>;
+export function resolveRatingFilterBounds(option: string): {
+  minRating?: number;
+  maxRating?: number;
+} {
+  switch (option) {
+    case '1':
+      return { minRating: 1, maxRating: 4 };
+    case '5':
+      return { minRating: 5, maxRating: 6 };
+    case '7':
+      return { minRating: 7, maxRating: 8 };
+    case '9':
+      return { minRating: 9, maxRating: 10 };
+    default:
+      return {};
+  }
+}
 
-const ALLOWED_TABS: FeedbackSidebarTab[] = [
+export function isNegativeFeedbackRecord(item: Pick<FeedbackRecord, 'rating' | 'isNegative'>): boolean {
+  return typeof item.isNegative === 'boolean' ? item.isNegative : Number(item.rating ?? 10) <= 4;
+}
+
+export type FeedbackSidebarTab = RewardsWorkspaceTab;
+
+export const ALLOWED_TABS: FeedbackSidebarTab[] = [
   'feedback',
   'dashboard',
   'scratch-cards',
@@ -27,53 +57,65 @@ const ALLOWED_TABS: FeedbackSidebarTab[] = [
   'expiry',
   'transactions',
   'reports',
+  'audit',
+  'settings',
 ];
 
 const TAB_META: Record<FeedbackSidebarTab, { title: string; description: string }> = {
   transactions: {
-    title: 'Feedback & Rewards',
+    title: 'Transaction History',
     description:
       'Immutable reward ledger history showing append-only credit, redemption, reversal, adjustment, and expiry entries.',
   },
   feedback: {
-    title: 'Customer Feedback',
+    title: 'Feedback',
     description:
       '10-star customer feedback submissions, rating analytics, search filters, and staff review tracking.',
   },
   dashboard: {
     title: 'Rewards Dashboard',
     description:
-      'Live daily scratch pool allocation, reward liabilities, referral earnings, and feedback KPIs.',
+      'Live daily scratch pool allocation, aggregate reward liabilities, referral earnings, and feedback KPIs.',
   },
   'scratch-cards': {
-    title: 'Scratch Cards',
+    title: 'Digital Scratch Cards',
     description:
-      'Issued digital scratch cards, reveal status, expiry tracking, and prize allocation oversight.',
+      'Issued digital scratch cards, reveal status, expiry tracking, and redacted prize status (unrevealed prizes stay hidden).',
   },
   wallets: {
-    title: 'Customer Wallets',
+    title: 'Customer Rewards Wallet',
     description:
       'Non-cash scratch and referral reward wallet lookup, balances, and maker-checker adjustments.',
   },
   'pos-redemption': {
-    title: 'POS Redemption',
+    title: 'POS Reward Redemption',
     description:
       'Preview eligible invoice reward discounts and apply non-cash wallet redemptions at billing.',
   },
   campaigns: {
-    title: 'Campaigns',
+    title: 'Reward Campaigns',
     description:
       'Active reward campaigns, probability rules, bonus tiers, and campaign audit logs.',
   },
   expiry: {
-    title: 'Expiry',
+    title: 'Expiry Management',
     description:
-      'Upcoming reward expirations, expired wallet balances, and automated expiry reconciliation.',
+      'Upcoming reward expirations, expired wallet balances, and expiry visibility.',
   },
   reports: {
     title: 'Reports & MIS',
     description:
-      'Feedback, scratch card, referral, and discount MIS summaries with CSV export.',
+      'Feedback, scratch card, referral, and discount MIS summaries with permission-gated CSV export.',
+  },
+  audit: {
+    title: 'Reward Audit & Security',
+    description:
+      'Read-only reconciliation exceptions, masked SMS outbox delivery log, and security oversight.',
+  },
+  settings: {
+    title: 'Settings',
+    description:
+      'Master Admin policy configuration, daily pool caps, expiry days, and maker-checker thresholds.',
   },
 };
 
@@ -81,7 +123,7 @@ function normalizeTab(tab?: string): FeedbackSidebarTab {
   if (tab && (ALLOWED_TABS as string[]).includes(tab)) {
     return tab as FeedbackSidebarTab;
   }
-  return 'transactions';
+  return 'feedback';
 }
 
 interface CustomerFeedbackPageProps {
@@ -96,6 +138,7 @@ const FeedbackPanel: React.FC<{
 }> = ({ currentUser, onShowToast }) => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [errorKind, setErrorKind] = useState<'error' | 'denied' | 'network'>('error');
   const [feedbacks, setFeedbacks] = useState<FeedbackRecord[]>([]);
   const [analytics, setAnalytics] = useState<{
     totalCount: number;
@@ -107,6 +150,7 @@ const FeedbackPanel: React.FC<{
 
   const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL');
+  const [ratingFilter, setRatingFilter] = useState('ALL');
   const [showCreate, setShowCreate] = useState(false);
 
   const [customerName, setCustomerName] = useState(
@@ -119,27 +163,43 @@ const FeedbackPanel: React.FC<{
   const [comments, setComments] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [togglingId, setTogglingId] = useState<string | null>(null);
+  const pagination = usePagination({
+    totalItems: feedbacks.length,
+    moduleKey: 'feedback',
+    resetDeps: [query, statusFilter, ratingFilter],
+  });
 
   const loadFeedback = useCallback(async () => {
     setLoading(true);
     setError(null);
+    setErrorKind('error');
     try {
+      const ratingBounds = resolveRatingFilterBounds(ratingFilter);
       const res = await erpApi.getFeedbackAnalytics({
         q: query.trim() || undefined,
         status: statusFilter !== 'ALL' ? statusFilter : undefined,
+        minRating: ratingBounds.minRating,
+        maxRating: ratingBounds.maxRating,
       });
       setFeedbacks(res?.data?.feedbacks ?? []);
       setAnalytics(res?.data?.analytics ?? null);
     } catch (err) {
+      setErrorKind(classifyRequestErrorKind(err));
       setError(extractFriendlyErrorMessage(err, 'Failed to load customer feedback.'));
     } finally {
       setLoading(false);
     }
-  }, [query, statusFilter]);
+  }, [query, statusFilter, ratingFilter]);
 
   useEffect(() => {
     void loadFeedback();
   }, [loadFeedback]);
+
+  const isAdminPanelVisible = currentUser.role !== 'CUSTOMER';
+  const negativeFeedbacks = isAdminPanelVisible
+    ? feedbacks.filter((fb) => isNegativeFeedbackRecord(fb))
+    : [];
+  const paginatedFeedbacks = pagination.pageItems(feedbacks);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -234,8 +294,19 @@ const FeedbackPanel: React.FC<{
               <option value="ALL">All Status</option>
               <option value="Submitted">Pending Review</option>
               <option value="Reviewed">Reviewed</option>
-              <option value="Hidden">Hidden</option>
               <option value="Archived">Archived</option>
+            </select>
+            <select
+              aria-label="Filter by rating"
+              value={ratingFilter}
+              onChange={(e) => setRatingFilter(e.target.value)}
+              className="h-9 px-2.5 text-xs bg-white dark:bg-[#070D1F] border border-slate-200 dark:border-slate-700 rounded-md"
+            >
+              <option value="ALL">All Ratings</option>
+              <option value="1">1–4 Stars (Negative)</option>
+              <option value="5">5–6 Stars</option>
+              <option value="7">7–8 Stars</option>
+              <option value="9">9–10 Stars</option>
             </select>
           </div>
           <div className="flex items-center gap-2">
@@ -346,10 +417,84 @@ const FeedbackPanel: React.FC<{
         )}
 
         {error && (
-          <div className="p-4 rounded-lg border border-red-200 bg-red-50 dark:bg-red-950/30 dark:border-red-900 flex items-center gap-2 text-xs text-red-700 dark:text-red-300">
-            <AlertTriangle className="h-4 w-4 shrink-0" />
-            <span>{error}</span>
+          <div className="p-4 rounded-lg border border-red-200 bg-red-50 dark:bg-red-950/30 dark:border-red-900 flex flex-wrap items-center justify-between gap-2 text-xs text-red-700 dark:text-red-300">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+              <span>
+                {errorKind === 'denied'
+                  ? `Permission Denied: ${error}`
+                  : errorKind === 'network'
+                    ? `Network error: ${error}`
+                    : error}
+              </span>
+            </div>
+            {errorKind !== 'denied' && (
+              <Button size="sm" variant="outline" onClick={() => void loadFeedback()}>
+                Retry
+              </Button>
+            )}
           </div>
+        )}
+
+        {isAdminPanelVisible && negativeFeedbacks.length > 0 && (
+          <section
+            aria-label="Negative Feedback Admin Panel"
+            className="rounded-lg border border-red-200 dark:border-red-900/70 bg-red-50/70 dark:bg-red-950/20 p-3.5 space-y-2.5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-bold text-red-800 dark:text-red-300">
+                <AlertTriangle className="h-4 w-4 shrink-0" />
+                <span>Negative Feedback Alerts (Rating 1–4 / 10)</span>
+                <span className="px-2 py-0.5 rounded bg-red-200/80 dark:bg-red-900 text-red-900 dark:text-red-100 text-[10px] font-semibold tabular-nums">
+                  {negativeFeedbacks.length}
+                </span>
+              </div>
+              <span className="text-[11px] text-red-700 dark:text-red-300/90">
+                Admin follow-up queue · 1-star submissions stay equally eligible for token rewards
+              </span>
+            </div>
+            <div className="divide-y divide-red-200/60 dark:divide-red-900/50 text-xs">
+              {negativeFeedbacks.slice(0, 5).map((fb) => {
+                const displayStatus = normalizeFeedbackDisplayStatus(fb.status, fb.reviewed);
+                return (
+                  <div key={`neg-${fb.id}`} className="py-2 flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <span className="font-mono text-[11px] text-red-900 dark:text-red-200 mr-2">
+                        {fb.feedbackNo}
+                      </span>
+                      <span className="font-semibold text-[#0B132B] dark:text-white mr-2">
+                        {fb.customerName}
+                      </span>
+                      <span className="font-semibold text-red-700 dark:text-red-300 tabular-nums mr-2">
+                        {fb.rating}/10
+                      </span>
+                      <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-white/80 dark:bg-[#0B132B] border border-red-200 dark:border-red-800 text-red-800 dark:text-red-200">
+                        {displayStatus}
+                      </span>
+                      {fb.comments && (
+                        <div className="text-[11px] text-slate-700 dark:text-slate-300 mt-0.5 truncate max-w-xl">
+                          {fb.comments}
+                        </div>
+                      )}
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      loading={togglingId === fb.id}
+                      onClick={() => handleToggleReviewed(fb)}
+                    >
+                      {fb.reviewed ? 'Reopen' : 'Mark Reviewed'}
+                    </Button>
+                  </div>
+                );
+              })}
+              {negativeFeedbacks.length > 5 && (
+                <div className="pt-2 text-[11px] text-red-700 dark:text-red-300">
+                  Showing 5 of {negativeFeedbacks.length} negative records. Use the &ldquo;1–4 Stars (Negative)&rdquo; filter above to review all.
+                </div>
+              )}
+            </div>
+          </section>
         )}
 
         <div className="overflow-x-auto">
@@ -366,7 +511,15 @@ const FeedbackPanel: React.FC<{
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {feedbacks.map((fb) => (
+              {paginatedFeedbacks.map((fb) => {
+                const displayStatus = normalizeFeedbackDisplayStatus(fb.status, fb.reviewed);
+                const breakdownEntries =
+                  fb.ratingBreakdown && typeof fb.ratingBreakdown === 'object'
+                    ? Object.entries(fb.ratingBreakdown).filter(
+                        ([, v]) => Number.isFinite(Number(v)) && Number(v) >= 1 && Number(v) <= 5
+                      )
+                    : [];
+                return (
                 <tr key={fb.id}>
                   <td className="py-2.5 pr-3 font-mono text-[11px] text-slate-600 dark:text-slate-300 whitespace-nowrap">
                     {fb.feedbackNo}
@@ -377,10 +530,26 @@ const FeedbackPanel: React.FC<{
                   </td>
                   <td className="py-2.5 px-2 text-slate-700 dark:text-slate-300">{fb.serviceName}</td>
                   <td className="py-2.5 px-2 whitespace-nowrap">
-                    <span className="inline-flex items-center gap-1 font-semibold tabular-nums">
+                    <span
+                      className={`inline-flex items-center gap-1 font-semibold tabular-nums ${
+                        isNegativeFeedbackRecord(fb) ? 'text-red-700 dark:text-red-400' : ''
+                      }`}
+                    >
                       <Star className="h-3.5 w-3.5 text-amber-500 fill-amber-500" />
                       {fb.rating}/10
                     </span>
+                    {breakdownEntries.length > 0 && (
+                      <div className="flex flex-wrap gap-1 mt-1">
+                        {breakdownEntries.map(([k, v]) => (
+                          <span
+                            key={k}
+                            className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 capitalize tabular-nums"
+                          >
+                            {k}: {Number(v)}/5
+                          </span>
+                        ))}
+                      </div>
+                    )}
                   </td>
                   <td className="py-2.5 px-2 max-w-xs text-slate-600 dark:text-slate-300">
                     {fb.comments || '—'}
@@ -388,13 +557,15 @@ const FeedbackPanel: React.FC<{
                   <td className="py-2.5 px-2 whitespace-nowrap">
                     <span
                       className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold ${
-                        fb.reviewed
+                        displayStatus === 'Reviewed'
                           ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
-                          : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
+                          : displayStatus === 'Archived'
+                            ? 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                            : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
                       }`}
                     >
-                      {fb.reviewed && <CheckCircle2 className="h-3 w-3" />}
-                      {fb.reviewed ? 'Reviewed' : fb.status || 'Submitted'}
+                      {displayStatus === 'Reviewed' && <CheckCircle2 className="h-3 w-3" />}
+                      {displayStatus}
                     </span>
                   </td>
                   {currentUser.role !== 'CUSTOMER' && (
@@ -410,7 +581,8 @@ const FeedbackPanel: React.FC<{
                     </td>
                   )}
                 </tr>
-              ))}
+                );
+              })}
               {!loading && feedbacks.length === 0 && (
                 <tr>
                   <td
@@ -434,6 +606,17 @@ const FeedbackPanel: React.FC<{
             </tbody>
           </table>
         </div>
+
+        {feedbacks.length > 0 && (
+          <DataTablePagination
+            page={pagination.page}
+            totalItems={feedbacks.length}
+            pageSize={pagination.pageSize}
+            onPageChange={pagination.setPage}
+            onPageSizeChange={pagination.setPageSize}
+            ariaLabel="Customer feedback pagination"
+          />
+        )}
       </div>
     </div>
   );
@@ -444,13 +627,22 @@ export const CustomerFeedbackPage: React.FC<CustomerFeedbackPageProps> = ({
   onShowToast,
   initialTab,
 }) => {
-  const activeTab = normalizeTab(initialTab);
+  const [activeTab, setActiveTab] = useState<FeedbackSidebarTab>(() => normalizeTab(initialTab));
+
+  useEffect(() => {
+    if (initialTab) {
+      setActiveTab(normalizeTab(initialTab));
+    }
+  }, [initialTab]);
+
+  const visibleTabs = REWARDS_TAB_META.filter((t) => canAccessRewardsTab(currentUser, t.id));
+  const currentTabAllowed = canAccessRewardsTab(currentUser, activeTab);
   const meta = TAB_META[activeTab];
 
   return (
-    <div className="space-y-6 max-w-6xl mx-auto pb-12">
+    <div className="space-y-5 max-w-6xl mx-auto pb-12">
       {/* Header Branding Banner */}
-      <div className="bg-[#0B1630] text-white rounded-xl p-6 sm:p-8 shadow-xl flex flex-col md:flex-row items-center justify-between gap-6">
+      <div className="bg-[#0B1630] text-white rounded-xl p-5 sm:p-7 shadow-xl flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
         <div>
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-600/30 border border-blue-400/30 text-blue-300 text-xs font-semibold mb-3">
             <Building2 className="h-3.5 w-3.5" /> MUN COMPUTER · Feedback &amp; Rewards
@@ -463,8 +655,42 @@ export const CustomerFeedbackPage: React.FC<CustomerFeedbackPageProps> = ({
         </div>
       </div>
 
-      {/* Main Content Area driven by Sidebar sub-menu (default: Immutable Reward Ledger History) */}
-      {activeTab === 'feedback' ? (
+      {/* Responsive In-Page Tab Bar (11 Tabs, Permission-Aware; Backend Enforces Security) */}
+      <nav
+        aria-label="Feedback and Rewards tabs"
+        className="flex gap-1.5 overflow-x-auto pb-1 border-b border-slate-200 dark:border-slate-800"
+      >
+        {visibleTabs.map((tab) => {
+          const isActive = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setActiveTab(tab.id)}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-t-md whitespace-nowrap border-b-2 transition-colors cursor-pointer shrink-0 ${
+                isActive
+                  ? 'border-[#0D2A6C] bg-white dark:bg-[#0B132B] text-[#0D2A6C] dark:text-blue-300 font-semibold'
+                  : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-[#0B132B] dark:hover:text-white hover:bg-slate-100/70 dark:hover:bg-slate-800/60'
+              }`}
+            >
+              {tab.icon}
+              <span>{tab.label}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Main Content Area */}
+      {!currentTabAllowed ? (
+        <div className="p-8 text-center rounded-xl border border-dashed border-amber-300 dark:border-amber-800 bg-amber-50/60 dark:bg-amber-950/20 space-y-2">
+          <p className="text-sm font-semibold text-amber-900 dark:text-amber-200">
+            Permission Denied
+          </p>
+          <p className="text-xs text-amber-800 dark:text-amber-300 max-w-md mx-auto">
+            Your account does not have permission to open &ldquo;{meta.title}&rdquo;. Access is enforced on the server as well.
+          </p>
+        </div>
+      ) : activeTab === 'feedback' ? (
         <FeedbackPanel currentUser={currentUser} onShowToast={onShowToast} />
       ) : (
         <RewardsWorkspacePanels
