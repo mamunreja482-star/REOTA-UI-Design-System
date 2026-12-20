@@ -44,6 +44,8 @@ import {
   InvestmentRecord,
   JournalLineInput,
   JournalVoucherRecord,
+  LeaveRequestRecord,
+  LeaveTypeRecord,
   LoanRecord,
   PartnerEquityAccount,
   PaymentModeConfigRecord,
@@ -81,6 +83,8 @@ export class FinanceStore {
 
   public employees: EmployeePayrollRecord[] = [];
   public attendanceRecords: AttendanceRecord[] = [];
+  public leaveTypes: LeaveTypeRecord[] = [];
+  public leaveRequests: LeaveRequestRecord[] = [];
   public payrollRuns: PayrollRunRecord[] = [];
   public taxEntries: TaxGstEntryRecord[] = [];
   public fixedAssets: FixedAssetRecord[] = [];
@@ -1482,6 +1486,8 @@ export class FinanceStore {
       },
     ];
 
+    this.ensureDefaultLeaveTypes();
+
     // 8. Products Catalogue (Zero Stock / Empty Layers)
     this.products = [
       {
@@ -1653,6 +1659,8 @@ export class FinanceStore {
       cheques: this.cheques,
       employees: this.employees,
       attendanceRecords: this.attendanceRecords,
+      leaveTypes: this.leaveTypes,
+      leaveRequests: this.leaveRequests,
       payrollRuns: this.payrollRuns,
       taxEntries: this.taxEntries,
       fixedAssets: this.fixedAssets,
@@ -1708,6 +1716,12 @@ export class FinanceStore {
     if (Array.isArray((snapshot as { attendanceRecords?: AttendanceRecord[] }).attendanceRecords)) {
       this.attendanceRecords = (snapshot as { attendanceRecords: AttendanceRecord[] }).attendanceRecords;
     }
+    if (Array.isArray((snapshot as { leaveTypes?: LeaveTypeRecord[] }).leaveTypes)) {
+      this.leaveTypes = (snapshot as { leaveTypes: LeaveTypeRecord[] }).leaveTypes;
+    }
+    if (Array.isArray((snapshot as { leaveRequests?: LeaveRequestRecord[] }).leaveRequests)) {
+      this.leaveRequests = (snapshot as { leaveRequests: LeaveRequestRecord[] }).leaveRequests;
+    }
     if (Array.isArray(snapshot.payrollRuns)) this.payrollRuns = snapshot.payrollRuns;
     if (Array.isArray(snapshot.taxEntries)) this.taxEntries = snapshot.taxEntries;
     if (Array.isArray(snapshot.fixedAssets)) this.fixedAssets = snapshot.fixedAssets;
@@ -1750,8 +1764,64 @@ export class FinanceStore {
         }
       }
     }
+    this.ensureDefaultLeaveTypes();
     this.ensureSystemCoaAccounts();
     this.recomputeCounterBalances();
+  }
+
+  public ensureDefaultLeaveTypes(): void {
+    if (this.leaveTypes.length > 0) return;
+    const now = new Date().toISOString();
+    this.leaveTypes = [
+      {
+        leaveTypeId: 'LVT-CL',
+        code: 'CL',
+        name: 'Casual Leave',
+        annualQuota: 12,
+        isPaid: true,
+        carryForward: false,
+        description: 'Short personal or urgent absences.',
+        isActive: true,
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        leaveTypeId: 'LVT-SL',
+        code: 'SL',
+        name: 'Sick Leave',
+        annualQuota: 10,
+        isPaid: true,
+        carryForward: false,
+        description: 'Medical or illness recovery leave.',
+        isActive: true,
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        leaveTypeId: 'LVT-EL',
+        code: 'EL',
+        name: 'Earned Leave',
+        annualQuota: 15,
+        isPaid: true,
+        carryForward: true,
+        description: 'Planned annual privilege leave (carry-forward eligible).',
+        isActive: true,
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        leaveTypeId: 'LVT-LWP',
+        code: 'LWP',
+        name: 'Leave Without Pay',
+        annualQuota: 30,
+        isPaid: false,
+        carryForward: false,
+        description: 'Approved unpaid absence beyond paid quota.',
+        isActive: true,
+        createdAt: now,
+        updatedAt: now,
+      },
+    ];
   }
 
   public ensureSystemCoaAccounts(): void {

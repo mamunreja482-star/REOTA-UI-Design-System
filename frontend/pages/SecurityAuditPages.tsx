@@ -3,7 +3,7 @@ import { CheckCircle2, Download, RefreshCw, ShieldCheck, Trash2 } from 'lucide-r
 import { AuditLogItem, SecurityLogItem, SessionItem } from '../modules/types';
 import { securityRequest } from '../services/securityApi';
 import { phase08Api, TamperAuditEntry } from '../services/phase08Api';
-import { paginateArray } from '../services/apiClient';
+import { usePagination } from '../hooks/usePagination';
 import { exportAuditChainCsv } from '../services/clientExportService';
 import { DataTable, TableColumn } from '../components/DataTable';
 import { StatusText } from '../components/StatusText';
@@ -32,7 +32,6 @@ export const SecurityLogsPage: React.FC<SecurityLogsPageProps> = ({
   } | null>(null);
   const [tab, setTab] = useState<'security' | 'audit' | 'chain'>(mode === 'security-logs' ? 'chain' : 'security');
   const [loading, setLoading] = useState(true);
-  const [page, setPage] = useState(1);
 
   // Chain filters
   const [filterQuery, setFilterQuery] = useState('');
@@ -91,9 +90,24 @@ export const SecurityLogsPage: React.FC<SecurityLogsPageProps> = ({
     return securityLogs;
   }, [securityLogs, mode]);
 
-  const paginatedSec = useMemo(() => paginateArray(filteredSec, page, 8), [filteredSec, page]);
-  const paginatedAudit = useMemo(() => paginateArray(auditLogs, page, 8), [auditLogs, page]);
-  const paginatedChain = useMemo(() => paginateArray(chainEntries, page, 8), [chainEntries, page]);
+  const secPagination = usePagination({
+    moduleKey: 'security_logs',
+    totalItems: filteredSec.length,
+    resetDeps: [mode, tab],
+  });
+  const auditPagination = usePagination({
+    moduleKey: 'audit_logs',
+    totalItems: auditLogs.length,
+    resetDeps: [mode, tab],
+  });
+  const chainPagination = usePagination({
+    moduleKey: 'audit_chain',
+    totalItems: chainEntries.length,
+    resetDeps: [mode, tab, filterQuery, filterModule, filterResult],
+  });
+  const paginatedSecItems = useMemo(() => secPagination.pageItems(filteredSec), [secPagination.pageItems, filteredSec]);
+  const paginatedAuditItems = useMemo(() => auditPagination.pageItems(auditLogs), [auditPagination.pageItems, auditLogs]);
+  const paginatedChainItems = useMemo(() => chainPagination.pageItems(chainEntries), [chainPagination.pageItems, chainEntries]);
 
   const secColumns: TableColumn<SecurityLogItem>[] = [
     {
@@ -229,9 +243,14 @@ export const SecurityLogsPage: React.FC<SecurityLogsPageProps> = ({
   return (
     <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <h2 className="text-xl font-bold text-[#0B132B] dark:text-white">
-          {mode === 'login-history' ? 'Login & Session History' : 'Security & Tamper-Evident Audit Logs'}
-        </h2>
+        <div>
+          <h2 className="text-xl font-bold text-[#0B132B] dark:text-white">
+            {mode === 'login-history' ? 'Login & Session History' : 'Security & Tamper-Evident Audit Logs'}
+          </h2>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+            Immutable records · Before/After SHA-256 hash chain · Passwords, OTPs &amp; Aadhaar secrets are never logged
+          </p>
+        </div>
 
         <div className="flex flex-wrap gap-2">
           {mode === 'security-logs' && (
@@ -275,7 +294,7 @@ export const SecurityLogsPage: React.FC<SecurityLogsPageProps> = ({
           <div className="flex items-center gap-1">
             <button
               type="button"
-              onClick={() => { setTab('chain'); setPage(1); }}
+              onClick={() => setTab('chain')}
               className={`px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
                 tab === 'chain'
                   ? 'bg-[#0B132B] text-white dark:bg-white dark:text-[#0B132B]'
@@ -286,7 +305,7 @@ export const SecurityLogsPage: React.FC<SecurityLogsPageProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => { setTab('security'); setPage(1); }}
+              onClick={() => setTab('security')}
               className={`px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
                 tab === 'security'
                   ? 'bg-[#0B132B] text-white dark:bg-white dark:text-[#0B132B]'
@@ -297,7 +316,7 @@ export const SecurityLogsPage: React.FC<SecurityLogsPageProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => { setTab('audit'); setPage(1); }}
+              onClick={() => setTab('audit')}
               className={`px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
                 tab === 'audit'
                   ? 'bg-[#0B132B] text-white dark:bg-white dark:text-[#0B132B]'
@@ -343,29 +362,32 @@ export const SecurityLogsPage: React.FC<SecurityLogsPageProps> = ({
         {mode === 'login-history' || tab === 'security' ? (
           <DataTable
             columns={secColumns}
-            data={paginatedSec.items}
+            data={paginatedSecItems}
             rowKey={(l) => l.id}
             loading={loading}
-            pagination={paginatedSec.pagination}
-            onPageChange={setPage}
+            pagination={secPagination.paginationMeta}
+            onPageChange={secPagination.setPage}
+            onPageSizeChange={secPagination.setPageSize}
           />
         ) : tab === 'chain' ? (
           <DataTable
             columns={chainColumns}
-            data={paginatedChain.items}
+            data={paginatedChainItems}
             rowKey={(l) => l.auditUuid}
             loading={loading}
-            pagination={paginatedChain.pagination}
-            onPageChange={setPage}
+            pagination={chainPagination.paginationMeta}
+            onPageChange={chainPagination.setPage}
+            onPageSizeChange={chainPagination.setPageSize}
           />
         ) : (
           <DataTable
             columns={auditColumns}
-            data={paginatedAudit.items}
+            data={paginatedAuditItems}
             rowKey={(l) => l.id}
             loading={loading}
-            pagination={paginatedAudit.pagination}
-            onPageChange={setPage}
+            pagination={auditPagination.paginationMeta}
+            onPageChange={auditPagination.setPage}
+            onPageSizeChange={auditPagination.setPageSize}
           />
         )}
       </div>
@@ -388,6 +410,14 @@ export const SessionsPage: React.FC<SessionsPageProps> = ({
   const [sessions, setSessions] = useState<SessionItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [revokeTarget, setRevokeTarget] = useState<SessionItem | null>(null);
+  const sessionsPagination = usePagination({
+    moduleKey: 'sessions',
+    totalItems: sessions.length,
+  });
+  const paginatedSessions = useMemo(
+    () => sessionsPagination.pageItems(sessions),
+    [sessionsPagination.pageItems, sessions]
+  );
 
   const loadSessions = useCallback(async () => {
     setLoading(true);
@@ -493,7 +523,12 @@ export const SessionsPage: React.FC<SessionsPageProps> = ({
   return (
     <div className="space-y-5">
       <div className="flex items-center justify-between gap-4">
-        <h2 className="text-xl font-bold text-[#0B132B] dark:text-white">Session Management</h2>
+        <div>
+          <h2 className="text-xl font-bold text-[#0B132B] dark:text-white">Session Management</h2>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+            HttpOnly cookie sessions · 60-minute inactivity timeout · Revoking immediately blocks API access
+          </p>
+        </div>
         <Button
           variant="outline"
           size="sm"
@@ -507,9 +542,12 @@ export const SessionsPage: React.FC<SessionsPageProps> = ({
       <div className="bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
         <DataTable
           columns={columns}
-          data={sessions}
+          data={paginatedSessions}
           rowKey={(s) => s.id}
           loading={loading}
+          pagination={sessionsPagination.paginationMeta}
+          onPageChange={sessionsPagination.setPage}
+          onPageSizeChange={sessionsPagination.setPageSize}
         />
       </div>
 

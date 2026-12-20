@@ -1242,7 +1242,29 @@ export function registerFinanceRoutes(
     if (!emp) return fail(res, 'Employee not found.', 404);
     const finSnap = fastCloneSnapshotValue(finance.exportSnapshot());
     try {
-      const { photoUrl, photoStoragePath, status, designation, department } = req.body ?? {};
+      const {
+        photoUrl,
+        photoStoragePath,
+        status,
+        statusReason,
+        designation,
+        department,
+        mobile,
+        basicSalary,
+        hra,
+        allowances,
+        pfDeduction,
+        tdsDeduction,
+        address,
+        emergencyContactName,
+        emergencyContactPhone,
+        emergencyContactRelation,
+        bankName,
+        bankAccountNumber,
+        bankIfsc,
+        bankBranch,
+        shiftId,
+      } = req.body ?? {};
       if (typeof photoStoragePath === 'string' && photoStoragePath.trim()) {
         const trimmedPath = photoStoragePath.trim();
         if (
@@ -1263,15 +1285,92 @@ export function registerFinanceRoutes(
       if (typeof photoUrl === 'string' && /^(https:\/\/|\/api\/erp\/storage\/files\/)[^\s]+$/i.test(photoUrl.trim())) {
         emp.photoUrl = photoUrl.trim().slice(0, 1000);
       }
-      if (status && ['Active', 'On Leave', 'Inactive'].includes(String(status))) {
-        emp.status = status;
+      const allowedStatuses = ['Active', 'On Leave', 'Inactive', 'Resigned', 'Terminated'] as const;
+      if (status !== undefined) {
+        const normalizedStatus = String(status).trim();
+        if (!allowedStatuses.includes(normalizedStatus as (typeof allowedStatuses)[number])) {
+          return fail(
+            res,
+            `Invalid employee status "${normalizedStatus}". Allowed: ${allowedStatuses.join(', ')}.`,
+            422
+          );
+        }
+        emp.status = normalizedStatus as typeof emp.status;
+      }
+      if (statusReason !== undefined) {
+        emp.statusReason = sanitizeText(String(statusReason || '')).slice(0, 300);
       }
       if (typeof designation === 'string' && designation.trim()) {
-        emp.designation = sanitizeText(designation);
+        emp.designation = sanitizeText(designation).slice(0, 120);
       }
       if (typeof department === 'string' && department.trim()) {
-        emp.department = sanitizeText(department);
+        emp.department = sanitizeText(department).slice(0, 120);
       }
+      if (mobile !== undefined) {
+        emp.mobile = sanitizeText(String(mobile || '')).slice(0, 20);
+      }
+      if (basicSalary !== undefined) {
+        const val = Number(basicSalary);
+        if (!Number.isFinite(val) || val < 0) return fail(res, 'Invalid basicSalary.', 422);
+        emp.basicSalary = round2(val);
+      }
+      if (hra !== undefined) {
+        const val = Number(hra);
+        if (!Number.isFinite(val) || val < 0) return fail(res, 'Invalid hra.', 422);
+        emp.hra = round2(val);
+      }
+      if (allowances !== undefined) {
+        const val = Number(allowances);
+        if (!Number.isFinite(val) || val < 0) return fail(res, 'Invalid allowances.', 422);
+        emp.allowances = round2(val);
+      }
+      if (pfDeduction !== undefined) {
+        const val = Number(pfDeduction);
+        if (!Number.isFinite(val) || val < 0) return fail(res, 'Invalid pfDeduction.', 422);
+        emp.pfDeduction = round2(val);
+      }
+      if (tdsDeduction !== undefined) {
+        const val = Number(tdsDeduction);
+        if (!Number.isFinite(val) || val < 0) return fail(res, 'Invalid tdsDeduction.', 422);
+        emp.tdsDeduction = round2(val);
+      }
+      if (address !== undefined) {
+        emp.address = sanitizeText(String(address || '')).slice(0, 400);
+      }
+      if (emergencyContactName !== undefined) {
+        emp.emergencyContactName = sanitizeText(String(emergencyContactName || '')).slice(0, 120);
+      }
+      if (emergencyContactPhone !== undefined) {
+        emp.emergencyContactPhone = sanitizeText(String(emergencyContactPhone || '')).slice(0, 20);
+      }
+      if (emergencyContactRelation !== undefined) {
+        emp.emergencyContactRelation = sanitizeText(String(emergencyContactRelation || '')).slice(0, 60);
+      }
+      if (bankName !== undefined) {
+        emp.bankName = sanitizeText(String(bankName || '')).slice(0, 120);
+      }
+      if (bankAccountNumber !== undefined) {
+        const cleanAcct = sanitizeText(String(bankAccountNumber || '')).replace(/\s+/g, '').slice(0, 34);
+        if (cleanAcct && !/^[A-Za-z0-9]{4,34}$/.test(cleanAcct)) {
+          return fail(res, 'Invalid bankAccountNumber format (4–34 alphanumeric characters).', 422);
+        }
+        emp.bankAccountNumber = cleanAcct;
+      }
+      if (bankIfsc !== undefined) {
+        const cleanIfsc = sanitizeText(String(bankIfsc || '')).trim().toUpperCase();
+        if (cleanIfsc && !/^[A-Z]{4}0[A-Z0-9]{6}$/.test(cleanIfsc)) {
+          return fail(res, 'Invalid bankIfsc format (expected 11-character IFSC, e.g., SBIN0001234).', 422);
+        }
+        emp.bankIfsc = cleanIfsc;
+      }
+      if (bankBranch !== undefined) {
+        emp.bankBranch = sanitizeText(String(bankBranch || '')).slice(0, 120);
+      }
+      if (shiftId !== undefined) {
+        emp.shiftId = sanitizeText(String(shiftId || '')).slice(0, 60);
+      }
+      emp.updatedAt = new Date().toISOString();
+      emp.updatedBy = actor.userId;
       await commitRecordRevision({
         req,
         collection: 'employees',

@@ -94,10 +94,22 @@ export interface EmployeePayrollDoc {
   joiningDate?: string;
   photoStoragePath?: string;
   photoUrl?: string;
-  status: 'Active' | 'Inactive' | 'Terminated';
+  status: 'Active' | 'On Leave' | 'Inactive' | 'Resigned' | 'Terminated';
+  statusReason?: string;
+  address?: string;
+  emergencyContactName?: string;
+  emergencyContactPhone?: string;
+  emergencyContactRelation?: string;
+  bankName?: string;
+  bankAccountNumber?: string;
+  bankIfsc?: string;
+  bankBranch?: string;
+  shiftId?: string;
+  joinedDate?: string;
   createdBy?: string;
   createdAt?: string;
   updatedAt?: string;
+  updatedBy?: string;
 }
 
 export interface PayrollRunDoc {

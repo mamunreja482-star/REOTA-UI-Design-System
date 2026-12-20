@@ -4467,6 +4467,8 @@ function buildDomainOps(domain: RepoDomain, stores: StoreBundle): PendingDocOp[]
         notificationRules: fin.notificationRules,
         latestAuditCertificate: fin.latestAuditCertificate,
         aiQueryHistory: fin.aiQueryHistory,
+        leaveTypes: fin.leaveTypes,
+        leaveRequests: fin.leaveRequests,
       },
     });
     const finSnap = fin.exportSnapshot();
@@ -6950,6 +6952,7 @@ export function resolveDomainsForApiPath(method: string, reqPath: string): RepoD
     clean.startsWith('/api/finance/') ||
     clean.startsWith('/api/v1/employees') ||
     clean.startsWith('/api/v1/attendance') ||
+    clean.startsWith('/api/v1/leave') ||
     clean.startsWith('/api/v1/products') ||
     clean.startsWith('/api/v1/inventory')
   ) {

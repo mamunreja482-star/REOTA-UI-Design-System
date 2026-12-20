@@ -1,6 +1,6 @@
 import React from 'react';
 import { PaginationMeta } from '../modules/types';
-import { Pagination } from './Pagination';
+import { DataTablePagination } from './DataTablePagination';
 import { TableSkeleton } from './LoadingSkeleton';
 import { Button } from './Button';
 
@@ -19,6 +19,8 @@ interface DataTableProps<T> {
   loading?: boolean;
   pagination?: PaginationMeta;
   onPageChange?: (page: number) => void;
+  onPageSizeChange?: (size: number) => void;
+  showTopPagination?: boolean;
   onRowClick?: (row: T) => void;
   emptyTitle?: string;
   emptyDescription?: string;
@@ -33,6 +35,8 @@ export function DataTable<T>({
   loading = false,
   pagination,
   onPageChange,
+  onPageSizeChange,
+  showTopPagination = true,
   onRowClick,
   emptyTitle = 'No records found',
   emptyDescription = 'Try adjusting your search query or filters.',
@@ -43,19 +47,43 @@ export function DataTable<T>({
     return <TableSkeleton rows={5} />;
   }
 
+  const hasPagination = Boolean(pagination && onPageChange);
+
   if (data.length === 0) {
     return (
-      <div className="px-6 py-12 text-center">
-        <p className="text-sm font-semibold text-[#0B132B] dark:text-slate-100">{emptyTitle}</p>
-        <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 max-w-sm mx-auto">
-          {emptyDescription}
-        </p>
-        {emptyActionLabel && onEmptyAction && (
-          <div className="mt-4">
-            <Button variant="outline" size="sm" onClick={onEmptyAction}>
-              {emptyActionLabel}
-            </Button>
-          </div>
+      <div>
+        {hasPagination && showTopPagination && pagination && onPageChange && (
+          <DataTablePagination
+            variant="top"
+            totalItems={pagination.totalItems}
+            page={pagination.page}
+            pageSize={pagination.perPage}
+            onPageChange={onPageChange}
+            onPageSizeChange={onPageSizeChange}
+          />
+        )}
+        <div className="px-6 py-12 text-center">
+          <p className="text-sm font-semibold text-[#0B132B] dark:text-slate-100">{emptyTitle}</p>
+          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 max-w-sm mx-auto">
+            {emptyDescription}
+          </p>
+          {emptyActionLabel && onEmptyAction && (
+            <div className="mt-4">
+              <Button variant="outline" size="sm" onClick={onEmptyAction}>
+                {emptyActionLabel}
+              </Button>
+            </div>
+          )}
+        </div>
+        {hasPagination && pagination && onPageChange && (
+          <DataTablePagination
+            variant="bottom"
+            totalItems={pagination.totalItems}
+            page={pagination.page}
+            pageSize={pagination.perPage}
+            onPageChange={onPageChange}
+            onPageSizeChange={onPageSizeChange}
+          />
         )}
       </div>
     );
@@ -63,6 +91,17 @@ export function DataTable<T>({
 
   return (
     <div>
+      {hasPagination && showTopPagination && pagination && onPageChange && (
+        <DataTablePagination
+          variant="top"
+          totalItems={pagination.totalItems}
+          page={pagination.page}
+          pageSize={pagination.perPage}
+          onPageChange={onPageChange}
+          onPageSizeChange={onPageSizeChange}
+        />
+      )}
+
       <div className="overflow-x-auto">
         <table className="w-full border-collapse text-left">
           <thead>
@@ -70,7 +109,7 @@ export function DataTable<T>({
               {columns.map((col) => (
                 <th
                   key={col.key}
-                  className={`px-4 py-2.5 text-xs font-semibold text-[#0B132B]/80 dark:text-slate-300 whitespace-nowrap ${
+                  className={`px-3 py-2 text-xs font-semibold text-[#0B132B]/80 dark:text-slate-300 whitespace-nowrap ${
                     col.align === 'right' ? 'text-right' : 'text-left'
                   } ${col.className ?? ''}`}
                 >
@@ -79,7 +118,7 @@ export function DataTable<T>({
               ))}
             </tr>
           </thead>
-          <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-sm">
+          <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs sm:text-sm">
             {data.map((row) => (
               <tr
                 key={rowKey(row)}
@@ -93,7 +132,7 @@ export function DataTable<T>({
                 {columns.map((col) => (
                   <td
                     key={col.key}
-                    className={`px-4 py-3 text-slate-900 dark:text-slate-100 align-middle ${
+                    className={`px-3 py-2 text-slate-900 dark:text-slate-100 align-middle ${
                       col.align === 'right' ? 'text-right tabular-nums' : 'text-left'
                     } ${col.className ?? ''}`}
                   >
@@ -106,8 +145,15 @@ export function DataTable<T>({
         </table>
       </div>
 
-      {pagination && onPageChange && (
-        <Pagination pagination={pagination} onPageChange={onPageChange} />
+      {hasPagination && pagination && onPageChange && (
+        <DataTablePagination
+          variant="bottom"
+          totalItems={pagination.totalItems}
+          page={pagination.page}
+          pageSize={pagination.perPage}
+          onPageChange={onPageChange}
+          onPageSizeChange={onPageSizeChange}
+        />
       )}
     </div>
   );

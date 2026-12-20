@@ -1,0 +1,1469 @@
+The 9 requested files total 7,811 lines (~331 KB), which exceeds a single chat response without truncation. To follow your complete, exact source code (no snippets / no ...) requirement, here are the 6 complete files that fit verbatim in this message (#1, #2, #3, #4, #5, #8), plus the full list of other modified/pagination files at the bottom. Reply "next" for ReportsPage.tsx, CscServicesAndRatesPage.tsx, and PvcPrintingPage.tsx (one complete file at a time, since PvcPrintingPage.tsx alone is 3,504 lines / 157 KB).
+1. frontend/hooks/usePagination.ts
+Ts
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { PaginationMeta } from '../modules/types';
+
+export const PAGE_SIZE_OPTIONS = [10, 20, 50, 100] as const;
+export type PageSizeOption = (typeof PAGE_SIZE_OPTIONS)[number];
+export const DEFAULT_PAGE_SIZE: PageSizeOption = 10;
+export const SHARED_PAGE_SIZE_KEY = 'mc_page_size';
+
+export function isValidPageSize(value: unknown): value is PageSizeOption {
+  const num = Number(value);
+  return (PAGE_SIZE_OPTIONS as readonly number[]).includes(num);
+}
+
+export function parseStoredPageSize(raw: string | null | undefined): PageSizeOption | null {
+  if (raw === null || raw === undefined || raw.trim() === '') return null;
+  const num = Number(raw);
+  return isValidPageSize(num) ? num : null;
+}
+
+export function getPageSizeStorageKey(moduleKey?: string): string {
+  const clean = String(moduleKey || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  return clean ? `${SHARED_PAGE_SIZE_KEY}_${clean}` : SHARED_PAGE_SIZE_KEY;
+}
+
+/**
+ * Reads only the numeric page size preference (10/20/50/100) from localStorage.
+ * Never reads or stores row data or PII. Safe against blocked/corrupt storage.
+ */
+export function readPersistedPageSize(moduleKey?: string): PageSizeOption {
+  if (typeof window === 'undefined') return DEFAULT_PAGE_SIZE;
+  try {
+    const specificKey = getPageSizeStorageKey(moduleKey);
+    const specificVal = parseStoredPageSize(window.localStorage.getItem(specificKey));
+    if (specificVal !== null) return specificVal;
+    if (specificKey !== SHARED_PAGE_SIZE_KEY) {
+      const fallbackVal = parseStoredPageSize(window.localStorage.getItem(SHARED_PAGE_SIZE_KEY));
+      if (fallbackVal !== null) return fallbackVal;
+    }
+  } catch {
+    // Ignore storage access errors (private browsing, sandboxed iframe, etc.)
+  }
+  return DEFAULT_PAGE_SIZE;
+}
+
+/**
+ * Writes only the validated numeric page size preference (10/20/50/100) to localStorage.
+ */
+export function writePersistedPageSize(moduleKey: string | undefined, size: number): PageSizeOption {
+  const validSize: PageSizeOption = isValidPageSize(size) ? size : DEFAULT_PAGE_SIZE;
+  if (typeof window !== 'undefined') {
+    try {
+      const specificKey = getPageSizeStorageKey(moduleKey);
+      window.localStorage.setItem(specificKey, String(validSize));
+      if (specificKey !== SHARED_PAGE_SIZE_KEY) {
+        window.localStorage.setItem(SHARED_PAGE_SIZE_KEY, String(validSize));
+      }
+    } catch {
+      // Ignore storage quota/access errors
+    }
+  }
+  return validSize;
+}
+
+export function formatRangeLabel(page: number, pageSize: number, totalItems: number): string {
+  const safeTotal = Math.max(0, Math.floor(Number(totalItems) || 0));
+  if (safeTotal === 0) return 'Showing 0 records';
+  const safeSize = isValidPageSize(pageSize) ? pageSize : DEFAULT_PAGE_SIZE;
+  const totalPages = Math.max(1, Math.ceil(safeTotal / safeSize));
+  const safePage = Math.min(Math.max(1, Math.floor(Number(page) || 1)), totalPages);
+  const start = (safePage - 1) * safeSize + 1;
+  const end = Math.min(safePage * safeSize, safeTotal);
+  return `Showing ${start} - ${end} of ${safeTotal} records`;
+}
+
+export type PageToken = number | 'ellipsis';
+
+export function buildPageNumbers(currentPage: number, totalPages: number): PageToken[] {
+  const safeTotal = Math.max(1, Math.floor(Number(totalPages) || 1));
+  const safeCurrent = Math.min(Math.max(1, Math.floor(Number(currentPage) || 1)), safeTotal);
+
+  if (safeTotal <= 7) {
+    return Array.from({ length: safeTotal }, (_, i) => i + 1);
+  }
+
+  const tokens: PageToken[] = [1];
+  const windowStart = Math.max(2, safeCurrent - 1);
+  const windowEnd = Math.min(safeTotal - 1, safeCurrent + 1);
+
+  if (windowStart > 2) {
+    tokens.push('ellipsis');
+  }
+  for (let p = windowStart; p <= windowEnd; p += 1) {
+    tokens.push(p);
+  }
+  if (windowEnd < safeTotal - 1) {
+    tokens.push('ellipsis');
+  }
+  tokens.push(safeTotal);
+  return tokens;
+}
+
+export interface UsePaginationOptions {
+  moduleKey: string;
+  totalItems: number;
+  resetDeps?: ReadonlyArray<unknown>;
+  initialPage?: number;
+}
+
+export interface UsePaginationResult {
+  page: number;
+  pageSize: PageSizeOption;
+  totalPages: number;
+  totalItems: number;
+  startIndex: number;
+  endIndex: number;
+  setPage: (next: number) => void;
+  setPageSize: (size: number) => void;
+  pageItems: <T>(items: readonly T[]) => T[];
+  paginationMeta: PaginationMeta;
+}
+
+function serializeDeps(deps?: ReadonlyArray<unknown>): string {
+  if (!deps || deps.length === 0) return '';
+  try {
+    return JSON.stringify(deps);
+  } catch {
+    return deps.map((d) => String(d ?? '')).join('|');
+  }
+}
+
+export function usePagination({
+  moduleKey,
+  totalItems,
+  resetDeps,
+  initialPage = 1,
+}: UsePaginationOptions): UsePaginationResult {
+  const [pageSize, setPageSizeState] = useState<PageSizeOption>(() => readPersistedPageSize(moduleKey));
+  const [page, setPageState] = useState<number>(() => Math.max(1, Math.floor(initialPage) || 1));
+
+  // Sync persisted pageSize if moduleKey changes
+  const prevModuleRef = useRef(moduleKey);
+  useEffect(() => {
+    if (prevModuleRef.current !== moduleKey) {
+      prevModuleRef.current = moduleKey;
+      setPageSizeState(readPersistedPageSize(moduleKey));
+      setPageState(1);
+    }
+  }, [moduleKey]);
+
+  // Auto-reset to page 1 when filters/search/tab/date dependencies change
+  const depSignature = serializeDeps(resetDeps);
+  const prevDepSigRef = useRef<string>(depSignature);
+  useEffect(() => {
+    if (prevDepSigRef.current !== depSignature) {
+      prevDepSigRef.current = depSignature;
+      setPageState(1);
+    }
+  }, [depSignature]);
+
+  const safeTotal = Math.max(0, Math.floor(Number(totalItems) || 0));
+  const totalPages = Math.max(1, Math.ceil(safeTotal / pageSize));
+
+  // Clamp page safely if data shrinks
+  useEffect(() => {
+    setPageState((prev) => (prev > totalPages ? totalPages : prev < 1 ? 1 : prev));
+  }, [totalPages]);
+
+  const clampedPage = Math.min(Math.max(1, page), totalPages);
+
+  const setPage = useCallback(
+    (next: number) => {
+      const target = Math.floor(Number(next) || 1);
+      setPageState(Math.min(Math.max(1, target), totalPages));
+    },
+    [totalPages]
+  );
+
+  const setPageSize = useCallback(
+    (nextSize: number) => {
+      const valid = writePersistedPageSize(moduleKey, nextSize);
+      setPageSizeState(valid);
+      setPageState(1);
+    },
+    [moduleKey]
+  );
+
+  const startIndex = safeTotal === 0 ? 0 : (clampedPage - 1) * pageSize;
+  const endIndex = safeTotal === 0 ? 0 : Math.min(startIndex + pageSize, safeTotal);
+
+  const pageItems = useCallback(
+    <T,>(items: readonly T[]): T[] => {
+      if (!Array.isArray(items) || items.length === 0) return [];
+      const tp = Math.max(1, Math.ceil(items.length / pageSize));
+      const cp = Math.min(Math.max(1, clampedPage), tp);
+      const start = (cp - 1) * pageSize;
+      return items.slice(start, start + pageSize);
+    },
+    [clampedPage, pageSize]
+  );
+
+  const paginationMeta = useMemo<PaginationMeta>(
+    () => ({
+      page: clampedPage,
+      perPage: pageSize,
+      totalItems: safeTotal,
+      totalPages,
+    }),
+    [clampedPage, pageSize, safeTotal, totalPages]
+  );
+
+  return {
+    page: clampedPage,
+    pageSize,
+    totalPages,
+    totalItems: safeTotal,
+    startIndex,
+    endIndex,
+    setPage,
+    setPageSize,
+    pageItems,
+    paginationMeta,
+  };
+}
+2. frontend/components/DataTablePagination.tsx
+Tsx
+import React, { useId } from 'react';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
+import {
+  buildPageNumbers,
+  DEFAULT_PAGE_SIZE,
+  formatRangeLabel,
+  isValidPageSize,
+  PAGE_SIZE_OPTIONS,
+} from '../hooks/usePagination';
+
+export interface DataTablePaginationProps {
+  totalItems: number;
+  page: number;
+  pageSize: number;
+  onPageChange: (page: number) => void;
+  onPageSizeChange?: (size: number) => void;
+  variant?: 'top' | 'bottom' | 'inline';
+  className?: string;
+  ariaLabel?: string;
+}
+
+export const DataTablePagination: React.FC<DataTablePaginationProps> = ({
+  totalItems,
+  page,
+  pageSize,
+  onPageChange,
+  onPageSizeChange,
+  variant = 'bottom',
+  className = '',
+  ariaLabel = 'Table pagination',
+}) => {
+  const selectId = useId();
+  const safeTotal = Math.max(0, Math.floor(Number(totalItems) || 0));
+  const safeSize = isValidPageSize(pageSize) ? pageSize : DEFAULT_PAGE_SIZE;
+  const totalPages = Math.max(1, Math.ceil(safeTotal / safeSize));
+  const safePage = safeTotal === 0 ? 1 : Math.min(Math.max(1, Math.floor(Number(page) || 1)), totalPages);
+  const rangeLabel = formatRangeLabel(safePage, safeSize, safeTotal);
+  const tokens = safeTotal === 0 ? [] : buildPageNumbers(safePage, totalPages);
+
+  const isFirst = safeTotal === 0 || safePage <= 1;
+  const isLast = safeTotal === 0 || safePage >= totalPages;
+
+  const wrapperClass =
+    variant === 'inline'
+      ? 'flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm text-slate-600 dark:text-slate-400'
+      : variant === 'top'
+        ? 'flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-slate-200 dark:border-slate-800 bg-[#F4F6FA]/60 dark:bg-[#0B132B]/70 text-xs sm:text-sm text-slate-600 dark:text-slate-400'
+        : 'flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B132B] text-xs sm:text-sm text-slate-600 dark:text-slate-400';
+
+  return (
+    <nav
+      aria-label={ariaLabel}
+      className={`${wrapperClass} ${className}`.trim()}
+    >
+      {/* Left: Show dropdown + range label */}
+      <div className="flex flex-wrap items-center gap-2 min-w-0">
+        {onPageSizeChange && (
+          <div className="inline-flex items-center gap-1.5 shrink-0">
+            <label
+              htmlFor={selectId}
+              className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 whitespace-nowrap"
+            >
+              Show
+            </label>
+            <select
+              id={selectId}
+              aria-label="Rows per page"
+              value={safeSize}
+              onChange={(e) => {
+                const next = Number(e.target.value);
+                onPageSizeChange(isValidPageSize(next) ? next : DEFAULT_PAGE_SIZE);
+              }}
+              className="h-8 px-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#070D1F] text-[#0B132B] dark:text-slate-100 text-xs sm:text-sm font-medium tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0D2A6C]/40 cursor-pointer"
+            >
+              {PAGE_SIZE_OPTIONS.map((opt) => (
+                <option key={opt} value={opt}>
+                  {opt}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+
+        <span
+          className="text-xs sm:text-sm tabular-nums text-slate-600 dark:text-slate-400 whitespace-nowrap"
+          aria-live="polite"
+        >
+          {rangeLabel}
+        </span>
+      </div>
+
+      {/* Right: Previous, numbered pages with ellipsis, Next */}
+      <div className="flex flex-wrap items-center gap-1">
+        <button
+          type="button"
+          onClick={() => onPageChange(safePage - 1)}
+          disabled={isFirst}
+          aria-label="Previous page"
+          className="h-8 px-2 inline-flex items-center gap-1 rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B132B] text-slate-700 dark:text-slate-300 text-xs sm:text-sm hover:bg-[#F4F6FA] dark:hover:bg-[#0D2A6C]/90 focus:outline-none focus:ring-2 focus:ring-[#0D2A6C]/40 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
+        >
+          <ChevronLeft className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span className="hidden sm:inline">Previous</span>
+        </button>
+
+        {tokens.map((tok, idx) =>
+          tok === 'ellipsis' ? (
+            <span
+              key={`ellipsis-${idx}`}
+              aria-hidden="true"
+              className="h-8 min-w-6 px-1 inline-flex items-center justify-center text-xs sm:text-sm text-slate-400 select-none"
+            >
+              ...
+            </span>
+          ) : (
+            <button
+              key={tok}
+              type="button"
+              onClick={() => onPageChange(tok)}
+              aria-label={`Page ${tok}`}
+              aria-current={tok === safePage ? 'page' : undefined}
+              className={`h-8 min-w-8 px-2 rounded border text-xs sm:text-sm font-medium tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0D2A6C]/40 cursor-pointer transition-colors ${
+                tok === safePage
+                  ? 'bg-[#0B132B] text-white border-[#0B132B] dark:bg-white dark:text-[#0B132B] dark:border-white'
+                  : 'bg-white text-slate-700 border-slate-200 hover:bg-[#F4F6FA] dark:bg-[#0B132B] dark:text-slate-300 dark:border-slate-800 dark:hover:bg-[#0D2A6C]/90'
+              }`}
+            >
+              {tok}
+            </button>
+          )
+        )}
+
+        <button
+          type="button"
+          onClick={() => onPageChange(safePage + 1)}
+          disabled={isLast}
+          aria-label="Next page"
+          className="h-8 px-2 inline-flex items-center gap-1 rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B132B] text-slate-700 dark:text-slate-300 text-xs sm:text-sm hover:bg-[#F4F6FA] dark:hover:bg-[#0D2A6C]/90 focus:outline-none focus:ring-2 focus:ring-[#0D2A6C]/40 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
+        >
+          <span className="hidden sm:inline">Next</span>
+          <ChevronRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+        </button>
+      </div>
+    </nav>
+  );
+};
+3. frontend/components/Pagination.tsx
+Tsx
+import React from 'react';
+import { PaginationMeta } from '../modules/types';
+import { DataTablePagination } from './DataTablePagination';
+
+interface PaginationProps {
+  pagination: PaginationMeta;
+  onPageChange: (page: number) => void;
+  onPageSizeChange?: (size: number) => void;
+  variant?: 'top' | 'bottom' | 'inline';
+  className?: string;
+}
+
+export const Pagination: React.FC<PaginationProps> = ({
+  pagination,
+  onPageChange,
+  onPageSizeChange,
+  variant = 'bottom',
+  className,
+}) => (
+  <DataTablePagination
+    totalItems={pagination.totalItems}
+    page={pagination.page}
+    pageSize={pagination.perPage}
+    onPageChange={onPageChange}
+    onPageSizeChange={onPageSizeChange}
+    variant={variant}
+    className={className}
+  />
+);
+4. frontend/components/DataTable.tsx
+Tsx
+import React from 'react';
+import { PaginationMeta } from '../modules/types';
+import { DataTablePagination } from './DataTablePagination';
+import { TableSkeleton } from './LoadingSkeleton';
+import { Button } from './Button';
+
+export interface TableColumn<T> {
+  key: string;
+  header: string;
+  align?: 'left' | 'right';
+  className?: string;
+  render: (row: T) => React.ReactNode;
+}
+
+interface DataTableProps<T> {
+  columns: TableColumn<T>[];
+  data: T[];
+  rowKey: (row: T) => string | number;
+  loading?: boolean;
+  pagination?: PaginationMeta;
+  onPageChange?: (page: number) => void;
+  onPageSizeChange?: (size: number) => void;
+  showTopPagination?: boolean;
+  onRowClick?: (row: T) => void;
+  emptyTitle?: string;
+  emptyDescription?: string;
+  emptyActionLabel?: string;
+  onEmptyAction?: () => void;
+}
+
+export function DataTable<T>({
+  columns,
+  data,
+  rowKey,
+  loading = false,
+  pagination,
+  onPageChange,
+  onPageSizeChange,
+  showTopPagination = true,
+  onRowClick,
+  emptyTitle = 'No records found',
+  emptyDescription = 'Try adjusting your search query or filters.',
+  emptyActionLabel,
+  onEmptyAction,
+}: DataTableProps<T>) {
+  if (loading) {
+    return <TableSkeleton rows={5} />;
+  }
+
+  const hasPagination = Boolean(pagination && onPageChange);
+
+  if (data.length === 0) {
+    return (
+      <div>
+        {hasPagination && showTopPagination && pagination && onPageChange && (
+          <DataTablePagination
+            variant="top"
+            totalItems={pagination.totalItems}
+            page={pagination.page}
+            pageSize={pagination.perPage}
+            onPageChange={onPageChange}
+            onPageSizeChange={onPageSizeChange}
+          />
+        )}
+        <div className="px-6 py-12 text-center">
+          <p className="text-sm font-semibold text-[#0B132B] dark:text-slate-100">{emptyTitle}</p>
+          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 max-w-sm mx-auto">
+            {emptyDescription}
+          </p>
+          {emptyActionLabel && onEmptyAction && (
+            <div className="mt-4">
+              <Button variant="outline" size="sm" onClick={onEmptyAction}>
+                {emptyActionLabel}
+              </Button>
+            </div>
+          )}
+        </div>
+        {hasPagination && pagination && onPageChange && (
+          <DataTablePagination
+            variant="bottom"
+            totalItems={pagination.totalItems}
+            page={pagination.page}
+            pageSize={pagination.perPage}
+            onPageChange={onPageChange}
+            onPageSizeChange={onPageSizeChange}
+          />
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div>
+      {hasPagination && showTopPagination && pagination && onPageChange && (
+        <DataTablePagination
+          variant="top"
+          totalItems={pagination.totalItems}
+          page={pagination.page}
+          pageSize={pagination.perPage}
+          onPageChange={onPageChange}
+          onPageSizeChange={onPageSizeChange}
+        />
+      )}
+
+      <div className="overflow-x-auto">
+        <table className="w-full border-collapse text-left">
+          <thead>
+            <tr className="border-b border-slate-200 dark:border-slate-800 bg-[#0B132B]/[0.03] dark:bg-[#0D2A6C]/25">
+              {columns.map((col) => (
+                <th
+                  key={col.key}
+                  className={`px-3 py-2 text-xs font-semibold text-[#0B132B]/80 dark:text-slate-300 whitespace-nowrap ${
+                    col.align === 'right' ? 'text-right' : 'text-left'
+                  } ${col.className ?? ''}`}
+                >
+                  {col.header}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs sm:text-sm">
+            {data.map((row) => (
+              <tr
+                key={rowKey(row)}
+                onClick={() => onRowClick?.(row)}
+                className={`transition-colors ${
+                  onRowClick
+                    ? 'hover:bg-[#0D2A6C]/5 dark:hover:bg-[#0D2A6C]/20 cursor-pointer'
+                    : 'hover:bg-[#F4F6FA] dark:hover:bg-[#0D2A6C]/10'
+                }`}
+              >
+                {columns.map((col) => (
+                  <td
+                    key={col.key}
+                    className={`px-3 py-2 text-slate-900 dark:text-slate-100 align-middle ${
+                      col.align === 'right' ? 'text-right tabular-nums' : 'text-left'
+                    } ${col.className ?? ''}`}
+                  >
+                    {col.render(row)}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      {hasPagination && pagination && onPageChange && (
+        <DataTablePagination
+          variant="bottom"
+          totalItems={pagination.totalItems}
+          page={pagination.page}
+          pageSize={pagination.perPage}
+          onPageChange={onPageChange}
+          onPageSizeChange={onPageSizeChange}
+        />
+      )}
+    </div>
+  );
+}
+5. tests/datatable_pagination.test.ts
+Ts
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import {
+  buildPageNumbers,
+  DEFAULT_PAGE_SIZE,
+  formatRangeLabel,
+  getPageSizeStorageKey,
+  isValidPageSize,
+  PAGE_SIZE_OPTIONS,
+  parseStoredPageSize,
+  readPersistedPageSize,
+  SHARED_PAGE_SIZE_KEY,
+  usePagination,
+  writePersistedPageSize,
+  type UsePaginationResult,
+} from '../frontend/hooks/usePagination';
+import { DataTablePagination } from '../frontend/components/DataTablePagination';
+import { DataTable } from '../frontend/components/DataTable';
+
+interface MockStorage {
+  getItem: (key: string) => string | null;
+  setItem: (key: string, value: string) => void;
+  removeItem: (key: string) => void;
+  clear: () => void;
+}
+
+function withMockWindowLocalStorage<T>(
+  initial: Record<string, string>,
+  fn: (store: Map<string, string>) => T
+): T {
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  const store = new Map<string, string>(Object.entries(initial));
+  const localStorage: MockStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k)! : null),
+    setItem: (k, v) => {
+      store.set(k, String(v));
+    },
+    removeItem: (k) => {
+      store.delete(k);
+    },
+    clear: () => {
+      store.clear();
+    },
+  };
+  (globalThis as { window?: unknown }).window = { localStorage };
+  try {
+    return fn(store);
+  } finally {
+    if (prevWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window;
+    } else {
+      (globalThis as { window?: unknown }).window = prevWindow;
+    }
+  }
+}
+
+function withThrowingLocalStorage<T>(fn: () => T): T {
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  const localStorage: MockStorage = {
+    getItem: () => {
+      throw new Error('SecurityError: storage blocked');
+    },
+    setItem: () => {
+      throw new Error('QuotaExceededError: storage full');
+    },
+    removeItem: () => {
+      throw new Error('SecurityError: storage blocked');
+    },
+    clear: () => {
+      throw new Error('SecurityError: storage blocked');
+    },
+  };
+  (globalThis as { window?: unknown }).window = { localStorage };
+  try {
+    return fn();
+  } finally {
+    if (prevWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window;
+    } else {
+      (globalThis as { window?: unknown }).window = prevWindow;
+    }
+  }
+}
+
+test('pagination constants expose exactly [10, 20, 50, 100] with default 10', () => {
+  assert.deepEqual(Array.from(PAGE_SIZE_OPTIONS), [10, 20, 50, 100]);
+  assert.equal(DEFAULT_PAGE_SIZE, 10);
+  assert.equal(SHARED_PAGE_SIZE_KEY, 'mc_page_size');
+  assert.equal(isValidPageSize(10), true);
+  assert.equal(isValidPageSize(20), true);
+  assert.equal(isValidPageSize(50), true);
+  assert.equal(isValidPageSize(100), true);
+  assert.equal(isValidPageSize(15), false);
+  assert.equal(isValidPageSize(25), false);
+  assert.equal(isValidPageSize(0), false);
+  assert.equal(isValidPageSize(-10), false);
+});
+
+test('formatRangeLabel formats normal, partial, clamped, and zero-record states', () => {
+  assert.equal(formatRangeLabel(1, 10, 21), 'Showing 1 - 10 of 21 records');
+  assert.equal(formatRangeLabel(2, 10, 21), 'Showing 11 - 20 of 21 records');
+  assert.equal(formatRangeLabel(3, 10, 21), 'Showing 21 - 21 of 21 records');
+  assert.equal(formatRangeLabel(99, 10, 21), 'Showing 21 - 21 of 21 records');
+  assert.equal(formatRangeLabel(1, 20, 21), 'Showing 1 - 20 of 21 records');
+  assert.equal(formatRangeLabel(1, 10, 0), 'Showing 0 records');
+  assert.equal(formatRangeLabel(5, 50, 0), 'Showing 0 records');
+  assert.equal(formatRangeLabel(1, 10, -4), 'Showing 0 records');
+  assert.equal(formatRangeLabel(1, 999, 21), 'Showing 1 - 10 of 21 records');
+});
+
+test('buildPageNumbers returns full list for <=7 pages and ellipsis for larger counts', () => {
+  assert.deepEqual(buildPageNumbers(1, 1), [1]);
+  assert.deepEqual(buildPageNumbers(1, 5), [1, 2, 3, 4, 5]);
+  assert.deepEqual(buildPageNumbers(4, 7), [1, 2, 3, 4, 5, 6, 7]);
+  assert.deepEqual(buildPageNumbers(1, 12), [1, 2, 'ellipsis', 12]);
+  assert.deepEqual(buildPageNumbers(6, 12), [1, 'ellipsis', 5, 6, 7, 'ellipsis', 12]);
+  assert.deepEqual(buildPageNumbers(12, 12), [1, 'ellipsis', 11, 12]);
+});
+
+test('localStorage persistence validates allowed values and never stores invalid/PII strings', () => {
+  assert.equal(getPageSizeStorageKey('crm'), 'mc_page_size_crm');
+  assert.equal(getPageSizeStorageKey('Annapurna Yojana'), 'mc_page_size_annapurna_yojana');
+  assert.equal(getPageSizeStorageKey(''), 'mc_page_size');
+
+  assert.equal(parseStoredPageSize('10'), 10);
+  assert.equal(parseStoredPageSize('20'), 20);
+  assert.equal(parseStoredPageSize('50'), 50);
+  assert.equal(parseStoredPageSize('100'), 100);
+  assert.equal(parseStoredPageSize('15'), null);
+  assert.equal(parseStoredPageSize('999'), null);
+  assert.equal(parseStoredPageSize('-10'), null);
+  assert.equal(parseStoredPageSize('abc'), null);
+  assert.equal(parseStoredPageSize(''), null);
+  assert.equal(parseStoredPageSize(null), null);
+  assert.equal(parseStoredPageSize('{"customer":"PII"}'), null);
+
+  withMockWindowLocalStorage({ mc_page_size_crm: 'invalid', mc_page_size: '50' }, () => {
+    assert.equal(readPersistedPageSize('crm'), 50);
+  });
+
+  withMockWindowLocalStorage({ mc_page_size_crm: '999', mc_page_size: 'not-a-number' }, () => {
+    assert.equal(readPersistedPageSize('crm'), 10);
+  });
+
+  withMockWindowLocalStorage({}, (store) => {
+    assert.equal(readPersistedPageSize('appointments'), 10);
+    const written = writePersistedPageSize('appointments', 20);
+    assert.equal(written, 20);
+    assert.equal(store.get('mc_page_size_appointments'), '20');
+    assert.equal(store.get('mc_page_size'), '20');
+
+    const coerced = writePersistedPageSize('appointments', 33);
+    assert.equal(coerced, 10);
+    assert.equal(store.get('mc_page_size_appointments'), '10');
+    assert.equal(store.get('mc_page_size'), '10');
+  });
+
+  withThrowingLocalStorage(() => {
+    assert.equal(readPersistedPageSize('crm'), 10);
+    assert.equal(writePersistedPageSize('crm', 50), 50);
+  });
+});
+
+test('DataTablePagination renders Show dropdown (10/20/50/100), range label, ellipsis, and aria attributes', () => {
+  const html = renderToStaticMarkup(
+    React.createElement(DataTablePagination, {
+      totalItems: 120,
+      page: 6,
+      pageSize: 10,
+      onPageChange: () => undefined,
+      onPageSizeChange: () => undefined,
+      ariaLabel: 'CRM pagination',
+    })
+  );
+
+  assert.match(html, /aria-label="CRM pagination"/);
+  assert.match(html, /aria-label="Rows per page"/);
+  assert.match(html, /<option value="10" selected="">10<\/option>/);
+  assert.match(html, /<option value="20">20<\/option>/);
+  assert.match(html, /<option value="50">50<\/option>/);
+  assert.match(html, /<option value="100">100<\/option>/);
+  assert.match(html, /Showing 51 - 60 of 120 records/);
+  assert.match(html, /aria-label="Page 6" aria-current="page"/);
+  assert.match(html, /\.\.\./);
+  assert.match(html, /aria-label="Previous page"/);
+  assert.match(html, /aria-label="Next page"/);
+  // Previous and Next should NOT be disabled on page 6 of 12
+  assert.doesNotMatch(html, /disabled="" aria-label="Previous page"/);
+  assert.doesNotMatch(html, /disabled="" aria-label="Next page"/);
+});
+
+test('DataTablePagination zero-record state shows "Showing 0 records", disables Prev/Next, and keeps selector visible', () => {
+  const html = renderToStaticMarkup(
+    React.createElement(DataTablePagination, {
+      totalItems: 0,
+      page: 1,
+      pageSize: 10,
+      onPageChange: () => undefined,
+      onPageSizeChange: () => undefined,
+    })
+  );
+
+  assert.match(html, /Showing 0 records/);
+  assert.match(html, /aria-label="Rows per page"/);
+  assert.match(html, /<option value="10" selected="">10<\/option>/);
+  assert.match(html, /<option value="20">20<\/option>/);
+  assert.match(html, /<option value="50">50<\/option>/);
+  assert.match(html, /<option value="100">100<\/option>/);
+  assert.match(html, /disabled=""[^>]*aria-label="Previous page"/);
+  assert.match(html, /disabled=""[^>]*aria-label="Next page"/);
+});
+
+test('usePagination defaults to 10, respects valid persisted size, falls back on invalid value, and clamps page/items', () => {
+  const sample = Array.from({ length: 21 }, (_, idx) => idx + 1);
+
+  let captured: UsePaginationResult | null = null;
+  const Harness: React.FC<{ moduleKey: string; totalItems: number; initialPage?: number; resetDeps?: unknown[] }> = (
+    props
+  ) => {
+    captured = usePagination(props);
+    return React.createElement('div', null, `${captured.page}:${captured.pageSize}:${captured.totalPages}`);
+  };
+
+  // Invalid stored value falls back to 10
+  withMockWindowLocalStorage({ mc_page_size_testmod: '777' }, () => {
+    renderToStaticMarkup(
+      React.createElement(Harness, { moduleKey: 'testmod', totalItems: sample.length, resetDeps: ['q1'] })
+    );
+    assert.ok(captured);
+    assert.equal(captured!.pageSize, 10);
+    assert.equal(captured!.page, 1);
+    assert.equal(captured!.totalPages, 3);
+    assert.deepEqual(captured!.pageItems(sample), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+  });
+
+  // Valid stored value is loaded and out-of-range initialPage clamps synchronously
+  withMockWindowLocalStorage({ mc_page_size_testmod: '20' }, () => {
+    renderToStaticMarkup(
+      React.createElement(Harness, { moduleKey: 'testmod', totalItems: sample.length, initialPage: 9 })
+    );
+    assert.ok(captured);
+    assert.equal(captured!.pageSize, 20);
+    assert.equal(captured!.totalPages, 2);
+    assert.equal(captured!.page, 2);
+    assert.deepEqual(captured!.pageItems(sample), [21]);
+  });
+
+  // Clamping when data shrinks below current page slice
+  withMockWindowLocalStorage({}, () => {
+    renderToStaticMarkup(
+      React.createElement(Harness, { moduleKey: 'shrink', totalItems: 5, initialPage: 4 })
+    );
+    assert.ok(captured);
+    assert.equal(captured!.page, 1);
+    assert.equal(captured!.totalPages, 1);
+    assert.deepEqual(captured!.pageItems([1, 2, 3, 4, 5]), [1, 2, 3, 4, 5]);
+  });
+});
+
+test('DataTable renders both top and bottom DataTablePagination bars even when dataset is empty', () => {
+  const columns = [{ key: 'name', header: 'Name' }];
+  const emptyHtml = renderToStaticMarkup(
+    React.createElement(DataTable<{ id: string; name: string }>, {
+      columns,
+      data: [],
+      keyExtractor: (r) => r.id,
+      pagination: { page: 1, perPage: 10, totalItems: 0, totalPages: 1 },
+      onPageChange: () => undefined,
+      onPageSizeChange: () => undefined,
+      emptyMessage: 'No rows',
+    })
+  );
+
+  const navMatches = emptyHtml.match(/<nav /g) || [];
+  assert.equal(navMatches.length, 2, 'Expected both top and bottom pagination nav elements');
+  assert.equal((emptyHtml.match(/Showing 0 records/g) || []).length, 2);
+  assert.match(emptyHtml, /aria-label="Rows per page"/);
+});
+8. frontend/pages/SecurityAuditPages.tsx
+Tsx
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { CheckCircle2, Download, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react';
+import { AuditLogItem, SecurityLogItem, SessionItem } from '../modules/types';
+import { securityRequest } from '../services/securityApi';
+import { phase08Api, TamperAuditEntry } from '../services/phase08Api';
+import { usePagination } from '../hooks/usePagination';
+import { exportAuditChainCsv } from '../services/clientExportService';
+import { DataTable, TableColumn } from '../components/DataTable';
+import { StatusText } from '../components/StatusText';
+import { Button } from '../components/Button';
+import { ConfirmDialog } from '../components/ConfirmDialog';
+
+/* ============================================================================
+ * 1. LOGIN HISTORY, SECURITY LOGS & PHASE 08 BEFORE/AFTER AUDIT CHAIN
+ * ========================================================================== */
+interface SecurityLogsPageProps {
+  mode: 'login-history' | 'security-logs';
+  onShowToast: (type: 'success' | 'error' | 'info', title: string, description?: string) => void;
+}
+
+export const SecurityLogsPage: React.FC<SecurityLogsPageProps> = ({
+  mode,
+  onShowToast,
+}) => {
+  const [securityLogs, setSecurityLogs] = useState<SecurityLogItem[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
+  const [chainEntries, setChainEntries] = useState<TamperAuditEntry[]>([]);
+  const [chainIntegrity, setChainIntegrity] = useState<{
+    valid: boolean;
+    totalEntriesChecked: number;
+    brokenEntryUuid: string | null;
+  } | null>(null);
+  const [tab, setTab] = useState<'security' | 'audit' | 'chain'>(mode === 'security-logs' ? 'chain' : 'security');
+  const [loading, setLoading] = useState(true);
+
+  // Chain filters
+  const [filterQuery, setFilterQuery] = useState('');
+  const [filterModule, setFilterModule] = useState('');
+  const [filterResult, setFilterResult] = useState('');
+
+  const loadLogs = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [secRes, audRes, chainRes] = await Promise.all([
+        securityRequest<SecurityLogItem[]>('/api/security-logs'),
+        securityRequest<AuditLogItem[]>('/api/audit-logs'),
+        phase08Api.getAuditChain({
+          q: filterQuery,
+          module: filterModule,
+          actionResult: filterResult,
+        }),
+      ]);
+      setSecurityLogs(secRes.data);
+      setAuditLogs(audRes.data);
+      setChainEntries(chainRes.data.entries);
+      setChainIntegrity(chainRes.data.integrity);
+    } catch (err) {
+      onShowToast('error', 'Failed to load logs', err instanceof Error ? err.message : undefined);
+    } finally {
+      setLoading(false);
+    }
+  }, [filterModule, filterQuery, filterResult, onShowToast]);
+
+  useEffect(() => {
+    loadLogs();
+  }, [loadLogs]);
+
+  const handleVerifyChain = async () => {
+    try {
+      const res = await phase08Api.verifyAuditChain();
+      setChainIntegrity(res.data);
+      onShowToast(
+        res.data.valid ? 'success' : 'error',
+        res.data.valid ? 'Audit Hash Chain Intact' : 'Hash Chain Tampered',
+        `Checked ${res.data.totalEntriesChecked} chained audit entry(ies).`
+      );
+    } catch (err) {
+      onShowToast('error', 'Verification failed', err instanceof Error ? err.message : undefined);
+    }
+  };
+
+  const filteredSec = useMemo(() => {
+    if (mode === 'login-history') {
+      return securityLogs.filter((l) =>
+        ['LOGIN_SUCCESS', 'LOGIN_FAILED', 'LOGOUT', 'ACCOUNT_LOCKED', 'OTP_VERIFIED', 'OTP_FAILED'].includes(
+          l.eventType
+        )
+      );
+    }
+    return securityLogs;
+  }, [securityLogs, mode]);
+
+  const secPagination = usePagination({
+    moduleKey: 'security_logs',
+    totalItems: filteredSec.length,
+    resetDeps: [mode, tab],
+  });
+  const auditPagination = usePagination({
+    moduleKey: 'audit_logs',
+    totalItems: auditLogs.length,
+    resetDeps: [mode, tab],
+  });
+  const chainPagination = usePagination({
+    moduleKey: 'audit_chain',
+    totalItems: chainEntries.length,
+    resetDeps: [mode, tab, filterQuery, filterModule, filterResult],
+  });
+  const paginatedSecItems = useMemo(() => secPagination.pageItems(filteredSec), [secPagination.pageItems, filteredSec]);
+  const paginatedAuditItems = useMemo(() => auditPagination.pageItems(auditLogs), [auditPagination.pageItems, auditLogs]);
+  const paginatedChainItems = useMemo(() => chainPagination.pageItems(chainEntries), [chainPagination.pageItems, chainEntries]);
+
+  const secColumns: TableColumn<SecurityLogItem>[] = [
+    {
+      key: 'createdAt',
+      header: 'Timestamp (UTC)',
+      render: (r) => (
+        <span className="font-mono text-xs text-slate-500 whitespace-nowrap">
+          {r.createdAt.slice(0, 19).replace('T', ' ')}
+        </span>
+      ),
+    },
+    {
+      key: 'actorUserId',
+      header: 'Actor User ID',
+      render: (r) => <span className="font-mono text-xs font-medium">{r.actorUserId}</span>,
+    },
+    {
+      key: 'eventType',
+      header: 'Event',
+      render: (r) => <span className="font-mono text-xs text-slate-800 dark:text-slate-200">{r.eventType}</span>,
+    },
+    {
+      key: 'result',
+      header: 'Result',
+      render: (r) => <StatusText status={r.result} />,
+    },
+    {
+      key: 'ipAddress',
+      header: 'IP / Device',
+      className: 'hidden md:table-cell',
+      render: (r) => (
+        <div className="text-xs">
+          <div className="font-mono text-slate-800 dark:text-slate-200">{r.ipAddress}</div>
+          <div className="text-slate-400 truncate max-w-[180px]">{r.deviceInfo}</div>
+        </div>
+      ),
+    },
+    {
+      key: 'summary',
+      header: 'Summary (Sanitized)',
+      render: (r) => <span className="text-xs text-slate-700 dark:text-slate-300">{r.summary}</span>,
+    },
+  ];
+
+  const auditColumns: TableColumn<AuditLogItem>[] = [
+    {
+      key: 'createdAt',
+      header: 'Timestamp (UTC)',
+      render: (r) => (
+        <span className="font-mono text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap">
+          {r.createdAt.slice(0, 19).replace('T', ' ')}
+        </span>
+      ),
+    },
+    {
+      key: 'actor',
+      header: 'Actor',
+      render: (r) => <span className="font-mono text-xs font-medium">{r.actorUserId}</span>,
+    },
+    {
+      key: 'action',
+      header: 'Action',
+      render: (r) => <span className="font-mono text-xs">{r.action}</span>,
+    },
+    {
+      key: 'target',
+      header: 'Target',
+      render: (r) => <span className="font-mono text-xs text-slate-700 dark:text-slate-300">{r.targetId}</span>,
+    },
+    {
+      key: 'details',
+      header: 'Details',
+      render: (r) => <span className="text-xs text-slate-700 dark:text-slate-300">{r.details}</span>,
+    },
+  ];
+
+  const chainColumns: TableColumn<TamperAuditEntry>[] = [
+    {
+      key: 'createdAt',
+      header: 'Timestamp',
+      render: (r) => (
+        <div className="font-mono text-[11px] text-slate-500 whitespace-nowrap">
+          <div>{r.createdAt.slice(0, 19).replace('T', ' ')}</div>
+          <div className="text-[10px] text-slate-400">#{r.entryHash.slice(0, 12)}</div>
+        </div>
+      ),
+    },
+    {
+      key: 'user',
+      header: 'User / Role',
+      render: (r) => (
+        <div className="font-mono text-xs">
+          <div className="font-semibold text-[#0B132B] dark:text-white">{r.userId}</div>
+          <div className="text-[11px] text-slate-500">{r.userRole}</div>
+        </div>
+      ),
+    },
+    {
+      key: 'action',
+      header: 'Module / Action',
+      render: (r) => (
+        <div className="font-mono text-xs">
+          <div>{r.actionType}</div>
+          <div className="text-[11px] text-slate-500">{r.module} · {r.recordId}</div>
+        </div>
+      ),
+    },
+    {
+      key: 'beforeAfter',
+      header: 'Before / After Values',
+      render: (r) => (
+        <div className="font-mono text-[11px] max-w-[280px] space-y-0.5">
+          {r.beforeValues && (
+            <div className="text-slate-500 truncate" title={JSON.stringify(r.beforeValues)}>
+              Before: {JSON.stringify(r.beforeValues)}
+            </div>
+          )}
+          {r.afterValues && (
+            <div className="text-slate-800 dark:text-slate-200 truncate" title={JSON.stringify(r.afterValues)}>
+              After: {JSON.stringify(r.afterValues)}
+            </div>
+          )}
+        </div>
+      ),
+    },
+    {
+      key: 'result',
+      header: 'Result',
+      render: (r) => <StatusText status={r.actionResult} />,
+    },
+  ];
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h2 className="text-xl font-bold text-[#0B132B] dark:text-white">
+            {mode === 'login-history' ? 'Login & Session History' : 'Security & Tamper-Evident Audit Logs'}
+          </h2>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+            Immutable records · Before/After SHA-256 hash chain · Passwords, OTPs &amp; Aadhaar secrets are never logged
+          </p>
+        </div>
+
+        <div className="flex flex-wrap gap-2">
+          {mode === 'security-logs' && (
+            <>
+              <Button variant="outline" size="sm" onClick={handleVerifyChain} icon={<CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />}>
+                Verify SHA-256 Chain
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  const filename = exportAuditChainCsv(chainEntries);
+                  onShowToast('success', 'CSV Exported', filename);
+                }}
+                icon={<Download className="h-3.5 w-3.5" />}
+              >
+                Export CSV
+              </Button>
+            </>
+          )}
+          <Button variant="outline" size="sm" onClick={loadLogs} icon={<RefreshCw className="h-3.5 w-3.5" />}>
+            Refresh Logs
+          </Button>
+        </div>
+      </div>
+
+      {chainIntegrity && mode === 'security-logs' && (
+        <div className="px-4 py-2.5 bg-[#F4F6FA] dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 rounded-md flex items-center justify-between text-xs font-mono">
+          <span className="inline-flex items-center gap-2">
+            <ShieldCheck className="h-4 w-4 text-emerald-600" />
+            <span>
+              Hash Chain Integrity: <strong>{chainIntegrity.valid ? 'VERIFIED INTACT' : 'BROKEN / TAMPERED'}</strong> ({chainIntegrity.totalEntriesChecked} entries)
+            </span>
+          </span>
+          {chainIntegrity.brokenEntryUuid && <span className="text-[#E61C24]">Broken UUID: {chainIntegrity.brokenEntryUuid}</span>}
+        </div>
+      )}
+
+      {mode === 'security-logs' && (
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-2">
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => setTab('chain')}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
+                tab === 'chain'
+                  ? 'bg-[#0B132B] text-white dark:bg-white dark:text-[#0B132B]'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#0D2A6C]/90'
+              }`}
+            >
+              Before/After Audit Chain ({chainEntries.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('security')}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
+                tab === 'security'
+                  ? 'bg-[#0B132B] text-white dark:bg-white dark:text-[#0B132B]'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#0D2A6C]/90'
+              }`}
+            >
+              Security Events ({securityLogs.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setTab('audit')}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
+                tab === 'audit'
+                  ? 'bg-[#0B132B] text-white dark:bg-white dark:text-[#0B132B]'
+                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#0D2A6C]/90'
+              }`}
+            >
+              Admin Trail ({auditLogs.length})
+            </button>
+          </div>
+
+          {tab === 'chain' && (
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="text"
+                value={filterQuery}
+                onChange={(e) => setFilterQuery(e.target.value)}
+                placeholder="Search user, action, record..."
+                className="h-8 px-2.5 text-xs border border-slate-200 dark:border-slate-700 rounded bg-white dark:bg-[#070D1F]"
+              />
+              <input
+                type="text"
+                value={filterModule}
+                onChange={(e) => setFilterModule(e.target.value)}
+                placeholder="Module (e.g. permissions)"
+                className="h-8 px-2.5 text-xs font-mono border border-slate-200 dark:border-slate-700 rounded bg-white dark:bg-[#070D1F] w-36"
+              />
+              <select
+                value={filterResult}
+                onChange={(e) => setFilterResult(e.target.value)}
+                className="h-8 px-2 text-xs border border-slate-200 dark:border-slate-700 rounded bg-white dark:bg-[#070D1F]"
+              >
+                <option value="">All Results</option>
+                <option value="SUCCESS">SUCCESS</option>
+                <option value="FAILURE">FAILURE</option>
+                <option value="BLOCKED">BLOCKED</option>
+              </select>
+            </div>
+          )}
+        </div>
+      )}
+
+      <div className="bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
+        {mode === 'login-history' || tab === 'security' ? (
+          <DataTable
+            columns={secColumns}
+            data={paginatedSecItems}
+            rowKey={(l) => l.id}
+            loading={loading}
+            pagination={secPagination.paginationMeta}
+            onPageChange={secPagination.setPage}
+            onPageSizeChange={secPagination.setPageSize}
+          />
+        ) : tab === 'chain' ? (
+          <DataTable
+            columns={chainColumns}
+            data={paginatedChainItems}
+            rowKey={(l) => l.auditUuid}
+            loading={loading}
+            pagination={chainPagination.paginationMeta}
+            onPageChange={chainPagination.setPage}
+            onPageSizeChange={chainPagination.setPageSize}
+          />
+        ) : (
+          <DataTable
+            columns={auditColumns}
+            data={paginatedAuditItems}
+            rowKey={(l) => l.id}
+            loading={loading}
+            pagination={auditPagination.paginationMeta}
+            onPageChange={auditPagination.setPage}
+            onPageSizeChange={auditPagination.setPageSize}
+          />
+        )}
+      </div>
+    </div>
+  );
+};
+
+/* ============================================================================
+ * 2. SESSION MANAGEMENT PAGE
+ * ========================================================================== */
+interface SessionsPageProps {
+  onShowToast: (type: 'success' | 'error' | 'info', title: string, description?: string) => void;
+  onCurrentSessionRevoked: () => void;
+}
+
+export const SessionsPage: React.FC<SessionsPageProps> = ({
+  onShowToast,
+  onCurrentSessionRevoked,
+}) => {
+  const [sessions, setSessions] = useState<SessionItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [revokeTarget, setRevokeTarget] = useState<SessionItem | null>(null);
+  const sessionsPagination = usePagination({
+    moduleKey: 'sessions',
+    totalItems: sessions.length,
+  });
+  const paginatedSessions = useMemo(
+    () => sessionsPagination.pageItems(sessions),
+    [sessionsPagination.pageItems, sessions]
+  );
+
+  const loadSessions = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await securityRequest<SessionItem[]>('/api/sessions');
+      setSessions(res.data);
+    } catch (err) {
+      onShowToast('error', 'Failed to load sessions', err instanceof Error ? err.message : undefined);
+    } finally {
+      setLoading(false);
+    }
+  }, [onShowToast]);
+
+  useEffect(() => {
+    loadSessions();
+  }, [loadSessions]);
+
+  const handleConfirmRevoke = async () => {
+    if (!revokeTarget) return;
+    try {
+      await securityRequest(`/api/sessions/${revokeTarget.id}`, { method: 'DELETE' });
+      onShowToast('success', 'Session Revoked', `Session ${revokeTarget.id} invalidated.`);
+      const revokedSelf = revokeTarget.isCurrent;
+      setRevokeTarget(null);
+      if (revokedSelf) {
+        onCurrentSessionRevoked();
+      } else {
+        loadSessions();
+      }
+    } catch (err) {
+      onShowToast('error', 'Revoke Failed', err instanceof Error ? err.message : undefined);
+      setRevokeTarget(null);
+    }
+  };
+
+  const columns: TableColumn<SessionItem>[] = [
+    {
+      key: 'id',
+      header: 'Session ID',
+      render: (r) => (
+        <div className="font-mono text-xs">
+          <span className="font-medium text-[#0B132B] dark:text-white">{r.id}</span>
+          {r.isCurrent && (
+            <span className="ml-2 text-[#0D2A6C] dark:text-blue-400 font-semibold">(Current)</span>
+          )}
+        </div>
+      ),
+    },
+    {
+      key: 'userId',
+      header: 'User ID',
+      render: (r) => (
+        <span className="font-mono text-xs">
+          {r.userId} · {r.role}
+        </span>
+      ),
+    },
+    {
+      key: 'ip',
+      header: 'IP & Device',
+      render: (r) => (
+        <div className="text-xs">
+          <div className="font-mono text-slate-800 dark:text-slate-200">{r.ipAddress}</div>
+          <div className="text-slate-500 dark:text-slate-400 truncate max-w-[200px]">{r.deviceInfo}</div>
+        </div>
+      ),
+    },
+    {
+      key: 'expires',
+      header: 'Expires At (UTC)',
+      className: 'hidden sm:table-cell',
+      render: (r) => (
+        <span className="font-mono text-xs text-slate-500 dark:text-slate-400">
+          {r.expiresAt.slice(0, 19).replace('T', ' ')}
+        </span>
+      ),
+    },
+    {
+      key: 'status',
+      header: 'Status',
+      render: (r) => <StatusText status={r.status} />,
+    },
+    {
+      key: 'actions',
+      header: 'Action',
+      align: 'right',
+      render: (r) =>
+        r.status === 'ACTIVE' ? (
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setRevokeTarget(r)}
+            icon={<Trash2 className="h-3.5 w-3.5 text-[#E61C24]" />}
+          >
+            Revoke
+          </Button>
+        ) : (
+          <span className="text-xs text-slate-400">Closed</span>
+        ),
+    },
+  ];
+
+  return (
+    <div className="space-y-5">
+      <div className="flex items-center justify-between gap-4">
+        <div>
+          <h2 className="text-xl font-bold text-[#0B132B] dark:text-white">Session Management</h2>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+            HttpOnly cookie sessions · 60-minute inactivity timeout · Revoking immediately blocks API access
+          </p>
+        </div>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={loadSessions}
+          icon={<RefreshCw className="h-3.5 w-3.5" />}
+        >
+          Refresh
+        </Button>
+      </div>
+
+      <div className="bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
+        <DataTable
+          columns={columns}
+          data={paginatedSessions}
+          rowKey={(s) => s.id}
+          loading={loading}
+          pagination={sessionsPagination.paginationMeta}
+          onPageChange={sessionsPagination.setPage}
+          onPageSizeChange={sessionsPagination.setPageSize}
+        />
+      </div>
+
+      <ConfirmDialog
+        isOpen={Boolean(revokeTarget)}
+        onClose={() => setRevokeTarget(null)}
+        onConfirm={handleConfirmRevoke}
+        title="Revoke Active Session?"
+        description={`Invalidating session ${revokeTarget?.id ?? ''} will immediately terminate access for ${revokeTarget?.userId ?? ''}.`}
+        confirmLabel="Revoke Session"
+        variant="danger"
+      />
+    </div>
+  );
+};
+Remaining 3 requested files (too large to include verbatim here without truncation)
+#7 frontend/pages/ReportsPage.tsx — 1,143 lines (~46 KB)
+#9 frontend/pages/csc/CscServicesAndRatesPage.tsx — 1,758 lines (~77 KB)
+#6 frontend/pages/csc/PvcPrintingPage.tsx — 3,504 lines (~157 KB)
+Other files modified in this session
+frontend/modules/navigation.ts
+frontend/i18n/translations.ts
+(Note: This sandbox has no .git history, so earlier-session commit dates cannot be verified via Git. Below is the complete list of all other files in the repository that reference usePagination or DataTablePagination.)
+frontend/components/annapurna/AnnapurnaCalendarAdminTab.tsx
+frontend/components/ApplicationReportModal.tsx
+frontend/components/recovery/DueRecoveryReportModal.tsx
+frontend/pages/AccessControlPages.tsx
+frontend/pages/ApprovalsPages.tsx
+frontend/pages/csc/AnnapurnaYojanaPage.tsx
+frontend/pages/csc/CscOrdersPage.tsx
+frontend/pages/csc/CustomerPortalPage.tsx
+frontend/pages/csc/GrievanceRtiPage.tsx
+frontend/pages/csc/OfficialSchemesHubPage.tsx
+frontend/pages/csc/OperatorControlPage.tsx
+frontend/pages/DashboardPage.tsx
+frontend/pages/DirectoryPages.tsx
+frontend/pages/erp/ApplicationsWorkspacePage.tsx
+frontend/pages/erp/AppointmentsWorkspacePage.tsx
+frontend/pages/erp/BillsReceiptsPage.tsx
+frontend/pages/erp/CustomersCrmPage.tsx
+frontend/pages/erp/FinancialLedgerPage.tsx
+frontend/pages/erp/PayrollEmployeesPage.tsx
+frontend/pages/erp/ProductsInventoryPage.tsx
+frontend/pages/erp/ServicesCatalogPage.tsx
+frontend/pages/erp/WbsedclBillingPage.tsx
+frontend/pages/finance/BankingAndCspPage.tsx
+frontend/pages/finance/ChartOfAccountsPage.tsx
+frontend/pages/finance/FinanceEngineHubPage.tsx
+frontend/pages/master-settings/BlockMunicipalityMasterPanel.tsx
+frontend/pages/master-settings/BusinessSettingsPanels.tsx
+frontend/pages/master-settings/WardMasterPanel.tsx
+frontend/pages/qa/BugAndRegressionPage.tsx
+frontend/pages/qa/QaDashboardPage.tsx
+frontend/pages/qa/ReleaseUatPage.tsx
+frontend/pages/qa/TestExecutionWorkbenchPage.tsx
+frontend/pages/reports/AllReportsCenterPage.tsx
+frontend/pages/reports/CustomReportBuilderPage.tsx
+frontend/pages/reports/ReportArchiveAuditPage.tsx
+frontend/pages/reports/ReportsDashboardPage.tsx
+frontend/pages/reports/ScheduledReportsPage.tsx
+frontend/pages/security/BackupRecoveryPage.tsx
+frontend/pages/security/DataRecoveryPage.tsx
+frontend/pages/security/DeviceMonitoringPage.tsx
+frontend/pages/security/FirebaseCloudBackupPanel.tsx
+frontend/pages/UserManagementPages.tsx

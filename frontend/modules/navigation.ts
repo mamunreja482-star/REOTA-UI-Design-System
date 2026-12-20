@@ -108,6 +108,16 @@ export const SIDEBAR_NAV_ITEMS: NavItemConfig[] = [
     apiEndpoints: ['GET /api/erp/feedbacks', 'POST /api/erp/feedbacks'],
   },
   {
+    id: 'wbsedcl-billing',
+    label: 'WBSEDCL Bill Payment',
+    group: 'Operations',
+    description: 'WBSEDCL electricity bill collection, charge slab lookup & Admin slab maintenance.',
+    phaseStatus: 'Phase 03 Active',
+    mysqlTables: ['transactions'],
+    apiEndpoints: ['GET /api/wbsedcl/slabs', 'POST /api/wbsedcl/slabs', 'PUT /api/wbsedcl/slabs/:slabId', 'PATCH /api/wbsedcl/slabs/:slabId/disable', 'POST /api/wbsedcl/pay'],
+    requiredPermission: 'transactions.VIEW',
+  },
+  {
     id: 'transactions',
     label: 'Transactions',
     group: 'Finance',
@@ -126,16 +136,6 @@ export const SIDEBAR_NAV_ITEMS: NavItemConfig[] = [
     mysqlTables: ['erp_applications', 'transactions'],
     apiEndpoints: ['GET /api/erp/applications', 'GET /api/erp/payments'],
     requiredPermission: 'receipts.VIEW',
-  },
-  {
-    id: 'wbsedcl-billing',
-    label: 'WBSEDCL Bill Payment',
-    group: 'Finance',
-    description: 'WBSEDCL electricity bill collection, charge slab lookup & Admin slab maintenance.',
-    phaseStatus: 'Phase 03 Active',
-    mysqlTables: ['transactions'],
-    apiEndpoints: ['GET /api/wbsedcl/slabs', 'POST /api/wbsedcl/slabs', 'PUT /api/wbsedcl/slabs/:slabId', 'PATCH /api/wbsedcl/slabs/:slabId/disable', 'POST /api/wbsedcl/pay'],
-    requiredPermission: 'transactions.VIEW',
   },
   {
     id: 'cashbook',
@@ -199,7 +199,7 @@ export const SIDEBAR_NAV_ITEMS: NavItemConfig[] = [
   },
   {
     id: 'employees',
-    label: 'Employees & Payroll',
+    label: 'HR & Payroll Management',
     group: 'Catalog & Team',
     description: 'Staff roster, salary structure, PF/TDS deductions, monthly payroll runs & GL salary slip posting.',
     phaseStatus: 'Phase 05 Active',

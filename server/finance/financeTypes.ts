@@ -278,7 +278,19 @@ export interface EmployeePayrollRecord {
   advanceBalance: number;
   photoUrl?: string;
   photoStoragePath?: string;
-  status: 'Active' | 'On Leave' | 'Inactive';
+  status: 'Active' | 'On Leave' | 'Inactive' | 'Resigned' | 'Terminated';
+  statusReason?: string;
+  address?: string;
+  emergencyContactName?: string;
+  emergencyContactPhone?: string;
+  emergencyContactRelation?: string;
+  bankName?: string;
+  bankAccountNumber?: string;
+  bankIfsc?: string;
+  bankBranch?: string;
+  shiftId?: string;
+  updatedAt?: string;
+  updatedBy?: string;
 }
 
 export interface PayrollRunRecord {
@@ -589,3 +601,50 @@ export interface AttendanceRecord {
   updatedAt: string;
 }
 
+export interface LeaveTypeRecord {
+  leaveTypeId: string;
+  code: string;
+  name: string;
+  annualQuota: number;
+  isPaid: boolean;
+  carryForward: boolean;
+  description?: string;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type LeaveRequestStatus = 'Pending' | 'Approved' | 'Rejected' | 'Cancelled';
+
+export interface LeaveRequestRecord {
+  requestId: string;
+  empId: string;
+  employeeName: string;
+  department: string;
+  leaveTypeId: string;
+  leaveTypeCode: string;
+  leaveTypeName: string;
+  fromDate: string;
+  toDate: string;
+  days: number;
+  isHalfDay?: boolean;
+  reason: string;
+  status: LeaveRequestStatus;
+  appliedBy: string;
+  appliedAt: string;
+  decidedBy?: string;
+  decidedAt?: string;
+  decisionRemarks?: string;
+  updatedAt: string;
+}
+
+export interface LeaveBalanceRow {
+  leaveTypeId: string;
+  code: string;
+  name: string;
+  isPaid: boolean;
+  annualQuota: number;
+  usedDays: number;
+  pendingDays: number;
+  remainingDays: number;
+}
