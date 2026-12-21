@@ -543,4 +543,392 @@ export function calculateDayBookedUnits(
   return total;
 }
 
+export interface SlotAllocation {
+  slotStartTime: string;
+  units: number;
+}
+
+export interface SlotLikeForValidation {
+  slotStartTime: string;
+  slotEndTime: string;
+  label?: string;
+  status: 'AVAILABLE' | 'BOOKED' | 'PAST' | 'CLOSED';
+  baseSlotStatus?: 'AVAILABLE' | 'BOOKED' | 'PAST' | 'CLOSED';
+  bookedCount: number;
+  maxCustomersPerSlot?: number;
+  remainingSlotCapacity?: number;
+}
+
+export interface DayScheduleLikeForValidation {
+  date: string;
+  bookingEnabled?: boolean;
+  isPastDate?: boolean;
+  isWorkingDay?: boolean;
+  isClosed?: boolean;
+  isWithinWindow?: boolean;
+  dailyCapacity: number;
+  bookedCount: number;
+  remainingCapacity: number;
+  slotDurationMinutes?: number;
+  maxCustomersPerSlot?: number;
+  lunchBreakEnabled?: boolean;
+  lunchStartTime?: string;
+  lunchEndTime?: string;
+  lunchStartTimeDisplay?: string;
+  lunchEndTimeDisplay?: string;
+  slots: SlotLikeForValidation[];
+}
+
+export type SlotSelectionValidationCode =
+  | 'BOOKING_DISABLED'
+  | 'PAST_DATE'
+  | 'DAY_CLOSED'
+  | 'OUTSIDE_WINDOW'
+  | 'SLOT_NOT_FOUND'
+  | 'LUNCH_BREAK'
+  | 'SLOT_PAST'
+  | 'DAY_FULL'
+  | 'SLOT_FULL'
+  | 'CONTIGUOUS_UNAVAILABLE';
+
+export type SlotSelectionValidationResult =
+  | {
+      ok: true;
+      slotIndex: number;
+      slot: SlotLikeForValidation;
+      bookingEndTime: string;
+      requiredDurationMinutes: number;
+      requiredUnits: number;
+      slotAllocations: SlotAllocation[];
+    }
+  | {
+      ok: false;
+      code: SlotSelectionValidationCode;
+      statusCode: number;
+      message: string;
+    };
+
+/**
+ * Formats capacity conflicts with accurate used/max and remaining/required counts.
+ * Never reports "(0/1) is full" when the slot still has open capacity for fewer units.
+ */
+export function formatCapacityConflictMessage(params: {
+  scopeLabel: string;
+  used: number;
+  max: number;
+  required: number;
+}): string {
+  const used = Math.max(0, Math.trunc(Number(params.used) || 0));
+  const max = Math.max(1, Math.trunc(Number(params.max) || 1));
+  const required = Math.max(1, Math.trunc(Number(params.required) || 1));
+  const remaining = Math.max(0, max - used);
+  if (used >= max) {
+    return `${params.scopeLabel} is full (${used}/${max} booked, 0 remaining).`;
+  }
+  return `${params.scopeLabel} does not have enough capacity (${used}/${max} booked, ${remaining} remaining, ${required} required).`;
+}
+
+/**
+ * Expands a multi-unit booking into contiguous base slot allocations of 1 unit per slot
+ * (e.g. 3 units of 15 min starting at 10:00 => 10:00 (+1), 10:15 (+1), 10:30 (+1)).
+ */
+export function buildContiguousSlotAllocations(params: {
+  startTime: string;
+  totalUnits: number;
+  baseSlotMinutes: number;
+  slots?: Array<{ slotStartTime: string; slotEndTime: string }>;
+}): SlotAllocation[] {
+  const normalizedStart =
+    normalizeTimeTo24h(params.startTime) || String(params.startTime || '').trim();
+  const units = Math.max(0, Math.trunc(Number(params.totalUnits) || 0));
+  if (!normalizedStart || units <= 0) return [];
+  if (units === 1) {
+    return [{ slotStartTime: normalizedStart, units: 1 }];
+  }
+
+  const slotList = Array.isArray(params.slots) ? params.slots : [];
+  if (slotList.length > 0) {
+    const startIdx = slotList.findIndex(
+      (s) => (normalizeTimeTo24h(s.slotStartTime) || s.slotStartTime) === normalizedStart
+    );
+    if (startIdx >= 0) {
+      let contiguous = true;
+      const matched: SlotAllocation[] = [];
+      for (let offset = 0; offset < units; offset += 1) {
+        const current = slotList[startIdx + offset];
+        if (!current) {
+          contiguous = false;
+          break;
+        }
+        if (offset > 0) {
+          const prev = slotList[startIdx + offset - 1];
+          if (prev.slotEndTime !== current.slotStartTime) {
+            contiguous = false;
+            break;
+          }
+        }
+        matched.push({
+          slotStartTime: normalizeTimeTo24h(current.slotStartTime) || current.slotStartTime,
+          units: 1,
+        });
+      }
+      if (contiguous && matched.length === units) {
+        return matched;
+      }
+    }
+  }
+
+  const startMin = parseTimeToMinutes(normalizedStart);
+  const stepMin = Math.max(
+    5,
+    Math.round(Number(params.baseSlotMinutes) || DEFAULT_SLOT_DURATION_MINUTES)
+  );
+  if (!Number.isFinite(startMin)) {
+    return [{ slotStartTime: normalizedStart, units }];
+  }
+  const allocations: SlotAllocation[] = [];
+  for (let offset = 0; offset < units; offset += 1) {
+    allocations.push({
+      slotStartTime: formatMinutesToHHMM(startMin + offset * stepMin),
+      units: 1,
+    });
+  }
+  return allocations;
+}
+
+/**
+ * Returns the per-base-slot capacity occupancy for an active appointment record.
+ * Inactive records (Cancelled / Rescheduled) occupy 0 units.
+ */
+export function getAppointmentSlotAllocations(
+  record: AppointmentLikeRecord,
+  baseSlotMinutes: number,
+  slots?: Array<{ slotStartTime: string; slotEndTime: string }>
+): SlotAllocation[] {
+  const units = getAppointmentCapacityUnits(record);
+  if (units <= 0) return [];
+  const startTime = String(record.slotStartTime || '').trim();
+  if (!startTime) return [];
+  return buildContiguousSlotAllocations({
+    startTime,
+    totalUnits: units,
+    baseSlotMinutes,
+    slots,
+  });
+}
+
+/**
+ * Single source of truth for slot availability & booking validation across Step 3, Step 5,
+ * and backend booking endpoints. Enforces per-unit contiguous slot capacity:
+ * - Day check: bookedDayUnits + requiredUnits <= dailyCapacity
+ * - Slot check: each of the `requiredUnits` contiguous base slots has bookedCount + 1 <= maxCustomersPerSlot
+ */
+export function validateAppointmentSlotSelection(params: {
+  dayInfo: DayScheduleLikeForValidation;
+  slotStartTime: string;
+  requiredUnits: number;
+  requiredDurationMinutes?: number;
+  baseSlotMinutes?: number;
+  effectiveAdvanceDays?: number;
+  serviceLabel?: string;
+}): SlotSelectionValidationResult {
+  const { dayInfo } = params;
+  const requiredUnits = Math.max(1, Math.trunc(Number(params.requiredUnits) || 1));
+  const baseSlotMinutes = Math.max(
+    5,
+    Math.round(Number(params.baseSlotMinutes || dayInfo.slotDurationMinutes) || DEFAULT_SLOT_DURATION_MINUTES)
+  );
+  const requiredDurationMinutes = Math.max(
+    5,
+    Math.round(Number(params.requiredDurationMinutes) || requiredUnits * baseSlotMinutes)
+  );
+  const normalizedSlot = normalizeTimeTo24h(params.slotStartTime) || String(params.slotStartTime || '').trim();
+  const formattedDate = formatIsoDateDdMmYyyy(dayInfo.date);
+
+  if (dayInfo.bookingEnabled === false) {
+    return {
+      ok: false,
+      code: 'BOOKING_DISABLED',
+      statusCode: 400,
+      message: params.serviceLabel
+        ? `Appointment booking is currently disabled for ${params.serviceLabel}.`
+        : 'Appointment booking is currently disabled.',
+    };
+  }
+  if (dayInfo.isPastDate) {
+    return {
+      ok: false,
+      code: 'PAST_DATE',
+      statusCode: 400,
+      message: 'Cannot book appointments for past dates.',
+    };
+  }
+  if (dayInfo.isWorkingDay === false || dayInfo.isClosed) {
+    return {
+      ok: false,
+      code: 'DAY_CLOSED',
+      statusCode: 400,
+      message: 'Appointments are not available on this holiday. Please select another working day.',
+    };
+  }
+  if (dayInfo.isWithinWindow === false) {
+    const maxDays = Math.max(1, Math.trunc(Number(params.effectiveAdvanceDays) || 14));
+    return {
+      ok: false,
+      code: 'OUTSIDE_WINDOW',
+      statusCode: 400,
+      message: `Appointments can only be booked up to ${maxDays} days in advance.`,
+    };
+  }
+
+  const slotIndex = dayInfo.slots.findIndex(
+    (s) => (normalizeTimeTo24h(s.slotStartTime) || s.slotStartTime) === normalizedSlot
+  );
+  if (slotIndex < 0) {
+    const slotMinVal = parseTimeToMinutes(normalizedSlot);
+    const lStart = parseTimeToMinutes(String(dayInfo.lunchStartTime || ''));
+    const lEnd = parseTimeToMinutes(String(dayInfo.lunchEndTime || ''));
+    if (
+      dayInfo.lunchBreakEnabled &&
+      Number.isFinite(slotMinVal) &&
+      Number.isFinite(lStart) &&
+      Number.isFinite(lEnd) &&
+      slotMinVal >= lStart &&
+      slotMinVal < lEnd
+    ) {
+      return {
+        ok: false,
+        code: 'LUNCH_BREAK',
+        statusCode: 400,
+        message: `Appointments cannot be booked during the lunch break (${dayInfo.lunchStartTimeDisplay || dayInfo.lunchStartTime} - ${dayInfo.lunchEndTimeDisplay || dayInfo.lunchEndTime}).`,
+      };
+    }
+    return {
+      ok: false,
+      code: 'SLOT_NOT_FOUND',
+      statusCode: 400,
+      message: 'Selected time slot does not exist on center schedule.',
+    };
+  }
+
+  const startSlot = dayInfo.slots[slotIndex];
+  if (startSlot.status === 'PAST') {
+    return {
+      ok: false,
+      code: 'SLOT_PAST',
+      statusCode: 400,
+      message:
+        'Selected time slot has already passed or is within the minimum advance booking cutoff. Choose an upcoming slot.',
+    };
+  }
+  if (startSlot.status === 'CLOSED') {
+    return {
+      ok: false,
+      code: 'DAY_CLOSED',
+      statusCode: 400,
+      message: 'Selected time slot is closed for booking.',
+    };
+  }
+
+  const dayMax = Math.max(1, Math.trunc(Number(dayInfo.dailyCapacity) || 1));
+  const dayUsed = Math.max(
+    0,
+    Math.trunc(
+      Number.isFinite(Number(dayInfo.bookedCount))
+        ? Number(dayInfo.bookedCount)
+        : dayMax - Number(dayInfo.remainingCapacity || 0)
+    )
+  );
+  const dayRemaining = Math.max(0, dayMax - dayUsed);
+  if (dayRemaining < requiredUnits) {
+    return {
+      ok: false,
+      code: 'DAY_FULL',
+      statusCode: 409,
+      message: formatCapacityConflictMessage({
+        scopeLabel: `Daily capacity for ${formattedDate}`,
+        used: dayUsed,
+        max: dayMax,
+        required: requiredUnits,
+      }),
+    };
+  }
+
+  const defaultSlotMax = Math.max(1, Math.trunc(Number(dayInfo.maxCustomersPerSlot) || 1));
+  const slotAllocations: SlotAllocation[] = [];
+  for (let offset = 0; offset < requiredUnits; offset += 1) {
+    const check = dayInfo.slots[slotIndex + offset];
+    if (!check) {
+      return {
+        ok: false,
+        code: 'CONTIGUOUS_UNAVAILABLE',
+        statusCode: 409,
+        message: `Selected time slot cannot fit ${requiredDurationMinutes} continuous minutes (${requiredUnits} unit${requiredUnits === 1 ? '' : 's'}) before closing time. Please pick an earlier slot.`,
+      };
+    }
+    if (offset > 0) {
+      const prev = dayInfo.slots[slotIndex + offset - 1];
+      if (prev.slotEndTime !== check.slotStartTime) {
+        return {
+          ok: false,
+          code: 'CONTIGUOUS_UNAVAILABLE',
+          statusCode: 409,
+          message: `Selected time slot cannot fit ${requiredDurationMinutes} continuous minutes (${requiredUnits} unit${requiredUnits === 1 ? '' : 's'}) without crossing a break. Please pick another slot.`,
+        };
+      }
+    }
+    const rawStatus = check.baseSlotStatus ?? check.status;
+    if (rawStatus === 'PAST' || rawStatus === 'CLOSED') {
+      return {
+        ok: false,
+        code: 'CONTIGUOUS_UNAVAILABLE',
+        statusCode: 409,
+        message: `Selected time slot cannot fit ${requiredDurationMinutes} continuous minutes (${requiredUnits} unit${requiredUnits === 1 ? '' : 's'}) because ${formatTime12h(check.slotStartTime)} IST is unavailable.`,
+      };
+    }
+    const slotMax = Math.max(1, Math.trunc(Number(check.maxCustomersPerSlot || defaultSlotMax)));
+    const slotUsed = Math.max(0, Math.trunc(Number(check.bookedCount || 0)));
+    if (slotUsed + 1 > slotMax) {
+      const label = formatTime12h(check.slotStartTime);
+      return {
+        ok: false,
+        code: 'SLOT_FULL',
+        statusCode: 409,
+        message: formatCapacityConflictMessage({
+          scopeLabel:
+            offset === 0
+              ? `Selected slot (${label} IST)`
+              : `Required consecutive slot (${label} IST)`,
+          used: slotUsed,
+          max: slotMax,
+          required: 1,
+        }),
+      };
+    }
+    slotAllocations.push({
+      slotStartTime: normalizeTimeTo24h(check.slotStartTime) || check.slotStartTime,
+      units: 1,
+    });
+  }
+
+  const startMin = parseTimeToMinutes(startSlot.slotStartTime);
+  const lastAllocSlot = dayInfo.slots[slotIndex + requiredUnits - 1];
+  const bookingEndTime =
+    lastAllocSlot?.slotEndTime ||
+    (Number.isFinite(startMin)
+      ? formatMinutesToHHMM(startMin + requiredUnits * baseSlotMinutes)
+      : startSlot.slotEndTime);
+
+  return {
+    ok: true,
+    slotIndex,
+    slot: startSlot,
+    bookingEndTime,
+    requiredDurationMinutes,
+    requiredUnits,
+    slotAllocations,
+  };
+}
+
+
 

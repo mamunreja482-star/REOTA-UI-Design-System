@@ -2,8 +2,11 @@ import crypto from 'node:crypto';
 import type { Firestore, Transaction } from 'firebase-admin/firestore';
 import {
   APPOINTMENT_IDEMPOTENCY_TTL_MS,
+  SlotAllocation,
   buildDayCounterDocId,
   buildSlotCounterDocId,
+  formatCapacityConflictMessage,
+  formatTime12h,
   getAppointmentCapacityUnits,
 } from '../shared/appointmentHelpers.js';
 import {
@@ -139,6 +142,30 @@ export class AppointmentPhase1Store {
   private readonly securityFlags: AppointmentSecurityFlagRecord[] = [];
   private readonly slotSessions = new Map<string, AppointmentSlotSessionDoc>();
 
+  private normalizeAllocations(
+    fallbackSlotStartTime: string,
+    fallbackUnits: number,
+    explicit?: SlotAllocation[]
+  ): SlotAllocation[] {
+    const source =
+      Array.isArray(explicit) && explicit.length > 0
+        ? explicit
+        : fallbackSlotStartTime
+          ? [{ slotStartTime: fallbackSlotStartTime, units: fallbackUnits }]
+          : [];
+    const merged = new Map<string, number>();
+    for (const entry of source) {
+      const slot = String(entry?.slotStartTime || '').trim();
+      const units = Math.max(0, Math.trunc(Number(entry?.units) || 0));
+      if (!slot || units <= 0) continue;
+      merged.set(slot, (merged.get(slot) || 0) + units);
+    }
+    return Array.from(merged.entries()).map(([slotStartTime, units]) => ({
+      slotStartTime,
+      units,
+    }));
+  }
+
   public async reserveSlotInTransaction(params: {
     tx: Transaction;
     db: Firestore;
@@ -150,31 +177,77 @@ export class AppointmentPhase1Store {
     capacityOverride?: boolean;
     baselineSlotUnits: number;
     baselineDayUnits: number;
+    slotAllocations?: SlotAllocation[];
+    baselineSlotUnitsMap?: Record<string, number>;
   }): Promise<void> {
-    const slotId = buildSlotCounterDocId(params.date, params.slotStartTime);
+    const allocations = this.normalizeAllocations(
+      params.slotStartTime,
+      params.deltaUnits,
+      params.slotAllocations
+    );
+    const totalDeltaUnits =
+      allocations.length > 0
+        ? allocations.reduce((sum, a) => sum + a.units, 0)
+        : Math.max(0, Math.trunc(Number(params.deltaUnits) || 0));
     const dayId = buildDayCounterDocId(params.date);
-    const slotRef = params.db.collection(APPOINTMENT_SLOT_COUNTERS_COL).doc(slotId);
     const dayRef = params.db.collection(APPOINTMENT_SLOT_COUNTERS_COL).doc(dayId);
+    const slotEntries = allocations.map((alloc) => {
+      const slotId = buildSlotCounterDocId(params.date, alloc.slotStartTime);
+      return {
+        alloc,
+        slotId,
+        ref: params.db.collection(APPOINTMENT_SLOT_COUNTERS_COL).doc(slotId),
+      };
+    });
 
-    const [slotSnap, daySnap] = await Promise.all([params.tx.get(slotRef), params.tx.get(dayRef)]);
-    const liveSlotUnits = slotSnap.exists
-      ? Math.max(0, Number((slotSnap.data() as SlotCounterDoc)?.bookedUnits || 0))
-      : params.baselineSlotUnits;
+    const [daySnap, ...slotSnaps] = await Promise.all([
+      params.tx.get(dayRef),
+      ...slotEntries.map((entry) => params.tx.get(entry.ref)),
+    ]);
     const liveDayUnits = daySnap.exists
       ? Math.max(0, Number((daySnap.data() as SlotCounterDoc)?.bookedUnits || 0))
       : params.baselineDayUnits;
 
+    const liveSlotCounts = slotEntries.map((entry, idx) => {
+      const snap = slotSnaps[idx];
+      const fallback =
+        params.baselineSlotUnitsMap?.[entry.alloc.slotStartTime] !== undefined
+          ? Math.max(0, Number(params.baselineSlotUnitsMap[entry.alloc.slotStartTime] || 0))
+          : params.baselineSlotUnits;
+      return snap.exists
+        ? Math.max(0, Number((snap.data() as SlotCounterDoc)?.bookedUnits || 0))
+        : fallback;
+    });
+
     if (!params.capacityOverride) {
-      if (liveSlotUnits + params.deltaUnits > params.slotMaxCapacity) {
-        throw new SlotCapacityConflictError(
-          `Selected slot capacity (${liveSlotUnits}/${params.slotMaxCapacity}) is full.`,
-          409,
-          'SLOT_FULL'
-        );
+      for (let i = 0; i < slotEntries.length; i += 1) {
+        const { alloc } = slotEntries[i];
+        const liveSlotUnits = liveSlotCounts[i];
+        if (liveSlotUnits + alloc.units > params.slotMaxCapacity) {
+          const slotLabel = formatTime12h(alloc.slotStartTime);
+          throw new SlotCapacityConflictError(
+            formatCapacityConflictMessage({
+              scopeLabel:
+                i === 0
+                  ? `Selected slot (${slotLabel} IST)`
+                  : `Required consecutive slot (${slotLabel} IST)`,
+              used: liveSlotUnits,
+              max: params.slotMaxCapacity,
+              required: alloc.units,
+            }),
+            409,
+            'SLOT_FULL'
+          );
+        }
       }
-      if (liveDayUnits + params.deltaUnits > params.dayMaxCapacity) {
+      if (liveDayUnits + totalDeltaUnits > params.dayMaxCapacity) {
         throw new SlotCapacityConflictError(
-          `Daily capacity (${liveDayUnits}/${params.dayMaxCapacity}) is full.`,
+          formatCapacityConflictMessage({
+            scopeLabel: `Daily capacity (${params.date})`,
+            used: liveDayUnits,
+            max: params.dayMaxCapacity,
+            required: totalDeltaUnits,
+          }),
           409,
           'DAY_FULL'
         );
@@ -182,19 +255,22 @@ export class AppointmentPhase1Store {
     }
 
     const nowIso = new Date().toISOString();
-    params.tx.set(slotRef, {
-      key: slotId,
-      date: params.date,
-      slotStartTime: params.slotStartTime,
-      bookedUnits: liveSlotUnits + params.deltaUnits,
-      maxCapacity: params.slotMaxCapacity,
-      updatedAt: nowIso,
-    });
+    for (let i = 0; i < slotEntries.length; i += 1) {
+      const entry = slotEntries[i];
+      params.tx.set(entry.ref, {
+        key: entry.slotId,
+        date: params.date,
+        slotStartTime: entry.alloc.slotStartTime,
+        bookedUnits: liveSlotCounts[i] + entry.alloc.units,
+        maxCapacity: params.slotMaxCapacity,
+        updatedAt: nowIso,
+      });
+    }
     params.tx.set(dayRef, {
       key: dayId,
       date: params.date,
       slotStartTime: null,
-      bookedUnits: liveDayUnits + params.deltaUnits,
+      bookedUnits: liveDayUnits + totalDeltaUnits,
       maxCapacity: params.dayMaxCapacity,
       updatedAt: nowIso,
     });
@@ -216,16 +292,79 @@ export class AppointmentPhase1Store {
     baselineNewDayUnits: number;
     baselineOldSlotUnits: number;
     baselineOldDayUnits: number;
+    oldSlotAllocations?: SlotAllocation[];
+    newSlotAllocations?: SlotAllocation[];
+    baselineOldSlotUnitsMap?: Record<string, number>;
+    baselineNewSlotUnitsMap?: Record<string, number>;
   }): Promise<void> {
-    const oldSlotId = buildSlotCounterDocId(params.oldDate, params.oldSlotStartTime);
+    const oldAllocations = this.normalizeAllocations(
+      params.oldSlotStartTime,
+      params.oldUnits,
+      params.oldSlotAllocations
+    );
+    const newAllocations = this.normalizeAllocations(
+      params.newSlotStartTime,
+      params.newUnits,
+      params.newSlotAllocations
+    );
+    const totalOldUnits = oldAllocations.reduce((sum, a) => sum + a.units, 0);
+    const totalNewUnits = newAllocations.reduce((sum, a) => sum + a.units, 0);
+
     const oldDayId = buildDayCounterDocId(params.oldDate);
-    const newSlotId = buildSlotCounterDocId(params.newDate, params.newSlotStartTime);
     const newDayId = buildDayCounterDocId(params.newDate);
     const sameDay = oldDayId === newDayId;
-    const sameSlot = oldSlotId === newSlotId;
+
+    const slotDeltaMap = new Map<
+      string,
+      {
+        date: string;
+        slotStartTime: string;
+        removeUnits: number;
+        addUnits: number;
+        fallback: number;
+      }
+    >();
+    for (const alloc of oldAllocations) {
+      const slotId = buildSlotCounterDocId(params.oldDate, alloc.slotStartTime);
+      const fallback =
+        params.baselineOldSlotUnitsMap?.[alloc.slotStartTime] !== undefined
+          ? Math.max(0, Number(params.baselineOldSlotUnitsMap[alloc.slotStartTime] || 0))
+          : params.baselineOldSlotUnits;
+      const existing = slotDeltaMap.get(slotId);
+      if (existing) {
+        existing.removeUnits += alloc.units;
+      } else {
+        slotDeltaMap.set(slotId, {
+          date: params.oldDate,
+          slotStartTime: alloc.slotStartTime,
+          removeUnits: alloc.units,
+          addUnits: 0,
+          fallback,
+        });
+      }
+    }
+    for (const alloc of newAllocations) {
+      const slotId = buildSlotCounterDocId(params.newDate, alloc.slotStartTime);
+      const fallback =
+        params.baselineNewSlotUnitsMap?.[alloc.slotStartTime] !== undefined
+          ? Math.max(0, Number(params.baselineNewSlotUnitsMap[alloc.slotStartTime] || 0))
+          : params.baselineNewSlotUnits;
+      const existing = slotDeltaMap.get(slotId);
+      if (existing) {
+        existing.addUnits += alloc.units;
+      } else {
+        slotDeltaMap.set(slotId, {
+          date: params.newDate,
+          slotStartTime: alloc.slotStartTime,
+          removeUnits: 0,
+          addUnits: alloc.units,
+          fallback,
+        });
+      }
+    }
 
     const refs = new Map<string, FirebaseFirestore.DocumentReference>();
-    for (const id of [oldSlotId, oldDayId, newSlotId, newDayId]) {
+    for (const id of [oldDayId, newDayId, ...slotDeltaMap.keys()]) {
       if (!refs.has(id)) {
         refs.set(id, params.db.collection(APPOINTMENT_SLOT_COUNTERS_COL).doc(id));
       }
@@ -243,29 +382,53 @@ export class AppointmentPhase1Store {
         : fallback;
     };
 
-    const curNewSlot = readCount(newSlotId, params.baselineNewSlotUnits);
     const curNewDay = readCount(newDayId, params.baselineNewDayUnits);
-    const curOldSlot = readCount(oldSlotId, params.baselineOldSlotUnits);
     const curOldDay = readCount(oldDayId, params.baselineOldDayUnits);
-
-    const projectedNewSlot = sameSlot
-      ? Math.max(0, curNewSlot - params.oldUnits) + params.newUnits
-      : curNewSlot + params.newUnits;
     const projectedNewDay = sameDay
-      ? Math.max(0, curNewDay - params.oldUnits) + params.newUnits
-      : curNewDay + params.newUnits;
+      ? Math.max(0, curNewDay - totalOldUnits) + totalNewUnits
+      : curNewDay + totalNewUnits;
+
+    const slotCurrentMap = new Map<string, number>();
+    const slotProjectedMap = new Map<string, number>();
+    for (const [slotId, meta] of slotDeltaMap.entries()) {
+      const cur = readCount(slotId, meta.fallback);
+      const projected =
+        meta.removeUnits > 0
+          ? Math.max(0, cur - meta.removeUnits) + meta.addUnits
+          : cur + meta.addUnits;
+      slotCurrentMap.set(slotId, cur);
+      slotProjectedMap.set(slotId, projected);
+    }
 
     if (!params.capacityOverride) {
-      if (projectedNewSlot > params.newSlotMaxCapacity) {
-        throw new SlotCapacityConflictError(
-          `Target slot capacity (${curNewSlot}/${params.newSlotMaxCapacity}) is full.`,
-          409,
-          'SLOT_FULL'
-        );
+      for (const [slotId, meta] of slotDeltaMap.entries()) {
+        if (meta.addUnits <= 0) continue;
+        const cur = slotCurrentMap.get(slotId) ?? 0;
+        const projected = slotProjectedMap.get(slotId) ?? 0;
+        const effectiveUsed = Math.max(0, cur - meta.removeUnits);
+        if (projected > params.newSlotMaxCapacity) {
+          const slotLabel = formatTime12h(meta.slotStartTime);
+          throw new SlotCapacityConflictError(
+            formatCapacityConflictMessage({
+              scopeLabel: `Target slot (${slotLabel} IST)`,
+              used: effectiveUsed,
+              max: params.newSlotMaxCapacity,
+              required: meta.addUnits,
+            }),
+            409,
+            'SLOT_FULL'
+          );
+        }
       }
       if (projectedNewDay > params.newDayMaxCapacity) {
+        const effectiveDayUsed = sameDay ? Math.max(0, curNewDay - totalOldUnits) : curNewDay;
         throw new SlotCapacityConflictError(
-          `Target date daily capacity (${curNewDay}/${params.newDayMaxCapacity}) is full.`,
+          formatCapacityConflictMessage({
+            scopeLabel: `Target date daily capacity (${params.newDate})`,
+            used: effectiveDayUsed,
+            max: params.newDayMaxCapacity,
+            required: totalNewUnits,
+          }),
           409,
           'DAY_FULL'
         );
@@ -273,12 +436,12 @@ export class AppointmentPhase1Store {
     }
 
     const nowIso = new Date().toISOString();
-    if (!sameSlot) {
-      params.tx.set(refs.get(oldSlotId)!, {
-        key: oldSlotId,
-        date: params.oldDate,
-        slotStartTime: params.oldSlotStartTime,
-        bookedUnits: Math.max(0, curOldSlot - params.oldUnits),
+    for (const [slotId, meta] of slotDeltaMap.entries()) {
+      params.tx.set(refs.get(slotId)!, {
+        key: slotId,
+        date: meta.date,
+        slotStartTime: meta.slotStartTime,
+        bookedUnits: slotProjectedMap.get(slotId) ?? 0,
         maxCapacity: params.newSlotMaxCapacity,
         updatedAt: nowIso,
       });
@@ -288,19 +451,11 @@ export class AppointmentPhase1Store {
         key: oldDayId,
         date: params.oldDate,
         slotStartTime: null,
-        bookedUnits: Math.max(0, curOldDay - params.oldUnits),
+        bookedUnits: Math.max(0, curOldDay - totalOldUnits),
         maxCapacity: params.newDayMaxCapacity,
         updatedAt: nowIso,
       });
     }
-    params.tx.set(refs.get(newSlotId)!, {
-      key: newSlotId,
-      date: params.newDate,
-      slotStartTime: params.newSlotStartTime,
-      bookedUnits: projectedNewSlot,
-      maxCapacity: params.newSlotMaxCapacity,
-      updatedAt: nowIso,
-    });
     params.tx.set(refs.get(newDayId)!, {
       key: newDayId,
       date: params.newDate,
@@ -321,33 +476,62 @@ export class AppointmentPhase1Store {
     dayMaxCapacity: number;
     baselineSlotUnits: number;
     baselineDayUnits: number;
+    slotAllocations?: SlotAllocation[];
+    baselineSlotUnitsMap?: Record<string, number>;
   }): Promise<void> {
-    const slotId = buildSlotCounterDocId(params.date, params.slotStartTime);
+    const allocations = this.normalizeAllocations(
+      params.slotStartTime,
+      params.deltaUnits,
+      params.slotAllocations
+    );
+    const totalDeltaUnits =
+      allocations.length > 0
+        ? allocations.reduce((sum, a) => sum + a.units, 0)
+        : Math.max(0, Math.trunc(Number(params.deltaUnits) || 0));
     const dayId = buildDayCounterDocId(params.date);
-    const slotRef = params.db.collection(APPOINTMENT_SLOT_COUNTERS_COL).doc(slotId);
     const dayRef = params.db.collection(APPOINTMENT_SLOT_COUNTERS_COL).doc(dayId);
-    const [slotSnap, daySnap] = await Promise.all([params.tx.get(slotRef), params.tx.get(dayRef)]);
-    const curSlot = slotSnap.exists
-      ? Math.max(0, Number((slotSnap.data() as SlotCounterDoc)?.bookedUnits || 0))
-      : params.baselineSlotUnits;
+    const slotEntries = allocations.map((alloc) => {
+      const slotId = buildSlotCounterDocId(params.date, alloc.slotStartTime);
+      return {
+        alloc,
+        slotId,
+        ref: params.db.collection(APPOINTMENT_SLOT_COUNTERS_COL).doc(slotId),
+      };
+    });
+
+    const [daySnap, ...slotSnaps] = await Promise.all([
+      params.tx.get(dayRef),
+      ...slotEntries.map((entry) => params.tx.get(entry.ref)),
+    ]);
     const curDay = daySnap.exists
       ? Math.max(0, Number((daySnap.data() as SlotCounterDoc)?.bookedUnits || 0))
       : params.baselineDayUnits;
     const nowIso = new Date().toISOString();
 
-    params.tx.set(slotRef, {
-      key: slotId,
-      date: params.date,
-      slotStartTime: params.slotStartTime,
-      bookedUnits: Math.max(0, curSlot - params.deltaUnits),
-      maxCapacity: params.slotMaxCapacity,
-      updatedAt: nowIso,
-    });
+    for (let i = 0; i < slotEntries.length; i += 1) {
+      const entry = slotEntries[i];
+      const snap = slotSnaps[i];
+      const fallback =
+        params.baselineSlotUnitsMap?.[entry.alloc.slotStartTime] !== undefined
+          ? Math.max(0, Number(params.baselineSlotUnitsMap[entry.alloc.slotStartTime] || 0))
+          : params.baselineSlotUnits;
+      const curSlot = snap.exists
+        ? Math.max(0, Number((snap.data() as SlotCounterDoc)?.bookedUnits || 0))
+        : fallback;
+      params.tx.set(entry.ref, {
+        key: entry.slotId,
+        date: params.date,
+        slotStartTime: entry.alloc.slotStartTime,
+        bookedUnits: Math.max(0, curSlot - entry.alloc.units),
+        maxCapacity: params.slotMaxCapacity,
+        updatedAt: nowIso,
+      });
+    }
     params.tx.set(dayRef, {
       key: dayId,
       date: params.date,
       slotStartTime: null,
-      bookedUnits: Math.max(0, curDay - params.deltaUnits),
+      bookedUnits: Math.max(0, curDay - totalDeltaUnits),
       maxCapacity: params.dayMaxCapacity,
       updatedAt: nowIso,
     });
@@ -365,6 +549,36 @@ export class AppointmentPhase1Store {
       maxCapacity: slotMax,
       updatedAt: nowIso,
     });
+    this.slotCounters.set(dayId, {
+      key: dayId,
+      date,
+      slotStartTime: null,
+      bookedUnits: Math.max(0, dayUnits),
+      maxCapacity: dayMax,
+      updatedAt: nowIso,
+    });
+  }
+
+  public syncLocalSlotCounters(
+    date: string,
+    slotCounts: Array<{ slotStartTime: string; bookedUnits: number }>,
+    slotMax: number,
+    dayUnits: number,
+    dayMax: number
+  ) {
+    const nowIso = new Date().toISOString();
+    for (const item of slotCounts) {
+      const slotId = buildSlotCounterDocId(date, item.slotStartTime);
+      this.slotCounters.set(slotId, {
+        key: slotId,
+        date,
+        slotStartTime: item.slotStartTime,
+        bookedUnits: Math.max(0, item.bookedUnits),
+        maxCapacity: slotMax,
+        updatedAt: nowIso,
+      });
+    }
+    const dayId = buildDayCounterDocId(date);
     this.slotCounters.set(dayId, {
       key: dayId,
       date,
@@ -634,5 +848,13 @@ export class AppointmentPhase1Store {
       return false;
     }
     return true;
+  }
+
+  public pruneExpiredSlotSessions(nowMs = Date.now()): void {
+    for (const [tokenHash, doc] of this.slotSessions.entries()) {
+      if (nowMs > doc.expiresAtMs + 60_000) {
+        this.slotSessions.delete(tokenHash);
+      }
+    }
   }
 }

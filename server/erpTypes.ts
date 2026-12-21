@@ -1033,6 +1033,9 @@ export interface AppointmentSlotInfo {
   capacityRemainingForDay: number;
   dailyCapacity: number;
   appointmentId?: string;
+  baseSlotStatus?: 'AVAILABLE' | 'BOOKED' | 'PAST' | 'CLOSED';
+  unavailableReason?: string;
+  slotAllocations?: Array<{ slotStartTime: string; units: number }>;
 }
 
 

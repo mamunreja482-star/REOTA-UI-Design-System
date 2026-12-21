@@ -70,6 +70,9 @@ export interface AppointmentSlotInfo extends BaseAppointmentSlotInfo {
   requiredDurationMinutes?: number;
   requiredUnits?: number;
   contiguousFit?: boolean;
+  baseSlotStatus?: 'AVAILABLE' | 'BOOKED' | 'PAST' | 'CLOSED';
+  unavailableReason?: string;
+  slotAllocations?: Array<{ slotStartTime: string; units: number }>;
 }
 
 export interface AppointmentConfirmationSlip extends BaseAppointmentConfirmationSlip {

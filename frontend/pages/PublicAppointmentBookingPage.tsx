@@ -36,6 +36,7 @@ import {
   resolveMaxServicesPerAppointment,
   resolvePublicSlotsRequireOtp,
   resolveServiceDurationMinutes,
+  validateAppointmentSlotSelection,
 } from '../../shared/appointmentHelpers';
 import { Button } from '../components/Button';
 import { ShopLogoContainer } from '../components/PrintLayout';
@@ -598,10 +599,15 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
         setSlotsData(data);
         setSelectedSlotStart((prevSlot) => {
           if (!prevSlot) return '';
-          const stillOpen = data.slots.some(
-            (s) => s.slotStartTime === prevSlot && s.status === 'AVAILABLE'
-          );
-          return stillOpen ? prevSlot : '';
+          const check = validateAppointmentSlotSelection({
+            dayInfo: data,
+            slotStartTime: prevSlot,
+            requiredUnits: Math.max(1, Number(data.requiredUnits || 1)),
+            requiredDurationMinutes: data.requiredDurationMinutes,
+            baseSlotMinutes: data.slotDurationMinutes || baseSlotMinutes,
+            effectiveAdvanceDays,
+          });
+          return check.ok ? prevSlot : '';
         });
       } catch (err) {
         if (reqId !== slotRequestRef.current) return;
@@ -784,12 +790,38 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
   );
   const maxDate = addIsoDays(minDate, effectiveAdvanceDays);
 
-  const selectedSlotInfo =
-    slotsData?.date === selectedDate
-      ? slotsData.slots.find(
-          (s) => s.slotStartTime === selectedSlotStart && s.status === 'AVAILABLE'
-        ) ?? null
-      : null;
+  const validateSlotForCurrentSelection = useCallback(
+    (slotStartTime: string) => {
+      if (!slotsData || slotsData.date !== selectedDate) return null;
+      return validateAppointmentSlotSelection({
+        dayInfo: slotsData,
+        slotStartTime,
+        requiredUnits: Math.max(
+          1,
+          Number(selectionTotals.totalCapacityUnits || slotsData.requiredUnits || 1)
+        ),
+        requiredDurationMinutes:
+          selectionTotals.totalDurationMinutes || slotsData.requiredDurationMinutes,
+        baseSlotMinutes: slotsData.slotDurationMinutes || baseSlotMinutes,
+        effectiveAdvanceDays,
+      });
+    },
+    [
+      slotsData,
+      selectedDate,
+      selectionTotals.totalCapacityUnits,
+      selectionTotals.totalDurationMinutes,
+      baseSlotMinutes,
+      effectiveAdvanceDays,
+    ]
+  );
+
+  const selectedSlotInfo = useMemo(() => {
+    if (!slotsData || slotsData.date !== selectedDate || !selectedSlotStart) return null;
+    const validation = validateSlotForCurrentSelection(selectedSlotStart);
+    if (!validation || !validation.ok) return null;
+    return slotsData.slots.find((s) => s.slotStartTime === selectedSlotStart) ?? null;
+  }, [slotsData, selectedDate, selectedSlotStart, validateSlotForCurrentSelection]);
   const effectiveSlotStart = selectedSlotInfo?.slotStartTime ?? '';
 
   const classifySlotSession = (slot: {
@@ -867,6 +899,12 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
     }
     if (!effectiveSlotStart) {
       setBookingError('Please select an available IST time slot in Step 3.');
+      setCurrentStep(3);
+      return;
+    }
+    const step5SlotCheck = validateSlotForCurrentSelection(effectiveSlotStart);
+    if (step5SlotCheck && !step5SlotCheck.ok) {
+      setBookingError(step5SlotCheck.message);
       setCurrentStep(3);
       return;
     }
@@ -1863,7 +1901,7 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                                     ? 'Online booking is paused for selected services.'
                                     : slotsData.remainingCapacity < selectionTotals.totalCapacityUnits
                                       ? 'Remaining daily capacity is insufficient for selected services — please pick another date.'
-                                      : `${slotsData.slots.filter((s) => s.status === 'AVAILABLE').length} slots open`}
+                                      : `${slotsData.slots.filter((s) => validateSlotForCurrentSelection(s.slotStartTime)?.ok).length} slots open`}
                           </span>
                         </div>
 
@@ -1955,10 +1993,21 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                                 <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 gap-2">
                                   {filteredSlots.map((slot) => {
                                     const isSelected = effectiveSlotStart === slot.slotStartTime;
-                                    const isAvailable = slot.status === 'AVAILABLE';
+                                    const validation = validateSlotForCurrentSelection(slot.slotStartTime);
+                                    const isAvailable = Boolean(validation?.ok);
                                     const spanEnd =
                                       slot.bookingEndTimeDisplay ||
-                                      formatTimeIST(slot.bookingEndTime);
+                                      formatTimeIST(
+                                        validation?.ok
+                                          ? validation.bookingEndTime
+                                          : slot.bookingEndTime
+                                      );
+                                    const unavailableTooltip =
+                                      slot.unavailableReason ||
+                                      (validation && !validation.ok ? validation.message : '') ||
+                                      (slot.status === 'PAST'
+                                        ? 'Past time in IST'
+                                        : 'Unavailable / booked');
                                     return (
                                       <button
                                         key={slot.slotStartTime}
@@ -1973,11 +2022,9 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                                               : 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed line-through'
                                         }`}
                                         title={
-                                          slot.status === 'PAST'
-                                            ? 'Past time in IST'
-                                            : slot.status === 'BOOKED'
-                                              ? 'Unavailable / booked'
-                                              : `${formatTimeIST(slot.slotStartTime)} - ${spanEnd}`
+                                          isAvailable
+                                            ? `${formatTimeIST(slot.slotStartTime)} - ${spanEnd}`
+                                            : unavailableTooltip
                                         }
                                       >
                                         <div>{formatTimeIST(slot.slotStartTime)}</div>

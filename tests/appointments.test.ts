@@ -15,10 +15,13 @@ import {
 } from '../server/appointmentPhase1Store';
 import { sha256 } from '../server/crypto';
 import {
+  buildContiguousSlotAllocations,
   buildDayCounterDocId,
   buildSlotCounterDocId,
+  formatCapacityConflictMessage,
   generateOperatingDaySlots,
   PUBLIC_MAX_ADVANCE_BOOKING_DAYS,
+  validateAppointmentSlotSelection,
 } from '../shared/appointmentHelpers';
 import { performFourLayerLogin, createTestUser, seedLegacyTestUser } from './testAuthHelper';
 
@@ -1574,3 +1577,286 @@ test('Phase 1 (1A-1F): 25-way concurrency, transactional counters, OTP-gated slo
     server.close();
   }
 });
+
+test('Multi-service 3-unit (45 min) booking on capacity-1 slots uses contiguous allocations & consistent Step 3/5 validation', async () => {
+  // 1. Conflict message formatter must never claim "(0/1) is full"
+  const partialMsg = formatCapacityConflictMessage({
+    scopeLabel: 'Selected slot (10:00 AM IST)',
+    used: 0,
+    max: 1,
+    required: 3,
+  });
+  assert.ok(!partialMsg.includes('is full'), `Must not claim empty slot is full: ${partialMsg}`);
+  assert.ok(partialMsg.includes('0/1 booked, 1 remaining, 3 required'), partialMsg);
+
+  const fullMsg = formatCapacityConflictMessage({
+    scopeLabel: 'Selected slot (10:00 AM IST)',
+    used: 1,
+    max: 1,
+    required: 1,
+  });
+  assert.ok(fullMsg.includes('is full (1/1 booked, 0 remaining)'), fullMsg);
+
+  // 2. Contiguous allocation expands 3 units x 15 min -> 3 consecutive slots of 1 unit each
+  const allocs = buildContiguousSlotAllocations({
+    startTime: '10:00',
+    totalUnits: 3,
+    baseSlotMinutes: 15,
+  });
+  assert.deepEqual(allocs, [
+    { slotStartTime: '10:00', units: 1 },
+    { slotStartTime: '10:15', units: 1 },
+    { slotStartTime: '10:30', units: 1 },
+  ]);
+
+  // 3. Transactional reserve -> overlapping conflict -> overlapping move -> full release
+  const mockDocs = new Map<string, Record<string, unknown>>();
+  const mockDb = {
+    collection: (col: string) => ({
+      doc: (id: string) => ({
+        __path: `${col}/${id}`,
+      }),
+    }),
+    runTransaction: async (fn: (tx: any) => Promise<any>) => {
+      const stagedWrites = new Map<string, Record<string, unknown>>();
+      const tx = {
+        get: async (ref: { __path: string }) => ({
+          exists: mockDocs.has(ref.__path),
+          data: () => mockDocs.get(ref.__path),
+        }),
+        set: (ref: { __path: string }, data: Record<string, unknown>) => {
+          stagedWrites.set(ref.__path, data);
+        },
+      };
+      const result = await fn(tx);
+      for (const [k, v] of stagedWrites.entries()) {
+        mockDocs.set(k, v);
+      }
+      return result;
+    },
+  } as any;
+
+  const p1 = new AppointmentPhase1Store();
+  const testDate = '2026-12-26';
+
+  await mockDb.runTransaction(async (tx: any) =>
+    p1.reserveSlotInTransaction({
+      tx,
+      db: mockDb,
+      date: testDate,
+      slotStartTime: '10:00',
+      deltaUnits: 3,
+      slotMaxCapacity: 1,
+      dayMaxCapacity: 30,
+      baselineSlotUnits: 0,
+      baselineDayUnits: 0,
+      slotAllocations: allocs,
+      baselineSlotUnitsMap: { '10:00': 0, '10:15': 0, '10:30': 0 },
+    })
+  );
+  assert.equal((mockDocs.get(`appointment_slot_counters/${buildSlotCounterDocId(testDate, '10:00')}`) as any).bookedUnits, 1);
+  assert.equal((mockDocs.get(`appointment_slot_counters/${buildSlotCounterDocId(testDate, '10:15')}`) as any).bookedUnits, 1);
+  assert.equal((mockDocs.get(`appointment_slot_counters/${buildSlotCounterDocId(testDate, '10:30')}`) as any).bookedUnits, 1);
+  assert.equal((mockDocs.get(`appointment_slot_counters/${buildDayCounterDocId(testDate)}`) as any).bookedUnits, 3);
+
+  // Overlapping 3-unit booking starting at 09:30 (09:30, 09:45, 10:00) must fail at 10:00
+  await assert.rejects(
+    mockDb.runTransaction(async (tx: any) =>
+      p1.reserveSlotInTransaction({
+        tx,
+        db: mockDb,
+        date: testDate,
+        slotStartTime: '09:30',
+        deltaUnits: 3,
+        slotMaxCapacity: 1,
+        dayMaxCapacity: 30,
+        baselineSlotUnits: 0,
+        baselineDayUnits: 3,
+        slotAllocations: [
+          { slotStartTime: '09:30', units: 1 },
+          { slotStartTime: '09:45', units: 1 },
+          { slotStartTime: '10:00', units: 1 },
+        ],
+      })
+    ),
+    (err: unknown) => {
+      assert.ok(err instanceof SlotCapacityConflictError);
+      assert.equal(err.statusCode, 409);
+      assert.ok(err.message.includes('10:00 AM IST'), err.message);
+      assert.ok(err.message.includes('1/1 booked, 0 remaining'), err.message);
+      return true;
+    }
+  );
+
+  // Overlapping move from [10:00, 10:15, 10:30] -> [10:15, 10:30, 10:45] must succeed atomically
+  const movedAllocs = [
+    { slotStartTime: '10:15', units: 1 },
+    { slotStartTime: '10:30', units: 1 },
+    { slotStartTime: '10:45', units: 1 },
+  ];
+  await mockDb.runTransaction(async (tx: any) =>
+    p1.moveSlotInTransaction({
+      tx,
+      db: mockDb,
+      oldDate: testDate,
+      oldSlotStartTime: '10:00',
+      oldUnits: 3,
+      newDate: testDate,
+      newSlotStartTime: '10:15',
+      newUnits: 3,
+      newSlotMaxCapacity: 1,
+      newDayMaxCapacity: 30,
+      baselineOldSlotUnits: 1,
+      baselineOldDayUnits: 3,
+      baselineNewSlotUnits: 1,
+      baselineNewDayUnits: 3,
+      oldSlotAllocations: allocs,
+      newSlotAllocations: movedAllocs,
+      baselineOldSlotUnitsMap: { '10:00': 1, '10:15': 1, '10:30': 1 },
+      baselineNewSlotUnitsMap: { '10:15': 1, '10:30': 1, '10:45': 0 },
+    })
+  );
+  assert.equal((mockDocs.get(`appointment_slot_counters/${buildSlotCounterDocId(testDate, '10:00')}`) as any).bookedUnits, 0);
+  assert.equal((mockDocs.get(`appointment_slot_counters/${buildSlotCounterDocId(testDate, '10:15')}`) as any).bookedUnits, 1);
+  assert.equal((mockDocs.get(`appointment_slot_counters/${buildSlotCounterDocId(testDate, '10:30')}`) as any).bookedUnits, 1);
+  assert.equal((mockDocs.get(`appointment_slot_counters/${buildSlotCounterDocId(testDate, '10:45')}`) as any).bookedUnits, 1);
+  assert.equal((mockDocs.get(`appointment_slot_counters/${buildDayCounterDocId(testDate)}`) as any).bookedUnits, 3);
+
+  // Release must free ALL 3 occupied slots and day counter
+  await mockDb.runTransaction(async (tx: any) =>
+    p1.releaseSlotInTransaction({
+      tx,
+      db: mockDb,
+      date: testDate,
+      slotStartTime: '10:15',
+      deltaUnits: 3,
+      slotMaxCapacity: 1,
+      dayMaxCapacity: 30,
+      baselineSlotUnits: 1,
+      baselineDayUnits: 3,
+      slotAllocations: movedAllocs,
+    })
+  );
+  assert.equal((mockDocs.get(`appointment_slot_counters/${buildSlotCounterDocId(testDate, '10:15')}`) as any).bookedUnits, 0);
+  assert.equal((mockDocs.get(`appointment_slot_counters/${buildSlotCounterDocId(testDate, '10:30')}`) as any).bookedUnits, 0);
+  assert.equal((mockDocs.get(`appointment_slot_counters/${buildSlotCounterDocId(testDate, '10:45')}`) as any).bookedUnits, 0);
+  assert.equal((mockDocs.get(`appointment_slot_counters/${buildDayCounterDocId(testDate)}`) as any).bookedUnits, 0);
+
+  // 4. End-to-end Step 3 + Step 5 parity check with 3 services (45 mins, 3 units) on capacity-1 slots
+  const { server, erpStore } = startTestServer();
+  erpStore.appointmentSettings.otpRequired = false;
+  erpStore.appointmentSettings.publicSlotsRequireOtp = false;
+  erpStore.appointmentSettings.slotDurationMinutes = 15;
+  erpStore.appointmentSettings.maxCustomersPerSlot = 1;
+  erpStore.appointmentSettings.dailyCapacity = 30;
+  erpStore.appointmentSettings.advanceBookingDays = 30;
+  erpStore.appointmentSettings.maxServicesPerAppointment = 4;
+  await new Promise<void>((resolve) => server.listen(0, resolve));
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  try {
+    const cfgRes = await apiReq(baseUrl, 'GET', '/api/public/appointments/config');
+    assert.equal(cfgRes.status, 200);
+    const serviceIds = (cfgRes.body.data.services as Array<{ serviceId: string }>)
+      .slice(0, 3)
+      .map((s) => s.serviceId);
+    assert.equal(serviceIds.length, 3, 'Expected at least 3 bookable services');
+
+    let targetDate = addDaysIstDate(getTodayIstDate(), 3);
+    let slotsRes: HttpResult | null = null;
+    for (let i = 0; i < 7; i += 1) {
+      const candidate = addDaysIstDate(getTodayIstDate(), 3 + i);
+      const r = await apiReq(
+        baseUrl,
+        'GET',
+        `/api/public/appointments/slots?date=${candidate}&serviceIds=${encodeURIComponent(serviceIds.join(','))}`
+      );
+      if (r.status === 200 && r.body.data.isWorkingDay && !r.body.data.isClosed) {
+        targetDate = candidate;
+        slotsRes = r;
+        break;
+      }
+    }
+    assert.ok(slotsRes && slotsRes.status === 200, 'Expected open working day slots');
+    assert.equal(slotsRes.body.data.requiredUnits, 3);
+    assert.equal(slotsRes.body.data.requiredDurationMinutes, 45);
+
+    const openSlot = (slotsRes.body.data.slots as Array<any>).find((s) => s.status === 'AVAILABLE');
+    assert.ok(openSlot, 'Expected at least one open 3-unit slot');
+    assert.equal(openSlot.baseSlotStatus, 'AVAILABLE');
+    assert.equal(openSlot.slotAllocations.length, 3);
+
+    // Frontend helper check must agree with Step 3 on the exact returned payload
+    const frontendValidation = validateAppointmentSlotSelection({
+      dayInfo: slotsRes.body.data,
+      slotStartTime: openSlot.slotStartTime,
+      requiredUnits: 3,
+      requiredDurationMinutes: 45,
+      baseSlotMinutes: 15,
+    });
+    assert.equal(frontendValidation.ok, true);
+
+    // Step 5 confirm booking must succeed
+    const bookRes = await apiReq(baseUrl, 'POST', '/api/public/appointments/book', {
+      serviceIds,
+      serviceId: serviceIds[0],
+      customerName: 'Multi Service Citizen',
+      mobile: '9832998877',
+      appointmentDate: targetDate,
+      slotStartTime: openSlot.slotStartTime,
+    });
+    assert.equal(bookRes.status, 201, `Expected 201 booking success, got ${bookRes.status}: ${JSON.stringify(bookRes.body)}`);
+    assert.equal(bookRes.body.data.slip.totalCapacityUnits, 3);
+    assert.equal(bookRes.body.data.slip.totalDurationMinutes, 45);
+
+    // Reload Step 3 slots: all 3 covered base slots must now be occupied (1/1) while the 4th stays open!
+    const afterSlotsRes = await apiReq(
+      baseUrl,
+      'GET',
+      `/api/public/appointments/slots?date=${targetDate}&serviceIds=${encodeURIComponent(serviceIds.join(','))}`
+    );
+    assert.equal(afterSlotsRes.status, 200);
+    const afterSlots = afterSlotsRes.body.data.slots as Array<any>;
+    for (const alloc of openSlot.slotAllocations as Array<{ slotStartTime: string }>) {
+      const slotAfter = afterSlots.find((s) => s.slotStartTime === alloc.slotStartTime);
+      assert.ok(slotAfter, `Expected slot ${alloc.slotStartTime}`);
+      assert.equal(slotAfter.bookedCount, 1, `Slot ${alloc.slotStartTime} must show 1/1 occupied`);
+      assert.equal(slotAfter.baseSlotStatus, 'BOOKED');
+      assert.equal(slotAfter.status, 'BOOKED');
+    }
+
+    // Slot immediately after the 3-unit span (if not at lunch/closing) must still validate consistently
+    const startIdx = afterSlots.findIndex((s) => s.slotStartTime === openSlot.slotStartTime);
+    const fourthSlot = afterSlots[startIdx + 3];
+    if (fourthSlot && fourthSlot.baseSlotStatus === 'AVAILABLE') {
+      const checkFourth = validateAppointmentSlotSelection({
+        dayInfo: afterSlotsRes.body.data,
+        slotStartTime: fourthSlot.slotStartTime,
+        requiredUnits: 3,
+        requiredDurationMinutes: 45,
+        baseSlotMinutes: 15,
+      });
+      assert.equal(
+        checkFourth.ok,
+        fourthSlot.status === 'AVAILABLE',
+        'Frontend validation must match backend Step 3 availability for the slot after a 3-unit booking'
+      );
+    }
+
+    // Attempting to re-book the same starting slot must fail with accurate 1/1 message
+    const retryRes = await apiReq(baseUrl, 'POST', '/api/public/appointments/book', {
+      serviceIds,
+      serviceId: serviceIds[0],
+      customerName: 'Second Citizen',
+      mobile: '9832998866',
+      appointmentDate: targetDate,
+      slotStartTime: openSlot.slotStartTime,
+    });
+    assert.equal(retryRes.status, 409);
+    assert.ok(!String(retryRes.body.message).includes('(0/1) is full'), retryRes.body.message);
+    assert.ok(String(retryRes.body.message).includes('1/1 booked, 0 remaining'), retryRes.body.message);
+  } finally {
+    server.close();
+  }
+});
+
