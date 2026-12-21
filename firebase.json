@@ -1,4 +1,7 @@
 {
+  "functions": [
+    { "source": "functions", "codebase": "default", "runtime": "nodejs22" }
+  ],
   "firestore": {
     "rules": "firestore.rules"
   },
@@ -6,14 +9,8 @@
     "rules": "storage.rules"
   },
   "emulators": {
-    "firestore": {
-      "host": "127.0.0.1",
-      "port": 8080
-    },
-    "storage": {
-      "host": "127.0.0.1",
-      "port": 9199
-    },
+    "firestore": { "host": "127.0.0.1", "port": 8080 },
+    "storage": { "host": "127.0.0.1", "port": 9199 },
     "singleProjectMode": true
   }
 }
