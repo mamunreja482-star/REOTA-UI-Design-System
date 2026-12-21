@@ -88,7 +88,7 @@ import {
   setRuntimeSyncSession,
 } from './services/runtimeSync';
 import { setActiveServerApiSession } from './services/realtimeApiSync';
-import { erpApi } from './services/erpApi';
+import { erpApi, type TombstoneQuarantineSection } from './services/erpApi';
 import { applyAppUpdateNow, startAutoUpdater } from './services/autoUpdater';
 import { clearAllFormDrafts } from './utils/formDraftStorage';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -119,6 +119,11 @@ const QuickCreateModal = lazy(() =>
 const ApplicationDetailModal = lazy(() =>
   import('./components/ApplicationDetailModal').then((m) => ({
     default: m.ApplicationDetailModal,
+  }))
+);
+const TombstoneChunkRepairModal = lazy(() =>
+  import('./components/TombstoneChunkRepairModal').then((m) => ({
+    default: m.TombstoneChunkRepairModal,
   }))
 );
 
@@ -582,6 +587,8 @@ export function MunComputerApp() {
   const [inspectedUser, setInspectedUser] = useState<UserProfile | null>(null);
   const [activePage, setActivePage] = useState<PageKey>(initialBootstrap.initialPage);
   const [workspaceLoadError, setWorkspaceLoadError] = useState<string | null>(null);
+  const [tombstoneWarnings, setTombstoneWarnings] = useState<TombstoneQuarantineSection[]>([]);
+  const [tombstoneRepairModalOpen, setTombstoneRepairModalOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [sessionExpiresAt, setSessionExpiresAt] = useState<string | null>(null);
   const [sessionRememberMe, setSessionRememberMe] = useState<boolean>(false);
@@ -1160,6 +1167,16 @@ export function MunComputerApp() {
         }
         if (cashRes.status === 'fulfilled') {
           setDailyCashClosings(cashRes.value.data);
+        }
+
+        if (tombRes.status === 'fulfilled') {
+          const quarantined = Array.isArray(tombRes.value.data.quarantinedSections)
+            ? tombRes.value.data.quarantinedSections
+            : [];
+          setTombstoneWarnings(quarantined);
+          if (quarantined.length > 0) {
+            console.warn('[Tombstone Chunk Quarantine]', quarantined);
+          }
         }
 
         let reconciledActiveCount: number | null = null;
@@ -3140,6 +3157,18 @@ export function MunComputerApp() {
                     <strong className="font-semibold">Workspace Sync Alert:</strong> {workspaceLoadError}
                   </span>
                   <div className="flex items-center gap-2 shrink-0">
+                    {currentUser.role === 'ADMIN' &&
+                      /FIRESTORE_CHUNK_CORRUPT|deletedServiceNames|Customer Tombstones|FIRESTORE_CHUNK_MISSING/i.test(
+                        workspaceLoadError
+                      ) && (
+                        <button
+                          type="button"
+                          onClick={() => setTombstoneRepairModalOpen(true)}
+                          className="rounded border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/60 px-2.5 py-1 text-xs font-medium text-amber-800 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/60"
+                        >
+                          Repair / Rebuild Tombstone Chunks
+                        </button>
+                      )}
                     <button
                       type="button"
                       onClick={() => void loadPhase03Workspace(currentUser.role)}
@@ -3151,6 +3180,41 @@ export function MunComputerApp() {
                       type="button"
                       onClick={() => setWorkspaceLoadError(null)}
                       className="rounded px-2 py-1 text-xs text-red-600 dark:text-red-300 hover:underline"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                </div>
+              )}
+              {!workspaceLoadError && tombstoneWarnings.length > 0 && (
+                <div
+                  role="status"
+                  className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/40 px-4 py-2.5 text-sm text-amber-900 dark:text-amber-200"
+                >
+                  <span>
+                    <strong className="font-semibold">Tombstone Metadata Warning:</strong>{' '}
+                    {tombstoneWarnings
+                      .map(
+                        (w) =>
+                          `${w.sectionKey} quarantined (${w.code}: expected ${w.expectedCount ?? 'unknown'}, reconstructed ${w.recoveredCount})`
+                      )
+                      .join('; ')}
+                    . Valid customer records synced normally.
+                  </span>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {currentUser.role === 'ADMIN' && (
+                      <button
+                        type="button"
+                        onClick={() => setTombstoneRepairModalOpen(true)}
+                        className="rounded border border-amber-400 dark:border-amber-700 bg-white dark:bg-neutral-900 px-2.5 py-1 text-xs font-medium text-amber-800 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/50"
+                      >
+                        Repair / Rebuild Tombstone Chunks
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setTombstoneWarnings([])}
+                      className="rounded px-2 py-1 text-xs text-amber-700 dark:text-amber-300 hover:underline"
                     >
                       Dismiss
                     </button>
@@ -3184,6 +3248,26 @@ export function MunComputerApp() {
               onClose={() => setSelectedApplication(null)}
               onUpdateStatus={handleUpdateApplicationStatus}
               onOpenApplicationBill={handleOpenApplicationBill}
+            />
+          </Suspense>
+        )}
+
+        {tombstoneRepairModalOpen && currentUser?.role === 'ADMIN' && (
+          <Suspense fallback={null}>
+            <TombstoneChunkRepairModal
+              isOpen={tombstoneRepairModalOpen}
+              onClose={() => setTombstoneRepairModalOpen(false)}
+              warnings={tombstoneWarnings}
+              onRepaired={async (result) => {
+                setTombstoneWarnings(result.remainingQuarantinedSections);
+                setWorkspaceLoadError(null);
+                showToast(
+                  'success',
+                  'Tombstone Chunks Rebuilt',
+                  `Rebuilt deletedServiceNames (${result.afterCounts.deletedServiceNames ?? 0}) and removed ${result.deletedOrphanShardIds.length} stale shard(s).`
+                );
+                await loadPhase03Workspace(currentUser.role);
+              }}
             />
           </Suspense>
         )}

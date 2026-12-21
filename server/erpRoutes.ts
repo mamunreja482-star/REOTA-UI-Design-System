@@ -129,9 +129,13 @@ import {
   commitRecordRevisionsAtomic,
   executeIdempotentMutation,
   fastCloneSnapshotValue,
+  getQuarantinedShardedSections,
   hasContextDurableOrUncertainWrites,
+  inspectAndBackupTombstoneChunks,
   operationContextStorage,
+  repairTombstoneChunksInFirestore,
   runCoordinatorProtectedDirectWrite,
+  type StoreBundle,
   withOperationLock,
 } from './firestoreRepo.js';
 import {
@@ -3428,8 +3432,124 @@ export function registerErpRoutes(
     if (!canView) {
       return fail(res, 'Forbidden: Missing ERP module VIEW permission.', 403);
     }
-    return ok(res, erp.getTombstones());
+    const storeBundle = req.app?.locals?.storeBundle as StoreBundle | undefined;
+    const quarantinedSections = storeBundle
+      ? getQuarantinedShardedSections(storeBundle)
+      : [];
+    const syncWarnings = quarantinedSections.map(
+      (q) =>
+        `Section ${q.sectionKey} was quarantined (${q.code}: expected ${q.expectedCount ?? 'unknown'}, reconstructed ${q.reconstructedCount}, recovered ${q.recoveredCount}). Valid customer records continue syncing normally.`
+    );
+    return ok(res, {
+      ...erp.getTombstones(),
+      quarantinedSections,
+      syncWarnings,
+    });
   });
+
+  const requireAdminForChunkRepair = (req: AuthedRequest, res: Response, actionLabel: string): ServerUser | null => {
+    const actor = req.authUser;
+    if (!actor || actor.role !== 'ADMIN') {
+      if (actor) {
+        securityStore.addSecurityLog({
+          actorUserId: actor.userId,
+          eventType: 'UNAUTHORIZED_ACCESS',
+          result: 'BLOCKED',
+          ipAddress: getIp(req),
+          deviceInfo: String(req.headers['user-agent'] || 'Client').slice(0, 120),
+          summary: `Blocked non-Admin role (${actor.role}) from ${actionLabel}.`,
+        });
+      }
+      fail(res, 'Forbidden: Only Admin users can inspect, back up, or rebuild tombstone chunks.', 403, undefined, 'ADMIN_REQUIRED');
+      return null;
+    }
+    return actor;
+  };
+
+  app.get('/api/erp/admin/tombstone-chunks/status', requireAuth, safeAsyncHandler(async (req: AuthedRequest, res) => {
+    const actor = requireAdminForChunkRepair(req, res, 'tombstone chunk status');
+    if (!actor) return;
+    const storeBundle = req.app?.locals?.storeBundle as StoreBundle | undefined;
+    if (!storeBundle) {
+      return fail(res, 'ERP store bundle is unavailable on this runtime.', 503, undefined, 'STORE_UNAVAILABLE');
+    }
+    const quarantinedSections = getQuarantinedShardedSections(storeBundle);
+    return ok(res, {
+      healthy: quarantinedSections.length === 0,
+      quarantinedSections,
+      counts: {
+        deletedServiceIds: erp.deletedServiceIds.size,
+        deletedServiceCodes: erp.deletedServiceCodes.size,
+        deletedServiceNames: erp.deletedServiceNames.size,
+        deletedCategoryCodes: erp.deletedCategoryCodes.size,
+        deletedSubcategoryCodes: erp.deletedSubcategoryCodes.size,
+        deletedCustomerIds: erp.deletedCustomerIds.size,
+        deletedApplicationNos: erp.deletedApplicationNos.size,
+      },
+      checkedAt: new Date().toISOString(),
+    });
+  }));
+
+  app.get('/api/erp/admin/tombstone-chunks/backup', requireAuth, safeAsyncHandler(async (req: AuthedRequest, res) => {
+    const actor = requireAdminForChunkRepair(req, res, 'tombstone chunk backup export');
+    if (!actor) return;
+    const storeBundle = req.app?.locals?.storeBundle as StoreBundle | undefined;
+    if (!storeBundle) {
+      return fail(res, 'ERP store bundle is unavailable on this runtime.', 503, undefined, 'STORE_UNAVAILABLE');
+    }
+    const backup = await inspectAndBackupTombstoneChunks(storeBundle);
+    securityStore.addSecurityLog({
+      actorUserId: actor.userId,
+      eventType: 'SENSITIVE_ACTION',
+      result: 'SUCCESS',
+      ipAddress: getIp(req),
+      deviceInfo: String(req.headers['user-agent'] || 'Client').slice(0, 120),
+      summary: `Exported pre-repair tombstone chunk backup (${backup.summary.rawShardCount} shard doc(s), ${backup.summary.deletedServicesCount} deleted_services doc(s), source: ${backup.source}).`,
+    });
+    return ok(res, backup, 'Pre-repair tombstone chunk backup generated.');
+  }));
+
+  app.post('/api/erp/admin/tombstone-chunks/repair', requireAuth, safeAsyncHandler(async (req: AuthedRequest, res) => {
+    const actor = requireAdminForChunkRepair(req, res, 'tombstone chunk repair/rebuild');
+    if (!actor) return;
+    if (req.body?.backupConfirmed !== true) {
+      return fail(
+        res,
+        'Backup confirmation is required before rebuilding tombstone chunks. Download the backup export first.',
+        400,
+        undefined,
+        'BACKUP_CONFIRMATION_REQUIRED'
+      );
+    }
+    const storeBundle = req.app?.locals?.storeBundle as StoreBundle | undefined;
+    if (!storeBundle) {
+      return fail(res, 'ERP store bundle is unavailable on this runtime.', 503, undefined, 'STORE_UNAVAILABLE');
+    }
+    const { result, backup } = await withOperationLock('erpWorkflowAux_tombstone_repair', () =>
+      repairTombstoneChunksInFirestore(storeBundle, {
+        actorUserId: actor.userId,
+        actorRole: actor.role,
+        ipAddress: getIp(req),
+        deviceInfo: String(req.headers['user-agent'] || 'Client').slice(0, 120),
+      })
+    );
+    securityStore.addSecurityLog({
+      actorUserId: actor.userId,
+      eventType: 'SYSTEM_RUNTIME_RESTORE',
+      result: 'SUCCESS',
+      ipAddress: getIp(req),
+      deviceInfo: String(req.headers['user-agent'] || 'Client').slice(0, 120),
+      summary: `Rebuilt erpWorkflowAux tombstone chunks (deletedServiceNames=${result.afterCounts.deletedServiceNames ?? 0}, orphanShardsDeleted=${result.deletedOrphanShardIds.length}, source=${result.source}).`,
+    });
+    return ok(
+      res,
+      {
+        ...result,
+        backup,
+      },
+      'Tombstone chunk metadata rebuilt cleanly from authoritative records.'
+    );
+  }));
 
   // Idempotent customer rehydration across serverless cold starts or multi-instance requests
   app.post('/api/erp/customers/sync', requireAuth, safeAsyncHandler(async (req: AuthedRequest, res) => {

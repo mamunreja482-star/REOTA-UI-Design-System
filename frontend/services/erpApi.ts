@@ -33,6 +33,68 @@ import type { PvcOrder } from '../../shared/cscTypes';
 
 export type { ErpCustomerItem };
 
+export interface TombstoneQuarantineSection {
+  manifestCollection: string;
+  manifestId: string;
+  shardCollection: string;
+  sectionKey: string;
+  code: 'FIRESTORE_CHUNK_CORRUPT' | 'FIRESTORE_CHUNK_MISSING' | 'FIRESTORE_CHUNK_ORDER_INVALID';
+  reason: string;
+  expectedCount: number | null;
+  reconstructedCount: number;
+  recoveredCount: number;
+  shardIds: string[];
+  quarantinedAt: string;
+}
+
+export interface TombstoneChunkStatusPayload {
+  healthy: boolean;
+  quarantinedSections: TombstoneQuarantineSection[];
+  counts: {
+    deletedServiceIds: number;
+    deletedServiceCodes: number;
+    deletedServiceNames: number;
+    deletedCategoryCodes: number;
+    deletedSubcategoryCodes: number;
+    deletedCustomerIds: number;
+    deletedApplicationNos: number;
+  };
+  checkedAt: string;
+}
+
+export interface TombstoneChunkBackupPayload {
+  generatedAt: string;
+  source: 'firestore' | 'memory';
+  projectId: string | null;
+  databaseId: string | null;
+  quarantinedSections: TombstoneQuarantineSection[];
+  manifestDoc: Record<string, unknown> | null;
+  rawShardDocs: Array<{ id: string; data: Record<string, unknown> }>;
+  deletedServiceDocs: Array<{ id: string; data: Record<string, unknown> }>;
+  customerTombstoneDocs: Array<{ id: string; data: Record<string, unknown> }>;
+  summary: {
+    manifestHasAux: boolean;
+    rawShardCount: number;
+    tombstoneShardCount: number;
+    deletedServicesCount: number;
+    customerTombstonesCount: number;
+    quarantinedCount: number;
+  };
+}
+
+export interface TombstoneChunkRepairPayload {
+  repaired: boolean;
+  source: 'firestore' | 'memory';
+  repairedAt: string;
+  beforeCounts: Record<string, { manifestExpected: number | null; readableItems: number }>;
+  afterCounts: Record<string, number>;
+  deletedOrphanShardIds: string[];
+  writtenShardIds: string[];
+  remainingQuarantinedSections: TombstoneQuarantineSection[];
+  backupSummary: TombstoneChunkBackupPayload['summary'];
+  backup: TombstoneChunkBackupPayload;
+}
+
 export interface ErpTombstonesPayload {
   deletedServiceIds: string[];
   deletedServiceCodes: string[];
@@ -41,6 +103,8 @@ export interface ErpTombstonesPayload {
   deletedSubcategoryCodes: string[];
   deletedCustomerIds: string[];
   deletedApplicationNos: string[];
+  quarantinedSections?: TombstoneQuarantineSection[];
+  syncWarnings?: string[];
 }
 
 export const erpApi = {
@@ -243,6 +307,18 @@ export const erpApi = {
     ),
 
   getTombstones: () => securityRequest<ErpTombstonesPayload>('/api/erp/tombstones'),
+
+  getTombstoneChunkStatus: () =>
+    securityRequest<TombstoneChunkStatusPayload>('/api/erp/admin/tombstone-chunks/status'),
+
+  exportTombstoneChunkBackup: () =>
+    securityRequest<TombstoneChunkBackupPayload>('/api/erp/admin/tombstone-chunks/backup'),
+
+  repairTombstoneChunks: (backupConfirmed: boolean) =>
+    securityRequest<TombstoneChunkRepairPayload>('/api/erp/admin/tombstone-chunks/repair', {
+      method: 'POST',
+      body: JSON.stringify({ backupConfirmed }),
+    }),
 
   syncCustomers: (customers: Array<ErpCustomerItem & { allowUntombstone?: boolean }>) =>
     securityRequest<{

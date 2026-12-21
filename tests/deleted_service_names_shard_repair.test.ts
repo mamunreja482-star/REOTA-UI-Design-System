@@ -5,7 +5,9 @@ import {
   pushShardedBundleOps,
   reconstructShardedBundle,
   SELF_HEAL_LOG_SECTIONS,
+  SELF_HEAL_TOMBSTONE_SECTIONS,
   type ReconstructShardedBundleArrayRepair,
+  type ShardedSectionQuarantineRecord,
 } from '../server/firestoreRepo.js';
 
 test('Self-heals deletedServiceNames manifest count mismatch (expected 3, reconstructed 10) without losing items', () => {
@@ -98,7 +100,7 @@ test('Self-healing normalizes/deduplicates string tombstones while keeping non-t
   });
   assert.deepEqual(rebuilt.deletedServiceNames, ['pan card find', 'voter card']);
   assert.equal(repairs[0].actualCount, 2);
-  assert.equal(repairs[0].rawReconstructedCount, 3);
+  assert.equal(repairs[0].rawReconstructedCount, 2);
 
   // Skew non-tombstone section (activities) -> MUST STILL throw FIRESTORE_CHUNK_CORRUPT
   const skewedActivities = structuredClone(manifestOp.data!);
@@ -111,7 +113,7 @@ test('Self-healing normalizes/deduplicates string tombstones while keeping non-t
     (err: unknown) => err instanceof FirestorePersistenceError && err.code === 'FIRESTORE_CHUNK_CORRUPT'
   );
 
-  // Missing tombstone shard -> MUST STILL throw FIRESTORE_CHUNK_MISSING
+  // Missing tombstone shard -> MUST STILL throw FIRESTORE_CHUNK_MISSING in strict mode
   const withoutDeletedShard = shardDocs.filter((d) => !d.id.includes('deletedServiceNames'));
   assert.throws(
     () =>
@@ -182,4 +184,75 @@ test('Log self-healing dedupes by auditId/reminderId and keeps distinct records 
   assert.deepEqual(rebuilt.paymentAuditLogs, [{ auditId: 'A1' }, { auditId: 'A2' }]);
   assert.deepEqual(rebuilt.reminderEvents, [{ reminderId: 'R1' }]);
   assert.deepEqual(rebuilt.activities, [{ id: 7, action: 'first' }, { id: 7, action: 'second' }]);
+});
+
+test('Quarantines deletedServiceNames when expected 25, reconstructed 0 without failing bundle sync', () => {
+  const { manifest, shardDocs } = buildAuxFixture({
+    deletedServiceNames: [],
+    activities: [{ id: 1, action: 'customer_created' }],
+  });
+  (manifest.shardRefs as Record<string, { count: number }>).deletedServiceNames.count = 25;
+
+  const quarantined: ShardedSectionQuarantineRecord[] = [];
+  const rebuilt = reconstructShardedBundle(undefined, manifest, shardDocs, {
+    manifestCollection: 'masterSettings',
+    manifestId: 'erpWorkflowAux',
+    shardCollection: 'masterSettingsShards',
+    selfHealArraySections: SELF_HEAL_TOMBSTONE_SECTIONS,
+    quarantineCorruptArraySections: SELF_HEAL_TOMBSTONE_SECTIONS,
+    onArraySectionQuarantined: (info) => quarantined.push(info),
+  });
+
+  assert.deepEqual(rebuilt.deletedServiceNames, []);
+  assert.deepEqual(rebuilt.activities, [{ id: 1, action: 'customer_created' }]);
+  assert.equal(quarantined.length, 1);
+  assert.equal(quarantined[0].sectionKey, 'deletedServiceNames');
+  assert.equal(quarantined[0].code, 'FIRESTORE_CHUNK_CORRUPT');
+  assert.equal(quarantined[0].expectedCount, 25);
+  assert.equal(quarantined[0].reconstructedCount, 0);
+  assert.equal(quarantined[0].recoveredCount, 0);
+});
+
+test('Quarantines missing tombstone shard while still keeping non-tombstone sections strict', () => {
+  const { manifest, shardDocs } = buildAuxFixture({
+    deletedServiceNames: ['pan card find'],
+    activities: [{ id: 1 }, { id: 2 }],
+  });
+  const withoutDeletedShard = shardDocs.filter((d) => !d.id.includes('deletedServiceNames'));
+  const quarantined: ShardedSectionQuarantineRecord[] = [];
+  const rebuilt = reconstructShardedBundle(undefined, manifest, withoutDeletedShard, {
+    quarantineCorruptArraySections: SELF_HEAL_TOMBSTONE_SECTIONS,
+    onArraySectionQuarantined: (info) => quarantined.push(info),
+  });
+
+  assert.deepEqual(rebuilt.deletedServiceNames, []);
+  assert.deepEqual(rebuilt.activities, [{ id: 1 }, { id: 2 }]);
+  assert.equal(quarantined.length, 1);
+  assert.equal(quarantined[0].code, 'FIRESTORE_CHUNK_MISSING');
+
+  // Non-tombstone section (activities) with fewer items must STILL throw strictly
+  const skewedActivities = structuredClone(manifest);
+  (skewedActivities.shardRefs as Record<string, { count: number }>).activities.count = 10;
+  assert.throws(
+    () =>
+      reconstructShardedBundle(undefined, skewedActivities, shardDocs, {
+        quarantineCorruptArraySections: SELF_HEAL_TOMBSTONE_SECTIONS,
+      }),
+    (err: unknown) => err instanceof FirestorePersistenceError && err.code === 'FIRESTORE_CHUNK_CORRUPT'
+  );
+});
+
+test('pushShardedBundleOps normalizes tombstones at write time so manifest count matches written shard items', () => {
+  const { manifest, shardDocs } = buildAuxFixture({
+    deletedServiceNames: ['  PAN Card  Find ', 'pan card find', 'Voter Card', '  ', 'voter card'],
+  });
+  const ref = (manifest.shardRefs as Record<string, { count: number; shardIds: string[]; chunkCount: number }>)
+    .deletedServiceNames;
+  const writtenItems = shardDocs
+    .filter((d) => ref.shardIds.includes(d.id))
+    .flatMap((d) => (Array.isArray(d.data.items) ? d.data.items : []));
+
+  assert.equal(ref.count, 2);
+  assert.equal(ref.chunkCount, ref.shardIds.length);
+  assert.deepEqual(writtenItems, ['pan card find', 'voter card']);
 });

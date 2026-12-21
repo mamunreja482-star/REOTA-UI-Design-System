@@ -7,6 +7,7 @@ import {
   buildAuthoritativeAuthPersistenceError,
   formatAdminFirestoreError,
   getFirebaseAdminFirestore,
+  getResolvedFirebaseAdminConfig,
   hydrateAuthStateFromFirebase,
   isAuthoritativeFirestoreRequired,
   isFirebaseAdminActive,
@@ -32,6 +33,7 @@ import type {
   AuditLogRecord,
   PermissionHistoryRecord,
   RegistrationRequest,
+  RoleName,
   SecurityLogRecord,
 } from './types.js';
 import type { ErpCustomer } from './erpTypes.js';
@@ -488,14 +490,19 @@ export function pushShardedBundleOps(
   for (const [key, val] of Object.entries(opts.bundle)) {
     if (val === undefined) continue;
     if (Array.isArray(val)) {
+      const normalizedVal = SELF_HEAL_TOMBSTONE_SECTIONS.has(key)
+        ? healArrayItems(key, val)
+        : val;
       const shardIds: string[] = [];
       let currentChunk: unknown[] = [];
       let currentBytes = 2;
+      let totalWrittenItems = 0;
       const chunkOps: PendingDocOp[] = [];
       const flushChunk = () => {
         const idx = shardIds.length;
         const shardId = `${opts.manifestId}__${key}__${String(idx).padStart(4, '0')}`;
         shardIds.push(shardId);
+        totalWrittenItems += currentChunk.length;
         chunkOps.push({
           collection: opts.shardCollection,
           id: shardId,
@@ -510,7 +517,7 @@ export function pushShardedBundleOps(
         currentChunk = [];
         currentBytes = 2;
       };
-      for (const item of val) {
+      for (const item of normalizedVal) {
         const itemJson = JSON.stringify(item) ?? 'null';
         const itemBytes = Buffer.byteLength(itemJson, 'utf8') + 2;
         if (itemBytes > MAX_FIRESTORE_DOC_BYTES - 4096) {
@@ -540,7 +547,12 @@ export function pushShardedBundleOps(
         }
         ops.push(op);
       }
-      shardRefs[key] = { type: 'array', shardIds, count: val.length, chunkCount: chunkOps.length };
+      shardRefs[key] = {
+        type: 'array',
+        shardIds,
+        count: totalWrittenItems,
+        chunkCount: chunkOps.length,
+      };
     } else if (val && typeof val === 'object') {
       const valJson = JSON.stringify(val) ?? 'null';
       const valBytes = Buffer.byteLength(valJson, 'utf8');
@@ -625,10 +637,30 @@ export interface ReconstructShardedBundleArrayRepair {
   rawReconstructedCount: number;
 }
 
+export interface ShardedSectionQuarantineRecord {
+  manifestCollection: string;
+  manifestId: string;
+  shardCollection: string;
+  sectionKey: string;
+  code: 'FIRESTORE_CHUNK_CORRUPT' | 'FIRESTORE_CHUNK_MISSING' | 'FIRESTORE_CHUNK_ORDER_INVALID';
+  reason: string;
+  expectedCount: number | null;
+  reconstructedCount: number;
+  recoveredCount: number;
+  shardIds: string[];
+  quarantinedAt: string;
+}
+
 export interface ReconstructShardedBundleOptions {
   /** Opt-in list of array sections allowed to self-heal when shards hold MORE items than the manifest count. */
   selfHealArraySections?: ReadonlySet<string>;
   onArrayCountRepaired?: (info: ReconstructShardedBundleArrayRepair) => void;
+  /** Opt-in list of array sections allowed to be quarantined instead of aborting full hydration when corrupt/missing/truncated. */
+  quarantineCorruptArraySections?: ReadonlySet<string>;
+  onArraySectionQuarantined?: (info: ShardedSectionQuarantineRecord) => void;
+  manifestCollection?: string;
+  manifestId?: string;
+  shardCollection?: string;
 }
 
 /** String tombstone lists: normalized + de-duplicated when healed. */
@@ -714,51 +746,98 @@ export function reconstructShardedBundle(
       bundleSha256?: string;
     }
   >;
+  const manifestCollection = options?.manifestCollection ?? 'masterSettings';
+  const manifestId =
+    options?.manifestId ?? (typeof manifestDoc.manifestId === 'string' ? manifestDoc.manifestId : 'unknown');
+  const shardCollection =
+    options?.shardCollection ??
+    (typeof manifestDoc.shardCollection === 'string' ? manifestDoc.shardCollection : 'unknown');
+
   for (const [key, ref] of Object.entries(shardRefs)) {
     const ids = Array.isArray(ref?.shardIds) ? ref.shardIds : [];
     if (ids.length === 0) continue;
+    const canQuarantine =
+      ref.type === 'array' && Boolean(options?.quarantineCorruptArraySections?.has(key));
+    const emitQuarantine = (
+      code: ShardedSectionQuarantineRecord['code'],
+      reason: string,
+      reconstructedCount: number,
+      recoveredItems: unknown[]
+    ) => {
+      options?.onArraySectionQuarantined?.({
+        manifestCollection,
+        manifestId,
+        shardCollection,
+        sectionKey: key,
+        code,
+        reason,
+        expectedCount: typeof ref.count === 'number' ? ref.count : null,
+        reconstructedCount,
+        recoveredCount: recoveredItems.length,
+        shardIds: [...ids],
+        quarantinedAt: new Date().toISOString(),
+      });
+      base[key] = recoveredItems;
+    };
+
     if (typeof ref.chunkCount === 'number' && ref.chunkCount !== ids.length) {
-      throw new FirestorePersistenceError(
-        `Sharded section ${key} chunkCount mismatch (${ref.chunkCount} != ${ids.length}).`,
-        503,
-        'FIRESTORE_CHUNK_ORDER_INVALID'
-      );
+      const msg = `Sharded section ${key} chunkCount mismatch (${ref.chunkCount} != ${ids.length}).`;
+      if (canQuarantine) {
+        emitQuarantine('FIRESTORE_CHUNK_ORDER_INVALID', msg, 0, []);
+        continue;
+      }
+      throw new FirestorePersistenceError(msg, 503, 'FIRESTORE_CHUNK_ORDER_INVALID');
     }
     if (ref.type === 'array') {
       const merged: unknown[] = [];
       const seenIdx = new Set<number>();
+      let integrityError: {
+        code: ShardedSectionQuarantineRecord['code'];
+        reason: string;
+      } | null = null;
+
       for (let i = 0; i < ids.length; i += 1) {
         const sid = ids[i];
         const sData = shardById.get(sanitizeKey(sid));
         if (!sData || !Array.isArray(sData.items)) {
-          throw new FirestorePersistenceError(
-            `Missing array shard ${sid} for section ${key}.`,
-            503,
-            'FIRESTORE_CHUNK_MISSING'
-          );
+          const msg = `Missing array shard ${sid} for section ${key}.`;
+          if (canQuarantine) {
+            integrityError ??= { code: 'FIRESTORE_CHUNK_MISSING', reason: msg };
+            continue;
+          }
+          throw new FirestorePersistenceError(msg, 503, 'FIRESTORE_CHUNK_MISSING');
         }
         if (typeof sData.chunkIndex === 'number') {
           if (seenIdx.has(sData.chunkIndex) || sData.chunkIndex !== i) {
-            throw new FirestorePersistenceError(
-              `Array shard order/duplicate mismatch at index ${i} (got ${sData.chunkIndex}) for section ${key}.`,
-              503,
-              'FIRESTORE_CHUNK_ORDER_INVALID'
-            );
+            const msg = `Array shard order/duplicate mismatch at index ${i} (got ${sData.chunkIndex}) for section ${key}.`;
+            if (canQuarantine) {
+              integrityError ??= { code: 'FIRESTORE_CHUNK_ORDER_INVALID', reason: msg };
+            } else {
+              throw new FirestorePersistenceError(msg, 503, 'FIRESTORE_CHUNK_ORDER_INVALID');
+            }
           }
           seenIdx.add(sData.chunkIndex);
         }
         if (typeof sData.chunkCount === 'number' && sData.chunkCount !== ids.length) {
-          throw new FirestorePersistenceError(
-            `Array shard chunkCount mismatch for section ${key}.`,
-            503,
-            'FIRESTORE_CHUNK_ORDER_INVALID'
-          );
+          const msg = `Array shard chunkCount mismatch for section ${key}.`;
+          if (canQuarantine) {
+            integrityError ??= { code: 'FIRESTORE_CHUNK_ORDER_INVALID', reason: msg };
+          } else {
+            throw new FirestorePersistenceError(msg, 503, 'FIRESTORE_CHUNK_ORDER_INVALID');
+          }
         }
         merged.push(...sData.items);
       }
+
+      if (integrityError && canQuarantine) {
+        const recovered = healArrayItems(key, merged);
+        emitQuarantine(integrityError.code, integrityError.reason, merged.length, recovered);
+        continue;
+      }
+
       if (typeof ref.count === 'number' && merged.length !== ref.count) {
         // Self-heal only when explicitly opted in AND shards hold MORE items than the manifest says
-        // (stale manifest / torn read). Fewer items than expected means possible data loss: stay strict.
+        // (stale manifest / torn read).
         if (options?.selfHealArraySections?.has(key) && merged.length > ref.count) {
           const healed = healArrayItems(key, merged);
           options.onArrayCountRepaired?.({
@@ -770,11 +849,14 @@ export function reconstructShardedBundle(
           base[key] = healed;
           continue;
         }
-        throw new FirestorePersistenceError(
-          `Array item count mismatch for section ${key}: expected ${ref.count}, reconstructed ${merged.length}.`,
-          503,
-          'FIRESTORE_CHUNK_CORRUPT'
-        );
+        const msg = `Array item count mismatch for section ${key}: expected ${ref.count}, reconstructed ${merged.length}.`;
+        // Fault-tolerant quarantine for explicitly opted-in tombstone sections (never hard-fails unrelated ERP/Customer sync).
+        if (canQuarantine) {
+          const recovered = healArrayItems(key, merged);
+          emitQuarantine('FIRESTORE_CHUNK_CORRUPT', msg, merged.length, recovered);
+          continue;
+        }
+        throw new FirestorePersistenceError(msg, 503, 'FIRESTORE_CHUNK_CORRUPT');
       }
       base[key] = merged;
     } else if (ref.type === 'object') {
@@ -858,6 +940,7 @@ const committedCollectionIds = new WeakMap<object, Map<string, Set<string>>>();
 const committedCscCustomerIds = new WeakMap<object, Set<string>>();
 const quarantinedCustomerDocs = new WeakMap<object, CustomerQuarantineRecord[]>();
 const quarantinedDocIdsByAnchor = new WeakMap<object, Map<string, Set<string>>>();
+const quarantinedShardedSections = new WeakMap<object, ShardedSectionQuarantineRecord[]>();
 const lastMultiBatchFailures = new WeakMap<object, MultiBatchFailureInfo>();
 const tombstoneDeletedAtByAnchor = new WeakMap<object, Map<string, string>>();
 const deletedServiceCodeByAnchor = new WeakMap<object, Map<string, string>>();
@@ -1182,6 +1265,34 @@ export function isLazyGroupHydrated(anchor: object, group: LazyHydrationGroup): 
 
 export function getQuarantinedCustomerDocs(anchor: object): CustomerQuarantineRecord[] {
   return structuredClone(quarantinedCustomerDocs.get(anchor) ?? []);
+}
+
+export function getQuarantinedShardedSections(anchor: object): ShardedSectionQuarantineRecord[] {
+  const key = resolveCacheAnchor(anchor);
+  return structuredClone(quarantinedShardedSections.get(anchor) ?? quarantinedShardedSections.get(key) ?? []);
+}
+
+function setQuarantinedShardedSections(anchor: object, records: ShardedSectionQuarantineRecord[]): void {
+  const key = resolveCacheAnchor(anchor);
+  quarantinedShardedSections.set(anchor, records);
+  if (key !== anchor) {
+    quarantinedShardedSections.set(key, records);
+  }
+}
+
+export function clearQuarantinedShardedSections(
+  anchor: object,
+  opts?: { manifestId?: string; sectionKeys?: ReadonlySet<string> }
+): void {
+  const current = getQuarantinedShardedSections(anchor);
+  const next = opts?.sectionKeys
+    ? current.filter(
+        (rec) =>
+          (opts.manifestId && rec.manifestId !== opts.manifestId) ||
+          !opts.sectionKeys!.has(rec.sectionKey)
+      )
+    : [];
+  setQuarantinedShardedSections(anchor, next);
 }
 
 export function getLastMultiBatchFailure(anchor: object): MultiBatchFailureInfo | null {
@@ -4736,6 +4847,13 @@ export async function commitDomainToFirestore(
       continue;
     }
     if (
+      !isHydrated &&
+      ((op.collection === 'masterSettings' && sanitizeKey(op.id) === 'erpWorkflowAux') ||
+        (op.collection === 'masterSettingsShards' && sanitizeKey(op.id).startsWith('erpWorkflowAux__')))
+    ) {
+      continue;
+    }
+    if (
       !opts?.forceFull &&
       skippedDeferredCols?.has(op.collection) &&
       !APPEND_ONLY_DEFERRED_COLS.has(op.collection)
@@ -4862,12 +4980,77 @@ export async function commitDomainToFirestore(
     }
   }
 
-  if (changedOps.length === 0) {
+  // Safe orphan shard cleanup + atomic grouping for erpWorkflowAux tombstone shards:
+  // Never leave stale tombstone shard docs behind after shrinking, and never split
+  // erpWorkflowAux's manifest doc from its modified shards across a 400-op batch boundary.
+  if (isHydrated && (domain === 'all' || domain === 'erp')) {
+    const auxManifestOp = ops.find(
+      (op) => op.collection === 'masterSettings' && sanitizeKey(op.id) === 'erpWorkflowAux' && !op.delete
+    );
+    const auxShardRefs = (auxManifestOp?.data?.shardRefs ?? {}) as Record<string, { shardIds?: string[] }>;
+    const quarantinedAuxSections = new Set(
+      getQuarantinedShardedSections(stores)
+        .filter((q) => q.manifestId === 'erpWorkflowAux')
+        .map((q) => q.sectionKey)
+    );
+    const prevMasterShards = colIdMap.get('masterSettingsShards');
+    if (auxManifestOp && prevMasterShards) {
+      const validAuxShardIds = new Set<string>();
+      for (const ref of Object.values(auxShardRefs)) {
+        if (Array.isArray(ref?.shardIds)) {
+          for (const sid of ref.shardIds) validAuxShardIds.add(sanitizeKey(sid));
+        }
+      }
+      for (const prevId of prevMasterShards) {
+        if (!prevId.startsWith('erpWorkflowAux__')) continue;
+        const parts = prevId.split('__');
+        const sectionKey = parts[1] ?? '';
+        if (!SELF_HEAL_TOMBSTONE_SECTIONS.has(sectionKey)) continue;
+        if (quarantinedAuxSections.has(sectionKey)) continue;
+        if (!validAuxShardIds.has(prevId)) {
+          changedOps.push({ collection: 'masterSettingsShards', id: prevId, delete: true });
+          deletedKeys.push({
+            col: 'masterSettingsShards',
+            id: prevId,
+            key: makeDocKey('masterSettingsShards', prevId),
+          });
+        }
+      }
+    }
+  }
+
+  // Group erpWorkflowAux manifest and its changed shard ops contiguously so single/multi-batch packing
+  // keeps manifest count metadata and shard items committed together in the same batch when possible.
+  const auxGroupOps: PendingDocOp[] = [];
+  const otherChangedOps: PendingDocOp[] = [];
+  for (const op of changedOps) {
+    const cleanId = sanitizeKey(op.id);
+    if (
+      (op.collection === 'masterSettings' && cleanId === 'erpWorkflowAux') ||
+      (op.collection === 'masterSettingsShards' && cleanId.startsWith('erpWorkflowAux__'))
+    ) {
+      auxGroupOps.push(op);
+    } else {
+      otherChangedOps.push(op);
+    }
+  }
+  let orderedChangedOps = changedOps;
+  if (auxGroupOps.length > 0 && otherChangedOps.length > 0) {
+    const remainder = otherChangedOps.length % MAX_BATCH_OPS;
+    if (remainder + auxGroupOps.length > MAX_BATCH_OPS && auxGroupOps.length <= MAX_BATCH_OPS) {
+      // Place erpWorkflowAux bundle at the very start of batch 0 so it never straddles a batch boundary.
+      orderedChangedOps = [...auxGroupOps, ...otherChangedOps];
+    } else {
+      orderedChangedOps = [...otherChangedOps, ...auxGroupOps];
+    }
+  }
+
+  if (orderedChangedOps.length === 0) {
     getPendingShardedManifestMetaMap(stores).clear();
     return 0;
   }
 
-  await flushOpsInBatches(firestore, changedOps, `commitDomain(${domain})`, {
+  await flushOpsInBatches(firestore, orderedChangedOps, `commitDomain(${domain})`, {
     stores,
     domain,
     skipAutoCompensate: opts?.skipAutoCompensate,
@@ -5828,22 +6011,34 @@ export async function hydrateAllStoresFromFirestore(
   }
 
   // Hydrate ERP Core + Appointments + Rewards
+  const shardedSectionQuarantineList: ShardedSectionQuarantineRecord[] = [];
   const erpAux = reconstructShardedBundle(
     undefined,
     masterMap.get('erpWorkflowAux'),
     masterSettingsShardDocs,
     {
+      manifestCollection: 'masterSettings',
+      manifestId: 'erpWorkflowAux',
+      shardCollection: 'masterSettingsShards',
       selfHealArraySections: new Set<string>([
         ...SELF_HEAL_TOMBSTONE_SECTIONS,
         ...SELF_HEAL_LOG_SECTIONS,
       ]),
+      quarantineCorruptArraySections: SELF_HEAL_TOMBSTONE_SECTIONS,
       onArrayCountRepaired: (info) => {
         console.warn(
           `[firestore-shard-self-heal] erpWorkflowAux.${info.sectionKey}: manifest expected ${info.expectedCount}, shards held ${info.rawReconstructedCount}, healed to ${info.actualCount}. No data dropped except exact duplicates.`
         );
       },
+      onArraySectionQuarantined: (info) => {
+        shardedSectionQuarantineList.push(info);
+        console.warn(
+          `[firestore-shard-quarantine] ${info.manifestCollection}/${info.manifestId}.${info.sectionKey} quarantined (${info.code}): ${info.reason} Recovered ${info.recoveredCount} item(s). Customer sync continues normally.`
+        );
+      },
     }
   );
+  setQuarantinedShardedSections(stores, shardedSectionQuarantineList);
   const erpSeq = seqMap.get('erpSequences') ?? {};
   const rawAppSettingsDoc = appSettingsDocs.find((d) => d.id === 'appointmentSettings')?.data;
   const appSettingsDoc = rawAppSettingsDoc
@@ -6365,6 +6560,43 @@ export async function hydrateAllStoresFromFirestore(
         recordId: `${q.collection}/${q.docId}`,
         beforeValues: { candidateCustomerId: q.candidateCustomerId, signals: q.detectedSignals },
         afterValues: { quarantined: true, reason: q.reason },
+        ipAddress: '127.0.0.1',
+        deviceInfo: 'firestore_hydration',
+        actionResult: 'SUCCESS',
+      });
+    }
+  }
+
+  // Report quarantined tombstone shard sections without blocking customer/ERP hydration
+  if (shardedSectionQuarantineList.length > 0) {
+    const alertTitle = `Quarantined Corrupted Tombstone Shard Section(s): ${shardedSectionQuarantineList.map((q) => q.sectionKey).join(', ')}`;
+    const alreadyOpen = stores.phase08Store.securityAlerts.some(
+      (a) => a.status === 'OPEN' && a.title === alertTitle
+    );
+    if (!alreadyOpen) {
+      stores.phase08Store.raiseSecurityAlert({
+        category: 'SECURITY_INCIDENT',
+        severity: 'MEDIUM',
+        title: alertTitle,
+        description: shardedSectionQuarantineList
+          .map((q) => `${q.manifestId}.${q.sectionKey} (${q.code}): ${q.reason} Recovered ${q.recoveredCount} item(s).`)
+          .join(' | '),
+      });
+    }
+    for (const q of shardedSectionQuarantineList) {
+      stores.phase08Store.recordBeforeAfterAudit({
+        userId: 'SYSTEM',
+        userRole: 'ADMIN',
+        actionType: 'QUARANTINE_CORRUPT_TOMBSTONE_SHARD',
+        module: 'tombstone_hydration',
+        recordId: `${q.manifestCollection}/${q.manifestId}.${q.sectionKey}`,
+        beforeValues: { expectedCount: q.expectedCount, shardIds: q.shardIds },
+        afterValues: {
+          quarantined: true,
+          code: q.code,
+          reconstructedCount: q.reconstructedCount,
+          recoveredCount: q.recoveredCount,
+        },
         ipAddress: '127.0.0.1',
         deviceInfo: 'firestore_hydration',
         actionResult: 'SUCCESS',
@@ -8892,4 +9124,388 @@ export async function pruneExpiredIdempotencyRecords(
 
   return { prunedCount, preservedUnsafeCount };
 }
+
+export interface TombstoneChunkBackupSnapshot {
+  generatedAt: string;
+  source: 'firestore' | 'memory';
+  projectId: string | null;
+  databaseId: string | null;
+  quarantinedSections: ShardedSectionQuarantineRecord[];
+  manifestDoc: Record<string, unknown> | null;
+  rawShardDocs: Array<{ id: string; data: Record<string, unknown> }>;
+  deletedServiceDocs: Array<{ id: string; data: Record<string, unknown> }>;
+  customerTombstoneDocs: Array<{ id: string; data: Record<string, unknown> }>;
+  summary: {
+    manifestHasAux: boolean;
+    rawShardCount: number;
+    tombstoneShardCount: number;
+    deletedServicesCount: number;
+    customerTombstonesCount: number;
+    quarantinedCount: number;
+  };
+}
+
+export interface TombstoneChunkRepairResult {
+  repaired: boolean;
+  source: 'firestore' | 'memory';
+  repairedAt: string;
+  beforeCounts: Record<string, { manifestExpected: number | null; readableItems: number }>;
+  afterCounts: Record<string, number>;
+  deletedOrphanShardIds: string[];
+  writtenShardIds: string[];
+  remainingQuarantinedSections: ShardedSectionQuarantineRecord[];
+  backupSummary: TombstoneChunkBackupSnapshot['summary'];
+}
+
+function normalizeTombstoneStringList(values: Iterable<unknown>): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of values) {
+    if (typeof raw !== 'string') continue;
+    const norm = raw.trim().replace(/\s+/g, ' ').toLowerCase();
+    if (!norm || seen.has(norm)) continue;
+    seen.add(norm);
+    out.push(norm);
+  }
+  return out;
+}
+
+function readReadableItemsFromRawShards(
+  rawShardDocs: Array<{ id: string; data: Record<string, unknown> }>,
+  sectionKey: string
+): string[] {
+  const collected: string[] = [];
+  for (const doc of rawShardDocs) {
+    const idMatches = doc.id.startsWith(`erpWorkflowAux__${sectionKey}__`);
+    const keyMatches = doc.data?.sectionKey === sectionKey;
+    if (!idMatches && !keyMatches) continue;
+    if (Array.isArray(doc.data?.items)) {
+      for (const item of doc.data.items) {
+        if (typeof item === 'string') collected.push(item);
+      }
+    }
+  }
+  return collected;
+}
+
+export async function inspectAndBackupTombstoneChunks(
+  stores: StoreBundle
+): Promise<TombstoneChunkBackupSnapshot> {
+  const useFirestore = isFirebaseAdminActive() && !isTestRuntimeWithoutEmulator();
+  const cfg = getResolvedFirebaseAdminConfig();
+  const quarantinedSections = getQuarantinedShardedSections(stores).filter(
+    (q) => q.manifestId === 'erpWorkflowAux'
+  );
+
+  let manifestDoc: Record<string, unknown> | null = null;
+  let rawShardDocs: Array<{ id: string; data: Record<string, unknown> }> = [];
+  let deletedServiceDocs: Array<{ id: string; data: Record<string, unknown> }> = [];
+  let customerTombstoneDocs: Array<{ id: string; data: Record<string, unknown> }> = [];
+
+  if (useFirestore) {
+    const firestore = await requireAdminFirestore('tombstone chunk backup');
+    const [manifestSnap, allMasterShards, allDeletedServices, allCustomerTombstones] =
+      await Promise.all([
+        firestore.collection('masterSettings').doc('erpWorkflowAux').get(),
+        readCollectionDocs(firestore, 'masterSettingsShards'),
+        readCollectionDocs(firestore, 'deleted_services'),
+        readCollectionDocs(firestore, 'erp_customer_tombstones'),
+      ]);
+    manifestDoc = manifestSnap.exists ? stripUndefinedDeep((manifestSnap.data() ?? {}) as Record<string, unknown>) as Record<string, unknown> : null;
+    rawShardDocs = allMasterShards
+      .filter((d) => d.id.startsWith('erpWorkflowAux__') || d.data?.manifestId === 'erpWorkflowAux')
+      .map((d) => ({
+        id: d.id,
+        data: stripUndefinedDeep(d.data ?? {}) as Record<string, unknown>,
+      }));
+    deletedServiceDocs = allDeletedServices.map((d) => ({
+      id: d.id,
+      data: stripUndefinedDeep(d.data ?? {}) as Record<string, unknown>,
+    }));
+    customerTombstoneDocs = allCustomerTombstones.map((d) => ({
+      id: d.id,
+      data: stripUndefinedDeep(d.data ?? {}) as Record<string, unknown>,
+    }));
+  } else {
+    const erp = stores.erpStore;
+    deletedServiceDocs = Array.from(erp.deletedServiceIds).map((id) => ({
+      id,
+      data: { serviceId: id },
+    }));
+    customerTombstoneDocs = Array.from(erp.deletedCustomerIds).map((id) => ({
+      id,
+      data: { customerId: id },
+    }));
+  }
+
+  const tombstoneShardCount = rawShardDocs.filter((d) => {
+    const parts = d.id.split('__');
+    const sectionKey = String(d.data?.sectionKey ?? parts[1] ?? '');
+    return SELF_HEAL_TOMBSTONE_SECTIONS.has(sectionKey);
+  }).length;
+
+  return {
+    generatedAt: new Date().toISOString(),
+    source: useFirestore ? 'firestore' : 'memory',
+    projectId: cfg.projectId || null,
+    databaseId: cfg.firestoreDatabaseId || null,
+    quarantinedSections,
+    manifestDoc,
+    rawShardDocs,
+    deletedServiceDocs,
+    customerTombstoneDocs,
+    summary: {
+      manifestHasAux: manifestDoc !== null,
+      rawShardCount: rawShardDocs.length,
+      tombstoneShardCount,
+      deletedServicesCount: deletedServiceDocs.length,
+      customerTombstonesCount: customerTombstoneDocs.length,
+      quarantinedCount: quarantinedSections.length,
+    },
+  };
+}
+
+export async function repairTombstoneChunksInFirestore(
+  stores: StoreBundle,
+  opts: {
+    actorUserId: string;
+    actorRole: RoleName;
+    ipAddress?: string;
+    deviceInfo?: string;
+  }
+): Promise<{ result: TombstoneChunkRepairResult; backup: TombstoneChunkBackupSnapshot }> {
+  const backup = await inspectAndBackupTombstoneChunks(stores);
+  const erp = stores.erpStore;
+  const nowIso = new Date().toISOString();
+
+  const existingManifest = backup.manifestDoc ?? {};
+  const existingRefs = (existingManifest.shardRefs ?? {}) as Record<
+    string,
+    {
+      type?: 'array' | 'object';
+      shardIds?: string[];
+      count?: number;
+      chunkCount?: number;
+      totalBytes?: number;
+      bundleSha256?: string;
+    }
+  >;
+  const existingInline = (existingManifest.inlineFields ?? {}) as Record<string, unknown>;
+
+  const beforeCounts: TombstoneChunkRepairResult['beforeCounts'] = {};
+  const rebuiltTombstones: Record<string, string[]> = {};
+
+  for (const sectionKey of SELF_HEAL_TOMBSTONE_SECTIONS) {
+    const ref = existingRefs[sectionKey];
+    const readableShardItems = readReadableItemsFromRawShards(backup.rawShardDocs, sectionKey);
+    beforeCounts[sectionKey] = {
+      manifestExpected: typeof ref?.count === 'number' ? ref.count : null,
+      readableItems: readableShardItems.length,
+    };
+
+    const sources: unknown[] = [...readableShardItems];
+    if (sectionKey === 'deletedServiceNames') {
+      for (const ds of backup.deletedServiceDocs) {
+        if (typeof ds.data?.serviceName === 'string' && ds.data.serviceName.trim()) {
+          sources.push(ds.data.serviceName);
+        }
+      }
+      for (const n of erp.deletedServiceNames) sources.push(n);
+    } else if (sectionKey === 'deletedCategoryCodes') {
+      for (const c of erp.deletedCategoryCodes) sources.push(c);
+    } else if (sectionKey === 'deletedSubcategoryCodes') {
+      for (const c of erp.deletedSubcategoryCodes) sources.push(c);
+    } else if (sectionKey === 'deletedApplicationNos') {
+      for (const a of erp.deletedApplicationNos) sources.push(a);
+    }
+
+    rebuiltTombstones[sectionKey] = normalizeTombstoneStringList(sources);
+  }
+
+  // Build ops for ONLY the 4 tombstone sections and preserve every non-tombstone shardRef & inlineField verbatim.
+  const tombstoneOps: PendingDocOp[] = [];
+  pushShardedBundleOps(tombstoneOps, {
+    manifestCollection: 'masterSettings',
+    manifestId: 'erpWorkflowAux',
+    shardCollection: 'masterSettingsShards',
+    bundle: rebuiltTombstones,
+    anchor: stores,
+  });
+
+  const rebuiltManifestOp = tombstoneOps.find(
+    (op) => op.collection === 'masterSettings' && op.id === 'erpWorkflowAux'
+  );
+  const rebuiltShardOps = tombstoneOps.filter((op) => op.collection === 'masterSettingsShards');
+  const rebuiltShardRefs = (rebuiltManifestOp?.data?.shardRefs ?? {}) as Record<
+    string,
+    {
+      type: 'array' | 'object';
+      shardIds: string[];
+      count?: number;
+      chunkCount?: number;
+      totalBytes?: number;
+      bundleSha256?: string;
+    }
+  >;
+
+  const mergedShardRefs = { ...existingRefs, ...rebuiltShardRefs };
+  const mergedInlineFields = { ...existingInline };
+  const nextManifestData: Record<string, unknown> = {
+    ...existingManifest,
+    manifestId: 'erpWorkflowAux',
+    sharded: true,
+    shardCollection: 'masterSettingsShards',
+    inlineFields: mergedInlineFields,
+    shardRefs: mergedShardRefs,
+    updatedAt: nowIso,
+    repairedAt: nowIso,
+    repairedBy: opts.actorUserId,
+  };
+
+  const validNewTombstoneShardIds = new Set<string>(rebuiltShardOps.map((op) => sanitizeKey(op.id)));
+  const orphanDeleteOps: PendingDocOp[] = [];
+  const deletedOrphanShardIds: string[] = [];
+
+  for (const raw of backup.rawShardDocs) {
+    const cleanId = sanitizeKey(raw.id);
+    const parts = cleanId.split('__');
+    const sectionKey = String(raw.data?.sectionKey ?? parts[1] ?? '');
+    if (!SELF_HEAL_TOMBSTONE_SECTIONS.has(sectionKey)) continue;
+    if (!validNewTombstoneShardIds.has(cleanId)) {
+      deletedOrphanShardIds.push(cleanId);
+      orphanDeleteOps.push({
+        collection: 'masterSettingsShards',
+        id: cleanId,
+        delete: true,
+      });
+    }
+  }
+
+  const allWriteOps: PendingDocOp[] = [
+    ...rebuiltShardOps.map((op) => ({
+      ...op,
+      data: stripUndefinedDeep(op.data ?? {}) as Record<string, unknown>,
+    })),
+    {
+      collection: 'masterSettings',
+      id: 'erpWorkflowAux',
+      data: stripUndefinedDeep(nextManifestData) as Record<string, unknown>,
+    },
+    ...orphanDeleteOps,
+  ];
+
+  if (backup.source === 'firestore') {
+    const firestore = await requireAdminFirestore('tombstone chunk repair');
+    await flushOpsInBatches(firestore, allWriteOps, 'repairTombstoneChunks(erpWorkflowAux)', {
+      stores,
+      domain: 'erp',
+      skipAutoCompensate: false,
+    });
+    const hashMap = getHashMap(stores);
+    const rawSigMap = getRawSigMap(stores);
+    const colIdMap = getCollectionIdMap(stores);
+    for (const op of allWriteOps) {
+      const cleanId = sanitizeKey(op.id);
+      const key = makeDocKey(op.collection, cleanId);
+      if (op.delete) {
+        hashMap.delete(key);
+        rawSigMap.delete(key);
+        colIdMap.get(op.collection)?.delete(cleanId);
+      } else {
+        const { hash, isPlainJson } = stableHashWithPlainCheck(op.data ?? {});
+        hashMap.set(key, hash);
+        if (isPlainJson) {
+          const fastSig = computeRawJsonFastSig(op.data ?? {});
+          if (fastSig !== null) {
+            rawSigMap.set(key, fastSig);
+          } else {
+            rawSigMap.delete(key);
+          }
+        } else {
+          rawSigMap.delete(key);
+        }
+        let ids = colIdMap.get(op.collection);
+        if (!ids) {
+          ids = new Set<string>();
+          colIdMap.set(op.collection, ids);
+        }
+        ids.add(cleanId);
+      }
+    }
+    const contentHash = stableHash({
+      manifestId: 'erpWorkflowAux',
+      sharded: true,
+      shardCollection: 'masterSettingsShards',
+      inlineFields: mergedInlineFields,
+      shardRefs: mergedShardRefs,
+    });
+    getShardedManifestMetaMap(stores).set(makeDocKey('masterSettings', 'erpWorkflowAux'), {
+      contentHash,
+      updatedAt: nowIso,
+    });
+    getPendingShardedManifestMetaMap(stores).clear();
+  }
+
+  // Update live in-memory ERP tombstone sets to match the repaired authoritative snapshot.
+  erp.deletedServiceNames = new Set(rebuiltTombstones.deletedServiceNames ?? []);
+  erp.deletedCategoryCodes = new Set(rebuiltTombstones.deletedCategoryCodes ?? []);
+  erp.deletedSubcategoryCodes = new Set(rebuiltTombstones.deletedSubcategoryCodes ?? []);
+  erp.deletedApplicationNos = new Set(rebuiltTombstones.deletedApplicationNos ?? []);
+
+  // Clear quarantine state for repaired tombstone sections and resolve matching Phase 08 open alerts.
+  clearQuarantinedShardedSections(stores, {
+    manifestId: 'erpWorkflowAux',
+    sectionKeys: SELF_HEAL_TOMBSTONE_SECTIONS,
+  });
+  for (const alert of stores.phase08Store.securityAlerts) {
+    if (
+      alert.status === 'OPEN' &&
+      alert.title.startsWith('Quarantined Corrupted Tombstone Shard Section(s):')
+    ) {
+      alert.status = 'RESOLVED';
+      alert.resolvedAt = nowIso;
+      alert.resolvedBy = opts.actorUserId;
+    }
+  }
+
+  const afterCounts: Record<string, number> = {};
+  for (const sectionKey of SELF_HEAL_TOMBSTONE_SECTIONS) {
+    afterCounts[sectionKey] = (rebuiltTombstones[sectionKey] ?? []).length;
+  }
+
+  stores.phase08Store.recordBeforeAfterAudit({
+    userId: opts.actorUserId,
+    userRole: opts.actorRole,
+    actionType: 'REPAIR_TOMBSTONE_CHUNKS',
+    module: 'tombstone_hydration',
+    recordId: 'masterSettings/erpWorkflowAux',
+    beforeValues: {
+      beforeCounts,
+      quarantinedCount: backup.summary.quarantinedCount,
+    },
+    afterValues: {
+      afterCounts,
+      writtenShardIds: Array.from(validNewTombstoneShardIds),
+      deletedOrphanShardIds,
+    },
+    ipAddress: opts.ipAddress || '127.0.0.1',
+    deviceInfo: opts.deviceInfo || 'admin_repair_api',
+    actionResult: 'SUCCESS',
+  });
+
+  const result: TombstoneChunkRepairResult = {
+    repaired: true,
+    source: backup.source,
+    repairedAt: nowIso,
+    beforeCounts,
+    afterCounts,
+    deletedOrphanShardIds,
+    writtenShardIds: Array.from(validNewTombstoneShardIds),
+    remainingQuarantinedSections: getQuarantinedShardedSections(stores),
+    backupSummary: backup.summary,
+  };
+
+  return { result, backup };
+}
+
 
