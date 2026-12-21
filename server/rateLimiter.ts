@@ -34,7 +34,8 @@ export type RateLimitPolicyScope =
   | 'public_appointment_otp'
   | 'public_appointment_otp_verify'
   | 'public_appointment_book'
-  | 'public_appointment_track';
+  | 'public_appointment_track'
+  | 'public_appointment_track_ref';
 
 export interface RateLimitPolicyConfig {
   scope: RateLimitPolicyScope;
@@ -273,6 +274,13 @@ export function resolveRateLimitPolicies(
       unverifiedFallbackMax: 20,
       windowMs: 5 * 60_000,
       message: 'Too many appointment tracking requests. Please wait a few minutes and retry.',
+    },
+    public_appointment_track_ref: {
+      scope: 'public_appointment_track_ref',
+      maxRequests: 10,
+      unverifiedFallbackMax: 10,
+      windowMs: 5 * 60_000,
+      message: 'Too many lookup attempts for this reference. Please wait a few minutes and retry.',
     },
   };
 }
@@ -572,10 +580,20 @@ export async function evaluateRequestRateLimit(params: {
   backend?: RateLimitBackend;
   localBucketsMap?: Map<string, { count: number; resetAt: number }>;
   identitySuffix?: string;
+  identityOverride?: string;
   nowMs?: number;
   dedupeKey?: string;
 }): Promise<RateLimitDecision> {
-  const { req, policy, backend, localBucketsMap, identitySuffix, nowMs, dedupeKey } = params;
+  const {
+    req,
+    policy,
+    backend,
+    localBucketsMap,
+    identitySuffix,
+    identityOverride,
+    nowMs,
+    dedupeKey,
+  } = params;
   const scopeKey = dedupeKey || policy.scope;
   const existingForReq = requestAppliedScopes.get(req)?.get(scopeKey);
   if (existingForReq) {
@@ -587,9 +605,11 @@ export async function evaluateRequestRateLimit(params: {
     !ipInfo.verified && typeof policy.unverifiedFallbackMax === 'number'
       ? Math.max(1, Math.min(policy.maxRequests, policy.unverifiedFallbackMax))
       : policy.maxRequests;
-  const identity = identitySuffix
-    ? `${ipInfo.rateLimitIdentity}:${identitySuffix}`
-    : ipInfo.rateLimitIdentity;
+  const identity = identityOverride
+    ? identityOverride
+    : identitySuffix
+      ? `${ipInfo.rateLimitIdentity}:${identitySuffix}`
+      : ipInfo.rateLimitIdentity;
 
   if (!backend && !globalThis.__munRateLimitBackendOverride && !isTestRuntimeWithoutEmulator()) {
     await preloadFirebaseAdminModules();

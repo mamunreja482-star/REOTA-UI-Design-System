@@ -56,6 +56,54 @@ export interface TranslationDictionary {
     step1NameRequiredHint: string;
     step2SelectServiceReason: string;
   };
+  trackSlip?: {
+    pageTitle: string;
+    pageSubtitle: string;
+    scanQr: string;
+    referenceLabel: string;
+    referencePlaceholder: string;
+    trackingTokenLabel: string;
+    trackingTokenPlaceholder: string;
+    mobileLabel: string;
+    mobilePlaceholder: string;
+    captchaLabel: string;
+    captchaPlaceholder: string;
+    captchaRefresh: string;
+    captchaLoading: string;
+    captchaLoadError: string;
+    viewSlipBtn: string;
+    findSlipBtn: string;
+    lookingUp: string;
+    retryBtn: string;
+    clearBtn: string;
+    printSlipBtn: string;
+    downloadPdfBtn: string;
+    maskedBadge: string;
+    staffBadge: string;
+    privacyNote: string;
+    errRefAndMobileRequired: string;
+    errInvalidMobile: string;
+    errCaptchaRequired: string;
+    errNotFound: string;
+    errRateLimited: string;
+    errGeneric: string;
+    qrNoticeWithToken: string;
+    qrNoticeNoToken: string;
+    slipTitle: string;
+    customerHeading: string;
+    scheduleHeading: string;
+    servicesHeading: string;
+    timelineHeading: string;
+    auditHeading: string;
+    loadingAudit: string;
+    tokenLabel: string;
+    dateLabel: string;
+    unitSingular: string;
+    unitPlural: string;
+    minutesShort: string;
+    statusLabels: Record<string, string>;
+    statusGuidance: Record<string, string>;
+  };
 }
 
 export const TRANSLATIONS: Record<LanguageCode, TranslationDictionary> = {
@@ -187,6 +235,84 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationDictionary> = {
       step1NameRequiredHint: 'Enter Applicant Full Name to continue to Step 2.',
       step2SelectServiceReason: 'Please select at least one service to continue.',
     },
+    trackSlip: {
+      pageTitle: 'Track Appointment & Download Slip',
+      pageSubtitle: 'Enter both your Reference / Appointment ID and registered 10-digit mobile number with security code.',
+      scanQr: 'Scan QR',
+      referenceLabel: 'Appointment ID / Reference Number',
+      referencePlaceholder: 'e.g. MAP-2026-27-000001',
+      trackingTokenLabel: 'Tracking Token (Optional)',
+      trackingTokenPlaceholder: 'Optional token from your slip or QR',
+      mobileLabel: 'Registered Mobile Number',
+      mobilePlaceholder: '10-digit mobile number',
+      captchaLabel: 'Security Code (CAPTCHA)',
+      captchaPlaceholder: 'Enter code shown',
+      captchaRefresh: 'New code',
+      captchaLoading: 'Loading security code...',
+      captchaLoadError: 'Could not load security code. Please retry.',
+      viewSlipBtn: 'View Appointment Slip',
+      findSlipBtn: 'Find Slip',
+      lookingUp: 'Checking booking...',
+      retryBtn: 'Retry',
+      clearBtn: 'Clear',
+      printSlipBtn: 'Print Slip',
+      downloadPdfBtn: 'Download PDF',
+      maskedBadge: 'Privacy-Protected Public Copy',
+      staffBadge: 'Full Staff Copy',
+      privacyNote: 'For your privacy, mobile number, name, customer ID, and internal remarks are masked on public lookups.',
+      errRefAndMobileRequired: 'Enter both your Reference / Appointment ID (or Tracking Token) and registered 10-digit mobile number.',
+      errInvalidMobile: 'Enter a valid 10-digit Indian mobile number starting with 6-9.',
+      errCaptchaRequired: 'Enter the security code shown above to continue.',
+      errNotFound: 'No matching appointment slip found. Please check your reference number and registered mobile number.',
+      errRateLimited: 'Too many lookup attempts. Please wait a few minutes and retry.',
+      errGeneric: 'Unable to retrieve your appointment slip right now. Please retry.',
+      qrNoticeWithToken: 'Appointment details scanned from QR. Enter your registered 10-digit mobile number and security code to view your slip.',
+      qrNoticeNoToken: 'Appointment ID filled from QR. Enter your registered 10-digit mobile number and security code to view your slip.',
+      slipTitle: 'APPOINTMENT CONFIRMATION SLIP',
+      customerHeading: 'Customer',
+      scheduleHeading: 'Schedule (IST)',
+      servicesHeading: 'Services',
+      timelineHeading: 'Booking Status Timeline',
+      auditHeading: 'Audit History',
+      loadingAudit: 'Loading audit logs...',
+      tokenLabel: 'Token',
+      dateLabel: 'Date',
+      unitSingular: 'unit',
+      unitPlural: 'units',
+      minutesShort: 'min',
+      statusLabels: {
+        CONFIRMED: 'CONFIRMED',
+        BOOKED: 'BOOKED',
+        PENDING: 'PENDING',
+        'PENDING APPROVAL': 'PENDING APPROVAL',
+        RESCHEDULED: 'RESCHEDULED',
+        'CHECKED IN': 'CHECKED IN',
+        'CHECKED-IN': 'CHECKED IN',
+        'IN PROGRESS': 'IN PROGRESS',
+        'IN-PROGRESS': 'IN PROGRESS',
+        SERVING: 'SERVING',
+        COMPLETED: 'COMPLETED',
+        CANCELLED: 'CANCELLED',
+        'NO SHOW': 'NO SHOW',
+        'NO-SHOW': 'NO SHOW',
+      },
+      statusGuidance: {
+        CONFIRMED: 'Please arrive 10 minutes before your scheduled slot with original documents.',
+        BOOKED: 'Please arrive 10 minutes before your scheduled slot with original documents.',
+        PENDING: 'Your booking request is pending confirmation from the MUN COMPUTER desk.',
+        'PENDING APPROVAL': 'Your booking request is pending confirmation from the MUN COMPUTER desk.',
+        RESCHEDULED: 'This appointment was rescheduled. Please follow the updated date and time slot above.',
+        'CHECKED IN': 'You are checked in. Please wait for your queue token to be called.',
+        'CHECKED-IN': 'You are checked in. Please wait for your queue token to be called.',
+        'IN PROGRESS': 'Your appointment is currently being served at the counter.',
+        'IN-PROGRESS': 'Your appointment is currently being served at the counter.',
+        SERVING: 'Your appointment is currently being served at the counter.',
+        COMPLETED: 'Service completed. Thank you for visiting MUN COMPUTER.',
+        CANCELLED: 'This appointment has been cancelled. Please book a new slot if you still need service.',
+        'NO SHOW': 'Marked as missed / no show. Please contact the counter or book a new appointment.',
+        'NO-SHOW': 'Marked as missed / no show. Please contact the counter or book a new appointment.',
+      },
+    },
   },
   bn: {
     appTagline: 'ব্যবসা পরিচালনা সিস্টেম',
@@ -316,6 +442,84 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationDictionary> = {
       step1NameRequiredHint: 'ধাপ ২-এ যেতে আবেদনকারীর পুরো নাম লিখুন।',
       step2SelectServiceReason: 'এগিয়ে যেতে কমপক্ষে একটি পরিষেবা নির্বাচন করুন।',
     },
+    trackSlip: {
+      pageTitle: 'অ্যাপয়েন্টমেন্ট ট্র্যাক ও স্লিপ ডাউনলোড',
+      pageSubtitle: 'নিরাপত্তা কোডসহ আপনার রেফারেন্স / অ্যাপয়েন্টমেন্ট আইডি এবং নিবন্ধিত ১০ সংখ্যার মোবাইল নম্বর উভয়ই লিখুন।',
+      scanQr: 'QR স্ক্যান করুন',
+      referenceLabel: 'অ্যাপয়েন্টমেন্ট আইডি / রেফারেন্স নম্বর',
+      referencePlaceholder: 'যেমন MAP-2026-27-000001',
+      trackingTokenLabel: 'ট্র্যাকিং টোকেন (ঐচ্ছিক)',
+      trackingTokenPlaceholder: 'স্লিপ বা QR থেকে প্রাপ্ত টোকেন (ঐচ্ছিক)',
+      mobileLabel: 'নিবন্ধিত মোবাইল নম্বর',
+      mobilePlaceholder: '১০ সংখ্যার মোবাইল নম্বর',
+      captchaLabel: 'নিরাপত্তা কোড (CAPTCHA)',
+      captchaPlaceholder: 'উপরের কোডটি লিখুন',
+      captchaRefresh: 'নতুন কোড',
+      captchaLoading: 'নিরাপত্তা কোড লোড হচ্ছে...',
+      captchaLoadError: 'নিরাপত্তা কোড লোড করা যায়নি। পুনরায় চেষ্টা করুন।',
+      viewSlipBtn: 'অ্যাপয়েন্টমেন্ট স্লিপ দেখুন',
+      findSlipBtn: 'স্লিপ খুঁজুন',
+      lookingUp: 'বুকিং যাচাই হচ্ছে...',
+      retryBtn: 'পুনরায় চেষ্টা করুন',
+      clearBtn: 'মুছে ফেলুন',
+      printSlipBtn: 'স্লিপ প্রিন্ট করুন',
+      downloadPdfBtn: 'PDF ডাউনলোড',
+      maskedBadge: 'গোপনীয়তা-সুরক্ষিত কপি',
+      staffBadge: 'সম্পূর্ণ স্টাফ কপি',
+      privacyNote: 'আপনার গোপনীয়তার জন্য সাধারণ অনুসন্ধানে মোবাইল নম্বর, নাম, গ্রাহক আইডি ও অভ্যন্তরীণ মন্তব্য আড়াল রাখা হয়।',
+      errRefAndMobileRequired: 'রেফারেন্স / অ্যাপয়েন্টমেন্ট আইডি (অথবা ট্র্যাকিং টোকেন) এবং নিবন্ধিত ১০ সংখ্যার মোবাইল নম্বর উভয়ই লিখুন।',
+      errInvalidMobile: '৬-৯ দিয়ে শুরু হওয়া সঠিক ১০ সংখ্যার ভারতীয় মোবাইল নম্বর লিখুন।',
+      errCaptchaRequired: 'এগিয়ে যেতে উপরের নিরাপত্তা কোডটি লিখুন।',
+      errNotFound: 'কোনো মিল থাকা অ্যাপয়েন্টমেন্ট স্লিপ পাওয়া যায়নি। রেফারেন্স নম্বর ও নিবন্ধিত মোবাইল নম্বর পুনরায় যাচাই করুন।',
+      errRateLimited: 'অনেকবার চেষ্টা করা হয়েছে। কিছুক্ষণ অপেক্ষা করে পুনরায় চেষ্টা করুন।',
+      errGeneric: 'এই মুহূর্তে অ্যাপয়েন্টমেন্ট স্লিপ দেখানো যাচ্ছে না। পুনরায় চেষ্টা করুন।',
+      qrNoticeWithToken: 'QR থেকে অ্যাপয়েন্টমেন্ট তথ্য নেওয়া হয়েছে। স্লিপ দেখতে নিবন্ধিত ১০ সংখ্যার মোবাইল নম্বর এবং নিরাপত্তা কোড লিখুন।',
+      qrNoticeNoToken: 'QR থেকে অ্যাপয়েন্টমেন্ট আইডি নেওয়া হয়েছে। স্লিপ দেখতে নিবন্ধিত ১০ সংখ্যার মোবাইল নম্বর এবং নিরাপত্তা কোড লিখুন।',
+      slipTitle: 'অ্যাপয়েন্টমেন্ট নিশ্চিতকরণ স্লিপ',
+      customerHeading: 'গ্রাহক',
+      scheduleHeading: 'সময়সূচি (IST)',
+      servicesHeading: 'পরিষেবাসমূহ',
+      timelineHeading: 'বুকিং স্ট্যাটাস টাইমলাইন',
+      auditHeading: 'অডিট ইতিহাস',
+      loadingAudit: 'অডিট লগ লোড হচ্ছে...',
+      tokenLabel: 'টোকেন',
+      dateLabel: 'তারিখ',
+      unitSingular: 'ইউনিট',
+      unitPlural: 'ইউনিট',
+      minutesShort: 'মিনিট',
+      statusLabels: {
+        CONFIRMED: 'নিশ্চিত',
+        BOOKED: 'বুকড',
+        PENDING: 'অপেক্ষমাণ',
+        'PENDING APPROVAL': 'অনুমোদনের অপেক্ষায়',
+        RESCHEDULED: 'পুনর্নির্ধারিত',
+        'CHECKED IN': 'চেক-ইন সম্পন্ন',
+        'CHECKED-IN': 'চেক-ইন সম্পন্ন',
+        'IN PROGRESS': 'চলমান',
+        'IN-PROGRESS': 'চলমান',
+        SERVING: 'পরিষেবা চলছে',
+        COMPLETED: 'সম্পন্ন',
+        CANCELLED: 'বাতিল',
+        'NO SHOW': 'অনুপস্থিত',
+        'NO-SHOW': 'অনুপস্থিত',
+      },
+      statusGuidance: {
+        CONFIRMED: 'অনুগ্রহ করে নির্ধারিত সময়ের ১০ মিনিট আগে মূল নথিপত্রসহ উপস্থিত থাকুন।',
+        BOOKED: 'অনুগ্রহ করে নির্ধারিত সময়ের ১০ মিনিট আগে মূল নথিপত্রসহ উপস্থিত থাকুন।',
+        PENDING: 'আপনার বুকিং অনুরোধটি MUN COMPUTER ডেস্কের নিশ্চিতকরণের অপেক্ষায় রয়েছে।',
+        'PENDING APPROVAL': 'আপনার বুকিং অনুরোধটি MUN COMPUTER ডেস্কের নিশ্চিতকরণের অপেক্ষায় রয়েছে।',
+        RESCHEDULED: 'এই অ্যাপয়েন্টমেন্টটি পুনর্নির্ধারিত হয়েছে। উপরের নতুন তারিখ ও সময় অনুসরণ করুন।',
+        'CHECKED IN': 'আপনার চেক-ইন সম্পন্ন হয়েছে। আপনার টোকেন নম্বর ডাকা পর্যন্ত অপেক্ষা করুন।',
+        'CHECKED-IN': 'আপনার চেক-ইন সম্পন্ন হয়েছে। আপনার টোকেন নম্বর ডাকা পর্যন্ত অপেক্ষা করুন।',
+        'IN PROGRESS': 'কাউন্টারে বর্তমানে আপনার পরিষেবা প্রদান চলছে।',
+        'IN-PROGRESS': 'কাউন্টারে বর্তমানে আপনার পরিষেবা প্রদান চলছে।',
+        SERVING: 'কাউন্টারে বর্তমানে আপনার পরিষেবা প্রদান চলছে।',
+        COMPLETED: 'পরিষেবা সম্পন্ন হয়েছে। MUN COMPUTER-এ আসার জন্য ধন্যবাদ।',
+        CANCELLED: 'এই অ্যাপয়েন্টমেন্টটি বাতিল করা হয়েছে। প্রয়োজন হলে নতুন স্লট বুক করুন।',
+        'NO SHOW': 'অনুপস্থিত হিসেবে চিহ্নিত। অনুগ্রহ করে কাউন্টারে যোগাযোগ করুন বা নতুন বুকিং করুন।',
+        'NO-SHOW': 'অনুপস্থিত হিসেবে চিহ্নিত। অনুগ্রহ করে কাউন্টারে যোগাযোগ করুন বা নতুন বুকিং করুন।',
+      },
+    },
   },
   hi: {
     appTagline: 'बिज़नेस मैनेजमेंट सूट',
@@ -444,6 +648,84 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationDictionary> = {
       step1VerifyOtpHint: 'आगे बढ़ने के लिए SMS OTP से अपना मोबाइल नंबर सत्यापित करें।',
       step1NameRequiredHint: 'चरण 2 पर जाने के लिए आवेदक का पूरा नाम दर्ज करें।',
       step2SelectServiceReason: 'आगे बढ़ने के लिए कम से कम एक सेवा चुनें।',
+    },
+    trackSlip: {
+      pageTitle: 'अपॉइंटमेंट ट्रैक और स्लिप डाउनलोड',
+      pageSubtitle: 'सुरक्षा कोड के साथ अपना संदर्भ / अपॉइंटमेंट आईडी और पंजीकृत 10 अंकों का मोबाइल नंबर दोनों दर्ज करें।',
+      scanQr: 'QR स्कैन करें',
+      referenceLabel: 'अपॉइंटमेंट आईडी / संदर्भ संख्या',
+      referencePlaceholder: 'जैसे MAP-2026-27-000001',
+      trackingTokenLabel: 'ट्रैकिंग टोकन (वैकल्पिक)',
+      trackingTokenPlaceholder: 'स्लिप या QR से टोकन',
+      mobileLabel: 'पंजीकृत मोबाइल नंबर',
+      mobilePlaceholder: '10 अंकों का मोबाइल नंबर',
+      captchaLabel: 'सुरक्षा कोड (CAPTCHA)',
+      captchaPlaceholder: 'दिखाया गया कोड दर्ज करें',
+      captchaRefresh: 'नया कोड',
+      captchaLoading: 'सुरक्षा कोड लोड हो रहा है...',
+      captchaLoadError: 'सुरक्षा कोड लोड नहीं हो सका। पुनः प्रयास करें।',
+      viewSlipBtn: 'अपॉइंटमेंट स्लिप देखें',
+      findSlipBtn: 'स्लिप खोजें',
+      lookingUp: 'बुकिंग जांची जा रही है...',
+      retryBtn: 'पुनः प्रयास करें',
+      clearBtn: 'साफ़ करें',
+      printSlipBtn: 'स्लिप प्रिंट करें',
+      downloadPdfBtn: 'PDF डाउनलोड',
+      maskedBadge: 'गोपनीयता-सुरक्षित प्रति',
+      staffBadge: 'पूर्ण स्टाफ प्रति',
+      privacyNote: 'गोपनीयता के लिए सार्वजनिक खोज में मोबाइल नंबर, नाम, ग्राहक आईडी और आंतरिक टिप्पणियाँ छिपाई जाती हैं।',
+      errRefAndMobileRequired: 'अपना संदर्भ / अपॉइंटमेंट आईडी और पंजीकृत 10 अंकों का मोबाइल नंबर दोनों दर्ज करें।',
+      errInvalidMobile: '6-9 से शुरू होने वाला मान्य 10 अंकों का मोबाइल नंबर दर्ज करें।',
+      errCaptchaRequired: 'आगे बढ़ने के लिए ऊपर दिखाया गया सुरक्षा कोड दर्ज करें।',
+      errNotFound: 'कोई मेल खाने वाली अपॉइंटमेंट स्लिप नहीं मिली। कृपया संदर्भ संख्या और मोबाइल नंबर जांचें।',
+      errRateLimited: 'बहुत अधिक प्रयास हुए। कृपया कुछ मिनट बाद पुनः प्रयास करें।',
+      errGeneric: 'अभी अपॉइंटमेंट स्लिप प्राप्त नहीं हो सकी। कृपया पुनः प्रयास करें।',
+      qrNoticeWithToken: 'QR से विवरण प्राप्त हुए। स्लिप देखने के लिए पंजीकृत मोबाइल नंबर और सुरक्षा कोड दर्ज करें।',
+      qrNoticeNoToken: 'QR से अपॉइंटमेंट आईडी भरी गई। स्लिप देखने के लिए मोबाइल नंबर और सुरक्षा कोड दर्ज करें।',
+      slipTitle: 'अपॉइंटमेंट पुष्टि स्लिप',
+      customerHeading: 'ग्राहक',
+      scheduleHeading: 'समय-सारणी (IST)',
+      servicesHeading: 'सेवाएँ',
+      timelineHeading: 'बुकिंग स्थिति टाइमलाइन',
+      auditHeading: 'ऑडिट इतिहास',
+      loadingAudit: 'ऑडिट लॉग लोड हो रहे हैं...',
+      tokenLabel: 'टोकन',
+      dateLabel: 'दिनांक',
+      unitSingular: 'यूनिट',
+      unitPlural: 'यूनिट',
+      minutesShort: 'मिनट',
+      statusLabels: {
+        CONFIRMED: 'पुष्ट',
+        BOOKED: 'बुक किया गया',
+        PENDING: 'लंबित',
+        'PENDING APPROVAL': 'अनुमोदन लंबित',
+        RESCHEDULED: 'पुनर्निर्धारित',
+        'CHECKED IN': 'चेक-इन',
+        'CHECKED-IN': 'चेक-इन',
+        'IN PROGRESS': 'प्रगति पर',
+        'IN-PROGRESS': 'प्रगति पर',
+        SERVING: 'सेवा जारी',
+        COMPLETED: 'पूर्ण',
+        CANCELLED: 'रद्द',
+        'NO SHOW': 'अनुपस्थित',
+        'NO-SHOW': 'अनुपस्थित',
+      },
+      statusGuidance: {
+        CONFIRMED: 'कृपया अपने निर्धारित समय से 10 मिनट पहले मूल दस्तावेज़ों के साथ पहुँचें।',
+        BOOKED: 'कृपया अपने निर्धारित समय से 10 मिनट पहले मूल दस्तावेज़ों के साथ पहुँचें।',
+        PENDING: 'आपका बुकिंग अनुरोध MUN COMPUTER डेस्क की पुष्टि के लिए लंबित है।',
+        'PENDING APPROVAL': 'आपका बुकिंग अनुरोध MUN COMPUTER डेस्क की पुष्टि के लिए लंबित है।',
+        RESCHEDULED: 'यह अपॉइंटमेंट पुनर्निर्धारित हुआ है। कृपया नई तिथि और समय का पालन करें।',
+        'CHECKED IN': 'आपका चेक-इन हो चुका है। कृपया अपना टोकन पुकारे जाने की प्रतीक्षा करें।',
+        'CHECKED-IN': 'आपका चेक-इन हो चुका है। कृपया अपना टोकन पुकारे जाने की प्रतीक्षा करें।',
+        'IN PROGRESS': 'काउंटर पर आपकी सेवा वर्तमान में चल रही है।',
+        'IN-PROGRESS': 'काउंटर पर आपकी सेवा वर्तमान में चल रही है।',
+        SERVING: 'काउंटर पर आपकी सेवा वर्तमान में चल रही है।',
+        COMPLETED: 'सेवा पूर्ण हुई। MUN COMPUTER आने के लिए धन्यवाद।',
+        CANCELLED: 'यह अपॉइंटमेंट रद्द कर दिया गया है। आवश्यकता होने पर नया स्लॉट बुक करें।',
+        'NO SHOW': 'अनुपस्थित चिह्नित। कृपया काउंटर से संपर्क करें या नई बुकिंग करें।',
+        'NO-SHOW': 'अनुपस्थित चिह्नित। कृपया काउंटर से संपर्क करें या नई बुकिंग करें।',
+      },
     },
   },
 };

@@ -17,6 +17,7 @@ import {
   qrPayloadContainsToken,
   resolveConfiguredAppBaseUrl,
 } from '../shared/appointmentQr';
+import { issueTestCaptcha } from './testAuthHelper';
 
 function readProjectFile(relPath: string): string {
   return fs.readFileSync(path.resolve(process.cwd(), relPath), 'utf8');
@@ -215,7 +216,7 @@ test('Persisted Firestore qrPayload stays token-free while booking response QR u
   const configuredAppUrl = 'https://booking-test.example.org';
   process.env.APP_URL = configuredAppUrl;
 
-  const { server, erpStore } = startQrTestServer();
+  const { server, securityStore, erpStore } = startQrTestServer();
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
   const { port } = server.address() as AddressInfo;
   const baseUrl = `http://127.0.0.1:${port}`;
@@ -281,9 +282,10 @@ test('Persisted Firestore qrPayload stays token-free while booking response QR u
     assert.equal(storedRecord.qrPayload?.includes(rawToken), false);
     assert.equal(qrPayloadContainsToken(storedRecord.qrPayload), false);
 
-    // Track endpoint returns token-free qrPayload
+    // Track endpoint returns token-free qrPayload (with required mobile + CAPTCHA)
+    const cap = issueTestCaptcha(securityStore);
     const trackRes = await fetch(
-      `${baseUrl}/api/public/appointments/track?appointmentId=${encodeURIComponent(appointmentId)}&token=${encodeURIComponent(rawToken)}`
+      `${baseUrl}/api/public/appointments/track?appointmentId=${encodeURIComponent(appointmentId)}&token=${encodeURIComponent(rawToken)}&mobile=9832551100&captchaId=${cap.id}&captchaAnswer=${cap.answer}`
     );
     assert.equal(trackRes.status, 200);
     const trackJson = (await trackRes.json()) as { data: { slip: { qrPayload: string } } };

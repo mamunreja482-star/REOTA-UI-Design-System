@@ -59,6 +59,18 @@ function mapRawCustomerToLpgSnapshot(raw: Record<string, any>): LpgCrmConsumerSn
   };
 }
 
+function formatLpgUserError(err: unknown, context: string): string {
+  console.error(`[IndianOil LPG] ${context}:`, err);
+  if (isLpgEndpointNotFoundError(err)) {
+    return 'The IndianOil LPG service is temporarily unavailable. Please try again.';
+  }
+  const msg = err instanceof Error ? err.message : String(err || '');
+  if (!msg || /API endpoint not found|HTTP\s*\d{3}|\/api\//i.test(msg)) {
+    return 'Unable to complete the LPG request right now. Please try again.';
+  }
+  return msg;
+}
+
 interface IndianOilLpgPageProps {
   onNavigate: (page: PageKey) => void;
   initialTab?: LpgTabKey;
@@ -86,6 +98,7 @@ export const IndianOilLpgPage: React.FC<IndianOilLpgPageProps> = ({
   >(null);
   const [loadingCustomers, setLoadingCustomers] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [retrying, setRetrying] = useState(false);
   const [endpointMissing404, setEndpointMissing404] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [statusMsg, setStatusMsg] = useState('');
@@ -134,14 +147,18 @@ export const IndianOilLpgPage: React.FC<IndianOilLpgPageProps> = ({
   }, []);
 
   const loadAll = useCallback(
-    async (msg?: string) => {
+    async (msg?: string, opts?: { isRetry?: boolean }) => {
       setErrorMsg('');
+      if (opts?.isRetry) {
+        setRetrying(true);
+      }
       try {
         const overviewResult = await lpgApi.getOverviewSafe();
         setData(overviewResult.overview);
         setEndpointMissing404(overviewResult.endpointMissing404);
 
         if (overviewResult.endpointMissing404) {
+          console.warn('[IndianOil LPG] GET /api/v1/lpg/overview returned 404 — showing limited fallback view.');
           // Load CRM/Firestore customers safely when LPG overview route returns 404.
           await loadFallbackCrmCustomers('');
         } else {
@@ -152,6 +169,7 @@ export const IndianOilLpgPage: React.FC<IndianOilLpgPageProps> = ({
             setCustomersSource('lpg-api');
           } catch (consumerErr) {
             if (isLpgEndpointNotFoundError(consumerErr)) {
+              console.warn('[IndianOil LPG] GET /api/v1/lpg/consumers returned 404 — falling back to CRM customers.');
               await loadFallbackCrmCustomers('');
             } else {
               throw consumerErr;
@@ -163,9 +181,10 @@ export const IndianOilLpgPage: React.FC<IndianOilLpgPageProps> = ({
 
         if (msg) setStatusMsg(msg);
       } catch (err) {
-        setErrorMsg((err as Error).message || 'Unable to load LPG workspace.');
+        setErrorMsg(formatLpgUserError(err, 'loadAll'));
       } finally {
         setLoading(false);
+        setRetrying(false);
       }
     },
     [loadFallbackCrmCustomers]
@@ -188,10 +207,11 @@ export const IndianOilLpgPage: React.FC<IndianOilLpgPageProps> = ({
       setCustomersSource('lpg-api');
     } catch (err) {
       if (isLpgEndpointNotFoundError(err)) {
+        console.warn('[IndianOil LPG] GET /api/v1/lpg/consumers search returned 404 — falling back to CRM customers.');
         await loadFallbackCrmCustomers(q);
         return;
       }
-      setErrorMsg((err as Error).message);
+      setErrorMsg(formatLpgUserError(err, 'searchConsumers'));
     } finally {
       setLoadingCustomers(false);
     }
@@ -255,14 +275,15 @@ export const IndianOilLpgPage: React.FC<IndianOilLpgPageProps> = ({
           className="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60 rounded-md px-4 py-2.5 text-xs text-amber-900 dark:text-amber-200 flex flex-wrap items-center justify-between gap-2"
         >
           <span>
-            LPG overview endpoint (<code>GET /api/v1/lpg/overview</code>) returned 404 — showing a safe empty fallback view until the LPG API is available.
+            The IndianOil LPG service is temporarily unavailable. Showing a limited view until it reconnects.
           </span>
           <button
             type="button"
-            onClick={() => void loadAll()}
-            className="underline font-semibold cursor-pointer shrink-0"
+            disabled={retrying}
+            onClick={() => void loadAll(undefined, { isRetry: true })}
+            className="underline font-semibold cursor-pointer shrink-0 disabled:opacity-60 disabled:cursor-wait"
           >
-            Retry
+            {retrying ? 'Retrying...' : 'Retry'}
           </button>
         </div>
       )}
@@ -308,7 +329,7 @@ export const IndianOilLpgPage: React.FC<IndianOilLpgPageProps> = ({
             canOperate={canOperate}
             canManage={canManage}
             onRefresh={loadAll}
-            onError={setErrorMsg}
+            onError={(msg) => setErrorMsg(formatLpgUserError(new Error(msg), 'panelAction'))}
             onNavigateTab={(nextTab) => {
               const normalized = normalizeLpgTabKey(nextTab);
               setActiveTab(normalized);
@@ -324,7 +345,7 @@ export const IndianOilLpgPage: React.FC<IndianOilLpgPageProps> = ({
             canOperate={canOperate}
             canManage={canManage}
             onRefresh={loadAll}
-            onError={setErrorMsg}
+            onError={(msg) => setErrorMsg(formatLpgUserError(new Error(msg), 'panelAction'))}
           />
         </>
       )}

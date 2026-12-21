@@ -112,6 +112,7 @@ export interface AppointmentSlipLookupMatch {
   masked: boolean;
   matchedBy: 'trackingToken' | 'appointmentIdAndMobile' | 'appointmentId' | 'mobile';
   trackingTokenProvided?: boolean;
+  slipPrintToken?: string;
   appointment: AppointmentRecord & {
     paymentStatus?: string;
     customerNameMasked?: string;
@@ -349,13 +350,18 @@ async function parsePublicJson<T>(url: string, init?: RequestInit): Promise<T> {
     );
     const structErr =
       json && typeof json === 'object' && json.error && typeof json.error === 'object'
-        ? (json.error as { code?: string; field?: string | null; step?: number; message?: string })
+        ? (json.error as {
+            code?: string;
+            field?: string | null;
+            step?: number | string;
+            message?: string;
+          })
         : null;
     const err = new Error(structErr?.message || details.message) as Error & {
       status?: number;
       code?: string;
       field?: string | null;
-      step?: number;
+      step?: number | string;
       data?: unknown;
     };
     err.status = details.status;
@@ -368,9 +374,19 @@ async function parsePublicJson<T>(url: string, init?: RequestInit): Promise<T> {
   return json.data as T;
 }
 
+export interface PublicCaptchaChallenge {
+  provider: 'turnstile' | 'recaptcha' | 'svg';
+  siteKey: string;
+  challengeId: string | null;
+  svg: string | null;
+  questionHint: string;
+}
+
 export const appointmentApi = {
   // Public routes
   getPublicConfig: () => parsePublicJson<PublicAppointmentConfig>('/api/public/appointments/config'),
+
+  getPublicCaptcha: () => parsePublicJson<PublicCaptchaChallenge>('/api/auth/captcha'),
 
   sendPublicOtp: (payload: {
     mobile: string;
@@ -465,6 +481,7 @@ export const appointmentApi = {
     parsePublicJson<{
       appointment: AppointmentRecord;
       trackingToken: string;
+      slipPrintToken?: string;
       slip: AppointmentConfirmationSlip;
     }>('/api/public/appointments/book', {
       method: 'POST',
@@ -474,28 +491,45 @@ export const appointmentApi = {
 
   trackPublicAppointment: (params: {
     appointmentId?: string;
+    referenceNumber?: string;
     mobile?: string;
     trackingToken?: string;
+    captchaId?: string;
+    captchaAnswer?: string;
+    captchaToken?: string;
   }) => {
     const q = new URLSearchParams();
     if (params.appointmentId) q.set('appointmentId', params.appointmentId);
+    if (params.referenceNumber) q.set('referenceNumber', params.referenceNumber);
     if (params.mobile) q.set('mobile', params.mobile);
     if (params.trackingToken) q.set('trackingToken', params.trackingToken);
+    if (params.captchaId) q.set('captchaId', params.captchaId);
+    if (params.captchaAnswer) q.set('captchaAnswer', params.captchaAnswer);
+    if (params.captchaToken) q.set('captchaToken', params.captchaToken);
     return parsePublicJson<{
       appointment: AppointmentRecord;
       slip: AppointmentConfirmationSlip;
+      slipPrintToken?: string;
     }>(`/api/public/appointments/track?${q.toString()}`);
   },
 
   lookupPublicSlip: (params: {
     appointmentId?: string;
+    referenceNumber?: string;
     mobile?: string;
     trackingToken?: string;
+    captchaId?: string;
+    captchaAnswer?: string;
+    captchaToken?: string;
   }) => {
     const q = new URLSearchParams();
     if (params.appointmentId) q.set('appointmentId', params.appointmentId);
+    if (params.referenceNumber) q.set('referenceNumber', params.referenceNumber);
     if (params.mobile) q.set('mobile', params.mobile);
     if (params.trackingToken) q.set('trackingToken', params.trackingToken);
+    if (params.captchaId) q.set('captchaId', params.captchaId);
+    if (params.captchaAnswer) q.set('captchaAnswer', params.captchaAnswer);
+    if (params.captchaToken) q.set('captchaToken', params.captchaToken);
     return parsePublicJson<AppointmentSlipLookupResponse>(
       `/api/public/appointments/slip-lookup?${q.toString()}`
     );
@@ -503,13 +537,23 @@ export const appointmentApi = {
 
   downloadPublicSlipLookupPdf: async (params: {
     appointmentId?: string;
+    referenceNumber?: string;
     mobile?: string;
     trackingToken?: string;
+    slipPrintToken?: string;
+    captchaId?: string;
+    captchaAnswer?: string;
+    captchaToken?: string;
   }) => {
     const q = new URLSearchParams();
     if (params.appointmentId) q.set('appointmentId', params.appointmentId);
+    if (params.referenceNumber) q.set('referenceNumber', params.referenceNumber);
     if (params.mobile) q.set('mobile', params.mobile);
     if (params.trackingToken) q.set('trackingToken', params.trackingToken);
+    if (params.slipPrintToken) q.set('slipPrintToken', params.slipPrintToken);
+    if (params.captchaId) q.set('captchaId', params.captchaId);
+    if (params.captchaAnswer) q.set('captchaAnswer', params.captchaAnswer);
+    if (params.captchaToken) q.set('captchaToken', params.captchaToken);
     const res = await fetch(
       resolveApiUrl(`/api/public/appointments/slip-lookup.pdf?${q.toString()}`),
       {
@@ -529,9 +573,25 @@ export const appointmentApi = {
         json,
         'Unable to download PDF slip.'
       );
-      const err = new Error(details.message) as Error & { status?: number; code?: string };
+      const structErr =
+        json && typeof json === 'object' && json.error && typeof json.error === 'object'
+          ? (json.error as {
+              code?: string;
+              field?: string | null;
+              step?: number | string;
+              message?: string;
+            })
+          : null;
+      const err = new Error(structErr?.message || details.message) as Error & {
+        status?: number;
+        code?: string;
+        field?: string | null;
+        step?: number | string;
+      };
       err.status = details.status;
-      err.code = details.code;
+      err.code = structErr?.code || details.code;
+      err.field = structErr?.field ?? null;
+      err.step = structErr?.step;
       throw err;
     }
     const blob = await res.blob();
@@ -549,10 +609,18 @@ export const appointmentApi = {
     appointmentId: string;
     mobile?: string;
     trackingToken?: string;
+    slipPrintToken?: string;
+    captchaId?: string;
+    captchaAnswer?: string;
+    captchaToken?: string;
   }) => {
     const q = new URLSearchParams();
     if (params.mobile) q.set('mobile', params.mobile);
     if (params.trackingToken) q.set('trackingToken', params.trackingToken);
+    if (params.slipPrintToken) q.set('slipPrintToken', params.slipPrintToken);
+    if (params.captchaId) q.set('captchaId', params.captchaId);
+    if (params.captchaAnswer) q.set('captchaAnswer', params.captchaAnswer);
+    if (params.captchaToken) q.set('captchaToken', params.captchaToken);
     const res = await fetch(
       resolveApiUrl(
         `/api/public/appointments/${encodeURIComponent(params.appointmentId)}/slip.pdf?${q.toString()}`
@@ -574,9 +642,25 @@ export const appointmentApi = {
         json,
         'Unable to download PDF slip.'
       );
-      const err = new Error(details.message) as Error & { status?: number; code?: string };
+      const structErr =
+        json && typeof json === 'object' && json.error && typeof json.error === 'object'
+          ? (json.error as {
+              code?: string;
+              field?: string | null;
+              step?: number | string;
+              message?: string;
+            })
+          : null;
+      const err = new Error(structErr?.message || details.message) as Error & {
+        status?: number;
+        code?: string;
+        field?: string | null;
+        step?: number | string;
+      };
       err.status = details.status;
-      err.code = details.code;
+      err.code = structErr?.code || details.code;
+      err.field = structErr?.field ?? null;
+      err.step = structErr?.step;
       throw err;
     }
     const blob = await res.blob();

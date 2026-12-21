@@ -1,9 +1,10 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertCircle,
   Download,
   FileText,
   Printer,
+  RefreshCw,
   RotateCcw,
   Search,
   ShieldCheck,
@@ -19,6 +20,7 @@ import {
 } from '../services/formatters';
 import { Button } from './Button';
 import { AppointmentConfirmationSlipCard } from './AppointmentConfirmationSlipCard';
+import { useLanguage } from '../i18n/translations';
 
 export interface AppointmentSlipViewerProps {
   mode: 'public' | 'staff';
@@ -31,7 +33,6 @@ export interface AppointmentSlipViewerProps {
   className?: string;
 }
 
-type PublicSearchMethod = 'token' | 'id_mobile';
 type StaffSearchField = 'auto' | 'appointmentId' | 'trackingToken' | 'mobile';
 
 function sanitizeMobile10(raw: string): string {
@@ -51,30 +52,66 @@ export const AppointmentSlipViewer: React.FC<AppointmentSlipViewerProps> = ({
   onScanQrClick,
   className = '',
 }) => {
-  const [publicMethod, setPublicMethod] = useState<PublicSearchMethod>(
-    initialAppointmentId && initialMobile && !initialTrackingToken ? 'id_mobile' : 'token'
-  );
+  const { t } = useLanguage();
+  const ts = t.trackSlip;
   const [staffField, setStaffField] = useState<StaffSearchField>('auto');
   const [staffQuery, setStaffQuery] = useState(initialQuery);
   const [appointmentId, setAppointmentId] = useState(initialAppointmentId.toUpperCase());
   const [trackingToken, setTrackingToken] = useState(initialTrackingToken);
   const [mobile, setMobile] = useState(sanitizeMobile10(initialMobile));
 
+  const [captchaId, setCaptchaId] = useState<string | null>(null);
+  const [captchaSvg, setCaptchaSvg] = useState<string | null>(null);
+  const [captchaHint, setCaptchaHint] = useState('');
+  const [captchaAnswer, setCaptchaAnswer] = useState('');
+  const [captchaLoading, setCaptchaLoading] = useState(false);
+  const [captchaError, setCaptchaError] = useState<string | null>(null);
+
   const [loading, setLoading] = useState(false);
   const [downloadingPdf, setDownloadingPdf] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [errorField, setErrorField] = useState<string | null>(null);
   const [results, setResults] = useState<AppointmentSlipLookupMatch[]>([]);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [lastPublicLookupParams, setLastPublicLookupParams] = useState<{
     appointmentId?: string;
     trackingToken?: string;
     mobile?: string;
+    slipPrintToken?: string;
   } | null>(null);
 
   const activeMatch = results[selectedIndex] || null;
 
+  const loadCaptcha = useCallback(async () => {
+    if (mode !== 'public') return;
+    setCaptchaLoading(true);
+    setCaptchaError(null);
+    setCaptchaAnswer('');
+    try {
+      const challenge = await appointmentApi.getPublicCaptcha();
+      setCaptchaId(challenge.challengeId);
+      setCaptchaSvg(challenge.svg);
+      setCaptchaHint(challenge.questionHint || '');
+    } catch {
+      setCaptchaId(null);
+      setCaptchaSvg(null);
+      setCaptchaError(
+        ts?.captchaLoadError || 'Could not load security code. Please retry.'
+      );
+    } finally {
+      setCaptchaLoading(false);
+    }
+  }, [mode, ts?.captchaLoadError]);
+
+  useEffect(() => {
+    if (mode === 'public' && !captchaId && !captchaLoading && !captchaError) {
+      void loadCaptcha();
+    }
+  }, [mode, captchaId, captchaLoading, captchaError, loadCaptcha]);
+
   const handleReset = useCallback(() => {
     setError(null);
+    setErrorField(null);
     setResults([]);
     setSelectedIndex(0);
     setLastPublicLookupParams(null);
@@ -82,7 +119,9 @@ export const AppointmentSlipViewer: React.FC<AppointmentSlipViewerProps> = ({
     setAppointmentId('');
     setTrackingToken('');
     setMobile('');
-  }, []);
+    setCaptchaAnswer('');
+    if (mode === 'public') void loadCaptcha();
+  }, [mode, loadCaptcha]);
 
   const handleSearch = useCallback(
     async (e: React.FormEvent) => {
@@ -125,56 +164,81 @@ export const AppointmentSlipViewer: React.FC<AppointmentSlipViewerProps> = ({
         return;
       }
 
-      // Public mode: require Tracking Token OR exact Appointment ID + 10-digit Mobile
+      // Public mode: ALWAYS require Reference/ID (or Tracking Token) + registered 10-digit Mobile + CAPTCHA
       const cleanAppId = appointmentId.trim().toUpperCase();
       const cleanToken = trackingToken.trim();
       const cleanMobile = sanitizeMobile10(mobile);
+      const cleanCaptcha = captchaAnswer.trim();
 
-      if (publicMethod === 'token') {
-        if (!cleanToken) {
-          setError('Enter the Tracking Token from your confirmation slip.');
-          return;
-        }
-        if (cleanMobile && !/^[6-9]\d{9}$/.test(cleanMobile)) {
-          setError('Enter a valid 10-digit Indian mobile number.');
-          return;
-        }
-      } else {
-        if (!cleanAppId || !/^[6-9]\d{9}$/.test(cleanMobile)) {
-          setError('Enter both your Appointment ID and registered 10-digit Mobile Number.');
-          return;
-        }
+      if (!cleanAppId && !cleanToken) {
+        setErrorField('appointmentId');
+        setError(
+          ts?.errRefAndMobileRequired ||
+            'Enter both your Reference / Appointment ID (or Tracking Token) and registered 10-digit mobile number.'
+        );
+        return;
+      }
+      if (!/^[6-9]\d{9}$/.test(cleanMobile)) {
+        setErrorField('mobile');
+        setError(
+          cleanMobile
+            ? ts?.errInvalidMobile || 'Enter a valid 10-digit Indian mobile number starting with 6-9.'
+            : ts?.errRefAndMobileRequired ||
+                'Enter both your Reference / Appointment ID and registered 10-digit mobile number.'
+        );
+        return;
+      }
+      if (!captchaId || !cleanCaptcha) {
+        setErrorField('captchaAnswer');
+        setError(ts?.errCaptchaRequired || 'Enter the security code shown above to continue.');
+        return;
       }
 
-      const params =
-        publicMethod === 'token'
-          ? {
-              trackingToken: cleanToken,
-              appointmentId: cleanAppId || undefined,
-              mobile: cleanMobile || undefined,
-            }
-          : {
-              appointmentId: cleanAppId,
-              mobile: cleanMobile,
-            };
+      const params = {
+        appointmentId: cleanAppId || undefined,
+        trackingToken: cleanToken || undefined,
+        mobile: cleanMobile,
+        captchaId,
+        captchaAnswer: cleanCaptcha,
+      };
 
+      setErrorField(null);
       setLoading(true);
       try {
         const res = await appointmentApi.lookupPublicSlip(params);
         const list = Array.isArray(res.results) && res.results.length > 0 ? res.results : [res];
         setResults(list);
         setSelectedIndex(0);
-        setLastPublicLookupParams(params);
+        const resolvedPrintToken =
+          (res as { slipPrintToken?: string }).slipPrintToken || list[0]?.slipPrintToken;
+        setLastPublicLookupParams({
+          appointmentId: cleanAppId || list[0]?.slip?.appointmentId,
+          trackingToken: cleanToken || undefined,
+          mobile: cleanMobile,
+          slipPrintToken: resolvedPrintToken,
+        });
+        setCaptchaAnswer('');
+        setCaptchaId(null);
       } catch (err) {
         setLastPublicLookupParams(null);
-        setError(
-          err instanceof Error ? err.message : 'No matching appointment slip found.'
-        );
+        const struct = err as { code?: string; field?: string | null; status?: number; message?: string };
+        setErrorField(struct?.field ?? null);
+        if (struct?.code === 'SLIP_NOT_FOUND' || struct?.status === 404) {
+          setError(
+            ts?.errNotFound ||
+              'No matching appointment slip found. Please check your reference number and registered mobile number.'
+          );
+        } else if (struct?.status === 429 || String(struct?.code || '').startsWith('RATE_LIMITED')) {
+          setError(ts?.errRateLimited || 'Too many lookup attempts. Please wait a few minutes and retry.');
+        } else {
+          setError(struct?.message || ts?.errGeneric || 'No matching appointment slip found.');
+        }
+        void loadCaptcha();
       } finally {
         setLoading(false);
       }
     },
-    [mode, staffField, staffQuery, publicMethod, appointmentId, trackingToken, mobile]
+    [mode, staffField, staffQuery, appointmentId, trackingToken, mobile, captchaId, captchaAnswer, ts, loadCaptcha]
   );
 
   const handlePrint = useCallback(() => {
@@ -192,17 +256,19 @@ export const AppointmentSlipViewer: React.FC<AppointmentSlipViewerProps> = ({
         await appointmentApi.downloadAdminSlipPdf(activeMatch.slip.appointmentId);
       } else if (lastPublicLookupParams) {
         await appointmentApi.downloadPublicSlipLookupPdf({
-          ...lastPublicLookupParams,
           appointmentId:
             lastPublicLookupParams.appointmentId || activeMatch.slip.appointmentId,
+          trackingToken: lastPublicLookupParams.trackingToken,
+          mobile: lastPublicLookupParams.mobile,
+          slipPrintToken: lastPublicLookupParams.slipPrintToken,
         });
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to download PDF slip.');
+      setError(err instanceof Error ? err.message : ts?.errGeneric || 'Unable to download PDF slip.');
     } finally {
       setDownloadingPdf(false);
     }
-  }, [activeMatch, mode, lastPublicLookupParams]);
+  }, [activeMatch, mode, lastPublicLookupParams, ts?.errGeneric]);
 
   const paymentBadgeLabel =
     activeMatch?.ledger?.paymentStatus ||
@@ -238,43 +304,10 @@ export const AppointmentSlipViewer: React.FC<AppointmentSlipViewerProps> = ({
           {mode === 'public' && (
             <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700">
               <ShieldCheck className="h-3.5 w-3.5" />
-              Privacy-Protected Lookup
+              {ts?.maskedBadge || 'Privacy-Protected Lookup'}
             </span>
           )}
         </div>
-
-        {mode === 'public' && (
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                setPublicMethod('token');
-                setError(null);
-              }}
-              className={`h-9 rounded-lg text-xs font-semibold border transition-colors ${
-                publicMethod === 'token'
-                  ? 'bg-[#0D2A6C] text-white border-[#0D2A6C]'
-                  : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-              }`}
-            >
-              Use Tracking Token
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setPublicMethod('id_mobile');
-                setError(null);
-              }}
-              className={`h-9 rounded-lg text-xs font-semibold border transition-colors ${
-                publicMethod === 'id_mobile'
-                  ? 'bg-[#0D2A6C] text-white border-[#0D2A6C]'
-                  : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-              }`}
-            >
-              Appointment ID + Mobile
-            </button>
-          </div>
-        )}
 
         <form onSubmit={handleSearch} className="space-y-3">
           {mode === 'staff' ? (
@@ -322,72 +355,124 @@ export const AppointmentSlipViewer: React.FC<AppointmentSlipViewerProps> = ({
             </div>
           ) : (
             <div className="space-y-3">
-              {publicMethod === 'token' ? (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-800 mb-1">
-                      Tracking Token <span className="text-[#E61C24]">*</span>
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      autoComplete="off"
-                      spellCheck={false}
-                      value={trackingToken}
-                      onChange={(e) => setTrackingToken(e.target.value.trim())}
-                      placeholder="Paste private tracking token"
-                      className="w-full h-10 px-3 text-sm font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-[#0D2A6C]"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-800 mb-1">
-                      Appointment ID (Optional)
-                    </label>
-                    <input
-                      type="text"
-                      autoComplete="off"
-                      spellCheck={false}
-                      value={appointmentId}
-                      onChange={(e) => setAppointmentId(e.target.value.toUpperCase())}
-                      placeholder="e.g. MAP-2026-27-000001"
-                      className="w-full h-10 px-3 text-sm font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-[#0D2A6C]"
-                    />
-                  </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-800 mb-1">
+                    {ts?.referenceLabel || 'Appointment ID / Reference Number'}{' '}
+                    <span className="text-[#E61C24]">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    autoComplete="off"
+                    spellCheck={false}
+                    value={appointmentId}
+                    onChange={(e) => {
+                      setAppointmentId(e.target.value.toUpperCase());
+                      if (errorField === 'appointmentId') setErrorField(null);
+                    }}
+                    placeholder={ts?.referencePlaceholder || 'e.g. MAP-2026-27-000001'}
+                    className={`w-full h-10 px-3 text-sm font-mono bg-white border rounded-lg focus:outline-none focus:border-[#0D2A6C] ${
+                      errorField === 'appointmentId' ? 'border-[#E61C24]' : 'border-slate-300'
+                    }`}
+                  />
                 </div>
-              ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-800 mb-1">
-                      Appointment ID <span className="text-[#E61C24]">*</span>
-                    </label>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-800 mb-1">
+                    {ts?.mobileLabel || 'Registered Mobile Number'}{' '}
+                    <span className="text-[#E61C24]">*</span>
+                  </label>
+                  <input
+                    type="tel"
+                    required
+                    inputMode="numeric"
+                    autoComplete="off"
+                    value={mobile}
+                    onChange={(e) => {
+                      setMobile(sanitizeMobile10(e.target.value));
+                      if (errorField === 'mobile') setErrorField(null);
+                    }}
+                    placeholder={ts?.mobilePlaceholder || '10-digit mobile number'}
+                    className={`w-full h-10 px-3 text-sm font-mono bg-white border rounded-lg focus:outline-none focus:border-[#0D2A6C] ${
+                      errorField === 'mobile' ? 'border-[#E61C24]' : 'border-slate-300'
+                    }`}
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-800 mb-1">
+                  {ts?.trackingTokenLabel || 'Tracking Token (Optional)'}
+                </label>
+                <input
+                  type="text"
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={trackingToken}
+                  onChange={(e) => setTrackingToken(e.target.value.trim())}
+                  placeholder={
+                    ts?.trackingTokenPlaceholder || 'Optional token from your slip or QR'
+                  }
+                  className="w-full h-10 px-3 text-sm font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-[#0D2A6C]"
+                />
+              </div>
+
+              <div className="space-y-2 p-3 rounded-lg bg-slate-50 border border-slate-200">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-semibold text-slate-800">
+                    {ts?.captchaLabel || 'Security Code (CAPTCHA)'}{' '}
+                    <span className="text-[#E61C24]">*</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => void loadCaptcha()}
+                    disabled={captchaLoading}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0D2A6C] hover:underline disabled:opacity-50"
+                  >
+                    <RefreshCw className={`h-3 w-3 ${captchaLoading ? 'animate-spin' : ''}`} />
+                    {ts?.captchaRefresh || 'New code'}
+                  </button>
+                </div>
+                {captchaLoading ? (
+                  <div className="h-12 rounded-md border border-slate-200 bg-white flex items-center justify-center text-xs text-slate-500">
+                    {ts?.captchaLoading || 'Loading security code...'}
+                  </div>
+                ) : captchaError ? (
+                  <div className="p-2 rounded-md border border-[#E61C24]/25 bg-[#E61C24]/5 text-xs text-[#E61C24] flex items-center justify-between gap-2">
+                    <span>{captchaError}</span>
+                    <button
+                      type="button"
+                      onClick={() => void loadCaptcha()}
+                      className="font-semibold underline shrink-0"
+                    >
+                      {ts?.retryBtn || 'Retry'}
+                    </button>
+                  </div>
+                ) : captchaSvg ? (
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                    <img
+                      src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(captchaSvg)}`}
+                      alt={captchaHint || 'CAPTCHA challenge'}
+                      className="h-12 w-[170px] rounded border border-slate-300 bg-white shrink-0 object-contain"
+                    />
                     <input
                       type="text"
                       required
                       autoComplete="off"
                       spellCheck={false}
-                      value={appointmentId}
-                      onChange={(e) => setAppointmentId(e.target.value.toUpperCase())}
-                      placeholder="e.g. MAP-2026-27-000001"
-                      className="w-full h-10 px-3 text-sm font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-[#0D2A6C]"
+                      value={captchaAnswer}
+                      onChange={(e) => {
+                        setCaptchaAnswer(e.target.value.toUpperCase());
+                        if (errorField === 'captchaAnswer') setErrorField(null);
+                      }}
+                      placeholder={ts?.captchaPlaceholder || 'Enter code shown'}
+                      className={`flex-1 h-10 px-3 text-sm font-mono uppercase bg-white border rounded-lg focus:outline-none focus:border-[#0D2A6C] ${
+                        errorField === 'captchaAnswer' ? 'border-[#E61C24]' : 'border-slate-300'
+                      }`}
                     />
                   </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-800 mb-1">
-                      Registered Mobile Number <span className="text-[#E61C24]">*</span>
-                    </label>
-                    <input
-                      type="tel"
-                      required
-                      inputMode="numeric"
-                      autoComplete="off"
-                      value={mobile}
-                      onChange={(e) => setMobile(sanitizeMobile10(e.target.value))}
-                      placeholder="10-digit mobile number"
-                      className="w-full h-10 px-3 text-sm font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-[#0D2A6C]"
-                    />
-                  </div>
-                </div>
-              )}
+                ) : null}
+              </div>
 
               <div className="flex flex-wrap items-center gap-2">
                 <Button
@@ -396,11 +481,13 @@ export const AppointmentSlipViewer: React.FC<AppointmentSlipViewerProps> = ({
                   loading={loading}
                   icon={<Search className="h-3.5 w-3.5" />}
                 >
-                  Find Slip
+                  {loading
+                    ? ts?.lookingUp || 'Checking booking...'
+                    : ts?.findSlipBtn || 'Find Slip'}
                 </Button>
                 {onScanQrClick && (
                   <Button type="button" variant="outline" onClick={onScanQrClick}>
-                    Scan QR
+                    {ts?.scanQr || 'Scan QR'}
                   </Button>
                 )}
                 {results.length > 0 && (
@@ -410,12 +497,13 @@ export const AppointmentSlipViewer: React.FC<AppointmentSlipViewerProps> = ({
                     onClick={handleReset}
                     icon={<RotateCcw className="h-3.5 w-3.5" />}
                   >
-                    Clear
+                    {ts?.clearBtn || 'Clear'}
                   </Button>
                 )}
               </div>
               <p className="text-[11px] text-slate-500">
-                For privacy protection, sensitive details such as full mobile number, customer ID, and internal remarks are masked on public lookups.
+                {ts?.privacyNote ||
+                  'For privacy protection, sensitive details such as full mobile number, customer ID, and internal remarks are masked on public lookups.'}
               </p>
             </div>
           )}
@@ -424,10 +512,29 @@ export const AppointmentSlipViewer: React.FC<AppointmentSlipViewerProps> = ({
         {error && (
           <div
             role="alert"
-            className="p-3 rounded-lg bg-[#E61C24]/5 border border-[#E61C24]/25 text-xs text-[#E61C24] flex items-start gap-2"
+            className="p-3 rounded-lg bg-[#E61C24]/5 border border-[#E61C24]/25 text-xs text-[#E61C24] flex flex-col gap-2"
           >
-            <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
-            <span>{error}</span>
+            <div className="flex items-start gap-2">
+              <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+              <span>{error}</span>
+            </div>
+            {mode === 'public' && (
+              <div className="flex justify-end">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setError(null);
+                    setErrorField(null);
+                    void loadCaptcha();
+                  }}
+                  icon={<RefreshCw className="h-3.5 w-3.5" />}
+                >
+                  {ts?.retryBtn || 'Retry'}
+                </Button>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -464,8 +571,12 @@ export const AppointmentSlipViewer: React.FC<AppointmentSlipViewerProps> = ({
           {/* Action Bar (hidden when printing) */}
           <div className="no-print print:hidden flex flex-wrap items-center justify-between gap-2 bg-slate-50 dark:bg-[#070D1F] border border-slate-200 dark:border-slate-800 rounded-lg px-3.5 py-2.5">
             <div className="text-xs font-mono font-semibold text-slate-700 dark:text-slate-200">
-              {activeMatch.slip.appointmentId} · {activeMatch.slip.status}
-              {activeMatch.masked ? ' · Masked Public Copy' : ' · Full Staff Copy'}
+              {activeMatch.slip.appointmentId} ·{' '}
+              {ts?.statusLabels?.[activeMatch.slip.status.toUpperCase()] ||
+                activeMatch.slip.status}
+              {activeMatch.masked
+                ? ` · ${ts?.maskedBadge || 'Masked Public Copy'}`
+                : ` · ${ts?.staffBadge || 'Full Staff Copy'}`}
             </div>
             <div className="flex items-center gap-2">
               <Button
@@ -475,7 +586,7 @@ export const AppointmentSlipViewer: React.FC<AppointmentSlipViewerProps> = ({
                 onClick={handlePrint}
                 icon={<Printer className="h-3.5 w-3.5" />}
               >
-                Print Slip
+                {ts?.printSlipBtn || 'Print Slip'}
               </Button>
               <Button
                 type="button"
@@ -485,13 +596,13 @@ export const AppointmentSlipViewer: React.FC<AppointmentSlipViewerProps> = ({
                 onClick={() => void handleDownloadPdf()}
                 icon={<Download className="h-3.5 w-3.5" />}
               >
-                Download PDF
+                {ts?.downloadPdfBtn || 'Download PDF'}
               </Button>
             </div>
           </div>
 
           {/* Concise Slip Key-Field Strip */}
-          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2.5 bg-white text-neutral-950 border border-slate-300 print:border-neutral-950 rounded-lg p-3 text-xs">
+          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2.5 bg-white text-neutral-950 border border-slate-300 print:border-neutral-950 rounded-lg p-3 text-xs break-inside-avoid">
             <div>
               <div className="text-[10px] font-semibold uppercase tracking-wide text-neutral-500">
                 CID
