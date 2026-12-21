@@ -435,3 +435,57 @@ test('Public booking Step 1 & Step 2 UI guards and EN/BN/HI disabled reasons are
   }
   assert.equal(TRANSLATIONS.en.publicBooking?.sendOtpDisabledReason, 'Enter a valid 10-digit mobile number.');
 });
+
+test('Public booking permanent sequence lock: 1 Mobile & OTP -> 2 Select Services -> 3 Date & Slot -> 4 Review -> 5 Confirm', () => {
+  const pageSrc = fs.readFileSync(
+    path.resolve('frontend/pages/PublicAppointmentBookingPage.tsx'),
+    'utf8'
+  );
+  const apiSrc = fs.readFileSync(
+    path.resolve('frontend/services/appointmentApi.ts'),
+    'utf8'
+  );
+  const routesSrc = fs.readFileSync(
+    path.resolve('server/appointmentRoutes.ts'),
+    'utf8'
+  );
+  const vercelCfg = JSON.parse(fs.readFileSync(path.resolve('vercel.json'), 'utf8')) as {
+    headers?: Array<{ source: string; headers: Array<{ key: string; value: string }> }>;
+  };
+
+  // 1. Exact ordered wizard steps
+  const idx1 = pageSrc.indexOf("{ step: 1, label: 'Mobile & OTP' }");
+  const idx2 = pageSrc.indexOf("{ step: 2, label: 'Select Services' }");
+  const idx3 = pageSrc.indexOf("{ step: 3, label: 'Date & Slot' }");
+  const idx4 = pageSrc.indexOf("{ step: 4, label: 'Review' }");
+  const idx5 = pageSrc.indexOf("{ step: 5, label: 'Confirm' }");
+  assert.ok(
+    idx1 > 0 && idx2 > idx1 && idx3 > idx2 && idx4 > idx3 && idx5 > idx4,
+    'Wizard steps must stay in exact order: 1 Mobile & OTP -> 2 Select Services -> 3 Date & Slot -> 4 Review -> 5 Confirm'
+  );
+
+  // 2. Top stepper enforces forward lock & clamps invalid/expired steps
+  assert.ok(pageSrc.includes('const canOpenWizardStep ='));
+  assert.ok(pageSrc.includes('disabled={!canOpen}'));
+  assert.ok(pageSrc.includes('if (currentStep >= 2 && !step1Done)'));
+  assert.ok(pageSrc.includes('else if (currentStep >= 3 && !step2Done)'));
+  assert.ok(pageSrc.includes('else if (currentStep >= 4 && !step3Done)'));
+
+  // 3. Old deadlock error string must never exist in active source files
+  const legacyErr = 'Please select a service before requesting OTP';
+  assert.equal(pageSrc.includes(legacyErr), false, 'Legacy error string must not exist in PublicAppointmentBookingPage.tsx');
+  assert.equal(apiSrc.includes(legacyErr), false, 'Legacy error string must not exist in appointmentApi.ts');
+  assert.equal(routesSrc.includes(legacyErr), false, 'Legacy error string must not exist in server/appointmentRoutes.ts');
+
+  // 4. vercel.json prevents stale cached index.html in normal browser profiles
+  const hasNoStoreFor = (src: string) =>
+    Boolean(
+      vercelCfg.headers?.some(
+        (rule) =>
+          rule.source === src &&
+          rule.headers.some((h) => h.key.toLowerCase() === 'cache-control' && h.value.includes('no-store'))
+      )
+    );
+  assert.ok(hasNoStoreFor('/'), 'vercel.json must send Cache-Control no-store for /');
+  assert.ok(hasNoStoreFor('/index.html'), 'vercel.json must send Cache-Control no-store for /index.html');
+});

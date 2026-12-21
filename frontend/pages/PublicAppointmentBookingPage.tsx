@@ -961,6 +961,24 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
   const step3Done = Boolean((selectedDate || minDate) && effectiveSlotStart);
   const canConfirmBooking = Boolean(config && step1Done && step2Done && step3Done);
 
+  const canOpenWizardStep = (step: BookingWizardStep): boolean => {
+    if (step === 1) return true;
+    if (step === 2) return step1Done;
+    if (step === 3) return step1Done && step2Done;
+    return step1Done && step2Done && step3Done;
+  };
+
+  useEffect(() => {
+    if (!config || confirmedSlip) return;
+    if (currentStep >= 2 && !step1Done) {
+      setCurrentStep(1);
+    } else if (currentStep >= 3 && !step2Done) {
+      setCurrentStep(2);
+    } else if (currentStep >= 4 && !step3Done) {
+      setCurrentStep(3);
+    }
+  }, [config, confirmedSlip, currentStep, step1Done, step2Done, step3Done]);
+
   return (
     <div className="min-h-screen bg-[#F4F6FA] text-[#0B132B] flex flex-col">
       {/* Top Official Header */}
@@ -1283,6 +1301,7 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
               <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
                 {WIZARD_STEPS.map((item) => {
                   const isActive = currentStep === item.step;
+                  const canOpen = canOpenWizardStep(item.step);
                   const isCompleted =
                     (item.step === 1 && step1Done && currentStep > 1) ||
                     (item.step === 2 && step2Done && currentStep > 2) ||
@@ -1292,13 +1311,27 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                     <button
                       key={item.step}
                       type="button"
-                      onClick={() => setCurrentStep(item.step)}
+                      disabled={!canOpen}
+                      onClick={() => {
+                        if (canOpen) setCurrentStep(item.step);
+                      }}
+                      title={
+                        canOpen
+                          ? undefined
+                          : !step1Done
+                            ? 'Complete Step 1 (Mobile, OTP & Name) first.'
+                            : !step2Done
+                              ? 'Select at least one service in Step 2 first.'
+                              : 'Select a date and slot in Step 3 first.'
+                      }
                       className={`flex items-center gap-2 px-3 py-2 rounded-lg border text-left transition-colors ${
                         isActive
                           ? 'bg-[#0B132B] text-white border-[#0B132B]'
                           : isCompleted
                             ? 'bg-emerald-50 text-emerald-900 border-emerald-200 hover:bg-emerald-100/70'
-                            : 'bg-[#F4F6FA] text-slate-700 border-slate-200 hover:bg-slate-100'
+                            : canOpen
+                              ? 'bg-[#F4F6FA] text-slate-700 border-slate-200 hover:bg-slate-100'
+                              : 'bg-[#F4F6FA] text-slate-400 border-slate-200 opacity-60 cursor-not-allowed'
                       }`}
                     >
                       <span
