@@ -4,6 +4,7 @@ import type { LpgCrmConsumerSnapshot, LpgOverviewPayload } from '../../services/
 import { lpgApi } from '../../services/lpgApi';
 import { resolveLpgCustomerName, type LpgTabKey } from './LpgSubPanelsA';
 import type { LpgComplaintRecord, LpgPaymentCategory, LpgPaymentMode } from '../../../shared/lpgTypes';
+import { FormField, LPG_FORM_GRID_CLASS, LPG_INPUT_CLASS } from './FormField';
 
 interface PanelsBProps {
   tab: LpgTabKey;
@@ -126,17 +127,56 @@ export const LpgSubPanelsB: React.FC<PanelsBProps> = ({
                   note: fuNote,
                 }).then(() => { setFuNote(''); return onRefresh('Follow-up logged.'); }).catch((err) => onError((err as Error).message));
               }}
-              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-4 flex flex-wrap gap-2 text-xs"
+              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-4 space-y-3 text-xs"
             >
-              <select value={fuConnId || data.connections[0]?.connectionId || ''} onChange={(e) => setFuConnId(e.target.value)} className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950">
-                <option value="">Select Connection...</option>
-                {data.connections.map((c) => <option key={c.connectionId} value={c.connectionId}>{c.consumerNumber}</option>)}
-              </select>
-              <select value={fuChannel} onChange={(e) => setFuChannel(e.target.value as typeof fuChannel)} className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950">
-                <option>Phone Call</option><option>SMS</option><option>WhatsApp</option><option>Walk-in</option>
-              </select>
-              <input value={fuNote} onChange={(e) => setFuNote(e.target.value)} placeholder="Follow-up note..." className="flex-1 min-w-[200px] px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950" />
-              <button type="submit" className="px-4 py-2 rounded bg-[#0D2A6C] text-white font-semibold cursor-pointer">Save Follow-up</button>
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Log Customer Follow-up</h2>
+              <div className={LPG_FORM_GRID_CLASS}>
+                <FormField label="LPG Connection" htmlFor="fu-conn-id" required>
+                  <select
+                    id="fu-conn-id"
+                    value={fuConnId || data.connections[0]?.connectionId || ''}
+                    onChange={(e) => setFuConnId(e.target.value)}
+                    className={LPG_INPUT_CLASS}
+                  >
+                    <option value="">Select Connection...</option>
+                    {data.connections.map((c) => (
+                      <option key={c.connectionId} value={c.connectionId}>
+                        {c.consumerNumber}
+                      </option>
+                    ))}
+                  </select>
+                </FormField>
+                <FormField label="Follow-up Channel" htmlFor="fu-channel" required>
+                  <select
+                    id="fu-channel"
+                    value={fuChannel}
+                    onChange={(e) => setFuChannel(e.target.value as typeof fuChannel)}
+                    className={LPG_INPUT_CLASS}
+                  >
+                    <option>Phone Call</option>
+                    <option>SMS</option>
+                    <option>WhatsApp</option>
+                    <option>Walk-in</option>
+                  </select>
+                </FormField>
+                <FormField label="Follow-up Note" htmlFor="fu-note" required className="md:col-span-2">
+                  <input
+                    id="fu-note"
+                    value={fuNote}
+                    onChange={(e) => setFuNote(e.target.value)}
+                    placeholder="Enter follow-up summary or customer response"
+                    className={LPG_INPUT_CLASS}
+                  />
+                </FormField>
+              </div>
+              <div className="pt-1 flex flex-wrap items-center gap-2">
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded bg-[#0D2A6C] hover:bg-[#091f50] text-white font-semibold cursor-pointer"
+                >
+                  Save Follow-up
+                </button>
+              </div>
             </form>
           )}
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-auto">
@@ -164,23 +204,89 @@ export const LpgSubPanelsB: React.FC<PanelsBProps> = ({
                   e.preventDefault();
                   void lpgApi.createService({ name: svcName, category: 'LPG Service', unitPrice: Number(svcPrice) || 0 }).then(() => { setSvcName(''); setSvcPrice('0'); return onRefresh('LPG service saved.'); }).catch((err) => onError((err as Error).message));
                 }}
-                className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-4 flex gap-2"
+                className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-4 space-y-3 min-w-0"
               >
-                <input value={svcName} onChange={(e) => setSvcName(e.target.value)} placeholder="Service name" className="flex-1 px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950" />
-                <input type="number" value={svcPrice} onChange={(e) => setSvcPrice(e.target.value)} placeholder="Fee ₹" className="w-24 px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono" />
-                <button type="submit" className="px-3 py-2 rounded bg-[#0D2A6C] text-white font-semibold cursor-pointer">Add Service</button>
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Add LPG Service</h2>
+                <div className={LPG_FORM_GRID_CLASS}>
+                  <FormField label="Service Name" htmlFor="svc-name" required>
+                    <input
+                      id="svc-name"
+                      value={svcName}
+                      onChange={(e) => setSvcName(e.target.value)}
+                      placeholder="e.g. e-KYC Assistance"
+                      className={LPG_INPUT_CLASS}
+                    />
+                  </FormField>
+                  <FormField label="Service Fee (₹)" htmlFor="svc-price" required>
+                    <input
+                      id="svc-price"
+                      type="number"
+                      min={0}
+                      value={svcPrice}
+                      onChange={(e) => setSvcPrice(e.target.value)}
+                      placeholder="0"
+                      className={`${LPG_INPUT_CLASS} font-mono tabular-nums`}
+                    />
+                  </FormField>
+                </div>
+                <div className="pt-1 flex flex-wrap items-center gap-2">
+                  <button
+                    type="submit"
+                    className="px-4 py-2 rounded bg-[#0D2A6C] hover:bg-[#091f50] text-white font-semibold cursor-pointer"
+                  >
+                    Add Service
+                  </button>
+                </div>
               </form>
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
                   void lpgApi.createProduct({ name: prdName, category: 'Accessory', unitPrice: Number(prdPrice) || 0, stockQty: Number(prdQty) || 0, reorderLevel: 5 }).then(() => { setPrdName(''); setPrdPrice('0'); setPrdQty('0'); return onRefresh('LPG product saved.'); }).catch((err) => onError((err as Error).message));
                 }}
-                className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-4 flex gap-2"
+                className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-4 space-y-3 min-w-0"
               >
-                <input value={prdName} onChange={(e) => setPrdName(e.target.value)} placeholder="Product name" className="flex-1 px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950" />
-                <input type="number" value={prdPrice} onChange={(e) => setPrdPrice(e.target.value)} placeholder="MRP ₹" className="w-20 px-2 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono" />
-                <input type="number" value={prdQty} onChange={(e) => setPrdQty(e.target.value)} placeholder="Qty" className="w-16 px-2 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono" />
-                <button type="submit" className="px-3 py-2 rounded bg-[#0D2A6C] text-white font-semibold cursor-pointer">Add Product</button>
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Add LPG Product / Accessory</h2>
+                <div className={LPG_FORM_GRID_CLASS}>
+                  <FormField label="Product Name" htmlFor="prd-name" required className="md:col-span-2">
+                    <input
+                      id="prd-name"
+                      value={prdName}
+                      onChange={(e) => setPrdName(e.target.value)}
+                      placeholder="e.g. Suraksha Hose Pipe"
+                      className={LPG_INPUT_CLASS}
+                    />
+                  </FormField>
+                  <FormField label="MRP / Unit Price (₹)" htmlFor="prd-price" required>
+                    <input
+                      id="prd-price"
+                      type="number"
+                      min={0}
+                      value={prdPrice}
+                      onChange={(e) => setPrdPrice(e.target.value)}
+                      placeholder="0"
+                      className={`${LPG_INPUT_CLASS} font-mono tabular-nums`}
+                    />
+                  </FormField>
+                  <FormField label="Opening Stock Qty" htmlFor="prd-qty" required>
+                    <input
+                      id="prd-qty"
+                      type="number"
+                      min={0}
+                      value={prdQty}
+                      onChange={(e) => setPrdQty(e.target.value)}
+                      placeholder="0"
+                      className={`${LPG_INPUT_CLASS} font-mono tabular-nums`}
+                    />
+                  </FormField>
+                </div>
+                <div className="pt-1 flex flex-wrap items-center gap-2">
+                  <button
+                    type="submit"
+                    className="px-4 py-2 rounded bg-[#0D2A6C] hover:bg-[#091f50] text-white font-semibold cursor-pointer"
+                  >
+                    Add Product
+                  </button>
+                </div>
               </form>
             </div>
           )}
@@ -236,18 +342,81 @@ export const LpgSubPanelsB: React.FC<PanelsBProps> = ({
                   chargeAmount: Number(repCost) || 0,
                 }).then(() => { setRepItem(''); setRepOld(''); setRepNew(''); setRepReason(''); setRepCost('0'); return onRefresh('Immutable replacement logged.'); }).catch((err) => onError((err as Error).message));
               }}
-              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-4 grid grid-cols-1 md:grid-cols-3 gap-2 text-xs"
+              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-4 space-y-3 text-xs"
             >
-              <select value={repConnId || data.connections[0]?.connectionId || ''} onChange={(e) => setRepConnId(e.target.value)} className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950">
-                <option value="">Select Connection...</option>
-                {data.connections.map((c) => <option key={c.connectionId} value={c.connectionId}>{c.consumerNumber}</option>)}
-              </select>
-              <input value={repItem} onChange={(e) => setRepItem(e.target.value)} placeholder="Item name *" className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950" />
-              <input type="number" value={repCost} onChange={(e) => setRepCost(e.target.value)} placeholder="Charge ₹" className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono" />
-              <input value={repOld} onChange={(e) => setRepOld(e.target.value)} placeholder="Old serial *" className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono" />
-              <input value={repNew} onChange={(e) => setRepNew(e.target.value)} placeholder="New serial *" className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono" />
-              <input value={repReason} onChange={(e) => setRepReason(e.target.value)} placeholder="Reason *" className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950" />
-              <button type="submit" className="md:col-span-3 justify-self-start px-4 py-2 rounded bg-[#0D2A6C] text-white font-semibold cursor-pointer">Lock Immutable Replacement</button>
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Record Immutable Product Replacement</h2>
+              <div className={LPG_FORM_GRID_CLASS}>
+                <FormField label="LPG Connection" htmlFor="rep-conn-id" required>
+                  <select
+                    id="rep-conn-id"
+                    value={repConnId || data.connections[0]?.connectionId || ''}
+                    onChange={(e) => setRepConnId(e.target.value)}
+                    className={LPG_INPUT_CLASS}
+                  >
+                    <option value="">Select Connection...</option>
+                    {data.connections.map((c) => (
+                      <option key={c.connectionId} value={c.connectionId}>
+                        {c.consumerNumber}
+                      </option>
+                    ))}
+                  </select>
+                </FormField>
+                <FormField label="Item Name" htmlFor="rep-item" required>
+                  <input
+                    id="rep-item"
+                    value={repItem}
+                    onChange={(e) => setRepItem(e.target.value)}
+                    placeholder="e.g. Regulator / Hose / Valve"
+                    className={LPG_INPUT_CLASS}
+                  />
+                </FormField>
+                <FormField label="Old Serial Number" htmlFor="rep-old" required>
+                  <input
+                    id="rep-old"
+                    value={repOld}
+                    onChange={(e) => setRepOld(e.target.value)}
+                    placeholder="Old serial number"
+                    className={`${LPG_INPUT_CLASS} font-mono`}
+                  />
+                </FormField>
+                <FormField label="New Serial Number" htmlFor="rep-new" required>
+                  <input
+                    id="rep-new"
+                    value={repNew}
+                    onChange={(e) => setRepNew(e.target.value)}
+                    placeholder="New serial number"
+                    className={`${LPG_INPUT_CLASS} font-mono`}
+                  />
+                </FormField>
+                <FormField label="Charge Amount (₹)" htmlFor="rep-cost">
+                  <input
+                    id="rep-cost"
+                    type="number"
+                    min={0}
+                    value={repCost}
+                    onChange={(e) => setRepCost(e.target.value)}
+                    placeholder="0"
+                    className={`${LPG_INPUT_CLASS} font-mono tabular-nums`}
+                  />
+                </FormField>
+                <FormField label="Replacement Reason" htmlFor="rep-reason" required>
+                  <input
+                    id="rep-reason"
+                    value={repReason}
+                    onChange={(e) => setRepReason(e.target.value)}
+                    placeholder="Reason for replacement"
+                    className={LPG_INPUT_CLASS}
+                  />
+                </FormField>
+              </div>
+              <div className="pt-1 flex flex-wrap items-center gap-2">
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded bg-[#0D2A6C] hover:bg-[#091f50] text-white font-semibold cursor-pointer"
+                >
+                  Lock Immutable Replacement
+                </button>
+              </div>
             </form>
           )}
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-auto">
@@ -279,21 +448,81 @@ export const LpgSubPanelsB: React.FC<PanelsBProps> = ({
                   remarks: payRem,
                 }).then(() => { setPayAmt('0'); setPayRem(''); return onRefresh('Payment recorded.'); }).catch((err) => onError((err as Error).message));
               }}
-              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-4 grid grid-cols-1 md:grid-cols-5 gap-2 text-xs"
+              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-4 space-y-3 text-xs"
             >
-              <select value={payCustId || consumers[0]?.customerId || ''} onChange={(e) => setPayCustId(e.target.value)} className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950">
-                <option value="">Select CRM Customer...</option>
-                {consumers.map((c) => <option key={c.customerId} value={c.customerId}>{c.fullName}</option>)}
-              </select>
-              <select value={payCat} onChange={(e) => setPayCat(e.target.value as LpgPaymentCategory)} className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950">
-                <option>Cylinder Value</option><option>Delivery / Handling Charge</option><option>Local Service Fee</option><option>Product Sale</option><option>Replacement Charge</option><option>Refund</option>
-              </select>
-              <input type="number" min={1} value={payAmt} onChange={(e) => setPayAmt(e.target.value)} placeholder="Amount ₹" className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono" />
-              <select value={payMode} onChange={(e) => setPayMode(e.target.value as LpgPaymentMode)} className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950">
-                <option>Cash</option><option>UPI</option><option>Bank Transfer</option>
-              </select>
-              <button type="submit" className="px-4 py-2 rounded bg-[#0D2A6C] text-white font-semibold cursor-pointer">Save Payment</button>
-              <input value={payRem} onChange={(e) => setPayRem(e.target.value)} placeholder="Remarks..." className="md:col-span-5 px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950" />
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Record LPG Payment / Receipt</h2>
+              <div className={LPG_FORM_GRID_CLASS}>
+                <FormField label="Select Existing CRM Customer" htmlFor="pay-cust-id" required>
+                  <select
+                    id="pay-cust-id"
+                    value={payCustId || consumers[0]?.customerId || ''}
+                    onChange={(e) => setPayCustId(e.target.value)}
+                    className={LPG_INPUT_CLASS}
+                  >
+                    <option value="">Select CRM Customer...</option>
+                    {consumers.map((c) => (
+                      <option key={c.customerId} value={c.customerId}>
+                        {c.fullName} ({c.customerId})
+                      </option>
+                    ))}
+                  </select>
+                </FormField>
+                <FormField label="Payment Category" htmlFor="pay-cat" required>
+                  <select
+                    id="pay-cat"
+                    value={payCat}
+                    onChange={(e) => setPayCat(e.target.value as LpgPaymentCategory)}
+                    className={LPG_INPUT_CLASS}
+                  >
+                    <option>Cylinder Value</option>
+                    <option>Delivery / Handling Charge</option>
+                    <option>Local Service Fee</option>
+                    <option>Product Sale</option>
+                    <option>Replacement Charge</option>
+                    <option>Refund</option>
+                  </select>
+                </FormField>
+                <FormField label="Amount (₹)" htmlFor="pay-amt" required>
+                  <input
+                    id="pay-amt"
+                    type="number"
+                    min={1}
+                    value={payAmt}
+                    onChange={(e) => setPayAmt(e.target.value)}
+                    placeholder="0"
+                    className={`${LPG_INPUT_CLASS} font-mono tabular-nums`}
+                  />
+                </FormField>
+                <FormField label="Payment Mode" htmlFor="pay-mode" required>
+                  <select
+                    id="pay-mode"
+                    value={payMode}
+                    onChange={(e) => setPayMode(e.target.value as LpgPaymentMode)}
+                    className={LPG_INPUT_CLASS}
+                  >
+                    <option>Cash</option>
+                    <option>UPI</option>
+                    <option>Bank Transfer</option>
+                  </select>
+                </FormField>
+                <FormField label="Remarks" htmlFor="pay-rem" hint="Optional" className="md:col-span-2">
+                  <input
+                    id="pay-rem"
+                    value={payRem}
+                    onChange={(e) => setPayRem(e.target.value)}
+                    placeholder="Optional payment remarks"
+                    className={LPG_INPUT_CLASS}
+                  />
+                </FormField>
+              </div>
+              <div className="pt-1 flex flex-wrap items-center gap-2">
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded bg-[#0D2A6C] hover:bg-[#091f50] text-white font-semibold cursor-pointer"
+                >
+                  Save Payment
+                </button>
+              </div>
             </form>
           )}
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-auto">
@@ -317,36 +546,162 @@ export const LpgSubPanelsB: React.FC<PanelsBProps> = ({
             <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Daily Cash Register ({data.cashRegister.date})</h2>
             <p className="font-mono text-slate-500">Closing = Opening + Cash Received + Other Receipts − Expenses − Refunds − Bank Deposits</p>
           </div>
-          <div className="grid grid-cols-2 lg:grid-cols-3 gap-3">
-            <div><label className="block font-semibold mb-1">Opening Balance</label><input disabled={!canManage} type="number" value={cashOpen} onChange={(e) => setCashOpen(e.target.value)} className="w-full px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono" /></div>
-            <div><label className="block font-semibold mb-1">Cash Received (Auto)</label><div className="px-3 py-2 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800 font-mono font-semibold">₹{data.cashRegister.cashReceived}</div></div>
-            <div><label className="block font-semibold mb-1">Other Receipts</label><input disabled={!canManage} type="number" value={cashOther} onChange={(e) => setCashOther(e.target.value)} className="w-full px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono" /></div>
-            <div><label className="block font-semibold mb-1">Expenses</label><input disabled={!canManage} type="number" value={cashExp} onChange={(e) => setCashExp(e.target.value)} className="w-full px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono" /></div>
-            <div><label className="block font-semibold mb-1">Refunds</label><input disabled={!canManage} type="number" value={cashRef} onChange={(e) => setCashRef(e.target.value)} className="w-full px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono" /></div>
-            <div><label className="block font-semibold mb-1">Bank Deposits</label><input disabled={!canManage} type="number" value={cashDep} onChange={(e) => setCashDep(e.target.value)} className="w-full px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono" /></div>
-          </div>
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-200 dark:border-slate-800">
-            <div className="text-lg font-bold font-mono tabular-nums">Expected Closing: ₹{data.cashRegister.expectedClosingCash.toLocaleString('en-IN')}</div>
-            {canManage && (
-              <div className="flex flex-wrap items-center gap-2">
-                <button type="button" onClick={() => void lpgApi.updateCashRegister({ date: data.cashRegister.date, openingBalance: Number(cashOpen) || 0, otherReceipts: Number(cashOther) || 0, expenses: Number(cashExp) || 0, refunds: Number(cashRef) || 0, bankDeposits: Number(cashDep) || 0, notes: '' }).then(() => onRefresh('Cash register updated.')).catch((err) => onError((err as Error).message))} className="px-3 py-2 rounded bg-[#0D2A6C] text-white font-semibold cursor-pointer">Save Register</button>
-                <input type="number" value={cashActual} onChange={(e) => setCashActual(e.target.value)} placeholder="Counted ₹" className="w-28 px-2 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono" />
-                <button type="button" onClick={() => void lpgApi.closeCashRegister({ date: data.cashRegister.date, actualCountedCash: Number(cashActual) || 0, notes: 'Daily closing' }).then(() => onRefresh('Immutable cash closing locked.')).catch((err) => onError((err as Error).message))} className="px-3 py-2 rounded bg-emerald-700 text-white font-semibold cursor-pointer">Close Day</button>
+          <div className={LPG_FORM_GRID_CLASS}>
+            <FormField label="Opening Balance (₹)" htmlFor="cash-open">
+              <input
+                id="cash-open"
+                disabled={!canManage}
+                type="number"
+                value={cashOpen}
+                onChange={(e) => setCashOpen(e.target.value)}
+                className={`${LPG_INPUT_CLASS} font-mono tabular-nums`}
+              />
+            </FormField>
+            <FormField label="Cash Received (Auto)" htmlFor="cash-received" hint="Computed from today's cash payments">
+              <div
+                id="cash-received"
+                className="w-full min-w-0 h-9 px-3 flex items-center rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800 font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100"
+              >
+                ₹{data.cashRegister.cashReceived.toLocaleString('en-IN')}
               </div>
+            </FormField>
+            <FormField label="Other Receipts (₹)" htmlFor="cash-other">
+              <input
+                id="cash-other"
+                disabled={!canManage}
+                type="number"
+                value={cashOther}
+                onChange={(e) => setCashOther(e.target.value)}
+                className={`${LPG_INPUT_CLASS} font-mono tabular-nums`}
+              />
+            </FormField>
+            <FormField label="Expenses (₹)" htmlFor="cash-exp">
+              <input
+                id="cash-exp"
+                disabled={!canManage}
+                type="number"
+                value={cashExp}
+                onChange={(e) => setCashExp(e.target.value)}
+                className={`${LPG_INPUT_CLASS} font-mono tabular-nums`}
+              />
+            </FormField>
+            <FormField label="Refunds (₹)" htmlFor="cash-ref">
+              <input
+                id="cash-ref"
+                disabled={!canManage}
+                type="number"
+                value={cashRef}
+                onChange={(e) => setCashRef(e.target.value)}
+                className={`${LPG_INPUT_CLASS} font-mono tabular-nums`}
+              />
+            </FormField>
+            <FormField label="Bank Deposits (₹)" htmlFor="cash-dep">
+              <input
+                id="cash-dep"
+                disabled={!canManage}
+                type="number"
+                value={cashDep}
+                onChange={(e) => setCashDep(e.target.value)}
+                className={`${LPG_INPUT_CLASS} font-mono tabular-nums`}
+              />
+            </FormField>
+            {canManage && (
+              <FormField
+                label="Actual Counted Cash (₹)"
+                htmlFor="cash-actual"
+                hint="Physical drawer count required to lock daily closing"
+              >
+                <input
+                  id="cash-actual"
+                  type="number"
+                  value={cashActual}
+                  onChange={(e) => setCashActual(e.target.value)}
+                  placeholder="Enter counted cash"
+                  className={`${LPG_INPUT_CLASS} font-mono tabular-nums`}
+                />
+              </FormField>
             )}
+            <FormField label="Expected Closing Cash" htmlFor="cash-expected">
+              <div
+                id="cash-expected"
+                className="w-full min-w-0 h-9 px-3 flex items-center rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800 text-sm font-bold font-mono tabular-nums text-slate-900 dark:text-white"
+              >
+                ₹{data.cashRegister.expectedClosingCash.toLocaleString('en-IN')}
+              </div>
+            </FormField>
           </div>
+          {canManage && (
+            <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-slate-200 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() =>
+                  void lpgApi
+                    .updateCashRegister({
+                      date: data.cashRegister.date,
+                      openingBalance: Number(cashOpen) || 0,
+                      otherReceipts: Number(cashOther) || 0,
+                      expenses: Number(cashExp) || 0,
+                      refunds: Number(cashRef) || 0,
+                      bankDeposits: Number(cashDep) || 0,
+                      notes: '',
+                    })
+                    .then(() => onRefresh('Cash register updated.'))
+                    .catch((err) => onError((err as Error).message))
+                }
+                className="px-4 py-2 rounded bg-[#0D2A6C] hover:bg-[#091f50] text-white font-semibold cursor-pointer"
+              >
+                Save Register
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  void lpgApi
+                    .closeCashRegister({
+                      date: data.cashRegister.date,
+                      actualCountedCash: Number(cashActual) || 0,
+                      notes: 'Daily closing',
+                    })
+                    .then(() => onRefresh('Immutable cash closing locked.'))
+                    .catch((err) => onError((err as Error).message))
+                }
+                className="px-4 py-2 rounded bg-emerald-700 hover:bg-emerald-800 text-white font-semibold cursor-pointer"
+              >
+                Close Day
+              </button>
+            </div>
+          )}
         </div>
       )}
 
       {tab === 'passbook' && (
         <div className="space-y-4">
-          <div className="no-print flex flex-wrap gap-2 justify-between">
-            <select value={pbCustId || consumers[0]?.customerId || ''} onChange={(e) => setPbCustId(e.target.value)} className="px-3 py-2 text-xs rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950">
-              {consumers.map((c) => <option key={c.customerId} value={c.customerId}>{c.fullName} ({c.customerId})</option>)}
-            </select>
-            <button type="button" onClick={() => window.print()} className="inline-flex items-center gap-1.5 px-4 py-2 rounded bg-[#0D2A6C] text-white text-xs font-semibold cursor-pointer">
-              <Printer className="h-3.5 w-3.5" /> Print Passbook
-            </button>
+          <div className="no-print bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-4 space-y-3 text-xs">
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Generate Customer Digital Passbook</h2>
+            <div className={LPG_FORM_GRID_CLASS}>
+              <FormField label="Select Existing CRM Customer" htmlFor="pb-cust-id" required>
+                <select
+                  id="pb-cust-id"
+                  value={pbCustId || consumers[0]?.customerId || ''}
+                  onChange={(e) => setPbCustId(e.target.value)}
+                  className={LPG_INPUT_CLASS}
+                >
+                  {consumers.map((c) => (
+                    <option key={c.customerId} value={c.customerId}>
+                      {c.fullName} ({c.customerId})
+                    </option>
+                  ))}
+                </select>
+              </FormField>
+            </div>
+            <div className="pt-1 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded bg-[#0D2A6C] hover:bg-[#091f50] text-white text-xs font-semibold cursor-pointer"
+              >
+                <Printer className="h-3.5 w-3.5" /> Print Passbook
+              </button>
+            </div>
           </div>
           <div className="bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg p-6 text-xs space-y-3">
             <h2 className="text-base font-bold text-slate-900 dark:text-white">MUN COMPUTER — LPG Digital Passbook</h2>
@@ -368,13 +723,55 @@ export const LpgSubPanelsB: React.FC<PanelsBProps> = ({
                 e.preventDefault();
                 void lpgApi.createDistributor({ name: dName, code: dCode, contactPerson: '', phone: dPhone, areaCovered: dArea, serviceWindow: '', notes: '' }).then(() => { setDName(''); setDCode(''); setDPhone(''); setDArea(''); return onRefresh('Distributor saved.'); }).catch((err) => onError((err as Error).message));
               }}
-              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-4 grid grid-cols-1 md:grid-cols-5 gap-2 text-xs"
+              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-4 space-y-3 text-xs"
             >
-              <input value={dName} onChange={(e) => setDName(e.target.value)} placeholder="Distributor name *" className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950" />
-              <input value={dCode} onChange={(e) => setDCode(e.target.value)} placeholder="Code" className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono" />
-              <input value={dPhone} onChange={(e) => setDPhone(e.target.value)} placeholder="Phone" className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono" />
-              <input value={dArea} onChange={(e) => setDArea(e.target.value)} placeholder="Area covered" className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950" />
-              <button type="submit" className="px-4 py-2 rounded bg-[#0D2A6C] text-white font-semibold cursor-pointer">Add Distributor</button>
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Add LPG Distributor / Agency</h2>
+              <div className={LPG_FORM_GRID_CLASS}>
+                <FormField label="Distributor Name" htmlFor="dist-name" required>
+                  <input
+                    id="dist-name"
+                    value={dName}
+                    onChange={(e) => setDName(e.target.value)}
+                    placeholder="Enter distributor / agency name"
+                    className={LPG_INPUT_CLASS}
+                  />
+                </FormField>
+                <FormField label="Distributor Code" htmlFor="dist-code" hint="Optional">
+                  <input
+                    id="dist-code"
+                    value={dCode}
+                    onChange={(e) => setDCode(e.target.value)}
+                    placeholder="Agency code"
+                    className={`${LPG_INPUT_CLASS} font-mono`}
+                  />
+                </FormField>
+                <FormField label="Phone Number" htmlFor="dist-phone">
+                  <input
+                    id="dist-phone"
+                    value={dPhone}
+                    onChange={(e) => setDPhone(e.target.value)}
+                    placeholder="Contact phone number"
+                    className={`${LPG_INPUT_CLASS} font-mono`}
+                  />
+                </FormField>
+                <FormField label="Area Covered" htmlFor="dist-area">
+                  <input
+                    id="dist-area"
+                    value={dArea}
+                    onChange={(e) => setDArea(e.target.value)}
+                    placeholder="Villages / wards / block"
+                    className={LPG_INPUT_CLASS}
+                  />
+                </FormField>
+              </div>
+              <div className="pt-1 flex flex-wrap items-center gap-2">
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded bg-[#0D2A6C] hover:bg-[#091f50] text-white font-semibold cursor-pointer"
+                >
+                  Add Distributor
+                </button>
+              </div>
             </form>
           )}
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-auto">
@@ -405,14 +802,48 @@ export const LpgSubPanelsB: React.FC<PanelsBProps> = ({
                   summary: cmpSummary,
                 }).then(() => { setCmpSummary(''); return onRefresh('Complaint recorded.'); }).catch((err) => onError((err as Error).message));
               }}
-              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-4 flex flex-wrap gap-2 text-xs"
+              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-4 space-y-3 text-xs"
             >
-              <select value={cmpConnId || data.connections[0]?.connectionId || ''} onChange={(e) => setCmpConnId(e.target.value)} className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950">
-                <option value="">Select Connection...</option>
-                {data.connections.map((c) => <option key={c.connectionId} value={c.connectionId}>{c.consumerNumber}</option>)}
-              </select>
-              <input value={cmpSummary} onChange={(e) => setCmpSummary(e.target.value)} placeholder="Complaint / feedback summary..." className="flex-1 min-w-[200px] px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950" />
-              <button type="submit" className="px-4 py-2 rounded bg-[#0D2A6C] text-white font-semibold cursor-pointer">Log Complaint</button>
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Log Complaint or Feedback</h2>
+              <div className={LPG_FORM_GRID_CLASS}>
+                <FormField label="LPG Connection" htmlFor="cmp-conn-id" required>
+                  <select
+                    id="cmp-conn-id"
+                    value={cmpConnId || data.connections[0]?.connectionId || ''}
+                    onChange={(e) => setCmpConnId(e.target.value)}
+                    className={LPG_INPUT_CLASS}
+                  >
+                    <option value="">Select Connection...</option>
+                    {data.connections.map((c) => (
+                      <option key={c.connectionId} value={c.connectionId}>
+                        {c.consumerNumber}
+                      </option>
+                    ))}
+                  </select>
+                </FormField>
+                <FormField
+                  label="Complaint / Feedback Summary"
+                  htmlFor="cmp-summary"
+                  required
+                  className="md:col-span-2"
+                >
+                  <input
+                    id="cmp-summary"
+                    value={cmpSummary}
+                    onChange={(e) => setCmpSummary(e.target.value)}
+                    placeholder="Describe the complaint or feedback clearly"
+                    className={LPG_INPUT_CLASS}
+                  />
+                </FormField>
+              </div>
+              <div className="pt-1 flex flex-wrap items-center gap-2">
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded bg-[#0D2A6C] hover:bg-[#091f50] text-white font-semibold cursor-pointer"
+                >
+                  Log Complaint
+                </button>
+              </div>
             </form>
           )}
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-auto">
@@ -460,14 +891,52 @@ export const LpgSubPanelsB: React.FC<PanelsBProps> = ({
               SMS Configured: <strong>{data.settings.smsProviderConfigured ? 'Yes' : 'No'}</strong> · WhatsApp Configured: <strong>{data.settings.whatsappProviderConfigured ? 'Yes' : 'No'}</strong>
             </p>
             {canOperate && (
-              <div className="flex flex-wrap gap-2">
-                <select value={ntfCustId || consumers[0]?.customerId || ''} onChange={(e) => setNtfCustId(e.target.value)} className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950">
-                  {consumers.map((c) => <option key={c.customerId} value={c.customerId}>{c.fullName}</option>)}
-                </select>
-                <select value={ntfChannel} onChange={(e) => setNtfChannel(e.target.value as 'SMS' | 'WhatsApp')} className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950">
-                  <option>WhatsApp</option><option>SMS</option>
-                </select>
-                <button type="button" onClick={() => void lpgApi.sendNotification({ customerId: ntfCustId || consumers[0]?.customerId || '', channel: ntfChannel, template: 'LPG Refill Reminder' }).then((rec) => onRefresh(`${rec.status}: ${rec.reason}`)).catch((err) => onError((err as Error).message))} className="px-4 py-2 rounded bg-[#0D2A6C] text-white font-semibold cursor-pointer">Test Consent Gate</button>
+              <div className="space-y-3">
+                <div className={LPG_FORM_GRID_CLASS}>
+                  <FormField label="Select Existing CRM Customer" htmlFor="ntf-cust-id" required>
+                    <select
+                      id="ntf-cust-id"
+                      value={ntfCustId || consumers[0]?.customerId || ''}
+                      onChange={(e) => setNtfCustId(e.target.value)}
+                      className={LPG_INPUT_CLASS}
+                    >
+                      {consumers.map((c) => (
+                        <option key={c.customerId} value={c.customerId}>
+                          {c.fullName} ({c.customerId})
+                        </option>
+                      ))}
+                    </select>
+                  </FormField>
+                  <FormField label="Notification Channel" htmlFor="ntf-channel" required>
+                    <select
+                      id="ntf-channel"
+                      value={ntfChannel}
+                      onChange={(e) => setNtfChannel(e.target.value as 'SMS' | 'WhatsApp')}
+                      className={LPG_INPUT_CLASS}
+                    >
+                      <option>WhatsApp</option>
+                      <option>SMS</option>
+                    </select>
+                  </FormField>
+                </div>
+                <div className="pt-1 flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void lpgApi
+                        .sendNotification({
+                          customerId: ntfCustId || consumers[0]?.customerId || '',
+                          channel: ntfChannel,
+                          template: 'LPG Refill Reminder',
+                        })
+                        .then((rec) => onRefresh(`${rec.status}: ${rec.reason}`))
+                        .catch((err) => onError((err as Error).message))
+                    }
+                    className="px-4 py-2 rounded bg-[#0D2A6C] hover:bg-[#091f50] text-white font-semibold cursor-pointer"
+                  >
+                    Test Consent Gate
+                  </button>
+                </div>
               </div>
             )}
           </div>

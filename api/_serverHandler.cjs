@@ -89005,6 +89005,11 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
         website: cp.website,
         logoUrl: cp.logoUrl
       },
+      otpContract: {
+        version: "2026-12-otp-first",
+        requiresServiceBeforeOtp: false,
+        sequence: ["MOBILE_OTP", "SERVICES", "DATE_SLOT", "REVIEW", "CONFIRM"]
+      },
       services: activeServices
     });
   });

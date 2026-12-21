@@ -203,6 +203,11 @@ export interface PublicAppointmentConfig {
     website: string;
     logoUrl: string;
   };
+  otpContract?: {
+    version: string;
+    requiresServiceBeforeOtp: boolean;
+    sequence: string[];
+  };
   services: PublicAppointmentServiceItem[];
 }
 

@@ -503,7 +503,14 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
         `6-digit OTP sent to ${res.maskedMobile}. Valid for ${Math.max(1, Math.round((res.expiresInSeconds || 300) / 60))} minutes.`
       );
     } catch (err) {
-      setOtpError(err instanceof Error ? err.message : 'Unable to send OTP right now.');
+      const msg = err instanceof Error ? err.message : 'Unable to send OTP right now.';
+      if (/select.*service.*(?:before|for).*otp/i.test(msg)) {
+        setOtpError(
+          'Booking server version mismatch detected (outdated OTP handler deployed). Please contact the center administrator to redeploy the latest backend update.'
+        );
+      } else {
+        setOtpError(msg);
+      }
     } finally {
       setOtpSending(false);
     }

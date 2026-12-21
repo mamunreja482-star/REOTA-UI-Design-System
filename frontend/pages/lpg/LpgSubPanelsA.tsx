@@ -11,6 +11,8 @@ import type {
   LpgReminderBasis,
   LpgReminderScope,
 } from '../../../shared/lpgTypes';
+import { FormField, LPG_FORM_GRID_CLASS, LPG_INPUT_CLASS } from './FormField';
+import { LpgOverviewDashboard } from './LpgOverviewDashboard';
 
 export type LpgTabKey =
   | 'overview'
@@ -243,85 +245,66 @@ export const LpgSubPanelsA: React.FC<PanelsAProps> = ({
   return (
     <>
       {tab === 'overview' && (
-        <div className="space-y-6">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-4">
-              <p className="text-xs text-slate-500 dark:text-slate-400">LPG Connections</p>
-              <p className="mt-1 text-2xl font-bold tabular-nums text-slate-900 dark:text-white">{data.connections.length}</p>
-              <p className="mt-1 text-xs text-slate-500">Linked to Existing Customer CRM</p>
-            </div>
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-4">
-              <p className="text-xs text-slate-500 dark:text-slate-400">Total Bookings</p>
-              <p className="mt-1 text-2xl font-bold tabular-nums text-slate-900 dark:text-white">{data.bookings.length}</p>
-              <p className="mt-1 text-xs text-slate-500">{pendingRefCount} pending official ref verification</p>
-            </div>
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-4">
-              <p className="text-xs text-slate-500 dark:text-slate-400">Refill Reminders Due / Overdue</p>
-              <p className="mt-1 text-2xl font-bold tabular-nums text-[#DC2626] dark:text-red-400">{dueSoonCount}</p>
-              <p className="mt-1 text-xs text-slate-500">
-                Rule v{activeRule?.version ?? 1} · {activeRule?.basis ?? 'Delivery Date'} +{activeRule?.intervalDays ?? 25}d
-              </p>
-            </div>
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-4">
-              <p className="text-xs text-slate-500 dark:text-slate-400">Expected Closing Cash</p>
-              <p className="mt-1 text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
-                ₹{data.cashRegister.expectedClosingCash.toLocaleString('en-IN')}
-              </p>
-              <p className="mt-1 text-xs text-slate-500">Live from Daily Cash Register</p>
-            </div>
-          </div>
-
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-5 space-y-3 text-xs">
-            <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Quick Workspace Navigation</h2>
-            <div className="flex flex-wrap gap-2">
-              {(['consumers', 'connections', 'bookings', 'booking-ref', 'reminders', 'cash-register'] as LpgTabKey[]).map((t) => (
-                <button
-                  key={t}
-                  type="button"
-                  onClick={() => onNavigateTab(t)}
-                  className="px-3 py-2 rounded-md border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 font-semibold text-slate-800 dark:text-slate-200 cursor-pointer"
-                >
-                  Open {t.replace('-', ' ')}
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
+        <LpgOverviewDashboard
+          data={data}
+          consumers={consumers}
+          lpgCases={lpgCases}
+          canOperate={canOperate}
+          onNavigateTab={onNavigateTab}
+          onOpenNewCase={onOpenNewCase}
+        />
       )}
 
       {tab === 'consumers' && (
         <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-1 min-w-[240px] gap-2">
-              <div className="relative flex-1 max-w-md">
-                <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={consumerQ}
-                  onChange={(e) => setConsumerQ(e.target.value)}
-                  onKeyDown={(e) => e.key === 'Enter' && void onSearchConsumers(consumerQ)}
-                  placeholder="Search Customer ID, ERP Ref, Name, Mobile, Village..."
-                  className="w-full pl-9 pr-3 py-2 text-xs rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 focus:outline-none focus:border-amber-600"
-                />
-              </div>
-              <button
-                type="button"
-                onClick={() => void onSearchConsumers(consumerQ)}
-                className="px-4 py-2 rounded bg-slate-800 hover:bg-slate-900 dark:bg-slate-700 dark:hover:bg-slate-600 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void onSearchConsumers(consumerQ);
+            }}
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-4 space-y-3 text-xs"
+          >
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+              Search Existing Customer Register (CRM)
+            </h2>
+            <div className={LPG_FORM_GRID_CLASS}>
+              <FormField
+                label="Search Existing CRM Customer"
+                htmlFor="lpg-consumer-search"
+                hint="Search by Customer ID, ERP Ref, Name, Mobile, or Village"
+                className="md:col-span-2"
               >
-                Search CRM
-              </button>
+                <div className="relative min-w-0">
+                  <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    id="lpg-consumer-search"
+                    type="text"
+                    value={consumerQ}
+                    onChange={(e) => setConsumerQ(e.target.value)}
+                    placeholder="e.g. MCC-2026-27-000001, Name, or 10-digit Mobile"
+                    className={`${LPG_INPUT_CLASS} pl-9`}
+                  />
+                </div>
+              </FormField>
             </div>
-            {canOperate && onOpenNewCase && (
+            <div className="flex flex-wrap items-center gap-2 pt-1">
               <button
-                type="button"
-                onClick={onOpenNewCase}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded bg-amber-700 hover:bg-amber-800 text-white text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors"
+                type="submit"
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded bg-slate-800 hover:bg-slate-900 dark:bg-slate-700 dark:hover:bg-slate-600 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
               >
-                <FilePlus2 className="h-3.5 w-3.5" /> New LPG Booking / Case
+                <Search className="h-3.5 w-3.5" /> Search CRM
               </button>
-            )}
-          </div>
+              {canOperate && onOpenNewCase && (
+                <button
+                  type="button"
+                  onClick={onOpenNewCase}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded bg-amber-700 hover:bg-amber-800 text-white text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors"
+                >
+                  <FilePlus2 className="h-3.5 w-3.5" /> New LPG Booking / Case
+                </button>
+              )}
+            </div>
+          </form>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg divide-y divide-slate-100 dark:divide-slate-800 max-h-[380px] overflow-y-auto">
@@ -489,31 +472,109 @@ export const LpgSubPanelsA: React.FC<PanelsAProps> = ({
                   </div>
                 </div>
               )}
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
-                <select value={connCustId || consumers[0]?.customerId || ''} onChange={(e) => setConnCustId(e.target.value)} className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950">
-                  <option value="">Select CRM customer...</option>
-                  {consumers.map((c) => <option key={c.customerId} value={c.customerId}>{c.fullName} ({c.customerId})</option>)}
-                </select>
-                <input value={connNo} onChange={(e) => setConnNo(e.target.value)} placeholder="Consumer Number *" className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono" />
-                <input value={connLpgId} onChange={(e) => setConnLpgId(e.target.value)} placeholder="17-digit LPG ID (optional)" className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono" />
-                <input value={connSv} onChange={(e) => setConnSv(e.target.value)} placeholder="SV Number" className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono" />
-                <select value={connType} onChange={(e) => setConnType(e.target.value as LpgConnectionType)} className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950">
-                  <option>Domestic 14.2 kg</option><option>Domestic 5 kg</option><option>Commercial 19 kg</option>
-                </select>
-                <select value={connCat} onChange={(e) => setConnCat(e.target.value as LpgCategory)} className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950">
-                  <option>General</option><option>Ujjwala</option><option>Commercial</option>
-                </select>
-                <select value={connAppStatus} onChange={(e) => setConnAppStatus(e.target.value as typeof connAppStatus)} className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950">
-                  <option>Not Using App</option><option>Assisted Setup Pending</option><option>Registered</option>
-                </select>
-                <select value={connDistId} onChange={(e) => setConnDistId(e.target.value)} className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950">
-                  <option value="">Distributor (optional)</option>
-                  {data.distributors.map((d) => <option key={d.distributorId} value={d.distributorId}>{d.name}</option>)}
-                </select>
+              <div className={LPG_FORM_GRID_CLASS}>
+                <FormField label="Select Existing CRM Customer" htmlFor="conn-cust-id" required>
+                  <select
+                    id="conn-cust-id"
+                    value={connCustId || consumers[0]?.customerId || ''}
+                    onChange={(e) => setConnCustId(e.target.value)}
+                    className={LPG_INPUT_CLASS}
+                  >
+                    <option value="">Select CRM customer...</option>
+                    {consumers.map((c) => (
+                      <option key={c.customerId} value={c.customerId}>
+                        {c.fullName} ({c.customerId})
+                      </option>
+                    ))}
+                  </select>
+                </FormField>
+                <FormField label="Consumer Number" htmlFor="conn-no" required>
+                  <input
+                    id="conn-no"
+                    value={connNo}
+                    onChange={(e) => setConnNo(e.target.value)}
+                    placeholder="Enter consumer number"
+                    className={`${LPG_INPUT_CLASS} font-mono`}
+                  />
+                </FormField>
+                <FormField label="17-Digit LPG ID" htmlFor="conn-lpg-id" hint="Optional">
+                  <input
+                    id="conn-lpg-id"
+                    value={connLpgId}
+                    onChange={(e) => setConnLpgId(e.target.value)}
+                    placeholder="17-digit LPG ID"
+                    className={`${LPG_INPUT_CLASS} font-mono`}
+                  />
+                </FormField>
+                <FormField label="SV Number" htmlFor="conn-sv" hint="Optional">
+                  <input
+                    id="conn-sv"
+                    value={connSv}
+                    onChange={(e) => setConnSv(e.target.value)}
+                    placeholder="Subscription Voucher number"
+                    className={`${LPG_INPUT_CLASS} font-mono`}
+                  />
+                </FormField>
+                <FormField label="Connection Type" htmlFor="conn-type" required>
+                  <select
+                    id="conn-type"
+                    value={connType}
+                    onChange={(e) => setConnType(e.target.value as LpgConnectionType)}
+                    className={LPG_INPUT_CLASS}
+                  >
+                    <option>Domestic 14.2 kg</option>
+                    <option>Domestic 5 kg</option>
+                    <option>Commercial 19 kg</option>
+                  </select>
+                </FormField>
+                <FormField label="Category" htmlFor="conn-cat" required>
+                  <select
+                    id="conn-cat"
+                    value={connCat}
+                    onChange={(e) => setConnCat(e.target.value as LpgCategory)}
+                    className={LPG_INPUT_CLASS}
+                  >
+                    <option>General</option>
+                    <option>Ujjwala</option>
+                    <option>Commercial</option>
+                  </select>
+                </FormField>
+                <FormField label="App Registration Status" htmlFor="conn-app-status">
+                  <select
+                    id="conn-app-status"
+                    value={connAppStatus}
+                    onChange={(e) => setConnAppStatus(e.target.value as typeof connAppStatus)}
+                    className={LPG_INPUT_CLASS}
+                  >
+                    <option>Not Using App</option>
+                    <option>Assisted Setup Pending</option>
+                    <option>Registered</option>
+                  </select>
+                </FormField>
+                <FormField label="Distributor" htmlFor="conn-dist-id" hint="Optional">
+                  <select
+                    id="conn-dist-id"
+                    value={connDistId}
+                    onChange={(e) => setConnDistId(e.target.value)}
+                    className={LPG_INPUT_CLASS}
+                  >
+                    <option value="">Select distributor (optional)</option>
+                    {data.distributors.map((d) => (
+                      <option key={d.distributorId} value={d.distributorId}>
+                        {d.name}
+                      </option>
+                    ))}
+                  </select>
+                </FormField>
               </div>
-              <button type="submit" className="px-4 py-2 rounded bg-[#0D2A6C] text-white font-semibold cursor-pointer inline-flex items-center gap-1.5">
-                <Plus className="h-3.5 w-3.5" /> Save Connection
-              </button>
+              <div className="pt-1 flex flex-wrap items-center gap-2">
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded bg-[#0D2A6C] hover:bg-[#091f50] text-white font-semibold cursor-pointer inline-flex items-center gap-1.5"
+                >
+                  <Plus className="h-3.5 w-3.5" /> Save Connection
+                </button>
+              </div>
             </form>
           )}
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-auto">
@@ -544,23 +605,101 @@ export const LpgSubPanelsA: React.FC<PanelsAProps> = ({
           {canOperate && (
             <form onSubmit={submitBooking} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-4 space-y-3 text-xs">
               <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Create LPG Booking (Separate Internal ERP Ref &amp; Official Ref)</h2>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
-                <select value={bkConnId || data.connections[0]?.connectionId || ''} onChange={(e) => setBkConnId(e.target.value)} className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950">
-                  <option value="">Select LPG Connection...</option>
-                  {data.connections.map((c) => <option key={c.connectionId} value={c.connectionId}>{c.consumerNumber} ({c.connectionType})</option>)}
-                </select>
-                <input value={bkOfficialRef} onChange={(e) => setBkOfficialRef(e.target.value)} placeholder="Official IndianOil Ref (optional)" className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono" />
-                <select value={bkStatus} onChange={(e) => setBkStatus(e.target.value as LpgBookingStatus)} className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950">
-                  <option>Pending Verification</option><option>Draft</option><option>Booked</option><option>Delivered</option>
-                </select>
-                <input type="number" min={0} value={bkCylAmt} onChange={(e) => setBkCylAmt(e.target.value)} placeholder="Cylinder Amount (₹)" className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono tabular-nums" />
-                <input type="number" min={0} value={bkFeeAmt} onChange={(e) => setBkFeeAmt(e.target.value)} placeholder="Local Shop Fee (₹)" className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono tabular-nums" />
-                <select value={bkPayMode} onChange={(e) => setBkPayMode(e.target.value as typeof bkPayMode)} className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950">
-                  <option>Due</option><option>Cash</option><option>UPI</option><option>Bank Transfer</option>
-                </select>
-                <input value={bkNotes} onChange={(e) => setBkNotes(e.target.value)} placeholder="Notes" className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 sm:col-span-2" />
+              <div className={LPG_FORM_GRID_CLASS}>
+                <FormField label="LPG Connection" htmlFor="bk-conn-id" required>
+                  <select
+                    id="bk-conn-id"
+                    value={bkConnId || data.connections[0]?.connectionId || ''}
+                    onChange={(e) => setBkConnId(e.target.value)}
+                    className={LPG_INPUT_CLASS}
+                  >
+                    <option value="">Select LPG Connection...</option>
+                    {data.connections.map((c) => (
+                      <option key={c.connectionId} value={c.connectionId}>
+                        {c.consumerNumber} ({c.connectionType})
+                      </option>
+                    ))}
+                  </select>
+                </FormField>
+                <FormField
+                  label="Official IndianOil Ref"
+                  htmlFor="bk-official-ref"
+                  hint="Optional — verify later under Booking Reference"
+                >
+                  <input
+                    id="bk-official-ref"
+                    value={bkOfficialRef}
+                    onChange={(e) => setBkOfficialRef(e.target.value)}
+                    placeholder="Official IndianOil booking ref"
+                    className={`${LPG_INPUT_CLASS} font-mono`}
+                  />
+                </FormField>
+                <FormField label="Booking Status" htmlFor="bk-status" required>
+                  <select
+                    id="bk-status"
+                    value={bkStatus}
+                    onChange={(e) => setBkStatus(e.target.value as LpgBookingStatus)}
+                    className={LPG_INPUT_CLASS}
+                  >
+                    <option>Pending Verification</option>
+                    <option>Draft</option>
+                    <option>Booked</option>
+                    <option>Delivered</option>
+                  </select>
+                </FormField>
+                <FormField label="Payment Mode" htmlFor="bk-pay-mode" required>
+                  <select
+                    id="bk-pay-mode"
+                    value={bkPayMode}
+                    onChange={(e) => setBkPayMode(e.target.value as typeof bkPayMode)}
+                    className={LPG_INPUT_CLASS}
+                  >
+                    <option>Due</option>
+                    <option>Cash</option>
+                    <option>UPI</option>
+                    <option>Bank Transfer</option>
+                  </select>
+                </FormField>
+                <FormField label="Cylinder Amount (₹)" htmlFor="bk-cyl-amt">
+                  <input
+                    id="bk-cyl-amt"
+                    type="number"
+                    min={0}
+                    value={bkCylAmt}
+                    onChange={(e) => setBkCylAmt(e.target.value)}
+                    placeholder="0"
+                    className={`${LPG_INPUT_CLASS} font-mono tabular-nums`}
+                  />
+                </FormField>
+                <FormField label="Local Shop Fee (₹)" htmlFor="bk-fee-amt">
+                  <input
+                    id="bk-fee-amt"
+                    type="number"
+                    min={0}
+                    value={bkFeeAmt}
+                    onChange={(e) => setBkFeeAmt(e.target.value)}
+                    placeholder="0"
+                    className={`${LPG_INPUT_CLASS} font-mono tabular-nums`}
+                  />
+                </FormField>
+                <FormField label="Notes" htmlFor="bk-notes" className="md:col-span-2">
+                  <input
+                    id="bk-notes"
+                    value={bkNotes}
+                    onChange={(e) => setBkNotes(e.target.value)}
+                    placeholder="Optional booking notes"
+                    className={LPG_INPUT_CLASS}
+                  />
+                </FormField>
               </div>
-              <button type="submit" className="px-4 py-2 rounded bg-[#0D2A6C] text-white font-semibold cursor-pointer">Create Booking</button>
+              <div className="pt-1 flex flex-wrap items-center gap-2">
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded bg-[#0D2A6C] hover:bg-[#091f50] text-white font-semibold cursor-pointer"
+                >
+                  Create Booking
+                </button>
+              </div>
             </form>
           )}
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-auto">
@@ -608,8 +747,17 @@ export const LpgSubPanelsA: React.FC<PanelsAProps> = ({
                 return (
                   <tr key={b.bookingId}>
                     <td className="px-4 py-2.5 font-mono font-semibold">{b.internalErpRef}</td>
-                    <td className="px-4 py-2.5">
-                      <input disabled={!canOperate} value={draft} onChange={(e) => setRefDrafts((p) => ({ ...p, [b.bookingId]: e.target.value }))} placeholder="Official ref..." className="w-48 px-2.5 py-1.5 font-mono rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950" />
+                    <td className="px-4 py-2.5 min-w-[190px]">
+                      <FormField label="Official IndianOil Ref" htmlFor={`bk-ref-${b.bookingId}`}>
+                        <input
+                          id={`bk-ref-${b.bookingId}`}
+                          disabled={!canOperate}
+                          value={draft}
+                          onChange={(e) => setRefDrafts((p) => ({ ...p, [b.bookingId]: e.target.value }))}
+                          placeholder="Enter official ref"
+                          className={`${LPG_INPUT_CLASS} font-mono`}
+                        />
+                      </FormField>
                     </td>
                     <td className="px-4 py-2.5 font-semibold">{b.refVerificationStatus}</td>
                     <td className="px-4 py-2.5 text-right whitespace-nowrap">
@@ -631,15 +779,60 @@ export const LpgSubPanelsA: React.FC<PanelsAProps> = ({
       {tab === 'deliveries' && (
         <div className="space-y-4">
           {canOperate && (
-            <form onSubmit={submitDelivery} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-4 grid grid-cols-1 md:grid-cols-5 gap-2 text-xs">
-              <select value={dlBkId || data.bookings[0]?.bookingId || ''} onChange={(e) => setDlBkId(e.target.value)} className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950">
-                <option value="">Select Booking...</option>
-                {data.bookings.map((b) => <option key={b.bookingId} value={b.bookingId}>{b.internalErpRef}</option>)}
-              </select>
-              <input value={dlSerialOut} onChange={(e) => setDlSerialOut(e.target.value)} placeholder="Filled serial out" className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono" />
-              <input value={dlSerialIn} onChange={(e) => setDlSerialIn(e.target.value)} placeholder="Empty serial in" className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono" />
-              <input value={dlStaff} onChange={(e) => setDlStaff(e.target.value)} placeholder="Delivery staff" className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950" />
-              <button type="submit" className="px-4 py-2 rounded bg-[#0D2A6C] text-white font-semibold cursor-pointer">Log Delivery</button>
+            <form onSubmit={submitDelivery} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-4 space-y-3 text-xs">
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Record Cylinder Delivery</h2>
+              <div className={LPG_FORM_GRID_CLASS}>
+                <FormField label="Select Booking" htmlFor="dl-bk-id" required>
+                  <select
+                    id="dl-bk-id"
+                    value={dlBkId || data.bookings[0]?.bookingId || ''}
+                    onChange={(e) => setDlBkId(e.target.value)}
+                    className={LPG_INPUT_CLASS}
+                  >
+                    <option value="">Select Booking...</option>
+                    {data.bookings.map((b) => (
+                      <option key={b.bookingId} value={b.bookingId}>
+                        {b.internalErpRef}
+                      </option>
+                    ))}
+                  </select>
+                </FormField>
+                <FormField label="Delivery Staff" htmlFor="dl-staff">
+                  <input
+                    id="dl-staff"
+                    value={dlStaff}
+                    onChange={(e) => setDlStaff(e.target.value)}
+                    placeholder="Staff name"
+                    className={LPG_INPUT_CLASS}
+                  />
+                </FormField>
+                <FormField label="Filled Cylinder Serial Out" htmlFor="dl-serial-out">
+                  <input
+                    id="dl-serial-out"
+                    value={dlSerialOut}
+                    onChange={(e) => setDlSerialOut(e.target.value)}
+                    placeholder="Filled cylinder serial"
+                    className={`${LPG_INPUT_CLASS} font-mono`}
+                  />
+                </FormField>
+                <FormField label="Empty Cylinder Serial In" htmlFor="dl-serial-in">
+                  <input
+                    id="dl-serial-in"
+                    value={dlSerialIn}
+                    onChange={(e) => setDlSerialIn(e.target.value)}
+                    placeholder="Empty cylinder serial"
+                    className={`${LPG_INPUT_CLASS} font-mono`}
+                  />
+                </FormField>
+              </div>
+              <div className="pt-1 flex flex-wrap items-center gap-2">
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded bg-[#0D2A6C] hover:bg-[#091f50] text-white font-semibold cursor-pointer"
+                >
+                  Log Delivery
+                </button>
+              </div>
             </form>
           )}
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-auto">
@@ -670,21 +863,97 @@ export const LpgSubPanelsA: React.FC<PanelsAProps> = ({
           {canManage && (
             <form onSubmit={submitReminderRule} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-4 space-y-3 text-xs">
               <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Reminder Engine Rule Configuration (Admin / Manager)</h2>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
-                <select value={rBasis} onChange={(e) => setRBasis(e.target.value as LpgReminderBasis)} className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950">
-                  <option value="Delivery Date">Basis B: Delivery Date</option>
-                  <option value="Booking Date">Basis A: Booking Date</option>
-                </select>
-                <input type="number" min={1} max={365} value={rInterval} onChange={(e) => setRInterval(e.target.value)} placeholder="Interval days (25/45/custom)" className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono tabular-nums" />
-                <input type="number" min={0} max={90} value={rAdvance} onChange={(e) => setRAdvance(e.target.value)} placeholder="Advance days (3/7/10)" className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono tabular-nums" />
-                <select value={rScope} onChange={(e) => setRScope(e.target.value as LpgReminderScope)} className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950">
-                  <option>All Domestic</option><option>All Connections</option><option>Ujjwala Only</option><option>Commercial Only</option>
-                </select>
-                <input type="date" value={rEffective} onChange={(e) => setREffective(e.target.value)} className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono" />
+              <div className={LPG_FORM_GRID_CLASS}>
+                <FormField label="Calculation Basis" htmlFor="rem-basis" required>
+                  <select
+                    id="rem-basis"
+                    value={rBasis}
+                    onChange={(e) => setRBasis(e.target.value as LpgReminderBasis)}
+                    className={LPG_INPUT_CLASS}
+                  >
+                    <option value="Delivery Date">Basis B: Delivery Date</option>
+                    <option value="Booking Date">Basis A: Booking Date</option>
+                  </select>
+                </FormField>
+                <FormField label="Connection Scope" htmlFor="rem-scope" required>
+                  <select
+                    id="rem-scope"
+                    value={rScope}
+                    onChange={(e) => setRScope(e.target.value as LpgReminderScope)}
+                    className={LPG_INPUT_CLASS}
+                  >
+                    <option>All Domestic</option>
+                    <option>All Connections</option>
+                    <option>Ujjwala Only</option>
+                    <option>Commercial Only</option>
+                  </select>
+                </FormField>
+                <FormField
+                  label="Interval Days"
+                  htmlFor="rem-interval"
+                  required
+                  hint="Typical: 25, 45, or custom (1–365)"
+                >
+                  <input
+                    id="rem-interval"
+                    type="number"
+                    min={1}
+                    max={365}
+                    value={rInterval}
+                    onChange={(e) => setRInterval(e.target.value)}
+                    placeholder="25"
+                    className={`${LPG_INPUT_CLASS} font-mono tabular-nums`}
+                  />
+                </FormField>
+                <FormField
+                  label="Advance Reminder Days"
+                  htmlFor="rem-advance"
+                  required
+                  hint="Typical: 3, 7, or 10 days before due"
+                >
+                  <input
+                    id="rem-advance"
+                    type="number"
+                    min={0}
+                    max={90}
+                    value={rAdvance}
+                    onChange={(e) => setRAdvance(e.target.value)}
+                    placeholder="3"
+                    className={`${LPG_INPUT_CLASS} font-mono tabular-nums`}
+                  />
+                </FormField>
+                <FormField label="Effective Date" htmlFor="rem-effective" required>
+                  <input
+                    id="rem-effective"
+                    type="date"
+                    value={rEffective}
+                    onChange={(e) => setREffective(e.target.value)}
+                    className={`${LPG_INPUT_CLASS} font-mono`}
+                  />
+                </FormField>
+                <FormField
+                  label="Reason for Rule Change"
+                  htmlFor="rem-reason"
+                  required
+                  hint="Required for rule version history"
+                  className="md:col-span-2"
+                >
+                  <input
+                    id="rem-reason"
+                    value={rReason}
+                    onChange={(e) => setRReason(e.target.value)}
+                    placeholder="Enter reason for updating reminder rule"
+                    className={LPG_INPUT_CLASS}
+                  />
+                </FormField>
               </div>
-              <div className="flex gap-2">
-                <input value={rReason} onChange={(e) => setRReason(e.target.value)} placeholder="Reason for rule change (required for version history)..." className="flex-1 px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950" />
-                <button type="submit" className="px-4 py-2 rounded bg-[#0D2A6C] text-white font-semibold cursor-pointer whitespace-nowrap">Save New Version</button>
+              <div className="pt-1 flex flex-wrap items-center gap-2">
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded bg-[#0D2A6C] hover:bg-[#091f50] text-white font-semibold cursor-pointer whitespace-nowrap"
+                >
+                  Save New Version
+                </button>
               </div>
             </form>
           )}

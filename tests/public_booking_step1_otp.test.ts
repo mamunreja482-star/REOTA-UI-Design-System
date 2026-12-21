@@ -139,6 +139,23 @@ test('Public booking Step 1 OTP: sends with NO services, rejects invalid mobiles
     try {
       const sessionId = 'pub_step1_fix_session_01';
 
+      // 0. Public config advertises permanent 5-step OTP-first contract
+      const cfgRes = await originalFetch(`${baseUrl}/api/public/appointments/config`);
+      assert.equal(cfgRes.status, 200);
+      const cfgJson = (await cfgRes.json()) as {
+        success?: boolean;
+        data?: { otpContract?: { requiresServiceBeforeOtp?: boolean; sequence?: string[] } };
+      };
+      assert.equal(cfgJson.success, true);
+      assert.equal(cfgJson.data?.otpContract?.requiresServiceBeforeOtp, false);
+      assert.deepEqual(cfgJson.data?.otpContract?.sequence, [
+        'MOBILE_OTP',
+        'SERVICES',
+        'DATE_SLOT',
+        'REVIEW',
+        'CONFIRM',
+      ]);
+
       // 1. Invalid mobiles: 9-digit, 11-digit (non-0 prefix), non-numeric -> structured error on mobile/step 1
       for (const badMobile of ['987654321', '98765432101', '98765abcde', 'abcdefghij']) {
         const badRes = await jsonPost(originalFetch, baseUrl, '/api/public/appointments/otp/send', {

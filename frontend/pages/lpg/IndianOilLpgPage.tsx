@@ -222,56 +222,58 @@ export const IndianOilLpgPage: React.FC<IndianOilLpgPageProps> = ({
 
   return (
     <div className="space-y-4" data-route="/operations/lpg">
-      {/* Header */}
-      <div className="no-print bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
-        <div className="bg-gradient-to-r from-slate-900 via-slate-800 to-amber-900 text-white px-4 py-3 flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="text-base font-bold">IndianOil LPG Management</h2>
-          </div>
-          <div className="flex flex-wrap items-center gap-1.5">
-            {canOperate && (
+      {/* Header (hidden on Overview tab, which renders its own exact title & action row) */}
+      {activeTab !== 'overview' && (
+        <div className="no-print bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
+          <div className="bg-gradient-to-r from-slate-900 via-slate-800 to-amber-900 text-white px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-base font-bold">IndianOil LPG Management</h2>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {canOperate && (
+                <button
+                  type="button"
+                  onClick={() => setCreateCaseOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold cursor-pointer transition-colors"
+                >
+                  <FilePlus2 className="h-3.5 w-3.5" /> New LPG Booking / Case
+                </button>
+              )}
               <button
                 type="button"
-                onClick={() => setCreateCaseOpen(true)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold cursor-pointer transition-colors"
+                data-route="/reports"
+                onClick={() => onNavigate('reports')}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-white/20 bg-white/10 hover:bg-white/20 text-[11px] font-semibold cursor-pointer"
               >
-                <FilePlus2 className="h-3.5 w-3.5" /> New LPG Booking / Case
+                <BarChart3 className="h-3.5 w-3.5" /> Reports
               </button>
-            )}
-            <button
-              type="button"
-              data-route="/reports"
-              onClick={() => onNavigate('reports')}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-white/20 bg-white/10 hover:bg-white/20 text-[11px] font-semibold cursor-pointer"
-            >
-              <BarChart3 className="h-3.5 w-3.5" /> Reports
-            </button>
-            <button
-              type="button"
-              data-route="/settings"
-              onClick={() => onNavigate('settings')}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-white/20 bg-white/10 hover:bg-white/20 text-[11px] font-semibold cursor-pointer"
-            >
-              <Settings className="h-3.5 w-3.5" /> Settings
-            </button>
-            <button
-              type="button"
-              data-route="/settings/audit-logs"
-              onClick={() => onNavigate('security-logs')}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-white/20 bg-white/10 hover:bg-white/20 text-[11px] font-semibold cursor-pointer"
-            >
-              <ShieldAlert className="h-3.5 w-3.5" /> Audit Logs
-            </button>
-            <button
-              type="button"
-              onClick={() => void loadAll('Refreshed LPG workspace.')}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-white/15 hover:bg-white/25 text-xs font-semibold cursor-pointer"
-            >
-              <RefreshCw className="h-3.5 w-3.5" /> Refresh
-            </button>
+              <button
+                type="button"
+                data-route="/settings"
+                onClick={() => onNavigate('settings')}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-white/20 bg-white/10 hover:bg-white/20 text-[11px] font-semibold cursor-pointer"
+              >
+                <Settings className="h-3.5 w-3.5" /> Settings
+              </button>
+              <button
+                type="button"
+                data-route="/settings/audit-logs"
+                onClick={() => onNavigate('security-logs')}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-white/20 bg-white/10 hover:bg-white/20 text-[11px] font-semibold cursor-pointer"
+              >
+                <ShieldAlert className="h-3.5 w-3.5" /> Audit Logs
+              </button>
+              <button
+                type="button"
+                onClick={() => void loadAll('Refreshed LPG workspace.')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-white/15 hover:bg-white/25 text-xs font-semibold cursor-pointer"
+              >
+                <RefreshCw className="h-3.5 w-3.5" /> Refresh
+              </button>
+            </div>
           </div>
         </div>
-      </div>
+      )}
 
       {errorMsg && (
         <div className="bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900 rounded-md px-4 py-2.5 text-xs text-red-800 dark:text-red-300 flex items-center justify-between gap-2">
