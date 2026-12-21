@@ -40,6 +40,7 @@ import {
 import { Button } from '../components/Button';
 import { ShopLogoContainer } from '../components/PrintLayout';
 import { AppointmentConfirmationSlipCard } from '../components/AppointmentConfirmationSlipCard';
+import { AppointmentSlipViewer } from '../components/AppointmentSlipViewer';
 import {
   formatAppointmentDateDDMMYYYY,
   formatINR,
@@ -194,7 +195,6 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
   const [bookingError, setBookingError] = useState<string | null>(null);
   const [confirmedSlip, setConfirmedSlip] = useState<AppointmentConfirmationSlip | null>(null);
   const [confirmedTrackingToken, setConfirmedTrackingToken] = useState<string | null>(null);
-  const [confirmedSlipPrintToken, setConfirmedSlipPrintToken] = useState<string | null>(null);
   const [trackingTokenCopied, setTrackingTokenCopied] = useState(false);
   const [downloadingPdf, setDownloadingPdf] = useState(false);
 
@@ -204,19 +204,10 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
   const [trackToken, setTrackToken] = useState('');
   const [trackLoading, setTrackLoading] = useState(false);
   const [trackError, setTrackError] = useState<string | null>(null);
-  const [trackErrorField, setTrackErrorField] = useState<string | null>(null);
   const [trackNotice, setTrackNotice] = useState<string | null>(null);
-  const [trackCaptchaId, setTrackCaptchaId] = useState<string | null>(null);
-  const [trackCaptchaSvg, setTrackCaptchaSvg] = useState<string | null>(null);
-  const [trackCaptchaHint, setTrackCaptchaHint] = useState<string>('');
-  const [trackCaptchaAnswer, setTrackCaptchaAnswer] = useState('');
-  const [trackCaptchaLoading, setTrackCaptchaLoading] = useState(false);
-  const [trackCaptchaError, setTrackCaptchaError] = useState<string | null>(null);
   const [qrScannerOpen, setQrScannerOpen] = useState(false);
   const trackTokenInputRef = useRef<HTMLInputElement | null>(null);
-  const trackMobileInputRef = useRef<HTMLInputElement | null>(null);
   const initialLocationHandledRef = useRef(false);
-  const ts = t.trackSlip;
 
   const {
     services: unifiedServices,
@@ -649,123 +640,58 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
     return typeof window !== 'undefined' ? window.location.origin : '';
   }, [config?.appUrl]);
 
-  const loadTrackCaptcha = useCallback(async () => {
-    setTrackCaptchaLoading(true);
-    setTrackCaptchaError(null);
-    setTrackCaptchaAnswer('');
-    try {
-      const challenge = await appointmentApi.getPublicCaptcha();
-      setTrackCaptchaId(challenge.challengeId);
-      setTrackCaptchaSvg(challenge.svg);
-      setTrackCaptchaHint(challenge.questionHint || '');
-    } catch {
-      setTrackCaptchaId(null);
-      setTrackCaptchaSvg(null);
-      setTrackCaptchaError(
-        ts?.captchaLoadError || 'Could not load security code. Please retry.'
-      );
-    } finally {
-      setTrackCaptchaLoading(false);
-    }
-  }, [ts?.captchaLoadError]);
-
-  useEffect(() => {
-    if (tab === 'track' && !confirmedSlip && !trackCaptchaId && !trackCaptchaLoading && !trackCaptchaError) {
-      void loadTrackCaptcha();
-    }
-  }, [tab, confirmedSlip, trackCaptchaId, trackCaptchaLoading, trackCaptchaError, loadTrackCaptcha]);
-
   const executeTrackLookup = useCallback(
-    async (
-      appointmentId: string,
-      trackingToken: string,
-      mobileInput: string,
-      captchaId: string | null,
-      captchaAnswer: string
-    ) => {
+    async (appointmentId: string, trackingToken: string, mobileOpt?: string) => {
       const cleanedAppId = appointmentId.trim().toUpperCase();
       const cleanedToken = trackingToken.trim();
-      const cleanedMobile = normalizeIndianMobile10(String(mobileInput || '')).slice(0, 10);
-      const cleanedCaptcha = captchaAnswer.trim();
+      const cleanedMobile = normalizeIndianMobile10(String(mobileOpt || '')).slice(0, 10);
       setTrackError(null);
-      setTrackErrorField(null);
       setTrackNotice(null);
-
       if (!cleanedAppId && !cleanedToken) {
-        setTrackErrorField('appointmentId');
         setTrackError(
-          ts?.errRefAndMobileRequired ||
-            'Enter both your Reference / Appointment ID (or Tracking Token) and registered 10-digit mobile number.'
+          'Enter your Tracking Token (and optionally Appointment ID), or scan your appointment QR code.'
         );
         return;
       }
-      if (!/^[6-9]\d{9}$/.test(cleanedMobile)) {
-        setTrackErrorField('mobile');
+      if (!cleanedToken) {
         setTrackError(
-          cleanedMobile
-            ? ts?.errInvalidMobile || 'Enter a valid 10-digit Indian mobile number starting with 6-9.'
-            : ts?.errRefAndMobileRequired ||
-                'Enter both your Reference / Appointment ID and registered 10-digit mobile number.'
+          'Enter your Tracking Token from the confirmation slip. Mobile-only tracking is disabled for privacy protection.'
         );
         return;
       }
-      if (!captchaId || !cleanedCaptcha) {
-        setTrackErrorField('captchaAnswer');
-        setTrackError(
-          ts?.errCaptchaRequired || 'Enter the security code shown above to continue.'
-        );
+      if (cleanedMobile && !/^[6-9]\d{9}$/.test(cleanedMobile)) {
+        setTrackError('Optional mobile verification must be a valid 10-digit Indian mobile number.');
         return;
       }
-
       setTrackLoading(true);
       try {
         const res = await appointmentApi.trackPublicAppointment({
           appointmentId: cleanedAppId || undefined,
-          trackingToken: cleanedToken || undefined,
-          mobile: cleanedMobile,
-          captchaId,
-          captchaAnswer: cleanedCaptcha,
+          trackingToken: cleanedToken,
+          mobile: cleanedMobile || undefined,
         });
         if (res.slip.appointmentId) {
           setTrackAppId(res.slip.appointmentId.toUpperCase());
         }
-        setTrackMobile(cleanedMobile);
-        setConfirmedSlip(res.slip);
-        setConfirmedTrackingToken(cleanedToken || null);
-        setConfirmedSlipPrintToken(res.slipPrintToken || null);
-        setTrackingTokenCopied(false);
-        setTrackCaptchaAnswer('');
-        setTrackCaptchaId(null);
-      } catch (err) {
-        const struct = err as { code?: string; field?: string | null; status?: number; message?: string };
-        setTrackErrorField(struct?.field ?? null);
-        if (struct?.code === 'SLIP_NOT_FOUND' || struct?.status === 404) {
-          setTrackError(
-            ts?.errNotFound ||
-              'No matching appointment slip found. Please check your reference number and registered mobile number.'
-          );
-        } else if (struct?.status === 429 || String(struct?.code || '').startsWith('RATE_LIMITED')) {
-          setTrackError(
-            ts?.errRateLimited ||
-              'Too many lookup attempts. Please wait a few minutes and retry.'
-          );
-        } else {
-          setTrackError(
-            struct?.message ||
-              ts?.errGeneric ||
-              'Unable to retrieve your appointment slip right now. Please retry.'
-          );
+        const resolvedMobileDigits = normalizeIndianMobile10(
+          res.appointment?.mobile || res.slip.mobile || ''
+        );
+        if (/^[6-9]\d{9}$/.test(resolvedMobileDigits)) {
+          setTrackMobile(resolvedMobileDigits);
         }
-        // Single-use CAPTCHA nonce is burned server-side; refresh for retry
-        void loadTrackCaptcha();
+        setConfirmedSlip(res.slip);
+        setConfirmedTrackingToken(cleanedToken);
+        setTrackingTokenCopied(false);
+      } catch (err) {
+        setTrackError(err instanceof Error ? err.message : 'Unable to locate appointment.');
       } finally {
         setTrackLoading(false);
       }
     },
-    [ts, loadTrackCaptcha]
+    []
   );
 
-  // Auto-populate Track form when opened via confirmation QR code or URL query/hash parameters
+  // Auto-track when opened via confirmation QR code or URL query/hash parameters
   useEffect(() => {
     if (initialLocationHandledRef.current) return;
     if (typeof window === 'undefined') return;
@@ -808,25 +734,23 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
 
     if (resolvedToken) {
       setTrackToken(resolvedToken);
-      setTrackNotice(
-        ts?.qrNoticeWithToken ||
-          'Appointment details scanned from QR. Enter your registered 10-digit mobile number and security code to view your slip.'
-      );
-    } else {
-      setTrackToken('');
-      setTrackNotice(
-        ts?.qrNoticeNoToken ||
-          'Appointment ID filled from QR. Enter your registered 10-digit mobile number and security code to view your slip.'
-      );
+      void executeTrackLookup(resolvedAppId, resolvedToken, resolvedMobile);
+      return;
     }
-    window.setTimeout(() => trackMobileInputRef.current?.focus(), 0);
-  }, [initialTrackAppointmentId, initialTrackToken, ts]);
+
+    // Legacy QR without token: pre-fill Appointment ID and focus the Tracking Token field.
+    setTrackToken('');
+    setTrackNotice(
+      `Appointment ID ${resolvedAppId} pre-filled. Please enter your Tracking Token to view the slip.`
+    );
+    window.setTimeout(() => trackTokenInputRef.current?.focus(), 0);
+  }, [initialTrackAppointmentId, initialTrackToken, executeTrackLookup]);
 
   const handleQrScanSuccess = useCallback(
     (result: AppointmentQrScanResult) => {
       setQrScannerOpen(false);
       setTrackError(null);
-      setTrackErrorField(null);
+      setTrackNotice(null);
       const cleanedAppId = (result.appointmentId || '').trim().toUpperCase();
       const cleanedMobile = result.mobile
         ? normalizeIndianMobile10(result.mobile).slice(0, 10)
@@ -836,21 +760,19 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
         setTrackMobile(cleanedMobile);
       }
       if (result.trackingToken) {
-        setTrackToken(result.trackingToken.trim());
-        setTrackNotice(
-          ts?.qrNoticeWithToken ||
-            'Appointment details scanned from QR. Enter your registered 10-digit mobile number and security code to view your slip.'
-        );
-      } else {
-        setTrackToken('');
-        setTrackNotice(
-          ts?.qrNoticeNoToken ||
-            'Appointment ID filled from QR. Enter your registered 10-digit mobile number and security code to view your slip.'
-        );
+        const cleanedToken = result.trackingToken.trim();
+        setTrackToken(cleanedToken);
+        void executeTrackLookup(cleanedAppId, cleanedToken, cleanedMobile);
+        return;
       }
-      window.setTimeout(() => trackMobileInputRef.current?.focus(), 0);
+      // Legacy QR without token: fill Appointment ID only and focus Tracking Token field.
+      setTrackToken('');
+      setTrackNotice(
+        `Appointment ID ${cleanedAppId} filled from QR code. Please enter your Tracking Token to continue.`
+      );
+      window.setTimeout(() => trackTokenInputRef.current?.focus(), 0);
     },
-    [trackMobile, ts]
+    [executeTrackLookup, trackMobile]
   );
 
   const minDate = config?.todayIst || getTodayIsoIST();
@@ -969,7 +891,6 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
       });
       setConfirmedSlip(res.slip);
       setConfirmedTrackingToken(res.trackingToken);
-      setConfirmedSlipPrintToken(res.slipPrintToken || null);
       setTrackingTokenCopied(false);
       clearPublicOtpProof(bookingSessionId);
       clearPublicBookingDraft(bookingSessionId);
@@ -986,38 +907,26 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
 
   const handleTrackLookup = async (e: React.FormEvent) => {
     e.preventDefault();
-    await executeTrackLookup(
-      trackAppId,
-      trackToken,
-      trackMobile,
-      trackCaptchaId,
-      trackCaptchaAnswer
-    );
+    await executeTrackLookup(trackAppId, trackToken, trackMobile);
   };
 
   const handleDownloadPdf = async () => {
     if (!confirmedSlip) return;
-    const downloadMobile =
-      normalizeIndianMobile10(trackMobile || cleanMobile10).slice(0, 10) || undefined;
-    if (!confirmedSlipPrintToken || !downloadMobile) {
+    if (!confirmedTrackingToken) {
       setBookingError(
-        ts?.errGeneric || 'Please verify your booking in Track & Print Slip to download the PDF.'
+        'Tracking token is required to download the PDF slip. Use Track & Print Slip with your tracking token.'
       );
       return;
     }
-    setBookingError(null);
     setDownloadingPdf(true);
     try {
       await appointmentApi.downloadPublicSlipPdf({
         appointmentId: confirmedSlip.appointmentId,
-        trackingToken: confirmedTrackingToken || undefined,
-        mobile: downloadMobile,
-        slipPrintToken: confirmedSlipPrintToken,
+        trackingToken: confirmedTrackingToken,
+        mobile: trackMobile.trim() || undefined,
       });
     } catch (err) {
-      setBookingError(
-        err instanceof Error ? err.message : ts?.errGeneric || 'PDF download failed.'
-      );
+      setBookingError(err instanceof Error ? err.message : 'PDF download failed.');
     } finally {
       setDownloadingPdf(false);
     }
@@ -1026,7 +935,6 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
   const resetForAnotherBooking = () => {
     setConfirmedSlip(null);
     setConfirmedTrackingToken(null);
-    setConfirmedSlipPrintToken(null);
     setCurrentStep(1);
     setSelectedServiceIds([]);
     setServiceLimitError(null);
@@ -1056,9 +964,6 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
   const leaveSlip = (next: 'book' | 'track') => {
     if (confirmedSlip && tab === 'book') resetForAnotherBooking();
     setConfirmedSlip(null);
-    setConfirmedSlipPrintToken(null);
-    setTrackError(null);
-    setTrackErrorField(null);
     setTab(next);
   };
 
@@ -1254,41 +1159,16 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
           </div>
         ) : tab === 'track' ? (
           /* PUBLIC TRACK & DOWNLOAD SLIP */
+          <>
           <div className="max-w-lg mx-auto bg-white border border-slate-200 rounded-xl p-6 shadow-sm space-y-5">
-            <div className="space-y-1">
-              <h2 className="text-base font-bold text-[#0B132B]">
-                {ts?.pageTitle || 'Track Appointment & Download Slip'}
-              </h2>
-              <p className="text-xs text-slate-600 leading-relaxed">
-                {ts?.pageSubtitle ||
-                  'Enter both your Reference / Appointment ID and registered 10-digit mobile number with security code.'}
-              </p>
-            </div>
+            <h2 className="text-base font-bold text-[#0B132B]">
+              Track Appointment &amp; Download Slip
+            </h2>
 
             {trackError && (
-              <div
-                role="alert"
-                className="p-3 rounded-lg bg-[#E61C24]/5 border border-[#E61C24]/25 text-xs text-[#E61C24] flex flex-col gap-2"
-              >
-                <div className="flex items-start gap-2">
-                  <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
-                  <span>{trackError}</span>
-                </div>
-                <div className="flex justify-end">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => {
-                      setTrackError(null);
-                      setTrackErrorField(null);
-                      void loadTrackCaptcha();
-                    }}
-                    icon={<RefreshCw className="h-3.5 w-3.5" />}
-                  >
-                    {ts?.retryBtn || 'Retry'}
-                  </Button>
-                </div>
+              <div className="p-3 rounded-lg bg-[#E61C24]/5 border border-[#E61C24]/25 text-xs text-[#E61C24] flex items-start gap-2">
+                <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                <span>{trackError}</span>
               </div>
             )}
 
@@ -1307,138 +1187,58 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                   className="w-full justify-center"
                   onClick={() => {
                     setTrackError(null);
-                    setTrackErrorField(null);
                     setTrackNotice(null);
                     setQrScannerOpen(true);
                   }}
                   icon={<Camera className="h-4 w-4" />}
                 >
-                  {ts?.scanQr || 'Scan QR'}
+                  Scan QR
                 </Button>
               </div>
               <div>
                 <label className="block text-xs font-semibold text-slate-800 mb-1">
-                  {ts?.referenceLabel || 'Appointment ID / Reference Number'}{' '}
-                  <span className="text-[#E61C24]">*</span>
+                  Appointment ID (Optional if token provided)
                 </label>
                 <input
                   type="text"
                   autoComplete="off"
                   spellCheck={false}
                   value={trackAppId}
-                  onChange={(e) => {
-                    setTrackAppId(e.target.value.toUpperCase());
-                    if (trackErrorField === 'appointmentId') setTrackErrorField(null);
-                  }}
-                  placeholder={ts?.referencePlaceholder || 'e.g. MAP-2026-27-000001'}
-                  className={`w-full h-10 px-3 text-sm font-mono bg-white border rounded-lg focus:outline-none focus:border-[#0D2A6C] ${
-                    trackErrorField === 'appointmentId' ? 'border-[#E61C24]' : 'border-slate-300'
-                  }`}
+                  onChange={(e) => setTrackAppId(e.target.value.toUpperCase())}
+                  placeholder="e.g. MAP-2026-27-000001"
+                  className="w-full h-10 px-3 text-sm font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-[#0D2A6C]"
                 />
               </div>
               <div>
                 <label className="block text-xs font-semibold text-slate-800 mb-1">
-                  {ts?.mobileLabel || 'Registered Mobile Number'}{' '}
-                  <span className="text-[#E61C24]">*</span>
-                </label>
-                <input
-                  ref={trackMobileInputRef}
-                  type="tel"
-                  required
-                  inputMode="numeric"
-                  autoComplete="off"
-                  value={trackMobile}
-                  onChange={(e) => {
-                    setTrackMobile(e.target.value.replace(/\D/g, '').slice(0, 10));
-                    if (trackErrorField === 'mobile') setTrackErrorField(null);
-                  }}
-                  placeholder={ts?.mobilePlaceholder || '10-digit mobile number'}
-                  className={`w-full h-10 px-3 text-sm font-mono bg-white border rounded-lg focus:outline-none focus:border-[#0D2A6C] ${
-                    trackErrorField === 'mobile' ? 'border-[#E61C24]' : 'border-slate-300'
-                  }`}
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-800 mb-1">
-                  {ts?.trackingTokenLabel || 'Tracking Token (Optional)'}
+                  Tracking Token <span className="text-[#E61C24]">*</span>
                 </label>
                 <input
                   ref={trackTokenInputRef}
                   type="text"
+                  required
                   autoComplete="off"
                   spellCheck={false}
                   value={trackToken}
                   onChange={(e) => setTrackToken(e.target.value.trim())}
-                  placeholder={
-                    ts?.trackingTokenPlaceholder || 'Optional token from your slip or QR'
-                  }
+                  placeholder="Enter tracking token from your slip"
                   className="w-full h-10 px-3 text-sm font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-[#0D2A6C]"
                 />
               </div>
-
-              {/* Security CAPTCHA */}
-              <div className="space-y-2 p-3 rounded-lg bg-slate-50 border border-slate-200">
-                <div className="flex items-center justify-between gap-2">
-                  <label className="text-xs font-semibold text-slate-800">
-                    {ts?.captchaLabel || 'Security Code (CAPTCHA)'}{' '}
-                    <span className="text-[#E61C24]">*</span>
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => void loadTrackCaptcha()}
-                    disabled={trackCaptchaLoading}
-                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0D2A6C] hover:underline disabled:opacity-50"
-                  >
-                    <RefreshCw
-                      className={`h-3 w-3 ${trackCaptchaLoading ? 'animate-spin' : ''}`}
-                    />
-                    {ts?.captchaRefresh || 'New code'}
-                  </button>
-                </div>
-
-                {trackCaptchaLoading ? (
-                  <div className="h-12 rounded-md border border-slate-200 bg-white flex items-center justify-center text-xs text-slate-500">
-                    {ts?.captchaLoading || 'Loading security code...'}
-                  </div>
-                ) : trackCaptchaError ? (
-                  <div className="p-2 rounded-md border border-[#E61C24]/25 bg-[#E61C24]/5 text-xs text-[#E61C24] flex items-center justify-between gap-2">
-                    <span>{trackCaptchaError}</span>
-                    <button
-                      type="button"
-                      onClick={() => void loadTrackCaptcha()}
-                      className="font-semibold underline shrink-0"
-                    >
-                      {ts?.retryBtn || 'Retry'}
-                    </button>
-                  </div>
-                ) : trackCaptchaSvg ? (
-                  <div className="flex flex-col sm:flex-row sm:items-center gap-2">
-                    <img
-                      src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(trackCaptchaSvg)}`}
-                      alt={trackCaptchaHint || 'CAPTCHA challenge'}
-                      className="h-12 w-[170px] rounded border border-slate-300 bg-white shrink-0 object-contain"
-                    />
-                    <input
-                      type="text"
-                      required
-                      autoComplete="off"
-                      spellCheck={false}
-                      value={trackCaptchaAnswer}
-                      onChange={(e) => {
-                        setTrackCaptchaAnswer(e.target.value.toUpperCase());
-                        if (trackErrorField === 'captchaAnswer') setTrackErrorField(null);
-                      }}
-                      placeholder={ts?.captchaPlaceholder || 'Enter code shown'}
-                      className={`flex-1 h-10 px-3 text-sm font-mono uppercase bg-white border rounded-lg focus:outline-none focus:border-[#0D2A6C] ${
-                        trackErrorField === 'captchaAnswer'
-                          ? 'border-[#E61C24]'
-                          : 'border-slate-300'
-                      }`}
-                    />
-                  </div>
-                ) : null}
+              <div>
+                <label className="block text-xs font-semibold text-slate-800 mb-1">
+                  Registered Mobile Number
+                </label>
+                <input
+                  type="tel"
+                  inputMode="numeric"
+                  autoComplete="off"
+                  value={trackMobile}
+                  onChange={(e) => setTrackMobile(e.target.value.replace(/\D/g, '').slice(0, 10))}
+                  placeholder="10-digit mobile number"
+                  className="w-full h-10 px-3 text-sm font-mono bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-[#0D2A6C]"
+                />
               </div>
-
               <Button
                 type="submit"
                 variant="primary"
@@ -1446,15 +1246,8 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                 loading={trackLoading}
                 icon={<Ticket className="h-4 w-4" />}
               >
-                {trackLoading
-                  ? ts?.lookingUp || 'Checking booking...'
-                  : ts?.viewSlipBtn || 'View Appointment Slip'}
+                View Appointment Slip
               </Button>
-
-              <p className="text-[11px] text-slate-500 text-center leading-relaxed">
-                {ts?.privacyNote ||
-                  'For your privacy, mobile number, name, customer ID, and internal remarks are masked on public lookups.'}
-              </p>
             </form>
 
             {qrScannerOpen && (
@@ -1477,6 +1270,19 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
               </React.Suspense>
             )}
           </div>
+
+          <div className="max-w-3xl mx-auto mt-6">
+            <AppointmentSlipViewer
+              mode="public"
+              expectedAppUrl={expectedAppUrl}
+              onScanQrClick={() => {
+                setTrackError(null);
+                setTrackNotice(null);
+                setQrScannerOpen(true);
+              }}
+            />
+          </div>
+          </>
         ) : !config?.publicBookingEnabled ? (
           <div className="max-w-xl mx-auto bg-white border border-amber-200 rounded-xl p-6 text-center space-y-3">
             <AlertCircle className="h-9 w-9 text-amber-600 mx-auto" />

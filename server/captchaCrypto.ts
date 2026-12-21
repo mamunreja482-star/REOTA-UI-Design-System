@@ -54,7 +54,9 @@ export function redactSensitiveErrorText(raw: unknown): string {
   return str
     .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/gi, '[REDACTED_PRIVATE_KEY]')
     .replace(/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, 'Bearer [REDACTED]')
-    .replace(/("?(?:private_key|FIREBASE_PRIVATE_KEY|FIREBASE_SERVICE_ACCOUNT_JSON|serviceAccountJson|apiKey|api_key|secret|password|totpSecret|otpHash|smtpPass|SESSION_SECRET|JWT_SECRET|DATA_ENCRYPTION_KEY|TOTP_ENCRYPTION_KEY|BACKUP_MASTER_KEY|RECOVERY_CODE_HMAC_KEY|FAST2SMS_API_KEY|CRON_SECRET|BACKUP_SERVICE_AUTH_TOKEN|CLOUD_BACKUP_TOKEN|authorization)"?\s*[:=]\s*)(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s"',;}]+)/gi, '$1[REDACTED]');
+    .replace(/\b(?:ch1|ch2|ch3|sess1|fp1|cap1)\.[A-Za-z0-9\-_.:]+/g, '[REDACTED_TOKEN]')
+    .replace(/(mun_session|mun_csrf)=[^;\s"'&]+/gi, '$1=[REDACTED]')
+    .replace(/("?(?:private_key|FIREBASE_PRIVATE_KEY|FIREBASE_SERVICE_ACCOUNT_JSON|serviceAccountJson|apiKey|api_key|secret|password|totpSecret|totpCode|totp|smsOtp|otpCode|otpHash|otp|accessToken|refreshToken|csrfToken|captchaToken|captchaAnswer|challengeId|idToken|smtpPass|SESSION_SECRET|JWT_SECRET|DATA_ENCRYPTION_KEY|TOTP_ENCRYPTION_KEY|BACKUP_MASTER_KEY|RECOVERY_CODE_HMAC_KEY|FAST2SMS_API_KEY|CRON_SECRET|BACKUP_SERVICE_AUTH_TOKEN|CLOUD_BACKUP_TOKEN|authorization|set-cookie|cookie)"?\s*[:=]\s*)(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s"',;}]+)/gi, '$1[REDACTED]');
 }
 
 /**

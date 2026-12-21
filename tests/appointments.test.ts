@@ -20,7 +20,7 @@ import {
   generateOperatingDaySlots,
   PUBLIC_MAX_ADVANCE_BOOKING_DAYS,
 } from '../shared/appointmentHelpers';
-import { issueTestCaptcha, performFourLayerLogin, createTestUser, seedLegacyTestUser } from './testAuthHelper';
+import { performFourLayerLogin, createTestUser, seedLegacyTestUser } from './testAuthHelper';
 
 interface HttpResult {
   status: number;
@@ -148,7 +148,7 @@ function extractPdfSearchableText(buf: Buffer): string {
 }
 
 test('Appointments: Fail-closed OTP gateway, real OTP verify, atomic confirm, QR slip PDF & tracking', async () => {
-  const { server, securityStore, phase03Store, erpStore } = startTestServer();
+  const { server, phase03Store, erpStore } = startTestServer();
   await new Promise<void>((resolve) => server.listen(0, resolve));
   const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
@@ -335,70 +335,61 @@ test('Appointments: Fail-closed OTP gateway, real OTP verify, atomic confirm, QR
     });
     assert.equal(reuseTokenRes.status, 401);
 
-    // 9. Public track + A4 PDF Slip require BOTH reference and registered mobile + CAPTCHA
-    const capBad = issueTestCaptcha(securityStore);
+    // 9. Public track + A4 PDF Slip require valid tracking token (mobile-only lookup MUST be rejected)
     const trackBad = await apiReq(
       baseUrl,
       'GET',
-      `/api/public/appointments/track?appointmentId=${encodeURIComponent(bookedApt.appointmentId)}&mobile=9999999999&captchaId=${capBad.id}&captchaAnswer=${capBad.answer}`
+      `/api/public/appointments/track?appointmentId=${encodeURIComponent(bookedApt.appointmentId)}&mobile=9999999999`
     );
-    assert.equal(trackBad.status, 404);
+    assert.equal(trackBad.status, 403);
 
     const trackMobileOnly = await apiReq(
       baseUrl,
       'GET',
       `/api/public/appointments/track?appointmentId=${encodeURIComponent(bookedApt.appointmentId)}&mobile=9832112233`
     );
-    assert.equal(trackMobileOnly.status, 400);
-    assert.equal(trackMobileOnly.body.error.code, 'CAPTCHA_REQUIRED');
+    assert.equal(trackMobileOnly.status, 403);
 
     const trackMobileNoId = await apiReq(
       baseUrl,
       'GET',
       '/api/public/appointments/track?mobile=9832112233'
     );
-    assert.equal(trackMobileNoId.status, 400);
-    assert.equal(trackMobileNoId.body.error.code, 'REFERENCE_REQUIRED');
+    assert.equal(trackMobileNoId.status, 403);
 
-    const capMismatch = issueTestCaptcha(securityStore);
     const trackTokenMismatchMobile = await apiReq(
       baseUrl,
       'GET',
-      `/api/public/appointments/track?appointmentId=${encodeURIComponent(bookedApt.appointmentId)}&token=${encodeURIComponent(trackingToken)}&mobile=9999999999&captchaId=${capMismatch.id}&captchaAnswer=${capMismatch.answer}`
+      `/api/public/appointments/track?appointmentId=${encodeURIComponent(bookedApt.appointmentId)}&token=${encodeURIComponent(trackingToken)}&mobile=9999999999`
     );
-    assert.equal(trackTokenMismatchMobile.status, 404);
-    assert.deepEqual(trackTokenMismatchMobile.body.error, trackBad.body.error);
+    assert.equal(trackTokenMismatchMobile.status, 403);
 
-    const trackNoMobile = await apiReq(
+    const trackOk = await apiReq(
       baseUrl,
       'GET',
       `/api/public/appointments/track?appointmentId=${encodeURIComponent(bookedApt.appointmentId)}&token=${encodeURIComponent(trackingToken)}`
     );
-    assert.equal(trackNoMobile.status, 400);
-    assert.equal(trackNoMobile.body.error.code, 'MOBILE_REQUIRED');
+    assert.equal(trackOk.status, 200);
+    assert.equal(trackOk.body.data.slip.tokenNumber, 'T-001');
 
-    const capOk = issueTestCaptcha(securityStore);
     const trackWithMatchingMobile = await apiReq(
       baseUrl,
       'GET',
-      `/api/public/appointments/track?appointmentId=${encodeURIComponent(bookedApt.appointmentId)}&token=${encodeURIComponent(trackingToken)}&mobile=9832112233&captchaId=${capOk.id}&captchaAnswer=${capOk.answer}`
+      `/api/public/appointments/track?appointmentId=${encodeURIComponent(bookedApt.appointmentId)}&token=${encodeURIComponent(trackingToken)}&mobile=9832112233`
     );
     assert.equal(trackWithMatchingMobile.status, 200);
-    assert.equal(trackWithMatchingMobile.body.data.slip.tokenNumber, 'T-001');
 
     const pdfMobileOnly = await apiReq(
       baseUrl,
       'GET',
       `/api/public/appointments/${encodeURIComponent(bookedApt.appointmentId)}/slip.pdf?mobile=9832112233`
     );
-    assert.equal(pdfMobileOnly.status, 400);
-    assert.equal(pdfMobileOnly.body.error.code, 'CAPTCHA_REQUIRED');
+    assert.equal(pdfMobileOnly.status, 403);
 
-    const capPdf = issueTestCaptcha(securityStore);
     const pdfRes = await apiReq(
       baseUrl,
       'GET',
-      `/api/public/appointments/${encodeURIComponent(bookedApt.appointmentId)}/slip.pdf?token=${encodeURIComponent(trackingToken)}&mobile=9832112233&captchaId=${capPdf.id}&captchaAnswer=${capPdf.answer}`
+      `/api/public/appointments/${encodeURIComponent(bookedApt.appointmentId)}/slip.pdf?token=${encodeURIComponent(trackingToken)}`
     );
     assert.equal(pdfRes.status, 200);
     assert.ok(String(pdfRes.body).startsWith('%PDF-'));
@@ -1087,11 +1078,10 @@ test('Phase 2: 14-day public cap, unrestricted staff dates, Morning/Afternoon/Ev
     await new Promise<void>((resolve) => restartServer!.listen(0, resolve));
     const url2 = `http://127.0.0.1:${(restartServer.address() as AddressInfo).port}`;
 
-    const capRestart = issueTestCaptcha(sec2);
     const trackAfterRestart = await apiReq(
       url2,
       'GET',
-      `/api/public/appointments/track?appointmentId=${encodeURIComponent(savedApt.appointmentId)}&trackingToken=${encodeURIComponent(savedToken)}&mobile=9832554433&captchaId=${capRestart.id}&captchaAnswer=${capRestart.answer}`
+      `/api/public/appointments/track?appointmentId=${encodeURIComponent(savedApt.appointmentId)}&trackingToken=${encodeURIComponent(savedToken)}`
     );
     assert.equal(trackAfterRestart.status, 200);
     assert.equal(trackAfterRestart.body.data.appointment.appointmentId, savedApt.appointmentId);
@@ -1101,13 +1091,12 @@ test('Phase 2: 14-day public cap, unrestricted staff dates, Morning/Afternoon/Ev
       'GET',
       `/api/public/appointments/track?appointmentId=${encodeURIComponent(savedApt.appointmentId)}&mobile=9832554433`
     );
-    assert.equal(mobileOnlyAfterRestart.status, 400);
+    assert.equal(mobileOnlyAfterRestart.status, 403);
 
-    const capRestartPdf = issueTestCaptcha(sec2);
     const pdfAfterRestart = await apiReq(
       url2,
       'GET',
-      `/api/public/appointments/${encodeURIComponent(savedApt.appointmentId)}/slip.pdf?trackingToken=${encodeURIComponent(savedToken)}&mobile=9832554433&captchaId=${capRestartPdf.id}&captchaAnswer=${capRestartPdf.answer}`
+      `/api/public/appointments/${encodeURIComponent(savedApt.appointmentId)}/slip.pdf?trackingToken=${encodeURIComponent(savedToken)}`
     );
     assert.equal(pdfAfterRestart.status, 200);
     assert.ok(String(pdfAfterRestart.body).startsWith('%PDF-'));
@@ -1134,7 +1123,7 @@ test('Phase 2: 14-day public cap, unrestricted staff dates, Morning/Afternoon/Ev
 
     let sawTrack429 = false;
     for (let i = 0; i < 45; i += 1) {
-      const r = await apiReq(url3, 'GET', '/api/public/appointments/track?appointmentId=MAP-2026-27-999999&mobile=9832554433&trackingToken=bad');
+      const r = await apiReq(url3, 'GET', '/api/public/appointments/track?appointmentId=MAP-2026-27-999999&trackingToken=bad');
       if (r.status === 429) {
         sawTrack429 = true;
         break;
@@ -1321,12 +1310,11 @@ test('Phase 1 (1A-1F): 25-way concurrency, transactional counters, OTP-gated slo
     );
     assert.equal(winnerRec.auditHistory.some((h) => (h.notes || '').includes(winnerRec.mobile)), false);
 
-    // 1D: /track strict whitelist (sanitizePublicAppointment + mobile + CAPTCHA)
-    const capTrack = issueTestCaptcha(securityStore);
+    // 1D: /track strict whitelist (sanitizePublicAppointment)
     const trackRes = await apiReq(
       baseUrl,
       'GET',
-      `/api/public/appointments/track?appointmentId=${encodeURIComponent(winnerRec.appointmentId)}&token=${encodeURIComponent(winnerToken)}&mobile=${encodeURIComponent(winnerRec.mobile)}&captchaId=${capTrack.id}&captchaAnswer=${capTrack.answer}`
+      `/api/public/appointments/track?appointmentId=${encodeURIComponent(winnerRec.appointmentId)}&token=${encodeURIComponent(winnerToken)}`
     );
     assert.equal(trackRes.status, 200);
     const pubApt = trackRes.body.data.appointment;
@@ -1351,11 +1339,10 @@ test('Phase 1 (1A-1F): 25-way concurrency, transactional counters, OTP-gated slo
     assert.equal(trackRes.body.data.slip.qrPayload.includes(winnerToken), false);
 
     // 1E: Public slip.pdf masks mobile & omits private fields
-    const capPdf1e = issueTestCaptcha(securityStore);
     const pdfRes = await apiReq(
       baseUrl,
       'GET',
-      `/api/public/appointments/${encodeURIComponent(winnerRec.appointmentId)}/slip.pdf?token=${encodeURIComponent(winnerToken)}&mobile=${encodeURIComponent(winnerRec.mobile)}&captchaId=${capPdf1e.id}&captchaAnswer=${capPdf1e.answer}`
+      `/api/public/appointments/${encodeURIComponent(winnerRec.appointmentId)}/slip.pdf?token=${encodeURIComponent(winnerToken)}`
     );
     assert.equal(pdfRes.status, 200);
     const pdfText = extractPdfSearchableText(pdfRes.rawBuffer!);
@@ -1364,25 +1351,22 @@ test('Phase 1 (1A-1F): 25-way concurrency, transactional counters, OTP-gated slo
     assert.equal(pdfText.includes(winnerRec.remarks!), false, 'Public slip.pdf must not contain private remarks');
     assert.equal(pdfText.includes(winnerToken), false, 'Public slip.pdf must not embed raw tracking token');
 
-    // Invalid token & expired token return generic 404 (no enumeration) + security flag
-    const capBadTrack = issueTestCaptcha(securityStore);
+    // Invalid token triggers 403 + security flag; expired token triggers 410 + security flag
     const badTrack = await apiReq(
       baseUrl,
       'GET',
-      `/api/public/appointments/track?appointmentId=${encodeURIComponent(winnerRec.appointmentId)}&token=wrong_token_123&mobile=${encodeURIComponent(winnerRec.mobile)}&captchaId=${capBadTrack.id}&captchaAnswer=${capBadTrack.answer}`
+      `/api/public/appointments/track?appointmentId=${encodeURIComponent(winnerRec.appointmentId)}&token=wrong_token_123`
     );
-    assert.equal(badTrack.status, 404);
+    assert.equal(badTrack.status, 403);
 
     const savedExpiry = winnerRec.trackingTokenExpiresAt;
     winnerRec.trackingTokenExpiresAt = new Date(Date.now() - 86_400_000).toISOString();
-    const capExpTrack = issueTestCaptcha(securityStore);
     const expiredTrack = await apiReq(
       baseUrl,
       'GET',
-      `/api/public/appointments/track?appointmentId=${encodeURIComponent(winnerRec.appointmentId)}&token=${encodeURIComponent(winnerToken)}&mobile=${encodeURIComponent(winnerRec.mobile)}&captchaId=${capExpTrack.id}&captchaAnswer=${capExpTrack.answer}`
+      `/api/public/appointments/track?appointmentId=${encodeURIComponent(winnerRec.appointmentId)}&token=${encodeURIComponent(winnerToken)}`
     );
-    assert.equal(expiredTrack.status, 404);
-    assert.deepEqual(expiredTrack.body.error, badTrack.body.error);
+    assert.equal(expiredTrack.status, 410);
     winnerRec.trackingTokenExpiresAt = savedExpiry;
 
     // 1B: Toggle publicSlotsRequireOtp ON -> 401 without token; OFF -> 200
@@ -1571,20 +1555,18 @@ test('Phase 1 (1A-1F): 25-way concurrency, transactional counters, OTP-gated slo
       createdAt: '2025-05-01T10:00:00.000Z',
       updatedAt: '2025-05-01T10:00:00.000Z',
     } as any);
-    const capLegacy = issueTestCaptcha(securityStore);
     const legacyTrack = await apiReq(
       baseUrl,
       'GET',
-      `/api/public/appointments/track?appointmentId=MAP-2025-26-000001&token=${legacyToken}&mobile=9832123456&captchaId=${capLegacy.id}&captchaAnswer=${capLegacy.answer}`
+      `/api/public/appointments/track?appointmentId=MAP-2025-26-000001&token=${legacyToken}`
     );
     assert.equal(legacyTrack.status, 200);
     assert.equal(legacyTrack.body.data.appointment.mobileMasked, '98XXXXXX56');
     assert.equal(legacyTrack.body.data.appointment.mobile, undefined);
-    const capLegacyPdf = issueTestCaptcha(securityStore);
     const legacyPdf = await apiReq(
       baseUrl,
       'GET',
-      `/api/public/appointments/MAP-2025-26-000001/slip.pdf?token=${legacyToken}&mobile=9832123456&captchaId=${capLegacyPdf.id}&captchaAnswer=${capLegacyPdf.answer}`
+      `/api/public/appointments/MAP-2025-26-000001/slip.pdf?token=${legacyToken}`
     );
     assert.equal(legacyPdf.status, 200);
     assert.equal(extractPdfSearchableText(legacyPdf.rawBuffer!).includes('9832123456'), false);

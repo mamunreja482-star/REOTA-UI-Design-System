@@ -34539,7 +34539,7 @@ function getServerSecret(opts) {
 }
 function redactSensitiveErrorText(raw) {
   const str = raw instanceof Error ? raw.message : String(raw ?? "");
-  return str.replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/gi, "[REDACTED_PRIVATE_KEY]").replace(/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, "Bearer [REDACTED]").replace(/("?(?:private_key|FIREBASE_PRIVATE_KEY|FIREBASE_SERVICE_ACCOUNT_JSON|serviceAccountJson|apiKey|api_key|secret|password|totpSecret|otpHash|smtpPass|SESSION_SECRET|JWT_SECRET|DATA_ENCRYPTION_KEY|TOTP_ENCRYPTION_KEY|BACKUP_MASTER_KEY|RECOVERY_CODE_HMAC_KEY|FAST2SMS_API_KEY|CRON_SECRET|BACKUP_SERVICE_AUTH_TOKEN|CLOUD_BACKUP_TOKEN|authorization)"?\s*[:=]\s*)(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s"',;}]+)/gi, "$1[REDACTED]");
+  return str.replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/gi, "[REDACTED_PRIVATE_KEY]").replace(/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, "Bearer [REDACTED]").replace(/\b(?:ch1|ch2|ch3|sess1|fp1|cap1)\.[A-Za-z0-9\-_.:]+/g, "[REDACTED_TOKEN]").replace(/(mun_session|mun_csrf)=[^;\s"'&]+/gi, "$1=[REDACTED]").replace(/("?(?:private_key|FIREBASE_PRIVATE_KEY|FIREBASE_SERVICE_ACCOUNT_JSON|serviceAccountJson|apiKey|api_key|secret|password|totpSecret|totpCode|totp|smsOtp|otpCode|otpHash|otp|accessToken|refreshToken|csrfToken|captchaToken|captchaAnswer|challengeId|idToken|smtpPass|SESSION_SECRET|JWT_SECRET|DATA_ENCRYPTION_KEY|TOTP_ENCRYPTION_KEY|BACKUP_MASTER_KEY|RECOVERY_CODE_HMAC_KEY|FAST2SMS_API_KEY|CRON_SECRET|BACKUP_SERVICE_AUTH_TOKEN|CLOUD_BACKUP_TOKEN|authorization|set-cookie|cookie)"?\s*[:=]\s*)(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s"',;}]+)/gi, "$1[REDACTED]");
 }
 function getPreviousServerSecrets() {
   const raw = (process.env.SESSION_SECRET_PREVIOUS || "").trim();
@@ -38954,7 +38954,6 @@ var CATALOG_SERVICES_675 = [];
 })();
 
 // shared/farmerFormHelpers.ts
-var FARMER_LAND_FIELD_KEYS = ["mouza", "jlNo", "khatian", "dagDetails"];
 var HISTORICAL_AND_FARMER_FIELD_LABELS = {
   applicant_name: "Farmer Name",
   father_or_husband_name: "Father / Husband Name",
@@ -39070,7 +39069,6 @@ function normalizeCustomerMaskedAadhaar(aadhaarMasked, aadhaarFallback) {
   }
   return "";
 }
-var FARMER_LAND_FIELD_KEY_SET = new Set(FARMER_LAND_FIELD_KEYS);
 
 // shared/billingDiscount.ts
 function toPaise(amount) {
@@ -39630,11 +39628,9 @@ function validateWbsedclFormFields(formData, requireComplete) {
     errors.consumerId = "Consumer ID must be exactly 9 digits.";
   }
   const rawInstallationNo = String(safe.installationNo ?? "").replace(/\s+/g, "");
-  const matchesValidConsumerId = Boolean(rawInstallationNo) && /^\d{9}$/.test(rawConsumerId) && rawInstallationNo === rawConsumerId;
-  if (rawInstallationNo && !/^\d{8}$/.test(rawInstallationNo) && !matchesValidConsumerId) {
-    errors.installationNo = "Installation No must be exactly 8 digits when provided (or leave blank to default to Consumer ID).";
+  if (rawInstallationNo && !/^\d{8}$/.test(rawInstallationNo)) {
+    errors.installationNo = "Installation No must be exactly 8 digits when provided.";
   }
-  const effectiveInstallationNo = rawInstallationNo || rawConsumerId;
   const rawErpCustomerId = String(safe.erpCustomerId ?? "").trim().slice(0, 64);
   const rawBillDate = String(safe.billDate ?? "").trim();
   if (!rawBillDate) {
@@ -39669,7 +39665,7 @@ function validateWbsedclFormFields(formData, requireComplete) {
     errors,
     cleaned: {
       consumerId: rawConsumerId,
-      installationNo: effectiveInstallationNo,
+      installationNo: rawInstallationNo,
       erpCustomerId: rawErpCustomerId,
       billDate: rawBillDate,
       installmentId: rawInstallmentId,
@@ -44978,7 +44974,7 @@ function resolveRateLimitPolicies(baseAuthMaxPerMin = 40, captchaMaxPerMin) {
       maxRequests: 10,
       unverifiedFallbackMax: 10,
       windowMs: 5 * 6e4,
-      message: "Too many lookup attempts for this reference. Please wait a few minutes and retry."
+      message: "Too many lookup attempts for this appointment reference. Please wait a few minutes and retry."
     }
   };
 }
@@ -45177,24 +45173,15 @@ function resolveActiveRateLimitBackend(explicitBackend, localBucketsMap) {
 }
 var requestAppliedScopes = /* @__PURE__ */ new WeakMap();
 async function evaluateRequestRateLimit(params) {
-  const {
-    req,
-    policy,
-    backend,
-    localBucketsMap,
-    identitySuffix,
-    identityOverride,
-    nowMs,
-    dedupeKey
-  } = params;
+  const { req, policy, backend, localBucketsMap, identitySuffix, explicitIdentity, nowMs, dedupeKey } = params;
   const scopeKey = dedupeKey || policy.scope;
   const existingForReq = requestAppliedScopes.get(req)?.get(scopeKey);
   if (existingForReq) {
     return existingForReq;
   }
   const ipInfo = extractClientIp(req);
-  const limit = !ipInfo.verified && typeof policy.unverifiedFallbackMax === "number" ? Math.max(1, Math.min(policy.maxRequests, policy.unverifiedFallbackMax)) : policy.maxRequests;
-  const identity = identityOverride ? identityOverride : identitySuffix ? `${ipInfo.rateLimitIdentity}:${identitySuffix}` : ipInfo.rateLimitIdentity;
+  const limit = !explicitIdentity && !ipInfo.verified && typeof policy.unverifiedFallbackMax === "number" ? Math.max(1, Math.min(policy.maxRequests, policy.unverifiedFallbackMax)) : policy.maxRequests;
+  const identity = explicitIdentity ? explicitIdentity : identitySuffix ? `${ipInfo.rateLimitIdentity}:${identitySuffix}` : ipInfo.rateLimitIdentity;
   if (!backend && !globalThis.__munRateLimitBackendOverride && !isTestRuntimeWithoutEmulator()) {
     await preloadFirebaseAdminModules();
   }
@@ -46255,10 +46242,23 @@ var SecurityStore = class {
       user.isMasterAdmin === true || user.userId === "MC2627110001" || user.userId === "MC262711001" || user.userId === "MC-AD-202613-0001" || user.firebaseUid === "Tdzhlv7hycUNYItrcI9G0nAWf112"
     );
   }
+  /**
+   * Enforces one-time-use semantics for numeric TOTP time-steps without touching secrets.
+   * Returns false if the step is invalid or was already used (replay rejected).
+   */
+  recordTotpStepIfUnused(user, step) {
+    if (!Number.isInteger(step) || step <= 0) return false;
+    if (typeof user.lastTotpStepUsed === "number" && step <= user.lastTotpStepUsed) {
+      return false;
+    }
+    user.lastTotpStepUsed = step;
+    return true;
+  }
   getEffectivePermissions(user) {
     const isMaster = this.isMasterAdminUser(user);
     const hasKnownRole = Object.prototype.hasOwnProperty.call(ROLE_PERMISSION_MATRIX, user.role);
     const roleMatrix = hasKnownRole ? ROLE_PERMISSION_MATRIX[user.role] : void 0;
+    const customPermissions = user.customPermissions && typeof user.customPermissions === "object" ? user.customPermissions : {};
     const effective = {};
     for (const mod of ALL_MODULES) {
       const allowed = roleMatrix?.[mod] ?? [];
@@ -46266,8 +46266,8 @@ var SecurityStore = class {
         const key = `${mod}.${perm}`;
         if (isMaster) {
           effective[key] = true;
-        } else if (hasKnownRole && Object.prototype.hasOwnProperty.call(user.customPermissions, key)) {
-          effective[key] = Boolean(user.customPermissions[key]);
+        } else if (hasKnownRole && Object.prototype.hasOwnProperty.call(customPermissions, key)) {
+          effective[key] = Boolean(customPermissions[key]);
         } else {
           effective[key] = allowed.includes(perm);
         }
@@ -46277,8 +46277,8 @@ var SecurityStore = class {
     for (const rKey of REPORT_PERMISSION_KEYS) {
       if (isMaster) {
         effective[rKey] = true;
-      } else if (hasKnownRole && Object.prototype.hasOwnProperty.call(user.customPermissions, rKey)) {
-        effective[rKey] = Boolean(user.customPermissions[rKey]);
+      } else if (hasKnownRole && Object.prototype.hasOwnProperty.call(customPermissions, rKey)) {
+        effective[rKey] = Boolean(customPermissions[rKey]);
       } else {
         effective[rKey] = Boolean(reportDefaults?.[rKey]);
       }
@@ -46287,8 +46287,8 @@ var SecurityStore = class {
     for (const cKey of CSC_OPERATOR_PERMISSION_KEYS) {
       if (isMaster) {
         effective[cKey] = true;
-      } else if (hasKnownRole && Object.prototype.hasOwnProperty.call(user.customPermissions, cKey)) {
-        effective[cKey] = Boolean(user.customPermissions[cKey]);
+      } else if (hasKnownRole && Object.prototype.hasOwnProperty.call(customPermissions, cKey)) {
+        effective[cKey] = Boolean(customPermissions[cKey]);
       } else {
         effective[cKey] = Boolean(cscDefaults?.[cKey]);
       }
@@ -46297,8 +46297,8 @@ var SecurityStore = class {
     for (const fKey of FEEDBACK_REWARDS_PERMISSION_KEYS) {
       if (isMaster) {
         effective[fKey] = true;
-      } else if (hasKnownRole && Object.prototype.hasOwnProperty.call(user.customPermissions, fKey)) {
-        effective[fKey] = Boolean(user.customPermissions[fKey]);
+      } else if (hasKnownRole && Object.prototype.hasOwnProperty.call(customPermissions, fKey)) {
+        effective[fKey] = Boolean(customPermissions[fKey]);
       } else {
         let fallback = false;
         if (fKey === "feedback_rewards.moderate") {
@@ -55456,22 +55456,41 @@ function registerAuthRoutes(deps) {
     const errorCode = err && typeof err === "object" && "code" in err ? String(err.code || "") : "";
     const errorMessage = redactSensitiveErrorText(err);
     const safeStack = err instanceof Error && err.stack ? redactSensitiveErrorText(err.stack) : void 0;
-    console.error(`[${context}] ${req.method} ${req.originalUrl}`, {
+    const safeUrl = redactSensitiveErrorText(req.originalUrl);
+    console.error(`[${context}] ${req.method} ${safeUrl}`, {
       errorName,
       errorCode: errorCode || void 0,
       errorMessage,
       stack: safeStack
     });
     if (!res.headersSent) {
-      const safeDetail = formatSafeAuthErrorDetail(err);
       if (err instanceof FirestorePersistenceError) {
-        return apiError2(res, `${fallbackMessage} (${safeDetail})`, err.statusCode, {
+        return apiError2(res, `${fallbackMessage}. Please retry shortly.`, err.statusCode, {
           code: [err.code]
         });
       }
+      const safeDetail = formatSafeAuthErrorDetail(err);
       return apiError2(res, `${fallbackMessage} (${safeDetail})`, 500);
     }
     return void 0;
+  };
+  const respondWithPersistenceError = (res, context, err, fallbackMessage) => {
+    console.error(`[${context}]`, redactSensitiveErrorText(err));
+    const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
+    const code = err instanceof FirestorePersistenceError && err.code ? err.code : "AUTH_PERSISTENCE_UNAVAILABLE";
+    return apiError2(res, fallbackMessage, status, { code: [code] });
+  };
+  const resolveRequiredStageCode = (stage) => {
+    if (stage === "CAPTCHA") return "CAPTCHA_REQUIRED";
+    if (stage === "SMS_OTP") return "OTP_REQUIRED";
+    if (stage === "TOTP") return "TOTP_REQUIRED";
+    return "STEP_OUT_OF_ORDER";
+  };
+  const getVerifiedDeviceCookieHash = (req) => {
+    const reqCookies = parseCookies(req.headers.cookie);
+    const verified = verifyDeviceBindingToken(reqCookies[DEVICE_BINDING_COOKIE]);
+    if (!verified) return void 0;
+    return sha256(typeof verified === "string" ? verified : String(reqCookies[DEVICE_BINDING_COOKIE] || ""));
   };
   const sealChallengeToken = (prefix, payload) => {
     const sealed = Buffer.from(encryptSensitiveField(JSON.stringify(payload))).toString("base64url");
@@ -55489,11 +55508,18 @@ function registerAuthRoutes(deps) {
   const loadValidChallenge = async (challengeId, expectedStage, req, res) => {
     const id = String(challengeId || "").trim();
     if (!id) {
-      apiError2(res, "Authentication challenge ID is required.", 422);
+      apiError2(res, "Authentication challenge ID is required.", 422, {
+        code: [resolveRequiredStageCode(expectedStage)]
+      });
       return null;
     }
     if (store.revokedTokenHashes.has(sha256(`ch1-used:${id}`)) || store.revokedTokenHashes.has(sha256(`ch2-used:${id}`)) || store.revokedTokenHashes.has(sha256(`ch3-used:${id}`))) {
-      apiError2(res, "Authentication challenge has already been verified or superseded. Restart login from Step 1.", 403);
+      apiError2(
+        res,
+        "Authentication challenge has already been verified or superseded. Restart login from Step 1.",
+        403,
+        { code: ["STEP_OUT_OF_ORDER"] }
+      );
       return null;
     }
     const cloudChallenge = await inspectAuthChallengeInFirebase(id);
@@ -55505,7 +55531,8 @@ function registerAuthRoutes(deps) {
       apiError2(
         res,
         "Authentication challenge has already been verified or superseded. Restart login from Step 1.",
-        403
+        403,
+        { code: ["STEP_OUT_OF_ORDER"] }
       );
       return null;
     }
@@ -55526,10 +55553,25 @@ function registerAuthRoutes(deps) {
       }
     }
     if (!challenge && (id.startsWith("ch1.") || id.startsWith("ch2.") || id.startsWith("ch3."))) {
+      if (id.startsWith("ch2.") && isAuthoritativeFirestoreRequired() && !cloudChallenge.checked) {
+        apiError2(
+          res,
+          "Authentication verification service is temporarily unavailable. Please retry.",
+          503,
+          { code: ["AUTH_PERSISTENCE_UNAVAILABLE"] }
+        );
+        return null;
+      }
       try {
         const rawEnc = Buffer.from(id.slice(4), "base64url").toString("utf8");
         const parsed = JSON.parse(decryptSensitiveField(rawEnc));
         const derivedStage = id.startsWith("ch1.") ? "CAPTCHA" : id.startsWith("ch2.") ? "SMS_OTP" : "TOTP";
+        if (parsed.s && parsed.s !== derivedStage) {
+          apiError2(res, "Authentication session expired or invalid. Restart login from Step 1.", 401, {
+            code: ["STEP_OUT_OF_ORDER"]
+          });
+          return null;
+        }
         const stage = parsed.s || derivedStage;
         if (parsed.u && parsed.ua && parsed.c && parsed.e && parsed.e > Date.now()) {
           challenge = {
@@ -55539,6 +55581,7 @@ function registerAuthRoutes(deps) {
             rememberMe: Boolean(parsed.rm),
             ipAddress: getClientIp2(req),
             userAgentHash: parsed.ua,
+            deviceCookieHash: typeof parsed.db === "string" && parsed.db ? parsed.db : void 0,
             captchaVerifiedAt: parsed.cv,
             otpSaltId: parsed.oid,
             otpHash: parsed.oh,
@@ -55546,7 +55589,7 @@ function registerAuthRoutes(deps) {
             otpResendAvailableAt: parsed.or,
             otpDeliveryStatus: parsed.ds,
             otpVerifiedAt: parsed.ov,
-            otpAttempts: 0,
+            otpAttempts: typeof parsed.oa === "number" && Number.isFinite(parsed.oa) ? Math.max(0, Math.trunc(parsed.oa)) : 0,
             otpMaxAttempts: 5,
             totpAttempts: 0,
             totpMaxAttempts: 5,
@@ -55566,7 +55609,9 @@ function registerAuthRoutes(deps) {
       }
     }
     if (!challenge) {
-      apiError2(res, "Authentication session expired or invalid. Restart login from Step 1.", 401);
+      apiError2(res, "Authentication session expired or invalid. Restart login from Step 1.", 401, {
+        code: ["STEP_OUT_OF_ORDER"]
+      });
       return null;
     }
     if (challenge.expiresAt <= Date.now()) {
@@ -55574,7 +55619,9 @@ function registerAuthRoutes(deps) {
       await removeAuthChallengeFromFirebase(id).catch((err) => {
         logSafeFirestoreSyncError(`auth_challenges delete ${id}`, err);
       });
-      apiError2(res, "Authentication challenge timed out. Restart login from Step 1.", 401);
+      apiError2(res, "Authentication challenge timed out. Restart login from Step 1.", 401, {
+        code: ["STEP_OUT_OF_ORDER"]
+      });
       return null;
     }
     if (challenge.stage !== expectedStage) {
@@ -55589,7 +55636,8 @@ function registerAuthRoutes(deps) {
       apiError2(
         res,
         `Sequential security violation: current required step is ${challenge.stage}.`,
-        403
+        403,
+        { code: [resolveRequiredStageCode(challenge.stage)] }
       );
       return null;
     }
@@ -55603,7 +55651,24 @@ function registerAuthRoutes(deps) {
         deviceInfo: getDeviceInfo2(req),
         summary: "Blocked auth challenge reuse from mismatched browser/client User-Agent."
       });
-      apiError2(res, "Client device signature mismatch. Restart sign-in.", 403);
+      apiError2(res, "Client device signature mismatch. Restart sign-in.", 403, {
+        code: ["STEP_OUT_OF_ORDER"]
+      });
+      return null;
+    }
+    const currentDeviceCookieHash = getVerifiedDeviceCookieHash(req);
+    if (challenge.deviceCookieHash && currentDeviceCookieHash && challenge.deviceCookieHash !== currentDeviceCookieHash) {
+      store.addSecurityLog({
+        actorUserId: challenge.userId,
+        eventType: "UNAUTHORIZED_ACCESS",
+        result: "BLOCKED",
+        ipAddress: getClientIp2(req),
+        deviceInfo: getDeviceInfo2(req),
+        summary: "Blocked auth challenge reuse from mismatched bound device cookie."
+      });
+      apiError2(res, "Client device signature mismatch. Restart sign-in.", 403, {
+        code: ["STEP_OUT_OF_ORDER"]
+      });
       return null;
     }
     return challenge;
@@ -55685,7 +55750,9 @@ function registerAuthRoutes(deps) {
           deviceInfo: getDeviceInfo2(req),
           summary: "Step 1 credentials failed for unknown User ID."
         });
-        return apiError2(res, "Invalid User ID or password.", 401);
+        return apiError2(res, "Invalid User ID or password.", 401, {
+          code: ["INVALID_CREDENTIALS"]
+        });
       }
       if (store.clearExpiredLock(user)) {
         persistSecurityState?.();
@@ -55704,7 +55771,8 @@ function registerAuthRoutes(deps) {
         return apiError2(
           res,
           "Account is temporarily locked due to failed login attempts. Try again later or use password reset.",
-          423
+          423,
+          { code: ["ACCOUNT_LOCKED"] }
         );
       }
       if (phase03Store.maintenanceSettings.maintenanceMode && !store.isMasterAdminUser(user) && !store.hasPermission(user, "settings", "EDIT")) {
@@ -55725,22 +55793,23 @@ function registerAuthRoutes(deps) {
           summary: `Blocked Step 1 login attempt for account status: ${user.status}.`
         });
         if (!nonActivePwdMatches) {
-          return apiError2(res, "Invalid User ID or password.", 401);
+          return apiError2(res, "Invalid User ID or password.", 401, {
+            code: ["INVALID_CREDENTIALS"]
+          });
         }
         return apiError2(
           res,
           "Unable to sign in to this account. Contact an Administrator if assistance is needed.",
-          403
+          403,
+          { code: ["ACCOUNT_UNAVAILABLE"] }
         );
       }
       if (typeof user.passwordHash !== "string" || user.passwordHash.trim().length === 0) {
         verifyPassword(cleanPassword, DUMMY_BCRYPT_HASH);
         console.error("[Auth Step 1 Error] Missing or invalid passwordHash on user record:", user.userId);
-        return apiError2(
-          res,
-          "Account credential configuration is incomplete. Reset your password or contact Administrator.",
-          500
-        );
+        return apiError2(res, "Invalid User ID or password.", 401, {
+          code: ["INVALID_CREDENTIALS"]
+        });
       }
       const localPasswordMatches = verifyPassword(cleanPassword, user.passwordHash);
       const prevUserBeforeStep1 = structuredClone(user);
@@ -55792,18 +55861,19 @@ function registerAuthRoutes(deps) {
           );
         } catch (err) {
           Object.assign(user, prevUserBeforeStep1);
-          const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
-          return apiError2(
+          return respondWithPersistenceError(
             res,
-            err instanceof Error ? err.message : "Unable to persist login security state to Cloud Firestore.",
-            status
+            "Auth Step 1 Persistence Error",
+            err,
+            "Authentication service is temporarily unavailable. Please retry shortly."
           );
         }
         persistSecurityState?.();
         return apiError2(
           res,
-          shouldLock ? "Account temporarily locked after repeated failed attempts." : "Invalid User ID or password.",
-          shouldLock ? 423 : 401
+          shouldLock ? "Account is temporarily locked due to failed login attempts. Try again later or use password reset." : "Invalid User ID or password.",
+          shouldLock ? 423 : 401,
+          { code: [shouldLock ? "ACCOUNT_LOCKED" : "INVALID_CREDENTIALS"] }
         );
       }
       const prevPwdHistory = [...phase08Store.passwordHistory.get(user.userId) ?? []];
@@ -55821,13 +55891,16 @@ function registerAuthRoutes(deps) {
       }
       const now = Date.now();
       const userAgentHash = sha256(getDeviceInfo2(req));
+      const deviceCookieHash = getVerifiedDeviceCookieHash(req);
       const sealedStep1 = Buffer.from(
         encryptSensitiveField(
           JSON.stringify({
             r: generateToken(8),
             u: user.userId,
+            s: "CAPTCHA",
             rm: Boolean(rememberMe),
             ua: userAgentHash,
+            ...deviceCookieHash ? { db: deviceCookieHash } : {},
             c: now,
             e: now + CHALLENGE_TTL_MS
           })
@@ -55841,6 +55914,7 @@ function registerAuthRoutes(deps) {
         rememberMe: Boolean(rememberMe),
         ipAddress: getClientIp2(req),
         userAgentHash,
+        ...deviceCookieHash ? { deviceCookieHash } : {},
         otpAttempts: 0,
         otpMaxAttempts: 5,
         totpAttempts: 0,
@@ -55863,11 +55937,11 @@ function registerAuthRoutes(deps) {
           phase08Store.passwordHistory.delete(user.userId);
         }
         store.authChallenges.delete(challengeId);
-        const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
-        return apiError2(
+        return respondWithPersistenceError(
           res,
-          err instanceof Error ? err.message : "Unable to persist authentication challenge to Cloud Firestore.",
-          status
+          "Auth Step 1 Challenge Persistence Error",
+          err,
+          "Authentication service is temporarily unavailable. Please retry shortly."
         );
       }
       persistSecurityState?.();
@@ -55895,7 +55969,7 @@ function registerAuthRoutes(deps) {
         if (err instanceof FirestorePersistenceError) {
           return apiError2(
             res,
-            formatSafeAuthErrorDetail(err),
+            "Authentication service is temporarily unavailable. Please retry shortly.",
             err.statusCode,
             { code: [err.code] }
           );
@@ -55934,9 +56008,12 @@ function registerAuthRoutes(deps) {
           summary: `Step 2 CAPTCHA failed: ${captchaCheck.reason}`
         });
         const freshCaptcha = issueSvgCaptcha(store);
+        const captchaMsg = captchaCheck.reason || "Invalid or expired CAPTCHA.";
         return res.status(422).json({
           success: false,
-          message: captchaCheck.reason || "Invalid or expired CAPTCHA.",
+          code: "CAPTCHA_REQUIRED",
+          error: { code: "CAPTCHA_REQUIRED", message: captchaMsg },
+          message: captchaMsg,
           data: {
             captcha: {
               provider: getCaptchaConfig().provider,
@@ -55955,9 +56032,12 @@ function registerAuthRoutes(deps) {
       );
       if (recentSends.length >= phase08Store.settings.otpMaxResendsPerHour) {
         const freshCaptcha = issueSvgCaptcha(store);
+        const limitMsg = "Hourly OTP dispatch limit reached. Try again later.";
         return res.status(429).json({
           success: false,
-          message: "Hourly OTP dispatch limit reached. Try again later.",
+          code: "OTP_RATE_LIMITED",
+          error: { code: "OTP_RATE_LIMITED", message: limitMsg },
+          message: limitMsg,
           data: {
             captcha: {
               provider: getCaptchaConfig().provider,
@@ -56040,12 +56120,14 @@ function registerAuthRoutes(deps) {
         u: challenge.userId,
         rm: challenge.rememberMe,
         ua: challenge.userAgentHash,
+        ...challenge.deviceCookieHash ? { db: challenge.deviceCookieHash } : {},
         c: challenge.createdAt,
         e: challenge.expiresAt,
         s: "SMS_OTP",
         cv: now,
         oid: otpSaltId,
         oh: challenge.otpHash,
+        oa: 0,
         oe: challenge.otpExpiresAt,
         or: challenge.otpResendAvailableAt,
         ds: challenge.otpDeliveryStatus
@@ -56067,11 +56149,11 @@ function registerAuthRoutes(deps) {
         store.authChallenges.set(prevChallengeSnap.id, prevChallengeSnap);
         if (!prevHadCh1Used) store.revokedTokenHashes.delete(ch1UsedHash);
         Object.assign(challenge, prevChallengeSnap);
-        const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
-        return apiError2(
+        return respondWithPersistenceError(
           res,
-          err instanceof Error ? err.message : "Unable to persist OTP challenge to Cloud Firestore.",
-          status
+          "Auth Step 2 Persistence Error",
+          err,
+          "Authentication service is temporarily unavailable. Please retry shortly."
         );
       }
       phase08Store.recordOtpLog({
@@ -56188,12 +56270,14 @@ function registerAuthRoutes(deps) {
           u: authChallenge.userId,
           rm: authChallenge.rememberMe,
           ua: authChallenge.userAgentHash,
+          ...authChallenge.deviceCookieHash ? { db: authChallenge.deviceCookieHash } : {},
           c: authChallenge.createdAt,
           e: authChallenge.expiresAt,
           s: "SMS_OTP",
           cv: authChallenge.captchaVerifiedAt || now2,
           oid: otpSaltId,
           oh: authChallenge.otpHash,
+          oa: 0,
           oe: authChallenge.otpExpiresAt,
           or: authChallenge.otpResendAvailableAt,
           ds: authChallenge.otpDeliveryStatus
@@ -56214,11 +56298,11 @@ function registerAuthRoutes(deps) {
           } else {
             store.otpStep1Cooldowns.delete(user.userId);
           }
-          const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
-          return apiError2(
+          return respondWithPersistenceError(
             res,
-            err instanceof Error ? err.message : "Unable to persist resent OTP challenge to Cloud Firestore.",
-            status
+            "Auth Resend OTP Persistence Error",
+            err,
+            "Authentication service is temporarily unavailable. Please retry shortly."
           );
         }
         store.addSecurityLog({
@@ -56362,11 +56446,11 @@ function registerAuthRoutes(deps) {
           store.otpChallenges.delete(nextChallengeId);
           store.otpChallenges.set(prevExistingSnap.id, prevExistingSnap);
           if (!prevHadFpUsed) store.revokedTokenHashes.delete(fpUsedHash);
-          const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
-          return apiError2(
+          return respondWithPersistenceError(
             res,
-            err instanceof Error ? err.message : "Unable to persist resent OTP challenge to Cloud Firestore.",
-            status
+            "Auth Resend OTP Persistence Error",
+            err,
+            "Authentication service is temporarily unavailable. Please retry shortly."
           );
         }
         persistSecurityState?.();
@@ -56383,11 +56467,11 @@ function registerAuthRoutes(deps) {
           );
         } catch (err) {
           Object.assign(existing, prevExistingSnap);
-          const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
-          return apiError2(
+          return respondWithPersistenceError(
             res,
-            err instanceof Error ? err.message : "Unable to persist resent OTP challenge to Cloud Firestore.",
-            status
+            "Auth Resend OTP Persistence Error",
+            err,
+            "Authentication service is temporarily unavailable. Please retry shortly."
           );
         }
       }
@@ -56432,19 +56516,27 @@ function registerAuthRoutes(deps) {
       if (!challenge) return;
       const cleanOtp = String(otp || "").replace(/\s+/g, "");
       if (!/^\d{6}$/.test(cleanOtp)) {
-        return apiError2(res, "Enter the valid 6-digit SMS OTP.", 422);
+        return apiError2(res, "Enter the valid 6-digit SMS OTP.", 422, {
+          code: ["OTP_REQUIRED"]
+        });
       }
       const otpLog = phase08Store.otpLogs.find((l) => l.challengeId === challenge.id);
       if (challenge.otpVerifiedAt) {
-        return apiError2(res, "SMS OTP has already been verified.", 400);
+        return apiError2(res, "SMS OTP has already been verified.", 400, {
+          code: ["STEP_OUT_OF_ORDER"]
+        });
       }
       if (!challenge.otpExpiresAt || challenge.otpExpiresAt <= Date.now()) {
         if (otpLog) otpLog.outcome = "EXPIRED";
-        return apiError2(res, "SMS OTP has expired. Request a new code.", 400);
+        return apiError2(res, "SMS OTP has expired. Request a new code.", 400, {
+          code: ["OTP_EXPIRED"]
+        });
       }
       if (challenge.otpAttempts >= challenge.otpMaxAttempts) {
         if (otpLog) otpLog.outcome = "LOCKED";
-        return apiError2(res, "Maximum OTP verification attempts exceeded.", 429);
+        return apiError2(res, "Maximum OTP verification attempts exceeded.", 429, {
+          code: ["OTP_MAX_ATTEMPTS"]
+        });
       }
       const prevChallengeSnap = structuredClone(challenge);
       challenge.otpAttempts += 1;
@@ -56462,11 +56554,11 @@ function registerAuthRoutes(deps) {
           );
         } catch (err) {
           Object.assign(challenge, prevChallengeSnap);
-          const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
-          return apiError2(
+          return respondWithPersistenceError(
             res,
-            err instanceof Error ? err.message : "Unable to persist OTP attempt state to Cloud Firestore.",
-            status
+            "Auth Step 3 OTP Attempt Persistence Error",
+            err,
+            "Authentication service is temporarily unavailable. Please retry shortly."
           );
         }
         store.addSecurityLog({
@@ -56480,7 +56572,8 @@ function registerAuthRoutes(deps) {
         return apiError2(
           res,
           `Invalid SMS OTP. ${Math.max(0, challenge.otpMaxAttempts - challenge.otpAttempts)} attempt(s) remaining.`,
-          401
+          401,
+          { code: ["OTP_INVALID"] }
         );
       }
       const user = await refreshUserRecordFromFirebase(store, challenge.userId) || store.findUserByUserId(challenge.userId);
@@ -56563,11 +56656,11 @@ function registerAuthRoutes(deps) {
         );
         Object.assign(user, prevUserSnap);
         Object.assign(challenge, prevChallengeSnap);
-        const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
-        apiError2(
+        respondWithPersistenceError(
           res,
-          err instanceof Error ? err.message : "Unable to persist device registration state to Cloud Firestore.",
-          status
+          "Auth Step 3 Device Persistence Error",
+          err,
+          "Authentication service is temporarily unavailable. Please retry shortly."
         );
         return null;
       });
@@ -56662,11 +56755,11 @@ function registerAuthRoutes(deps) {
         store.revokedTokenHashes.clear();
         prevRevokedTokenHashes.forEach((h) => store.revokedTokenHashes.add(h));
         if (prevCooldown !== void 0) store.otpStep1Cooldowns.set(user.userId, prevCooldown);
-        const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
-        return apiError2(
+        return respondWithPersistenceError(
           res,
-          err instanceof Error ? err.message : "Unable to persist authenticated session to Cloud Firestore.",
-          status
+          "Auth Step 3 Session Persistence Error",
+          err,
+          "Authentication service is temporarily unavailable. Please retry shortly."
         );
       }
       persistSecurityState?.();
@@ -56759,7 +56852,8 @@ function registerAuthRoutes(deps) {
     return apiError2(
       res,
       "Google Authenticator (TOTP) verification has been permanently removed. Sign in using 3-layer authentication (Password -> CAPTCHA -> Fast2SMS OTP).",
-      410
+      410,
+      { code: ["TOTP_REMOVED"] }
     );
   });
   app.post("/api/auth/verify-otp", rateLimit("auth_otp_verify"), async (req, res) => {
@@ -56818,11 +56912,11 @@ function registerAuthRoutes(deps) {
         );
       } catch (err) {
         Object.assign(challenge, prevChallengeSnap);
-        const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
-        return apiError2(
+        return respondWithPersistenceError(
           res,
-          err instanceof Error ? err.message : "Unable to persist OTP attempt state to Cloud Firestore.",
-          status
+          "Auth OTP Attempt Persistence Error",
+          err,
+          "Authentication service is temporarily unavailable. Please retry shortly."
         );
       }
       return apiError2(
@@ -56841,11 +56935,11 @@ function registerAuthRoutes(deps) {
         );
       } catch (err) {
         store.otpChallenges.set(prevChallengeSnap.id, prevChallengeSnap);
-        const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
-        return apiError2(
+        return respondWithPersistenceError(
           res,
-          err instanceof Error ? err.message : "Unable to persist OTP verification to Cloud Firestore.",
-          status
+          "Auth OTP Verification Persistence Error",
+          err,
+          "Authentication service is temporarily unavailable. Please retry shortly."
         );
       }
       return apiSuccess2(
@@ -56861,11 +56955,11 @@ function registerAuthRoutes(deps) {
       );
     } catch (err) {
       Object.assign(challenge, prevChallengeSnap);
-      const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
-      return apiError2(
+      return respondWithPersistenceError(
         res,
-        err instanceof Error ? err.message : "Unable to persist OTP verification to Cloud Firestore.",
-        status
+        "Auth OTP Verification Persistence Error",
+        err,
+        "Authentication service is temporarily unavailable. Please retry shortly."
       );
     }
     if (challenge.purpose === "MOBILE_VERIFICATION") {
@@ -56957,11 +57051,11 @@ function registerAuthRoutes(deps) {
       } catch (err) {
         store.otpChallenges.delete(challengeId);
         mobileOtpCooldowns.delete(normalizedMobile);
-        const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
-        return apiError2(
+        return respondWithPersistenceError(
           res,
-          err instanceof Error ? err.message : "Unable to persist mobile OTP challenge to Cloud Firestore.",
-          status
+          "Auth Mobile OTP Persistence Error",
+          err,
+          "Authentication service is temporarily unavailable. Please retry shortly."
         );
       }
       return apiSuccess2(
@@ -57081,11 +57175,11 @@ function registerAuthRoutes(deps) {
         );
       } catch (err) {
         store.otpChallenges.delete(challengeId);
-        const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
-        return apiError2(
+        return respondWithPersistenceError(
           res,
-          err instanceof Error ? err.message : "Unable to persist password reset OTP challenge to Cloud Firestore.",
-          status
+          "Auth Password Reset OTP Persistence Error",
+          err,
+          "Authentication service is temporarily unavailable. Please retry shortly."
         );
       }
       store.addSecurityLog({
@@ -57211,11 +57305,11 @@ function registerAuthRoutes(deps) {
           );
         } catch (err) {
           Object.assign(challenge, prevChallengeForAttempt);
-          const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
-          return apiError2(
+          return respondWithPersistenceError(
             res,
-            err instanceof Error ? err.message : "Unable to persist OTP attempt state to Cloud Firestore.",
-            status
+            "Auth Password Reset Attempt Persistence Error",
+            err,
+            "Authentication service is temporarily unavailable. Please retry shortly."
           );
         }
         return apiError2(res, "Invalid password reset OTP.", 401);
@@ -57314,11 +57408,11 @@ function registerAuthRoutes(deps) {
         store.sessions.clear();
         prevSessionsSnap.forEach((s2, k) => store.sessions.set(k, s2));
         if (prevCooldown !== void 0) store.otpStep1Cooldowns.set(user.userId, prevCooldown);
-        const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
-        return apiError2(
+        return respondWithPersistenceError(
           res,
-          err instanceof Error ? err.message : "Unable to persist password reset to Cloud Firestore.",
-          status
+          "Auth Password Reset Persistence Error",
+          err,
+          "Authentication service is temporarily unavailable. Please retry shortly."
         );
       }
       store.saveSnapshot();
@@ -57360,7 +57454,7 @@ function registerAuthRoutes(deps) {
       }).catch((err) => {
         console.warn(
           "[Auth Password Change SMS Warning]",
-          err instanceof Error ? err.message : String(err)
+          redactSensitiveErrorText(err)
         );
       });
       return apiSuccess2(res, { reset: true }, "Password has been reset. Please sign in.");
@@ -57394,7 +57488,8 @@ function registerAuthRoutes(deps) {
   const handleTotpRemoved = (_req, res) => apiError2(
     res,
     "Google Authenticator (TOTP) has been permanently removed from Node.js authentication.",
-    410
+    410,
+    { code: ["TOTP_REMOVED"] }
   );
   app.post("/api/auth/totp/setup", rateLimit("auth_sensitive"), requireAuth, handleTotpRemoved);
   app.post("/api/auth/totp/confirm-setup", rateLimit("auth_totp_verify"), requireAuth, handleTotpRemoved);
@@ -57485,11 +57580,11 @@ function registerAuthRoutes(deps) {
         prevRevoked.forEach((h) => store.revokedTokenHashes.add(h));
         store.sessions.clear();
         prevSessionsSnap.forEach((s2, k) => store.sessions.set(k, s2));
-        const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
-        return apiError2(
+        return respondWithPersistenceError(
           res,
-          err instanceof Error ? err.message : "Unable to persist rotated session to Cloud Firestore.",
-          status
+          "Auth Reauthenticate Persistence Error",
+          err,
+          "Authentication service is temporarily unavailable. Please retry shortly."
         );
       }
       persistSecurityState?.();
@@ -57549,11 +57644,11 @@ function registerAuthRoutes(deps) {
       store.revokedTokenHashes.clear();
       prevRevoked.forEach((h) => store.revokedTokenHashes.add(h));
       if (prevCooldown !== void 0) store.otpStep1Cooldowns.set(user.userId, prevCooldown);
-      const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
-      return apiError2(
+      return respondWithPersistenceError(
         res,
-        err instanceof Error ? err.message : "Unable to persist session logout to Cloud Firestore.",
-        status
+        "Auth Logout Persistence Error",
+        err,
+        "Unable to complete logout right now. Please retry."
       );
     }
     clearSessionCookies(res);
@@ -58011,11 +58106,11 @@ function registerAuthRoutes(deps) {
         targetSession.status = prevStatus;
         store.revokedTokenHashes.clear();
         prevRevoked.forEach((h) => store.revokedTokenHashes.add(h));
-        const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
-        return apiError2(
+        return respondWithPersistenceError(
           res,
-          err instanceof Error ? err.message : "Unable to persist session revocation to Cloud Firestore.",
-          status
+          "Auth Session Revocation Persistence Error",
+          err,
+          "Authentication service is temporarily unavailable. Please retry shortly."
         );
       }
       persistSecurityState?.();
@@ -68288,9 +68383,6 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
           });
           const allowedSegments = ["Regular", "General", "VIP", "Individual", "Corporate", "Government"];
           const resolvedSegment = allowedSegments.includes(String(b.segment)) ? String(b.segment) : "Regular";
-          const resolvedCustomerType = b.customerType === "Wholesale" ? "Wholesale" : "Individual";
-          const resolvedWholesaleShopId = resolvedCustomerType === "Wholesale" && typeof b.wholesaleShopId === "string" && b.wholesaleShopId.trim() ? sanitizeText(b.wholesaleShopId.trim()).slice(0, 80) : void 0;
-          const resolvedWholesaleShopCode = resolvedCustomerType === "Wholesale" && typeof b.wholesaleShopCode === "string" && b.wholesaleShopCode.trim() ? sanitizeText(b.wholesaleShopCode.trim().toUpperCase()).slice(0, 40) : void 0;
           const normalizedWa = rawWhatsapp ? validateCustomerMobileValue(rawWhatsapp).normalized : mobile;
           const newCustomer = {
             id: erp.nextNumericId("customer"),
@@ -68328,9 +68420,6 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
             photoNicVerifiedAt: typeof b.photoNicVerifiedAt === "string" && b.photoNicVerifiedAt.trim() ? sanitizeText(String(b.photoNicVerifiedAt)).slice(0, 64) : rawPhotoUrl || b.photoNicVerified ? now : null,
             photoNicVerifiedBy: typeof b.photoNicVerifiedBy === "string" && b.photoNicVerifiedBy.trim() ? sanitizeText(String(b.photoNicVerifiedBy)).slice(0, 64) : rawPhotoUrl || b.photoNicVerified ? actor.userId : null,
             segment: resolvedSegment,
-            customerType: resolvedCustomerType,
-            ...resolvedWholesaleShopId ? { wholesaleShopId: resolvedWholesaleShopId } : {},
-            ...resolvedWholesaleShopCode ? { wholesaleShopCode: resolvedWholesaleShopCode } : {},
             crmTag: resolvedSegment === "VIP" ? "VIP" : "New",
             status: "Active",
             verificationStatus: consents.every((c) => c.category === "PROMOTIONAL_CONSENT" || c.granted) ? "Consent Verified" : "Unverified",
@@ -68709,29 +68798,6 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
       if (["Regular", "General", "VIP", "Individual", "Corporate", "Government"].includes(String(b.segment))) {
         customer.segment = b.segment;
         if (b.segment === "VIP") customer.crmTag = "VIP";
-      }
-      if (b.customerType === "Individual" || b.customerType === "Wholesale") {
-        customer.customerType = b.customerType;
-        if (b.customerType === "Individual") {
-          delete customer.wholesaleShopId;
-          delete customer.wholesaleShopCode;
-        }
-      }
-      if (typeof b.wholesaleShopId === "string") {
-        const cleanShopId = sanitizeText(b.wholesaleShopId.trim()).slice(0, 80);
-        if (cleanShopId && (customer.customerType ?? "Individual") === "Wholesale") {
-          customer.wholesaleShopId = cleanShopId;
-        } else if (!cleanShopId) {
-          delete customer.wholesaleShopId;
-        }
-      }
-      if (typeof b.wholesaleShopCode === "string") {
-        const cleanShopCode = sanitizeText(b.wholesaleShopCode.trim().toUpperCase()).slice(0, 40);
-        if (cleanShopCode && (customer.customerType ?? "Individual") === "Wholesale") {
-          customer.wholesaleShopCode = cleanShopCode;
-        } else if (!cleanShopCode) {
-          delete customer.wholesaleShopCode;
-        }
       }
       if (typeof b.crmTag === "string") customer.crmTag = b.crmTag;
       if (["Active", "Inactive", "Blocked"].includes(String(b.status)) && b.status !== customer.status) {
@@ -87982,110 +88048,6 @@ function failOtp(res, status, code, field, step, message2, data = null) {
     meta: { timestamp: (/* @__PURE__ */ new Date()).toISOString() }
   });
 }
-var GENERIC_SLIP_NOT_FOUND_MESSAGE = "No matching appointment slip found. Please check your reference number and registered mobile number.";
-var PUBLIC_SLIP_PRINT_TOKEN_TTL_MS = 10 * 6e4;
-function failTrackSlip(res, status, code, field, step, message2, data = null) {
-  return res.status(status).json({
-    success: false,
-    message: message2,
-    data,
-    error: { code, field, step, message: message2 },
-    meta: { timestamp: (/* @__PURE__ */ new Date()).toISOString() }
-  });
-}
-function issuePublicSlipPrintToken(appointmentId, mobile) {
-  const expiresAt = Date.now() + PUBLIC_SLIP_PRINT_TOKEN_TTL_MS;
-  const cleanId = String(appointmentId || "").trim().toUpperCase();
-  const cleanMobile = String(mobile || "").trim();
-  const sig2 = hmacOtp(`${expiresAt}:${cleanId}:${sha256(cleanMobile)}`, "public-slip-print-v1");
-  return `spt1.${expiresAt}.${sig2}`;
-}
-function verifyPublicSlipPrintToken(token, appointmentId, mobile) {
-  const raw = String(token || "").trim();
-  if (!raw.startsWith("spt1.")) return false;
-  const parts = raw.split(".");
-  if (parts.length !== 3) return false;
-  const expiresAt = Number(parts[1]);
-  const sig2 = parts[2];
-  if (!Number.isFinite(expiresAt) || expiresAt < Date.now() || !sig2) return false;
-  const cleanId = String(appointmentId || "").trim().toUpperCase();
-  const cleanMobile = String(mobile || "").trim();
-  const expected = hmacOtp(`${expiresAt}:${cleanId}:${sha256(cleanMobile)}`, "public-slip-print-v1");
-  return verifyTimingSafeHex(expected, sig2);
-}
-function getPublicStatusMeta(rawStatus) {
-  const status = String(rawStatus || "Confirmed").trim().toUpperCase();
-  if (status === "COMPLETED") {
-    return {
-      label: "COMPLETED",
-      bg: "#ecfdf5",
-      border: "#065f46",
-      text: "#065f46",
-      guidance: "Service completed. Thank you for visiting MUN COMPUTER."
-    };
-  }
-  if (status === "CANCELLED") {
-    return {
-      label: "CANCELLED",
-      bg: "#fef2f2",
-      border: "#991b1b",
-      text: "#991b1b",
-      guidance: "This appointment has been cancelled. Please book a new slot if you still need service."
-    };
-  }
-  if (status === "NO SHOW" || status === "NO-SHOW") {
-    return {
-      label: "NO SHOW",
-      bg: "#fef2f2",
-      border: "#991b1b",
-      text: "#991b1b",
-      guidance: "Marked as missed / no show. Please contact the counter or book a new appointment."
-    };
-  }
-  if (status === "PENDING" || status === "PENDING APPROVAL") {
-    return {
-      label: status,
-      bg: "#fffbeb",
-      border: "#92400e",
-      text: "#92400e",
-      guidance: "Your booking request is pending confirmation from the MUN COMPUTER desk."
-    };
-  }
-  if (status === "RESCHEDULED") {
-    return {
-      label: "RESCHEDULED",
-      bg: "#fffbeb",
-      border: "#92400e",
-      text: "#92400e",
-      guidance: "This appointment was rescheduled. Please follow the updated date and time slot above."
-    };
-  }
-  if (status === "CHECKED IN" || status === "CHECKED-IN") {
-    return {
-      label: "CHECKED IN",
-      bg: "#eef2ff",
-      border: "#3730a3",
-      text: "#3730a3",
-      guidance: "You are checked in. Please wait for your queue token to be called."
-    };
-  }
-  if (status === "IN PROGRESS" || status === "IN-PROGRESS" || status === "SERVING") {
-    return {
-      label: status,
-      bg: "#eef2ff",
-      border: "#3730a3",
-      text: "#3730a3",
-      guidance: "Your appointment is currently being served at the counter."
-    };
-  }
-  return {
-    label: status || "CONFIRMED",
-    bg: "#eff6ff",
-    border: "#1e3a8a",
-    text: "#1e3a8a",
-    guidance: "Please arrive 10 minutes before your scheduled slot with original documents."
-  };
-}
 function normalizeAppointmentMobile(raw) {
   const cleaned = String(raw ?? "").replace(/\D/g, "");
   let normalized = cleaned;
@@ -88339,25 +88301,20 @@ function buildPublicConfirmationSlip(record, p3, options) {
     totalFee: full.totalFee,
     totalDurationMinutes: full.totalDurationMinutes,
     totalCapacityUnits: full.totalCapacityUnits,
-    customerName: reveal ? full.customerName : maskCustomerName(full.customerName),
-    customerNameMasked: maskCustomerName(full.customerName),
+    customerName: full.customerName,
     mobile: reveal ? record.mobile : maskMobile2(record.mobile),
     mobileMasked: maskMobile2(record.mobile),
     existingCustomerId: reveal ? full.existingCustomerId : "",
     referenceNumber: reveal ? full.referenceNumber : "",
     assignedCounterCode: full.assignedCounterCode,
-    assignedStaffName: reveal ? full.assignedStaffName : "Assigned at Check-In",
+    assignedStaffName: full.assignedStaffName,
     qrPayload: buildAppointmentQrUrl({
       appUrl: resolveConfiguredAppBaseUrl(),
       appointmentId: record.appointmentId
     }),
     bookedAt: full.bookedAt,
     trackingTokenExpiresAt: record.trackingTokenExpiresAt || null,
-    auditHistory: reveal ? full.auditHistory : (full.auditHistory || []).map((ev) => ({
-      action: ev.action,
-      actorUserId: "MUN COMPUTER Desk",
-      at: ev.at
-    })),
+    auditHistory: full.auditHistory,
     company: full.company,
     instructions: full.instructions
   };
@@ -88601,29 +88558,25 @@ function getNextAvailableDates(erp, startDate, now = /* @__PURE__ */ new Date(),
 async function generateAppointmentSlipPdfBuffer(record, p3, options) {
   const { default: PDFDocument2 } = await import("pdfkit");
   const isPublicMasked = Boolean(options?.publicMasked);
-  const baseSlip = isPublicMasked ? buildPublicConfirmationSlip(record, p3, { revealVerifiedFields: false }) : buildConfirmationSlip(record, p3);
-  const shouldMask = isPublicMasked || Boolean(options?.maskCustomerName);
-  const slip = shouldMask ? {
+  const baseSlip = isPublicMasked ? buildPublicConfirmationSlip(record, p3, { revealVerifiedFields: Boolean(options?.trackingToken) }) : buildConfirmationSlip(record, p3);
+  const slip = options?.maskCustomerName ? {
     ...baseSlip,
-    customerName: maskCustomerName(record.customerName),
+    customerName: maskCustomerName(baseSlip.customerName),
     mobile: maskMobile2(record.mobile),
     existingCustomerId: "",
     referenceNumber: "",
-    remarks: "",
-    fatherOrHusbandName: "",
-    auditHistory: (Array.isArray(record.auditHistory) ? record.auditHistory : []).map((ev) => ({
-      action: ev.action,
-      actorUserId: "MUN COMPUTER Desk",
-      actorRole: void 0,
-      reason: "",
-      notes: "",
-      at: ev.at
+    auditHistory: (baseSlip.auditHistory || []).map((ev) => ({
+      ...ev,
+      actorUserId: isPublicMasked ? "MUN COMPUTER Desk" : ev.actorUserId,
+      actorRole: isPublicMasked ? void 0 : ev.actorRole,
+      reason: isPublicMasked ? "" : ev.reason,
+      notes: isPublicMasked ? "Status recorded" : ev.notes
     }))
   } : baseSlip;
   const qrContent = buildAppointmentQrUrl({
     appUrl: resolveConfiguredAppBaseUrl(),
     appointmentId: record.appointmentId,
-    trackingToken: isPublicMasked ? null : options?.trackingToken || null
+    trackingToken: options?.trackingToken || null
   });
   const qrBuffer = await import_qrcode.default.toBuffer(qrContent, {
     width: 150,
@@ -88655,11 +88608,10 @@ async function generateAppointmentSlipPdfBuffer(record, p3, options) {
       width: 225,
       align: "right"
     });
-    const statusMeta = getPublicStatusMeta(slip.status);
-    const statusText = options?.paymentStatusLabel ? `${statusMeta.label} \xB7 ${options.paymentStatusLabel.toUpperCase()}` : statusMeta.label;
-    const badgeW = Math.max(72, Math.min(250, statusText.length * 5.6 + 20));
-    doc.roundedRect(555 - badgeW, 100, badgeW, 16, 3).fillAndStroke(statusMeta.bg, statusMeta.border);
-    doc.font("Helvetica-Bold").fontSize(7.5).fillColor(statusMeta.text).text(statusText, 555 - badgeW, 104, { width: badgeW, align: "center" });
+    const statusText = options?.paymentStatusLabel ? `${String(slip.status || "CONFIRMED").toUpperCase()} \xB7 ${options.paymentStatusLabel.toUpperCase()}` : String(slip.status || "CONFIRMED").toUpperCase();
+    const badgeW = Math.max(68, Math.min(240, statusText.length * 5.6 + 18));
+    doc.roundedRect(555 - badgeW, 100, badgeW, 16, 3).fillAndStroke("#ecfdf5", "#0f172a");
+    doc.font("Helvetica-Bold").fontSize(7.5).fillColor("#0f172a").text(statusText, 555 - badgeW, 104, { width: badgeW, align: "center" });
     doc.moveTo(40, 124).lineTo(555, 124).strokeColor("#0f172a").lineWidth(1.5).stroke();
     const detailsTop = 140;
     const colW = 251;
@@ -88698,7 +88650,7 @@ async function generateAppointmentSlipPdfBuffer(record, p3, options) {
       const codePart = item.serviceCode ? ` (${item.serviceCode})` : "";
       doc.font("Helvetica-Bold").fontSize(9).fillColor("#0f172a").text(`${idx + 1}. ${item.serviceName}${codePart}`, 52, sy, { width: 365 });
       doc.font("Helvetica").fontSize(9).fillColor("#334155").text(
-        `${Number(item.durationSnapshot || 15)}m \xB7 Rs. ${Number(item.feeSnapshot || 0).toFixed(2)}`,
+        `${item.durationSnapshot}m \xB7 Rs. ${Number(item.feeSnapshot || 0).toFixed(2)}`,
         420,
         sy,
         { width: 123, align: "right" }
@@ -88712,29 +88664,20 @@ async function generateAppointmentSlipPdfBuffer(record, p3, options) {
     doc.roundedRect(qrBoxX, qrTop, qrBoxW, qrBoxH, 5).fillAndStroke("#f8fafc", "#cbd5e1");
     doc.image(qrBuffer, qrBoxX + 22, qrTop + 10, { width: 108, height: 108 });
     doc.font("Helvetica-Bold").fontSize(8).fillColor("#334155").text(slip.appointmentId, qrBoxX + 6, qrTop + 123, { width: qrBoxW - 12, align: "center" });
-    const guidanceTop = qrTop + qrBoxH + 14;
-    doc.roundedRect(40, guidanceTop, 515, 26, 4).fillAndStroke(statusMeta.bg, statusMeta.border);
-    doc.font("Helvetica-Bold").fontSize(8.2).fillColor(statusMeta.text).text(statusMeta.guidance, 50, guidanceTop + 8, { width: 495, align: "center" });
-    const auditTop = guidanceTop + 38;
+    const auditTop = qrTop + qrBoxH + 22;
     doc.moveTo(40, auditTop).lineTo(555, auditTop).strokeColor("#cbd5e1").lineWidth(0.8).stroke();
-    doc.font("Helvetica-Bold").fontSize(9.5).fillColor("#0f172a").text(
-      isPublicMasked ? "Booking Status Timeline" : `Audit History (${slip.bookingSource})`,
-      40,
-      auditTop + 10
-    );
+    doc.font("Helvetica-Bold").fontSize(9.5).fillColor("#0f172a").text(`Audit History (${slip.bookingSource})`, 40, auditTop + 10);
     const auditEntries = Array.isArray(slip.auditHistory) && slip.auditHistory.length > 0 ? slip.auditHistory.slice(-8) : [
       {
         action: "BOOKED",
-        actorUserId: isPublicMasked ? "" : slip.bookingSource,
-        notes: isPublicMasked ? "" : `Confirmed via ${slip.bookingSource}`,
+        actorUserId: slip.bookingSource,
+        notes: `Confirmed via ${slip.bookingSource}`,
         at: slip.bookedAt
       }
     ];
     let ay = auditTop + 28;
     for (const ev of auditEntries) {
-      if (ay > 775) break;
-      const notesText = "notes" in ev && ev.notes ? ` \u2014 ${ev.notes}` : "";
-      const desc = isPublicMasked ? `${ev.action}` : `${ev.action}${ev.actorUserId ? ` by ${ev.actorUserId}` : ""}${notesText}`;
+      const desc = `${ev.action}${ev.actorUserId ? ` by ${ev.actorUserId}` : ""}${ev.notes ? ` \u2014 ${ev.notes}` : ""}`;
       doc.font("Helvetica").fontSize(8.2).fillColor("#334155").text(desc, 40, ay, { width: 380 });
       doc.font("Helvetica").fontSize(8).fillColor("#64748b").text(formatDateTime12hIST(ev.at), 425, ay, { width: 130, align: "right" });
       ay += 18;
@@ -90276,7 +90219,6 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
       data: {
         appointment: sanitizeAppointmentForResponse(record),
         trackingToken,
-        slipPrintToken: issuePublicSlipPrintToken(record.appointmentId, record.mobile),
         slip: responseSlip
       },
       meta: { timestamp: (/* @__PURE__ */ new Date()).toISOString() }
@@ -90295,17 +90237,15 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
     }
     return res.status(201).json(responsePayload);
   });
-  const findAppointmentRecordForPublicTracking = async (referenceOrId) => {
-    const cleanRef = String(referenceOrId || "").trim().toUpperCase();
-    if (!cleanRef) return void 0;
+  const findAppointmentRecordForPublicTracking = async (appointmentId) => {
     const inMem = erp.appointments.find(
-      (a) => a.appointmentId.toUpperCase() === cleanRef || a.referenceNumber && a.referenceNumber.toUpperCase() === cleanRef
+      (a) => a.appointmentId.toUpperCase() === appointmentId
     );
     if (inMem && inMem.trackingTokenHash) return inMem;
     const db = getFirebaseAdminFirestore();
     if (db) {
       try {
-        const snap = await db.collection("appointments").doc(sanitizeKey(cleanRef)).get();
+        const snap = await db.collection("appointments").doc(sanitizeKey(appointmentId)).get();
         if (snap.exists) {
           const data = snap.data();
           if (data && data.appointmentId) {
@@ -90486,230 +90426,108 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
       }
     };
   };
-  const resolvePublicSlipLookupRecord = async (req, res, options) => {
-    const policies = resolveRateLimitPolicies();
-    const dedupePrefix = options?.dedupePrefix || "public_appointment_slip_lookup";
+  const resolvePublicSlipLookupRecord = async (req, res) => {
     if (rateLimitOptions?.enableRateLimit !== false) {
+      const trackPolicy = resolveRateLimitPolicies().public_appointment_track;
       const ipDecision = await evaluateRequestRateLimit({
         req,
-        policy: policies.public_appointment_track,
+        policy: trackPolicy,
         backend: rateLimitOptions?.rateLimitBackend,
         localBucketsMap: securityStore.rateLimitBuckets,
-        dedupeKey: `${dedupePrefix}:ip`
+        dedupeKey: "public_appointment_slip_lookup"
       });
       applyRateLimitHeaders(res, ipDecision);
       if (!ipDecision.allowed) {
         if (ipDecision.unavailable) {
-          failTrackSlip(
-            res,
-            503,
-            "RATE_LIMIT_UNAVAILABLE",
-            null,
-            "lookup",
-            formatRateLimitUnavailableMessage(ipDecision)
-          );
+          fail4(res, formatRateLimitUnavailableMessage(ipDecision), 503);
           return { ok: false };
         }
-        failTrackSlip(
-          res,
-          429,
-          "RATE_LIMITED_IP",
-          null,
-          "lookup",
-          policies.public_appointment_track.message
-        );
+        fail4(res, trackPolicy.message, 429);
         return { ok: false };
       }
     }
     const appointmentId = sanitizeText(
-      String(
-        options?.appointmentIdOverride || req.query.appointmentId || req.query.bookingId || req.query.trackAppointment || req.query.referenceNumber || req.query.ref || ""
-      )
+      String(req.query.appointmentId || req.query.bookingId || req.query.trackAppointment || "")
     ).toUpperCase();
     const trackingToken = String(
       req.query.trackingToken || req.query.token || req.query.t || ""
     ).trim();
     const rawMobile = String(req.query.mobile || "").trim();
-    const captchaId = String(req.query.captchaId || "").trim();
-    const captchaAnswer = String(req.query.captchaAnswer || "").trim();
-    const captchaToken = String(req.query.captchaToken || "").trim();
-    const slipPrintToken = String(req.query.slipPrintToken || req.query.printToken || "").trim();
-    if (!appointmentId && !trackingToken) {
-      failTrackSlip(
+    if (!trackingToken && !(appointmentId && rawMobile)) {
+      fail4(
         res,
-        400,
-        "REFERENCE_REQUIRED",
-        "appointmentId",
-        "lookup",
-        "Enter your Appointment ID / Reference Number (or Tracking Token) and registered 10-digit mobile number."
+        "Provide a valid Tracking Token, or both Appointment ID and registered 10-digit Mobile Number.",
+        400
       );
       return { ok: false };
     }
-    if (!rawMobile) {
-      failTrackSlip(
-        res,
-        400,
-        "MOBILE_REQUIRED",
-        "mobile",
-        "lookup",
-        "Enter both your reference number and registered 10-digit mobile number."
-      );
-      return { ok: false };
-    }
-    const mobCheck = normalizeAppointmentMobile(rawMobile);
-    if (!mobCheck.valid) {
-      failTrackSlip(
-        res,
-        400,
-        "INVALID_MOBILE",
-        "mobile",
-        "lookup",
-        mobCheck.message || "Enter a valid 10-digit Indian mobile number."
-      );
-      return { ok: false };
-    }
-    const normalizedMobile = mobCheck.mobile;
-    if (rateLimitOptions?.enableRateLimit !== false) {
-      const refSeed = appointmentId || trackingToken;
-      const refHash = sha256(`ref:${refSeed}`);
-      const refDecision = await evaluateRequestRateLimit({
-        req,
-        policy: policies.public_appointment_track_ref,
-        backend: rateLimitOptions?.rateLimitBackend,
-        localBucketsMap: securityStore.rateLimitBuckets,
-        identityOverride: refHash,
-        dedupeKey: `${dedupePrefix}:ref`
-      });
-      if (!refDecision.allowed) {
-        applyRateLimitHeaders(res, refDecision);
-        if (refDecision.unavailable) {
-          failTrackSlip(
-            res,
-            503,
-            "RATE_LIMIT_UNAVAILABLE",
-            null,
-            "lookup",
-            formatRateLimitUnavailableMessage(refDecision)
-          );
-          return { ok: false };
-        }
-        failTrackSlip(
-          res,
-          429,
-          "RATE_LIMITED_REF",
-          "appointmentId",
-          "lookup",
-          policies.public_appointment_track_ref.message
-        );
+    let normalizedMobile = "";
+    if (rawMobile) {
+      const mobCheck = normalizeAppointmentMobile(rawMobile);
+      if (!mobCheck.valid) {
+        fail4(res, mobCheck.message || "Enter a valid 10-digit Indian mobile number.", 400);
         return { ok: false };
       }
+      normalizedMobile = mobCheck.mobile;
     }
-    const hasCaptchaCredentials = Boolean(captchaId && captchaAnswer || captchaToken);
-    let verifiedByPrintToken = false;
-    if (options?.allowPrintToken && slipPrintToken && !hasCaptchaCredentials) {
-      if (!slipPrintToken.startsWith("spt1.")) {
-        failTrackSlip(
-          res,
-          400,
-          "CAPTCHA_REQUIRED",
-          "captchaAnswer",
-          "lookup",
-          "Complete the security CAPTCHA verification to continue."
-        );
-        return { ok: false };
-      }
-      verifiedByPrintToken = true;
-    } else {
-      if (!hasCaptchaCredentials) {
-        failTrackSlip(
-          res,
-          400,
-          "CAPTCHA_REQUIRED",
-          "captchaAnswer",
-          "lookup",
-          "Complete the security CAPTCHA verification to view your appointment slip."
-        );
-        return { ok: false };
-      }
-      const capCheck = await verifyServerCaptcha({
-        store: securityStore,
-        captchaId,
-        captchaAnswer,
-        captchaToken,
-        remoteIp: getClientIp(req)
-      });
-      if (!capCheck.valid) {
-        failTrackSlip(
-          res,
-          400,
-          "CAPTCHA_INVALID",
-          "captchaAnswer",
-          "lookup",
-          capCheck.reason || "Invalid or expired security CAPTCHA. Please try again."
-        );
-        return { ok: false };
-      }
-    }
-    let record;
-    let matchedBy = "appointmentIdAndMobile";
     if (trackingToken) {
-      record = appointmentId ? await findAppointmentRecordForPublicTracking(appointmentId) : await findAppointmentRecordByTrackingToken(trackingToken);
-      if (!record) {
-        failTrackSlip(res, 404, "SLIP_NOT_FOUND", null, "lookup", GENERIC_SLIP_NOT_FOUND_MESSAGE);
+      const record2 = appointmentId ? await findAppointmentRecordForPublicTracking(appointmentId) : await findAppointmentRecordByTrackingToken(trackingToken);
+      if (!record2) {
+        fail4(res, "No matching appointment slip found.", 404);
         return { ok: false };
       }
-      const tokenMatches = Boolean(record.trackingTokenHash) && verifyTimingSafeHex(record.trackingTokenHash, sha256(trackingToken));
+      const tokenMatches = Boolean(record2.trackingTokenHash) && verifyTimingSafeHex(record2.trackingTokenHash, sha256(trackingToken));
       if (!tokenMatches) {
         void phase1Store.recordSecurityFlag(getPhase1Firestore(), {
           type: "TRACKING_TOKEN_INVALID",
           severity: "MEDIUM",
           ip: getClientIp(req),
-          appointmentId: appointmentId || record.appointmentId,
-          reason: "Invalid tracking token presented on public lookup"
+          appointmentId: appointmentId || record2.appointmentId,
+          reason: "Invalid tracking token presented on public slip-lookup"
         });
-        failTrackSlip(res, 404, "SLIP_NOT_FOUND", null, "lookup", GENERIC_SLIP_NOT_FOUND_MESSAGE);
+        fail4(res, "No matching appointment slip found.", 404);
         return { ok: false };
       }
-      if (isTrackingTokenExpired(record)) {
+      if (isTrackingTokenExpired(record2)) {
         void phase1Store.recordSecurityFlag(getPhase1Firestore(), {
           type: "TRACKING_TOKEN_EXPIRED",
           severity: "LOW",
           ip: getClientIp(req),
-          appointmentId: record.appointmentId,
-          reason: "Expired tracking token presented on public lookup"
+          appointmentId: record2.appointmentId,
+          reason: "Expired tracking token presented on public slip-lookup"
         });
-        failTrackSlip(res, 404, "SLIP_NOT_FOUND", null, "lookup", GENERIC_SLIP_NOT_FOUND_MESSAGE);
+        fail4(
+          res,
+          "Tracking link has expired. Please contact MUN COMPUTER desk for assistance.",
+          410
+        );
         return { ok: false };
       }
-      if (record.mobile !== normalizedMobile) {
-        failTrackSlip(res, 404, "SLIP_NOT_FOUND", null, "lookup", GENERIC_SLIP_NOT_FOUND_MESSAGE);
+      if (normalizedMobile && record2.mobile !== normalizedMobile) {
+        fail4(res, "No matching appointment slip found.", 404);
         return { ok: false };
       }
-      matchedBy = "trackingToken";
-    } else {
-      record = await findAppointmentRecordForPublicTracking(appointmentId);
-      if (!record || record.mobile !== normalizedMobile) {
-        failTrackSlip(res, 404, "SLIP_NOT_FOUND", null, "lookup", GENERIC_SLIP_NOT_FOUND_MESSAGE);
-        return { ok: false };
-      }
-      matchedBy = "appointmentIdAndMobile";
+      return {
+        ok: true,
+        record: record2,
+        matchedBy: "trackingToken",
+        trackingTokenProvided: true
+      };
     }
-    if (verifiedByPrintToken && !verifyPublicSlipPrintToken(slipPrintToken, record.appointmentId, record.mobile)) {
-      failTrackSlip(res, 404, "SLIP_NOT_FOUND", null, "lookup", GENERIC_SLIP_NOT_FOUND_MESSAGE);
+    const record = await findAppointmentRecordForPublicTracking(appointmentId);
+    if (!record || record.mobile !== normalizedMobile) {
+      fail4(res, "No matching appointment slip found.", 404);
       return { ok: false };
     }
     return {
       ok: true,
       record,
-      matchedBy,
-      trackingTokenProvided: Boolean(trackingToken),
-      slipPrintToken: issuePublicSlipPrintToken(record.appointmentId, record.mobile)
+      matchedBy: "appointmentIdAndMobile",
+      trackingTokenProvided: false
     };
   };
   app.get("/api/public/appointments/slip-lookup", async (req, res) => {
-    const resolved = await resolvePublicSlipLookupRecord(req, res, {
-      dedupePrefix: "public_appointment_slip_lookup"
-    });
+    const resolved = await resolvePublicSlipLookupRecord(req, res);
     if (!resolved.ok) return;
     const match = buildPublicSlipLookupMatch(
       resolved.record,
@@ -90718,16 +90536,12 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
     );
     return ok4(res, {
       ...match,
-      slipPrintToken: resolved.slipPrintToken,
       count: 1,
-      results: [{ ...match, slipPrintToken: resolved.slipPrintToken }]
+      results: [match]
     });
   });
   app.get("/api/public/appointments/slip-lookup.pdf", async (req, res) => {
-    const resolved = await resolvePublicSlipLookupRecord(req, res, {
-      allowPrintToken: true,
-      dedupePrefix: "public_appointment_slip_lookup_pdf"
-    });
+    const resolved = await resolvePublicSlipLookupRecord(req, res);
     if (!resolved.ok) return;
     const ledger = computeAppointmentLedgerSummary(resolved.record);
     try {
@@ -90743,71 +90557,180 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
         `attachment; filename="MUN_Appointment_${resolved.record.appointmentId}.pdf"`
       );
       return res.status(200).send(pdfBuf);
-    } catch {
-      return failTrackSlip(
+    } catch (err) {
+      return fail4(
         res,
-        500,
-        "PDF_GENERATION_FAILED",
-        null,
-        "lookup",
-        "Unable to generate appointment slip PDF right now. Please retry."
+        err instanceof Error ? err.message : "Unable to generate PDF slip.",
+        500
       );
     }
   });
   app.get("/api/public/appointments/track", async (req, res) => {
-    const resolved = await resolvePublicSlipLookupRecord(req, res, {
-      dedupePrefix: "public_appointment_track"
-    });
-    if (!resolved.ok) return;
-    const ledger = computeAppointmentLedgerSummary(resolved.record);
-    const publicSlip = buildPublicConfirmationSlip(resolved.record, p3, {
-      revealVerifiedFields: false
-    });
-    const publicAppointment = sanitizePublicAppointment(resolved.record);
+    if (rateLimitOptions?.enableRateLimit !== false) {
+      const trackPolicy = resolveRateLimitPolicies().public_appointment_track;
+      const ipDecision = await evaluateRequestRateLimit({
+        req,
+        policy: trackPolicy,
+        backend: rateLimitOptions?.rateLimitBackend,
+        localBucketsMap: securityStore.rateLimitBuckets,
+        dedupeKey: "public_appointment_track"
+      });
+      applyRateLimitHeaders(res, ipDecision);
+      if (!ipDecision.allowed) {
+        if (ipDecision.unavailable) {
+          return fail4(res, formatRateLimitUnavailableMessage(ipDecision), 503);
+        }
+        return fail4(res, trackPolicy.message, 429);
+      }
+    }
+    const appointmentId = sanitizeText(
+      String(req.query.appointmentId || req.query.bookingId || req.query.trackAppointment || "")
+    ).toUpperCase();
+    const trackingToken = String(
+      req.query.trackingToken || req.query.token || req.query.t || ""
+    ).trim();
+    const rawMobile = String(req.query.mobile || "").trim();
+    if (!trackingToken) {
+      return fail4(
+        res,
+        "Valid tracking token is required. Mobile-only appointment tracking is disabled for privacy protection.",
+        403
+      );
+    }
+    const record = appointmentId ? await findAppointmentRecordForPublicTracking(appointmentId) : await findAppointmentRecordByTrackingToken(trackingToken);
+    if (!record) {
+      return fail4(res, "Appointment not found.", 404);
+    }
+    const tokenMatches = Boolean(record.trackingTokenHash) && verifyTimingSafeHex(record.trackingTokenHash, sha256(trackingToken));
+    if (!tokenMatches) {
+      void phase1Store.recordSecurityFlag(getPhase1Firestore(), {
+        type: "TRACKING_TOKEN_INVALID",
+        severity: "MEDIUM",
+        ip: getClientIp(req),
+        appointmentId: appointmentId || record.appointmentId,
+        reason: "Invalid tracking token presented on /track"
+      });
+      return fail4(
+        res,
+        "Invalid tracking token for this appointment.",
+        403
+      );
+    }
+    if (isTrackingTokenExpired(record)) {
+      void phase1Store.recordSecurityFlag(getPhase1Firestore(), {
+        type: "TRACKING_TOKEN_EXPIRED",
+        severity: "LOW",
+        ip: getClientIp(req),
+        appointmentId,
+        reason: "Expired tracking token presented on /track"
+      });
+      return fail4(
+        res,
+        "Tracking link has expired. Please contact MUN COMPUTER desk for assistance.",
+        410
+      );
+    }
+    if (rawMobile) {
+      const mobCheck = normalizeAppointmentMobile(rawMobile);
+      if (!mobCheck.valid || mobCheck.mobile !== record.mobile) {
+        return fail4(
+          res,
+          "Registered 10-digit mobile number does not match this appointment.",
+          403
+        );
+      }
+    }
     return ok4(res, {
       appointment: {
-        ...publicAppointment,
-        customerName: maskCustomerName(resolved.record.customerName),
-        customerNameMasked: maskCustomerName(resolved.record.customerName),
-        mobileMasked: maskMobile2(resolved.record.mobile),
-        paymentStatus: ledger.paymentStatus
+        ...sanitizePublicAppointment(record),
+        mobile: record.mobile,
+        existingCustomerId: record.existingCustomerId || "",
+        referenceNumber: record.referenceNumber || ""
       },
-      slip: {
-        ...publicSlip,
-        paymentStatus: ledger.paymentStatus
-      },
-      slipPrintToken: resolved.slipPrintToken
+      slip: buildPublicConfirmationSlip(record, p3, { revealVerifiedFields: true })
     });
   });
   app.get("/api/public/appointments/:appointmentId/slip.pdf", async (req, res) => {
-    const resolved = await resolvePublicSlipLookupRecord(req, res, {
-      allowPrintToken: true,
-      appointmentIdOverride: String(req.params.appointmentId || ""),
-      dedupePrefix: "public_appointment_slip_pdf"
-    });
-    if (!resolved.ok) return;
-    const ledger = computeAppointmentLedgerSummary(resolved.record);
+    if (rateLimitOptions?.enableRateLimit !== false) {
+      const trackPolicy = resolveRateLimitPolicies().public_appointment_track;
+      const ipDecision = await evaluateRequestRateLimit({
+        req,
+        policy: trackPolicy,
+        backend: rateLimitOptions?.rateLimitBackend,
+        localBucketsMap: securityStore.rateLimitBuckets,
+        dedupeKey: "public_appointment_track"
+      });
+      applyRateLimitHeaders(res, ipDecision);
+      if (!ipDecision.allowed) {
+        if (ipDecision.unavailable) {
+          return fail4(res, formatRateLimitUnavailableMessage(ipDecision), 503);
+        }
+        return fail4(res, trackPolicy.message, 429);
+      }
+    }
+    const appointmentId = sanitizeText(String(req.params.appointmentId || "")).toUpperCase();
+    const trackingToken = String(
+      req.query.trackingToken || req.query.token || req.query.t || ""
+    ).trim();
+    const rawMobile = String(req.query.mobile || "").trim();
+    if (!trackingToken) {
+      return fail4(
+        res,
+        "Valid tracking token is required to download slip PDF. Mobile-only lookup is disabled.",
+        403
+      );
+    }
+    const record = await findAppointmentRecordForPublicTracking(appointmentId);
+    if (!record) {
+      return fail4(res, "Appointment not found.", 404);
+    }
+    const tokenMatches = Boolean(record.trackingTokenHash) && verifyTimingSafeHex(record.trackingTokenHash, sha256(trackingToken));
+    if (!tokenMatches) {
+      void phase1Store.recordSecurityFlag(getPhase1Firestore(), {
+        type: "TRACKING_TOKEN_INVALID",
+        severity: "MEDIUM",
+        ip: getClientIp(req),
+        appointmentId,
+        reason: "Invalid tracking token presented on public slip.pdf"
+      });
+      return fail4(res, "Invalid tracking token to download slip PDF.", 403);
+    }
+    if (isTrackingTokenExpired(record)) {
+      void phase1Store.recordSecurityFlag(getPhase1Firestore(), {
+        type: "TRACKING_TOKEN_EXPIRED",
+        severity: "LOW",
+        ip: getClientIp(req),
+        appointmentId,
+        reason: "Expired tracking token presented on public slip.pdf"
+      });
+      return fail4(
+        res,
+        "Tracking link has expired. Please contact MUN COMPUTER desk for assistance.",
+        410
+      );
+    }
+    if (rawMobile) {
+      const mobCheck = normalizeAppointmentMobile(rawMobile);
+      if (!mobCheck.valid || mobCheck.mobile !== record.mobile) {
+        return fail4(res, "Registered 10-digit mobile number does not match this appointment.", 403);
+      }
+    }
     try {
-      const pdfBuf = await generateAppointmentSlipPdfBuffer(resolved.record, p3, {
+      const pdfBuf = await generateAppointmentSlipPdfBuffer(record, p3, {
         publicMasked: true,
-        trackingToken: null,
-        maskCustomerName: true,
-        paymentStatusLabel: ledger.paymentStatus
+        trackingToken
       });
       res.setHeader("Content-Type", "application/pdf");
       res.setHeader(
         "Content-Disposition",
-        `attachment; filename="MUN_Appointment_${resolved.record.appointmentId}.pdf"`
+        `attachment; filename="MUN_Appointment_${record.appointmentId}.pdf"`
       );
       return res.status(200).send(pdfBuf);
-    } catch {
-      return failTrackSlip(
+    } catch (err) {
+      return fail4(
         res,
-        500,
-        "PDF_GENERATION_FAILED",
-        null,
-        "lookup",
-        "Unable to generate appointment slip PDF right now. Please retry."
+        err instanceof Error ? err.message : "Unable to generate PDF slip.",
+        500
       );
     }
   });
@@ -123907,6 +123830,7 @@ data: ${JSON.stringify({ userId: actor.userId, role: actor.role, timestamp: (/* 
     () => persistRuntimeState(),
     {
       enableRateLimit,
+      enforceTrackCaptcha: options.enforceTrackCaptcha,
       rateLimitBackend: options.rateLimitBackend
     }
   );

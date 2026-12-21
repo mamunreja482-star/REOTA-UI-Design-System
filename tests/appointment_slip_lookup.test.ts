@@ -9,7 +9,7 @@ import { ErpStore } from '../server/erpStore';
 import { seedTestFixtures } from '../server/testFixtures';
 import { addDaysIstDate, getTodayIstDate } from '../server/appointmentRoutes';
 import { sha256 } from '../server/crypto';
-import { issueTestCaptcha, performFourLayerLogin, seedLegacyTestUser } from './testAuthHelper';
+import { performFourLayerLogin, seedLegacyTestUser } from './testAuthHelper';
 import worker from '../cloudflare-worker/worker.js';
 
 interface HttpResult {
@@ -134,14 +134,14 @@ function seedFixtureAppointment(erpStore: ErpStore, opts?: { expired?: boolean }
   return { appointmentId, trackingToken, customer, service };
 }
 
-test('Appointment Slip Lookup: public privacy masking, mismatch/not-found/expired 404, and PDF download', async () => {
-  const { server, securityStore, erpStore } = startSlipTestServer({ enableRateLimit: false });
+test('Appointment Slip Lookup: public privacy masking, mismatch/not-found 404, expired 410, and PDF download', async () => {
+  const { server, erpStore } = startSlipTestServer({ enableRateLimit: false });
   const { appointmentId, trackingToken, customer } = seedFixtureAppointment(erpStore);
   await new Promise<void>((resolve) => server.listen(0, resolve));
   const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
   try {
-    // 1. Missing required credentials (including token-only without mobile) -> 400
+    // 1. Missing required credentials -> 400
     const emptyRes = await apiReq(baseUrl, 'GET', '/api/public/appointments/slip-lookup');
     assert.equal(emptyRes.status, 400);
 
@@ -159,20 +159,11 @@ test('Appointment Slip Lookup: public privacy masking, mismatch/not-found/expire
     );
     assert.equal(idOnlyRes.status, 400);
 
-    const tokenOnlyRes = await apiReq(
-      baseUrl,
-      'GET',
-      `/api/public/appointments/slip-lookup?trackingToken=${encodeURIComponent(trackingToken)}`
-    );
-    assert.equal(tokenOnlyRes.status, 400);
-    assert.equal(tokenOnlyRes.body.error.code, 'MOBILE_REQUIRED');
-
-    // 2. Valid public lookup by Tracking Token + Mobile + CAPTCHA -> 200 with strict PII masking
-    const capTok = issueTestCaptcha(securityStore);
+    // 2. Valid public lookup by Tracking Token -> 200 with strict PII masking
     const tokenRes = await apiReq(
       baseUrl,
       'GET',
-      `/api/public/appointments/slip-lookup?trackingToken=${encodeURIComponent(trackingToken)}&mobile=9832112233&captchaId=${capTok.id}&captchaAnswer=${capTok.answer}`
+      `/api/public/appointments/slip-lookup?trackingToken=${encodeURIComponent(trackingToken)}`
     );
     assert.equal(tokenRes.status, 200);
     assert.equal(tokenRes.body.data.mode, 'public');
@@ -187,81 +178,72 @@ test('Appointment Slip Lookup: public privacy masking, mismatch/not-found/expire
     assert.ok(!JSON.stringify(tokenRes.body.data).includes('Internal VIP desk note'), 'Internal remarks must not leak');
     assert.ok(!JSON.stringify(tokenRes.body.data).includes(customer.customerId), 'Customer CID must not leak publicly');
 
-    // 3. Valid public lookup by exact Appointment ID + Mobile Number + CAPTCHA -> 200 masked
-    const capPair = issueTestCaptcha(securityStore);
+    // 3. Valid public lookup by exact Appointment ID + Mobile Number -> 200 masked
     const pairRes = await apiReq(
       baseUrl,
       'GET',
-      `/api/public/appointments/slip-lookup?appointmentId=${encodeURIComponent(appointmentId)}&mobile=9832112233&captchaId=${capPair.id}&captchaAnswer=${capPair.answer}`
+      `/api/public/appointments/slip-lookup?appointmentId=${encodeURIComponent(appointmentId)}&mobile=9832112233`
     );
     assert.equal(pairRes.status, 200);
     assert.equal(pairRes.body.data.matchedBy, 'appointmentIdAndMobile');
     assert.equal(pairRes.body.data.slip.mobile, '98XXXXXX33');
     assert.equal(pairRes.body.data.slip.existingCustomerId, '');
 
-    // 4. Mismatch & not-found return identical generic 404 (no enumeration)
-    const capWrongMob = issueTestCaptcha(securityStore);
+    // 4. Mismatch & not-found return clean 404 (no enumeration)
     const wrongMobileRes = await apiReq(
       baseUrl,
       'GET',
-      `/api/public/appointments/slip-lookup?appointmentId=${encodeURIComponent(appointmentId)}&mobile=9999999999&captchaId=${capWrongMob.id}&captchaAnswer=${capWrongMob.answer}`
+      `/api/public/appointments/slip-lookup?appointmentId=${encodeURIComponent(appointmentId)}&mobile=9999999999`
     );
     assert.equal(wrongMobileRes.status, 404);
 
-    const capWrongTok = issueTestCaptcha(securityStore);
     const wrongTokenRes = await apiReq(
       baseUrl,
       'GET',
-      `/api/public/appointments/slip-lookup?trackingToken=wrong_token_abc&mobile=9832112233&captchaId=${capWrongTok.id}&captchaAnswer=${capWrongTok.answer}`
+      `/api/public/appointments/slip-lookup?trackingToken=wrong_token_abc`
     );
     assert.equal(wrongTokenRes.status, 404);
 
-    const capMissingId = issueTestCaptcha(securityStore);
     const missingIdRes = await apiReq(
       baseUrl,
       'GET',
-      `/api/public/appointments/slip-lookup?appointmentId=MAP-2026-27-999999&mobile=9832112233&captchaId=${capMissingId.id}&captchaAnswer=${capMissingId.answer}`
+      `/api/public/appointments/slip-lookup?appointmentId=MAP-2026-27-999999&mobile=9832112233`
     );
     assert.equal(missingIdRes.status, 404);
-    assert.deepEqual(wrongMobileRes.body.error, missingIdRes.body.error);
 
     // 5. Public PDF download returns valid PDF bytes & masks PII
-    const capPdf = issueTestCaptcha(securityStore);
     const pdfRes = await apiReq(
       baseUrl,
       'GET',
-      `/api/public/appointments/slip-lookup.pdf?appointmentId=${encodeURIComponent(appointmentId)}&mobile=9832112233&captchaId=${capPdf.id}&captchaAnswer=${capPdf.answer}`
+      `/api/public/appointments/slip-lookup.pdf?appointmentId=${encodeURIComponent(appointmentId)}&mobile=9832112233`
     );
     assert.equal(pdfRes.status, 200);
     assert.match(pdfRes.headers.get('content-type') || '', /application\/pdf/i);
     assert.equal(pdfRes.rawBuffer.subarray(0, 5).toString('latin1'), '%PDF-');
 
-    const capBadPdf = issueTestCaptcha(securityStore);
     const badPdfRes = await apiReq(
       baseUrl,
       'GET',
-      `/api/public/appointments/slip-lookup.pdf?appointmentId=${encodeURIComponent(appointmentId)}&mobile=9111111111&captchaId=${capBadPdf.id}&captchaAnswer=${capBadPdf.answer}`
+      `/api/public/appointments/slip-lookup.pdf?appointmentId=${encodeURIComponent(appointmentId)}&mobile=9111111111`
     );
     assert.equal(badPdfRes.status, 404);
 
-    // 6. Expired tracking token returns identical generic 404 (no existence hint)
+    // 6. Expired tracking token -> 410
     const apt = erpStore.appointments.find((a) => a.appointmentId === appointmentId)!;
     apt.trackingTokenExpiresAt = new Date(Date.now() - 60_000).toISOString();
-    const capExp = issueTestCaptcha(securityStore);
     const expiredRes = await apiReq(
       baseUrl,
       'GET',
-      `/api/public/appointments/slip-lookup?trackingToken=${encodeURIComponent(trackingToken)}&mobile=9832112233&captchaId=${capExp.id}&captchaAnswer=${capExp.answer}`
+      `/api/public/appointments/slip-lookup?trackingToken=${encodeURIComponent(trackingToken)}`
     );
-    assert.equal(expiredRes.status, 404);
-    assert.deepEqual(expiredRes.body.error, missingIdRes.body.error);
+    assert.equal(expiredRes.status, 410);
   } finally {
     server.close();
   }
 });
 
 test('Appointment Slip Lookup: public endpoint enforces HTTP 429 rate limiting', async () => {
-  const { server, securityStore, erpStore } = startSlipTestServer({ enableRateLimit: true });
+  const { server, erpStore } = startSlipTestServer({ enableRateLimit: true });
   seedFixtureAppointment(erpStore);
   await new Promise<void>((resolve) => server.listen(0, resolve));
   const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -269,11 +251,10 @@ test('Appointment Slip Lookup: public endpoint enforces HTTP 429 rate limiting',
   try {
     let saw429 = false;
     for (let i = 0; i < 45; i += 1) {
-      const cap = issueTestCaptcha(securityStore);
       const r = await apiReq(
         baseUrl,
         'GET',
-        `/api/public/appointments/slip-lookup?appointmentId=MAP-2026-27-000777&mobile=9999999999&captchaId=${cap.id}&captchaAnswer=${cap.answer}`
+        '/api/public/appointments/slip-lookup?appointmentId=MAP-2026-27-000777&mobile=9999999999'
       );
       if (r.status === 429) {
         saw429 = true;

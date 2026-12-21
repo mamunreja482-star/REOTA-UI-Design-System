@@ -185,6 +185,7 @@ interface AuthedRequest extends Request {
 
 export interface CreateAppOptions {
   enableRateLimit?: boolean;
+  enforceTrackCaptcha?: boolean;
   maxAuthRequestsPerMinute?: number;
   maxCaptchaRequestsPerMinute?: number;
   rateLimitBackend?: RateLimitBackend;
@@ -5143,6 +5144,7 @@ export function createApp(
     () => persistRuntimeState(),
     {
       enableRateLimit,
+      enforceTrackCaptcha: options.enforceTrackCaptcha,
       rateLimitBackend: options.rateLimitBackend,
     }
   );

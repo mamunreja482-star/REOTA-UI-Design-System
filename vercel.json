@@ -6,7 +6,7 @@
   "functions": {
     "api/index.js": {
       "maxDuration": 30,
-      "includeFiles": "{api/_serverHandler.cjs,firebase-applet-config.json}"
+      "includeFiles": "{api/_serverHandler.cjs,firebase-applet-config.json,server/assets/fonts/**}"
     }
   },
   "rewrites": [

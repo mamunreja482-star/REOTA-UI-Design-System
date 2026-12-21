@@ -5,6 +5,7 @@ import type {
   LpgBookingEventRecord,
   LpgBookingRecord,
   LpgBookingStatus,
+  LpgCaseRecord,
   LpgCashClosingRecord,
   LpgCashRegisterRecord,
   LpgCollectionRecord,
@@ -36,10 +37,20 @@ export interface LpgCrmConsumerSnapshot {
   fatherOrHusbandName: string;
   mobile: string;
   altMobile: string;
+  whatsapp?: string;
+  aadhaarLast4?: string;
+  aadhaarMasked?: string;
+  panMasked?: string;
   village: string;
+  areaType?: '' | 'Rural' | 'Urban';
+  blockMunicipalityId?: string;
+  blockMunicipality?: string;
+  wardId?: string;
+  wardNo?: string;
   address: string;
   district: string;
   pinCode: string;
+  country?: string;
   status: string;
   smsConsent: boolean;
   whatsappConsent: boolean;
@@ -421,3 +432,42 @@ export const lpgApi = {
     return unwrap(res);
   },
 };
+
+export const LPG_LOCAL_CASES_STORAGE_KEY = 'mun_lpg_local_cases_v1';
+
+export function loadLocalLpgCases(): LpgCaseRecord[] {
+  if (typeof window === 'undefined' || !window.localStorage) return [];
+  try {
+    const raw = window.localStorage.getItem(LPG_LOCAL_CASES_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as LpgCaseRecord[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveLocalLpgCase(record: LpgCaseRecord): LpgCaseRecord[] {
+  const existing = loadLocalLpgCases();
+  const next = [record, ...existing.filter((item) => item.caseId !== record.caseId)];
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      window.localStorage.setItem(LPG_LOCAL_CASES_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // Ignore storage quota / private mode failures
+    }
+  }
+  return next;
+}
+
+export function deleteLocalLpgCase(caseId: string): LpgCaseRecord[] {
+  const next = loadLocalLpgCases().filter((item) => item.caseId !== caseId);
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      window.localStorage.setItem(LPG_LOCAL_CASES_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // Ignore storage errors
+    }
+  }
+  return next;
+}

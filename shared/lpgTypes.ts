@@ -17,6 +17,54 @@ export type LpgPaymentCategory =
   | 'Replacement Charge'
   | 'Refund';
 export type LpgPaymentMode = 'Cash' | 'UPI' | 'Bank Transfer';
+export type LpgAgencyType = 'IOCL' | 'BPCL' | 'HPCL' | 'OTHER';
+export type LpgDistributorStatus = 'Active' | 'Inactive';
+export type LpgFollowUpSlot = 'Morning' | 'Afternoon' | 'Evening';
+
+export interface LpgPortalReference {
+  scope: string;
+  refNo: string;
+}
+
+export interface LpgCaseRecord {
+  caseId: string; // FY Atomic ID: LPG-YYYY-YY-######
+  customerId: string; // Single CRM Master FK: MCC-YYYY-YY-NNNNNN
+  beneficiaryName: string;
+  guardianName: string;
+  mobile: string;
+  whatsapp: string;
+  whatsappSameAsMobile: boolean;
+  aadhaarLast4: string;
+  village: string;
+  areaType: '' | 'Rural' | 'Urban';
+  blockMunicipalityId: string;
+  blockMunicipality: string;
+  wardId: string;
+  wardNo: string;
+  district: string;
+  pinCode: string;
+  country: string;
+  serviceCharge: number | null;
+  govtFee: number | null;
+  consumerId: string; // 9-digit LPG Consumer ID
+  installationNo: string; // Optional 8-digit Installation No (defaults to consumerId)
+  distributorId: string;
+  distributorName: string;
+  batchCylinderRef: string;
+  portalReferences: LpgPortalReference[];
+  status: string;
+  followUpSlot: '' | LpgFollowUpSlot;
+  followUpIntervalDays: number | null;
+  nextFollowUpDate: string;
+  remarks: string;
+  smsConsent: boolean;
+  whatsappConsent: boolean;
+  syncState: 'synced' | 'local-draft';
+  linkedConnectionId?: string;
+  linkedBookingId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
 
 export interface LpgDistributorRecord {
   distributorId: string;
@@ -511,4 +559,21 @@ export function getFinancialYearLabel(date = new Date()): string {
   const month = date.getUTCMonth() + 1;
   const start = month >= 4 ? year : year - 1;
   return `${start}-${String((start + 1) % 100).padStart(2, '0')}`;
+}
+
+export function istTodayIso(now = new Date()): string {
+  return new Date(now.getTime() + 330 * 60_000).toISOString().slice(0, 10);
+}
+
+export function generateLpgCaseId(existingIds: string[], now = new Date()): string {
+  const fy = getFinancialYearLabel(new Date(now.getTime() + 330 * 60_000));
+  const prefix = `LPG-${fy}-`;
+  let maxSeq = 0;
+  for (const id of existingIds) {
+    if (typeof id === 'string' && id.startsWith(prefix)) {
+      const n = Number.parseInt(id.slice(prefix.length), 10);
+      if (Number.isFinite(n) && n > maxSeq) maxSeq = n;
+    }
+  }
+  return `${prefix}${String(maxSeq + 1).padStart(6, '0')}`;
 }

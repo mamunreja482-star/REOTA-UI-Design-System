@@ -12,15 +12,10 @@ import {
   FARMER_ID_SERVICE_ID,
   isFarmerIdFieldReadOnly,
   isFarmerIdService,
-  isFarmerLandFieldKey,
-  isValidJlNoValue,
-  isValidKhatianValue,
   normalizeCustomerMaskedAadhaar,
   resolveFieldColSpan,
   resolveFarmerIdCustomerAutoFillValue,
-  shouldShowFarmerLandDetails,
 } from '../../../shared/farmerFormHelpers';
-import { FarmerLandDetailsSection } from '../../components/FarmerLandDetailsSection';
 import { dedupeServicesByNormalizedName } from '../../../shared/serviceDedupe';
 import {
   DiscountType,
@@ -38,17 +33,13 @@ import type { WholesaleShop } from '../../../shared/cscTypes';
 import { erpApi } from '../../services/erpApi';
 import { cscApi, PvcLinesQuoteResult } from '../../services/cscApi';
 import {
-  WBSEDCL_DEFAULT_BILL_DATE,
-  WBSEDCL_PAYMENT_FIELD_KEYS,
   WBSEDCL_SERVICE_ID,
-  applyWbsedclPaymentDefaults,
   computeWbsedclPricing,
   createDefaultWbsedclSlabConfig,
   isWbsedclService,
   validateWbsedclFormFields,
   type WbsedclSlabConfig,
 } from '../../../shared/wbsedclConfig';
-import { WbsedclPaymentFieldsSection } from '../../components/WbsedclPaymentFieldsSection';
 import { loadCachedWbsedclConfig, wbsedclApi } from '../../services/wbsedclApi';
 import {
   enqueueApplicationSubmission,
@@ -755,20 +746,15 @@ export const ApplicationCreateWizard: React.FC<ApplicationCreateWizardProps> = (
         onShowToastRef.current('error', 'Failed to load wizard data', extractFriendlyErrorMessage(err))
       );
 
-    const refreshShops = () => {
-      cscApi
-        .getApprovedWholesaleShops()
-        .then((res) => {
-          const filtered = (res.data || []).filter(
-            (s) => s.active && (s.approvalStatus || 'Approved') === 'Approved'
-          );
-          setApprovedWholesaleShops(filtered);
-        })
-        .catch(() => setApprovedWholesaleShops([]));
-    };
-    refreshShops();
-    window.addEventListener('mun:wholesale-shops-changed', refreshShops);
-    return () => window.removeEventListener('mun:wholesale-shops-changed', refreshShops);
+    cscApi
+      .getApprovedWholesaleShops()
+      .then((res) => {
+        const filtered = (res.data || []).filter(
+          (s) => s.active && (s.approvalStatus || 'Approved') === 'Approved'
+        );
+        setApprovedWholesaleShops(filtered);
+      })
+      .catch(() => setApprovedWholesaleShops([]));
   }, []);
 
   const activeSessionUid =
@@ -858,23 +844,11 @@ export const ApplicationCreateWizard: React.FC<ApplicationCreateWizardProps> = (
     return items;
   }, [selectedServiceLines, services]);
 
-  const isWholesaleCustomer = selectedCustomer?.customerType === 'Wholesale';
   const hasPvcSelected = pvcQuoteInputLines.length > 0;
   const totalPvcCards = useMemo(
     () => pvcQuoteInputLines.reduce((acc, item) => acc + item.quantity, 0),
     [pvcQuoteInputLines]
   );
-
-  useEffect(() => {
-    if (!hasPvcSelected || !isWholesaleCustomer) return;
-    if (selectedWholesaleShopId) return;
-    if (
-      selectedCustomer?.wholesaleShopId &&
-      approvedWholesaleShops.some((s) => s.id === selectedCustomer.wholesaleShopId)
-    ) {
-      setSelectedWholesaleShopId(selectedCustomer.wholesaleShopId);
-    }
-  }, [hasPvcSelected, isWholesaleCustomer, selectedCustomer?.wholesaleShopId, approvedWholesaleShops, selectedWholesaleShopId]);
 
   useEffect(() => {
     if (!hasPvcSelected) {
@@ -1070,15 +1044,6 @@ export const ApplicationCreateWizard: React.FC<ApplicationCreateWizardProps> = (
     });
   }, [hasWbsedclSelected, selectedCustomer?.customerId]);
 
-  useEffect(() => {
-    if (!hasWbsedclSelected) return;
-    setFormData((prev) => {
-      if (String(prev.billDate ?? '').trim()) return prev;
-      if (manuallyEditedKeysRef.current.has('billDate')) return prev;
-      return { ...prev, billDate: WBSEDCL_DEFAULT_BILL_DATE };
-    });
-  }, [hasWbsedclSelected]);
-
   const wbsedclBreakdown = useMemo(() => {
     if (!hasWbsedclSelected) return null;
     const rawBill = Number(String(formData.billAmount ?? '').trim());
@@ -1110,25 +1075,6 @@ export const ApplicationCreateWizard: React.FC<ApplicationCreateWizardProps> = (
     () => mergeActiveFormFieldsForServices(selectedServicesList),
     [selectedServicesList]
   );
-
-  const showFarmerLandSection = useMemo(
-    () =>
-      shouldShowFarmerLandDetails({
-        selectedServices: selectedServicesList.map((item) => item.service),
-        activeFields: activeFormFields,
-      }),
-    [selectedServicesList, activeFormFields]
-  );
-
-  const farmerLandFields = useMemo(() => {
-    const byKey = new Map(activeFormFields.map((f) => [f.fieldKey, f]));
-    return {
-      mouza: byKey.get('mouza'),
-      jlNo: byKey.get('jlNo'),
-      khatian: byKey.get('khatian'),
-      dagDetails: byKey.get('dagDetails'),
-    };
-  }, [activeFormFields]);
 
   const appendServiceRow = () => {
     const newRowId = `service-row-${nextRowSeqRef.current++}`;
@@ -1495,17 +1441,6 @@ export const ApplicationCreateWizard: React.FC<ApplicationCreateWizardProps> = (
     }
     const activeCustomerId = selectedCustomer?.customerId || selectedCustomerId.trim();
     if (hasPvcSelected) {
-      if (isWholesaleCustomer) {
-        const linkedApproved = approvedWholesaleShops.find((s) => s.id === selectedWholesaleShopId);
-        if (!selectedWholesaleShopId || !linkedApproved) {
-          onShowToast(
-            'error',
-            'Wholesale Shop Required',
-            'Link an approved Wholesale Partner Shop from CRM before submitting a wholesale PVC order.'
-          );
-          return;
-        }
-      }
       if (pvcQuoteLoading) {
         onShowToast('error', 'Calculating PVC Pricing', 'Please wait for the server PVC rate quote to finish.');
         return;
@@ -1536,15 +1471,11 @@ export const ApplicationCreateWizard: React.FC<ApplicationCreateWizardProps> = (
       return;
     }
 
-    const submissionFormData = hasWbsedclSelected
-      ? applyWbsedclPaymentDefaults(formData)
-      : formData;
-
     if (submitMode === 'Submitted') {
       const nextErrors: Record<string, string> = {};
       for (const field of activeFormFields) {
         if (!field.required || !field.enabled) continue;
-        const val = submissionFormData[field.fieldKey];
+        const val = formData[field.fieldKey];
         if (field.fieldType === 'checkbox' && val !== true && String(val) !== 'true') {
           nextErrors[field.fieldKey] = `${field.label} must be checked.`;
         } else if (field.fieldType === 'multi_select') {
@@ -1555,18 +1486,8 @@ export const ApplicationCreateWizard: React.FC<ApplicationCreateWizardProps> = (
           nextErrors[field.fieldKey] = `${field.label} is required.`;
         }
       }
-      if (showFarmerLandSection) {
-        const jlRaw = String(submissionFormData.jlNo ?? '').trim();
-        if (jlRaw && !isValidJlNoValue(jlRaw)) {
-          nextErrors.jlNo = 'J.L. No must be digits only (maximum 4 digits).';
-        }
-        const khatianRaw = String(submissionFormData.khatian ?? '').trim();
-        if (khatianRaw && !isValidKhatianValue(khatianRaw, true)) {
-          nextErrors.khatian = 'Khatian must be up to 7 digits (optional "/" sub-number allowed).';
-        }
-      }
       if (hasWbsedclSelected) {
-        const wbCheck = validateWbsedclFormFields(submissionFormData, true);
+        const wbCheck = validateWbsedclFormFields(formData, true);
         if (!wbCheck.valid) {
           Object.assign(nextErrors, wbCheck.errors);
         }
@@ -1578,7 +1499,7 @@ export const ApplicationCreateWizard: React.FC<ApplicationCreateWizardProps> = (
         return;
       }
     } else if (hasWbsedclSelected) {
-      const wbDraftCheck = validateWbsedclFormFields(submissionFormData, false);
+      const wbDraftCheck = validateWbsedclFormFields(formData, false);
       if (!wbDraftCheck.valid) {
         setFieldErrors(wbDraftCheck.errors);
         onShowToast('error', 'Invalid WBSEDCL Field', Object.values(wbDraftCheck.errors)[0]);
@@ -1617,7 +1538,7 @@ export const ApplicationCreateWizard: React.FC<ApplicationCreateWizardProps> = (
         serviceItems: serviceItemsPayload,
         wholesaleShopId: hasPvcSelected && selectedWholesaleShopId ? selectedWholesaleShopId : undefined,
         submitMode,
-        formData: submissionFormData,
+        formData,
         discountType: isAdmin ? billingCalc.discountType : 'FLAT',
         discountValue: isAdmin ? billingCalc.discountValue : 0,
         discountAmount: isAdmin ? billingCalc.discountAmount : 0,
@@ -2193,34 +2114,23 @@ export const ApplicationCreateWizard: React.FC<ApplicationCreateWizardProps> = (
           />
 
           {hasPvcSelected && (
-            <div
-              className={`p-2.5 rounded border space-y-1.5 ${
-                isWholesaleCustomer && !selectedWholesaleShopId
-                  ? 'border-amber-400 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/30'
-                  : 'border-[#0D2A6C]/25 dark:border-[#0D2A6C]/60 bg-[#0D2A6C]/10 dark:bg-blue-950/20'
-              }`}
-            >
+            <div className="p-2.5 rounded border border-[#0D2A6C]/25 dark:border-[#0D2A6C]/60 bg-[#0D2A6C]/70 dark:bg-blue-950/20 space-y-1.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <label htmlFor="wizard-wholesale-shop" className="font-semibold text-neutral-900 dark:text-white">
-                  {isWholesaleCustomer ? 'Wholesale Partner Shop *' : 'Wholesale shop (Optional)'}
+                  Wholesale shop (Optional)
                 </label>
                 <span className="text-[11px] font-mono text-neutral-600 dark:text-neutral-300">
-                  Mode: {selectedWholesaleShopId || isWholesaleCustomer ? 'Wholesale' : 'Individual (Default)'} · {totalPvcCards} card{totalPvcCards === 1 ? '' : 's'}
+                  Mode: {selectedWholesaleShopId ? 'Wholesale' : 'Individual (Default)'} · {totalPvcCards} card{totalPvcCards === 1 ? '' : 's'}
                 </span>
               </div>
               <select
                 id="wizard-wholesale-shop"
                 aria-label="Wholesale shop"
-                required={isWholesaleCustomer}
                 value={selectedWholesaleShopId}
                 onChange={(e) => setSelectedWholesaleShopId(e.target.value)}
                 className="w-full h-8 px-2 border border-slate-300 dark:border-neutral-700 rounded bg-white dark:bg-[#0B132B]/90"
               >
-                <option value="">
-                  {isWholesaleCustomer
-                    ? '-- Select Approved Wholesale Partner Shop --'
-                    : 'Individual Customer (Default Slabs)'}
-                </option>
+                <option value="">Individual Customer (Default Slabs)</option>
                 {approvedWholesaleShops.map((shop) => (
                   <option key={shop.id} value={shop.id}>
                     {shop.shopName} ({shop.shopCode})
@@ -2230,11 +2140,6 @@ export const ApplicationCreateWizard: React.FC<ApplicationCreateWizardProps> = (
                   </option>
                 ))}
               </select>
-              {isWholesaleCustomer && !selectedWholesaleShopId && (
-                <p role="alert" className="text-[11px] text-amber-800 dark:text-amber-300">
-                  Wholesale customer detected: select or complete an approved Wholesale Partner Shop in CRM → Registered Wholesale Partner Shops before submitting this PVC order.
-                </p>
-              )}
             </div>
           )}
 
@@ -2512,140 +2417,42 @@ export const ApplicationCreateWizard: React.FC<ApplicationCreateWizardProps> = (
                 </div>
               </div>
             )}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs min-w-0">
-              {(() => {
-                let farmerLandRendered = false;
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              {activeFormFields.map((field) => {
+                const span = resolveFieldColSpan(field);
+                const errText = fieldErrors[field.fieldKey];
                 const farmerIdActiveServiceId = selectedServicesList.some((item) =>
                   isFarmerIdService(item.service.serviceId)
                 )
                   ? FARMER_ID_SERVICE_ID
                   : primaryService?.serviceId;
-
-                const updateFarmerLandField = (
-                  fieldKey: 'mouza' | 'jlNo' | 'khatian' | 'dagDetails',
-                  nextValue: string
-                ) => {
-                  manuallyEditedKeysRef.current.add(fieldKey);
-                  setFormData((prev) => ({ ...prev, [fieldKey]: nextValue }));
-                  setFieldErrors((prev) => {
-                    if (!prev[fieldKey]) return prev;
-                    const copy = { ...prev };
-                    delete copy[fieldKey];
-                    return copy;
-                  });
-                };
-
-                return activeFormFields.map((field) => {
-                  if (
-                    hasWbsedclSelected &&
-                    (WBSEDCL_PAYMENT_FIELD_KEYS as readonly string[]).includes(field.fieldKey)
-                  ) {
-                    return null;
-                  }
-                  if (isFarmerLandFieldKey(field.fieldKey)) {
-                    if (!showFarmerLandSection || farmerLandRendered) {
-                      return null;
-                    }
-                    farmerLandRendered = true;
-                    return (
-                      <FarmerLandDetailsSection
-                        key="farmer-land-details-section"
-                        fields={farmerLandFields}
-                        values={{
-                          mouza: String(formData.mouza ?? ''),
-                          jlNo: String(formData.jlNo ?? ''),
-                          khatian: String(formData.khatian ?? ''),
-                          dagDetails: String(formData.dagDetails ?? ''),
-                        }}
-                        errors={{
-                          mouza: fieldErrors.mouza,
-                          jlNo: fieldErrors.jlNo,
-                          khatian: fieldErrors.khatian,
-                          dagDetails: fieldErrors.dagDetails,
-                        }}
-                        onChange={updateFarmerLandField}
-                        readOnlyKeys={{
-                          mouza: isFarmerIdFieldReadOnly({
-                            serviceId: farmerIdActiveServiceId,
-                            fieldKey: 'mouza',
-                            customer: selectedCustomer,
-                          }),
-                          jlNo: isFarmerIdFieldReadOnly({
-                            serviceId: farmerIdActiveServiceId,
-                            fieldKey: 'jlNo',
-                            customer: selectedCustomer,
-                          }),
-                          khatian: isFarmerIdFieldReadOnly({
-                            serviceId: farmerIdActiveServiceId,
-                            fieldKey: 'khatian',
-                            customer: selectedCustomer,
-                          }),
-                          dagDetails: isFarmerIdFieldReadOnly({
-                            serviceId: farmerIdActiveServiceId,
-                            fieldKey: 'dagDetails',
-                            customer: selectedCustomer,
-                          }),
-                        }}
-                      />
-                    );
-                  }
-
-                  const span = resolveFieldColSpan(field);
-                  const errText = fieldErrors[field.fieldKey];
-                  const isReadOnly = isFarmerIdFieldReadOnly({
-                    serviceId: farmerIdActiveServiceId,
-                    fieldKey: field.fieldKey,
-                    customer: selectedCustomer,
-                  });
-                  return (
-                    <div key={field.fieldKey} className={`min-w-0 ${span === 2 ? 'sm:col-span-2' : ''}`}>
-                      <div className="flex items-center justify-between gap-2 mb-1">
-                        <label className="block font-medium">
-                          {field.label} {field.required && <span className="text-[#E61C24]">*</span>}
-                        </label>
-                        {isReadOnly && (
-                          <span className="text-[10px] font-medium text-neutral-500 dark:text-neutral-400">
-                            Auto-filled · Read-only
-                          </span>
-                        )}
-                      </div>
-                      {renderFieldInput(field, isReadOnly)}
-                      {errText && (
-                        <p className="mt-1 text-[11px] font-medium text-[#E61C24] dark:text-red-400">
-                          {errText}
-                        </p>
+                const isReadOnly = isFarmerIdFieldReadOnly({
+                  serviceId: farmerIdActiveServiceId,
+                  fieldKey: field.fieldKey,
+                  customer: selectedCustomer,
+                });
+                return (
+                  <div key={field.fieldKey} className={span === 2 ? 'sm:col-span-2' : ''}>
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <label className="block font-medium">
+                        {field.label} {field.required && <span className="text-[#E61C24]">*</span>}
+                      </label>
+                      {isReadOnly && (
+                        <span className="text-[10px] font-medium text-neutral-500 dark:text-neutral-400">
+                          Auto-filled · Read-only
+                        </span>
                       )}
                     </div>
-                  );
-                });
-              })()}
+                    {renderFieldInput(field, isReadOnly)}
+                    {errText && (
+                      <p className="mt-1 text-[11px] font-medium text-[#E61C24] dark:text-red-400">
+                        {errText}
+                      </p>
+                    )}
+                  </div>
+                );
+              })}
             </div>
-            {hasWbsedclSelected && (
-              <WbsedclPaymentFieldsSection
-                values={{
-                  consumerId: String(formData.consumerId ?? ''),
-                  installationNo: String(formData.installationNo ?? ''),
-                  billDate: String(formData.billDate ?? WBSEDCL_DEFAULT_BILL_DATE),
-                  installmentId: String(formData.installmentId ?? ''),
-                }}
-                errors={{
-                  consumerId: fieldErrors.consumerId,
-                  installationNo: fieldErrors.installationNo,
-                  billDate: fieldErrors.billDate,
-                  installmentId: fieldErrors.installmentId,
-                }}
-                onChange={(fieldKey, nextValue) => {
-                  manuallyEditedKeysRef.current.add(fieldKey);
-                  setFormData((prev) => ({ ...prev, [fieldKey]: nextValue }));
-                  setFieldErrors((prev) => {
-                    if (!prev[fieldKey]) return prev;
-                    const copy = { ...prev };
-                    delete copy[fieldKey];
-                    return copy;
-                  });
-                }}
-              />
-            )}
           </div>
 
           {/* Always Visible Discount & Initial Payment / MCR Receipt Collection */}

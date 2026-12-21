@@ -199,6 +199,7 @@ export interface AuthChallenge {
   rememberMe: boolean;
   ipAddress: string;
   userAgentHash: string;
+  deviceCookieHash?: string;
   captchaVerifiedAt?: number;
   otpSaltId?: string;
   otpHash?: string;

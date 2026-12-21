@@ -18,7 +18,6 @@ import {
   formatTimeIST,
   getCurrentFyLabelIST,
 } from '../services/formatters';
-import { useLanguage } from '../i18n/translations';
 
 export const MUN_OFFICIAL_SLIP_COMPANY = {
   companyName: 'MUN COMPUTER',
@@ -49,29 +48,6 @@ export interface AppointmentConfirmationSlipCardProps {
   qrPayloadOverride?: string | null;
   showLegacyAuditDetail?: boolean;
   className?: string;
-}
-
-function getStatusBadgeClass(rawStatus: string): string {
-  const status = rawStatus.trim().toUpperCase();
-  if (status === 'CANCELLED' || status === 'NO SHOW' || status === 'NO-SHOW') {
-    return 'border-red-700 bg-red-50 text-red-900';
-  }
-  if (status === 'COMPLETED') {
-    return 'border-emerald-700 bg-emerald-50 text-emerald-900';
-  }
-  if (status === 'PENDING' || status === 'PENDING APPROVAL' || status === 'RESCHEDULED') {
-    return 'border-amber-700 bg-amber-50 text-amber-900';
-  }
-  if (
-    status === 'CHECKED IN' ||
-    status === 'CHECKED-IN' ||
-    status === 'IN PROGRESS' ||
-    status === 'IN-PROGRESS' ||
-    status === 'SERVING'
-  ) {
-    return 'border-indigo-700 bg-indigo-50 text-indigo-900';
-  }
-  return 'border-blue-800 bg-blue-50 text-blue-900';
 }
 
 function normalizeFyDisplay(rawFy?: string | null): string {
@@ -115,30 +91,16 @@ export const AppointmentConfirmationSlipCard: React.FC<AppointmentConfirmationSl
   showLegacyAuditDetail = false,
   className = '',
 }) => {
-  const { t } = useLanguage();
-  const ts = t.trackSlip;
   const appointmentId = slip?.appointmentId || record?.appointmentId || '';
   const tokenNumber = slip?.tokenNumber || record?.tokenNumber || '';
-  const rawStatus = (slip?.status || record?.status || 'Confirmed').toUpperCase();
-  const statusLabel = ts?.statusLabels?.[rawStatus] || rawStatus;
-  const statusGuidance =
-    ts?.statusGuidance?.[rawStatus] ||
-    (rawStatus === 'CANCELLED'
-      ? 'This appointment has been cancelled. Please book a new slot if you still need service.'
-      : rawStatus === 'COMPLETED'
-        ? 'Service completed. Thank you for visiting MUN COMPUTER.'
-        : 'Please arrive 10 minutes before your scheduled slot with original documents.');
+  const status = (slip?.status || record?.status || 'Confirmed').toUpperCase();
   const appointmentDate = slip?.appointmentDate || record?.appointmentDate || '';
   const slotStartTime = slip?.slotStartTime || record?.slotStartTime || '';
   const bookingSource = slip?.bookingSource || record?.bookingSource || 'Public Online Booking';
   const customerName = slip?.customerName || record?.customerName || 'Applicant';
-  const mobile = slip?.mobile || slip?.mobileMasked || record?.mobile || '';
-  const existingCustomerId = showLegacyAuditDetail
-    ? slip?.existingCustomerId || record?.existingCustomerId || ''
-    : '';
-  const referenceNumber = showLegacyAuditDetail
-    ? slip?.referenceNumber || record?.referenceNumber || ''
-    : '';
+  const mobile = slip?.mobile || record?.mobile || '';
+  const existingCustomerId = slip?.existingCustomerId || record?.existingCustomerId || '';
+  const referenceNumber = slip?.referenceNumber || record?.referenceNumber || '';
   const bookedAt = slip?.bookedAt || record?.createdAt || '';
   const financialYear = normalizeFyDisplay(slip?.financialYear || record?.financialYear);
   const logoUrl = slip?.company?.logoUrl || null;
@@ -251,24 +213,26 @@ export const AppointmentConfirmationSlipCard: React.FC<AppointmentConfirmationSl
       {
         key: 'fallback-booked',
         action: 'BOOKED',
-        actorUserId: showLegacyAuditDetail ? bookingSource : undefined,
-        notes: showLegacyAuditDetail ? `Appointment confirmed via ${bookingSource}` : undefined,
+        actorUserId: bookingSource,
+        notes: `Appointment confirmed via ${bookingSource}`,
         at: bookedAt || new Date().toISOString(),
       },
     ];
   })();
 
-  const statusBadgeClass = getStatusBadgeClass(rawStatus);
-  const unitWord =
-    totalCapacityUnits === 1 ? ts?.unitSingular || 'unit' : ts?.unitPlural || 'units';
-  const minWord = ts?.minutesShort || 'min';
+  const statusBadgeClass =
+    status === 'CANCELLED' || status === 'NO SHOW'
+      ? 'border-red-700 bg-red-50 text-red-900'
+      : status === 'COMPLETED'
+        ? 'border-emerald-700 bg-emerald-50 text-emerald-900'
+        : 'border-neutral-800 bg-emerald-50/70 text-neutral-900';
 
   return (
     <section
-      className={`bg-white text-neutral-950 border border-slate-300 rounded-xl p-5 sm:p-7 shadow-sm print:p-4 print:text-[11px] print:shadow-none print:border-neutral-950 print:rounded-none print:overflow-visible space-y-5 print:space-y-3 text-xs ${className}`}
+      className={`bg-white text-neutral-950 border border-slate-300 rounded-xl p-5 sm:p-7 shadow-sm print:shadow-none print:border-neutral-950 print:rounded-none space-y-5 text-xs ${className}`}
     >
       {/* Official Unified Header */}
-      <header className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 border-b-2 border-neutral-950 pb-4 print:pb-3 break-inside-avoid">
+      <header className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 border-b-2 border-neutral-950 pb-4">
         <div className="flex items-start gap-3.5 min-w-0">
           <ShopLogoContainer
             logoUrl={logoUrl}
@@ -290,32 +254,32 @@ export const AppointmentConfirmationSlipCard: React.FC<AppointmentConfirmationSl
 
         <div className="text-left sm:text-right shrink-0">
           <div className="text-xs font-bold uppercase tracking-wider text-neutral-950">
-            {ts?.slipTitle || 'APPOINTMENT CONFIRMATION SLIP'}
+            APPOINTMENT CONFIRMATION SLIP
           </div>
           <div className="text-sm sm:text-base font-bold font-mono text-neutral-950 mt-1">
             {appointmentId}
           </div>
           <div className="text-[11px] font-mono font-semibold text-[#0A2E8A]">
-            {ts?.tokenLabel || 'Token'} {tokenNumber}
+            Token {tokenNumber}
           </div>
           <div className="text-[11px] font-mono text-neutral-600 mt-0.5 tabular-nums">
-            {ts?.dateLabel || 'Date'}: {formatDateIST(appointmentDate || new Date())} · {financialYear}
+            Date: {formatDateIST(appointmentDate || new Date())} · {financialYear}
           </div>
           <div
-            className={`mt-1 inline-block px-2.5 py-0.5 border text-[10px] font-mono font-bold uppercase rounded [print-color-adjust:exact] ${statusBadgeClass}`}
+            className={`mt-1 inline-block px-2 py-0.5 border text-[10px] font-mono font-bold uppercase rounded ${statusBadgeClass}`}
           >
-            {statusLabel}
+            {status}
           </div>
         </div>
       </header>
 
       {/* Main 2-Column Details + Services + Centered QR */}
-      <div className="space-y-4 print:space-y-3">
+      <div className="space-y-4">
         {/* 2-Column Details Box */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 break-inside-avoid">
-          <div className="p-3 rounded-lg border border-slate-200 print:border-neutral-400 bg-white">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="p-3 rounded-lg border border-slate-200 bg-white">
             <div className="text-[11px] font-semibold uppercase tracking-wide text-neutral-500">
-              {ts?.customerHeading || 'Customer'}
+              Customer
             </div>
             <div className="text-sm font-bold text-neutral-950 mt-0.5">{customerName}</div>
             <div className="font-mono text-neutral-700 mt-0.5">{mobile || '—'}</div>
@@ -328,9 +292,9 @@ export const AppointmentConfirmationSlipCard: React.FC<AppointmentConfirmationSl
             )}
           </div>
 
-          <div className="p-3 rounded-lg border border-slate-200 print:border-neutral-400 bg-white">
+          <div className="p-3 rounded-lg border border-slate-200 bg-white">
             <div className="text-[11px] font-semibold uppercase tracking-wide text-neutral-500">
-              {ts?.scheduleHeading || 'Schedule (IST)'}
+              Schedule (IST)
             </div>
             <div className="text-sm font-mono font-bold text-neutral-950 mt-0.5 tabular-nums">
               {formatAppointmentDateDDMMYYYY(appointmentDate)} · {formatTimeIST(slotStartTime)}
@@ -340,14 +304,12 @@ export const AppointmentConfirmationSlipCard: React.FC<AppointmentConfirmationSl
         </div>
 
         {/* Services Box */}
-        <div className="p-3 rounded-lg border border-slate-200 print:border-neutral-400 bg-white space-y-2 break-inside-avoid">
+        <div className="p-3 rounded-lg border border-slate-200 bg-white space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-slate-200">
-            <span className="font-bold text-neutral-800">
-              {ts?.servicesHeading || 'Services'} ({totalServices})
-            </span>
+            <span className="font-bold text-neutral-800">Services ({totalServices})</span>
             <span className="font-mono font-bold text-neutral-950 tabular-nums">
-              {totalDurationMinutes} {minWord} · {totalCapacityUnits} {unitWord} ·{' '}
-              {formatINR(totalFee)}
+              {totalDurationMinutes} min · {totalCapacityUnits} unit
+              {totalCapacityUnits === 1 ? '' : 's'} · {formatINR(totalFee)}
             </span>
           </div>
           <div className="divide-y divide-neutral-100">
@@ -373,17 +335,17 @@ export const AppointmentConfirmationSlipCard: React.FC<AppointmentConfirmationSl
         </div>
 
         {/* Centered QR Code Box */}
-        <div className="flex justify-center break-inside-avoid">
-          <div className="text-center p-4 print:p-3 border border-slate-200 print:border-neutral-400 rounded-lg bg-slate-50/40 print:bg-white min-w-[200px]">
+        <div className="flex justify-center">
+          <div className="text-center p-4 border border-slate-200 rounded-lg bg-slate-50/40 min-w-[200px]">
             {qrDataUrl ? (
               <img
                 src={qrDataUrl}
                 alt={`QR code for ${appointmentId}`}
-                className="h-32 w-32 print:h-28 print:w-28 mx-auto bg-white p-1 border border-slate-200 rounded"
+                className="h-32 w-32 mx-auto bg-white p-1 border border-slate-200 rounded"
               />
             ) : (
-              <div className="h-32 w-32 print:h-28 print:w-28 mx-auto bg-slate-100 border border-slate-200 rounded flex items-center justify-center text-[11px] text-slate-400">
-                QR...
+              <div className="h-32 w-32 mx-auto bg-slate-100 border border-slate-200 rounded flex items-center justify-center text-[11px] text-slate-400">
+                QR Loading...
               </div>
             )}
             <div className="text-[11px] font-mono font-semibold text-neutral-700 mt-2">
@@ -391,57 +353,40 @@ export const AppointmentConfirmationSlipCard: React.FC<AppointmentConfirmationSl
             </div>
           </div>
         </div>
-
-        {/* Visitor Status Guidance Banner */}
-        <div
-          className={`px-3.5 py-2.5 rounded-lg border text-center text-[11px] font-semibold break-inside-avoid [print-color-adjust:exact] ${statusBadgeClass}`}
-        >
-          {statusGuidance}
-        </div>
       </div>
 
-      {/* Footer: Visitor-Only Status Timeline (public) or Full Audit History (staff) */}
-      <footer className="pt-3 border-t border-slate-200 print:border-neutral-400 space-y-2 break-inside-avoid">
+      {/* Footer: Audit History */}
+      <footer className="pt-3 border-t border-slate-200 space-y-2">
         <div className="flex items-center justify-between gap-2">
           <div className="font-bold text-neutral-900">
-            {showLegacyAuditDetail
-              ? ts?.auditHeading || 'Audit History'
-              : ts?.timelineHeading || 'Booking Status Timeline'}{' '}
-            {showLegacyAuditDetail && (
-              <span className="text-[11px] font-normal text-neutral-500">
-                ({bookingSource})
-              </span>
-            )}
+            Audit History{' '}
+            <span className="text-[11px] font-normal text-neutral-500">
+              ({bookingSource})
+            </span>
           </div>
           {auditLoading && (
-            <span className="text-[11px] text-neutral-500">
-              {ts?.loadingAudit || 'Loading audit logs...'}
-            </span>
+            <span className="text-[11px] text-neutral-500">Loading audit logs...</span>
           )}
         </div>
-        <div className="max-h-52 overflow-y-auto print:max-h-none print:overflow-visible divide-y divide-neutral-100 border border-slate-200 print:border-neutral-400 rounded-md">
+        <div className="max-h-52 overflow-y-auto print:max-h-none divide-y divide-neutral-100 border border-slate-200 rounded-md">
           {resolvedAuditEntries.map((ev, idx) => (
             <div
               key={ev.key || `${ev.action}-${idx}`}
-              className="p-2.5 print:p-2 flex items-start justify-between gap-3 break-inside-avoid"
+              className="p-2.5 flex items-start justify-between gap-3"
             >
               <div className="min-w-0">
                 <span className="font-mono font-bold text-neutral-900">{ev.action}</span>
-                {showLegacyAuditDetail && ev.actorUserId && (
+                {ev.actorUserId && (
                   <>
                     {' '}
                     by <span className="font-mono text-neutral-700">{ev.actorUserId}</span>
                   </>
                 )}
-                {showLegacyAuditDetail && ev.actorRole && (
+                {ev.actorRole && (
                   <span className="text-[10px] text-neutral-500"> ({ev.actorRole})</span>
                 )}
-                {showLegacyAuditDetail && ev.reason && (
-                  <div className="text-neutral-700 mt-0.5">Reason: {ev.reason}</div>
-                )}
-                {showLegacyAuditDetail && ev.notes && (
-                  <div className="text-neutral-600 mt-0.5">{ev.notes}</div>
-                )}
+                {ev.reason && <div className="text-neutral-700 mt-0.5">Reason: {ev.reason}</div>}
+                {ev.notes && <div className="text-neutral-600 mt-0.5">{ev.notes}</div>}
                 {showLegacyAuditDetail && (ev.before || ev.after) && (
                   <div className="mt-1 text-[10px] font-mono text-neutral-500 break-words">
                     {ev.before

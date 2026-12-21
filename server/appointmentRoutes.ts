@@ -57,7 +57,6 @@ import {
   type RateLimitBackend,
 } from './rateLimiter.js';
 import { assertValidPdfBuffer } from './reports/pdfExportService.js';
-import { verifyServerCaptcha } from './captchaService.js';
 import {
   buildAppointmentQrUrl,
   resolveConfiguredAppBaseUrl,
@@ -180,134 +179,6 @@ function failOtp(
     error: { code, field, step, message },
     meta: { timestamp: new Date().toISOString() },
   });
-}
-
-const GENERIC_SLIP_NOT_FOUND_MESSAGE =
-  'No matching appointment slip found. Please check your reference number and registered mobile number.';
-const PUBLIC_SLIP_PRINT_TOKEN_TTL_MS = 10 * 60_000;
-
-function failTrackSlip(
-  res: Response,
-  status: number,
-  code: string,
-  field: string | null,
-  step: string,
-  message: string,
-  data: unknown = null
-) {
-  return res.status(status).json({
-    success: false,
-    message,
-    data,
-    error: { code, field, step, message },
-    meta: { timestamp: new Date().toISOString() },
-  });
-}
-
-function issuePublicSlipPrintToken(appointmentId: string, mobile: string): string {
-  const expiresAt = Date.now() + PUBLIC_SLIP_PRINT_TOKEN_TTL_MS;
-  const cleanId = String(appointmentId || '').trim().toUpperCase();
-  const cleanMobile = String(mobile || '').trim();
-  const sig = hmacOtp(`${expiresAt}:${cleanId}:${sha256(cleanMobile)}`, 'public-slip-print-v1');
-  return `spt1.${expiresAt}.${sig}`;
-}
-
-function verifyPublicSlipPrintToken(
-  token: string,
-  appointmentId: string,
-  mobile: string
-): boolean {
-  const raw = String(token || '').trim();
-  if (!raw.startsWith('spt1.')) return false;
-  const parts = raw.split('.');
-  if (parts.length !== 3) return false;
-  const expiresAt = Number(parts[1]);
-  const sig = parts[2];
-  if (!Number.isFinite(expiresAt) || expiresAt < Date.now() || !sig) return false;
-  const cleanId = String(appointmentId || '').trim().toUpperCase();
-  const cleanMobile = String(mobile || '').trim();
-  const expected = hmacOtp(`${expiresAt}:${cleanId}:${sha256(cleanMobile)}`, 'public-slip-print-v1');
-  return verifyTimingSafeHex(expected, sig);
-}
-
-function getPublicStatusMeta(rawStatus: string): {
-  label: string;
-  bg: string;
-  border: string;
-  text: string;
-  guidance: string;
-} {
-  const status = String(rawStatus || 'Confirmed').trim().toUpperCase();
-  if (status === 'COMPLETED') {
-    return {
-      label: 'COMPLETED',
-      bg: '#ecfdf5',
-      border: '#065f46',
-      text: '#065f46',
-      guidance: 'Service completed. Thank you for visiting MUN COMPUTER.',
-    };
-  }
-  if (status === 'CANCELLED') {
-    return {
-      label: 'CANCELLED',
-      bg: '#fef2f2',
-      border: '#991b1b',
-      text: '#991b1b',
-      guidance: 'This appointment has been cancelled. Please book a new slot if you still need service.',
-    };
-  }
-  if (status === 'NO SHOW' || status === 'NO-SHOW') {
-    return {
-      label: 'NO SHOW',
-      bg: '#fef2f2',
-      border: '#991b1b',
-      text: '#991b1b',
-      guidance: 'Marked as missed / no show. Please contact the counter or book a new appointment.',
-    };
-  }
-  if (status === 'PENDING' || status === 'PENDING APPROVAL') {
-    return {
-      label: status,
-      bg: '#fffbeb',
-      border: '#92400e',
-      text: '#92400e',
-      guidance: 'Your booking request is pending confirmation from the MUN COMPUTER desk.',
-    };
-  }
-  if (status === 'RESCHEDULED') {
-    return {
-      label: 'RESCHEDULED',
-      bg: '#fffbeb',
-      border: '#92400e',
-      text: '#92400e',
-      guidance: 'This appointment was rescheduled. Please follow the updated date and time slot above.',
-    };
-  }
-  if (status === 'CHECKED IN' || status === 'CHECKED-IN') {
-    return {
-      label: 'CHECKED IN',
-      bg: '#eef2ff',
-      border: '#3730a3',
-      text: '#3730a3',
-      guidance: 'You are checked in. Please wait for your queue token to be called.',
-    };
-  }
-  if (status === 'IN PROGRESS' || status === 'IN-PROGRESS' || status === 'SERVING') {
-    return {
-      label: status,
-      bg: '#eef2ff',
-      border: '#3730a3',
-      text: '#3730a3',
-      guidance: 'Your appointment is currently being served at the counter.',
-    };
-  }
-  return {
-    label: status || 'CONFIRMED',
-    bg: '#eff6ff',
-    border: '#1e3a8a',
-    text: '#1e3a8a',
-    guidance: 'Please arrive 10 minutes before your scheduled slot with original documents.',
-  };
 }
 
 export function normalizeAppointmentMobile(raw: unknown): {
@@ -633,27 +504,20 @@ function buildPublicConfirmationSlip(
     totalFee: full.totalFee,
     totalDurationMinutes: full.totalDurationMinutes,
     totalCapacityUnits: full.totalCapacityUnits,
-    customerName: reveal ? full.customerName : maskCustomerName(full.customerName),
-    customerNameMasked: maskCustomerName(full.customerName),
+    customerName: full.customerName,
     mobile: reveal ? record.mobile : maskMobile(record.mobile),
     mobileMasked: maskMobile(record.mobile),
     existingCustomerId: reveal ? full.existingCustomerId : '',
     referenceNumber: reveal ? full.referenceNumber : '',
     assignedCounterCode: full.assignedCounterCode,
-    assignedStaffName: reveal ? full.assignedStaffName : 'Assigned at Check-In',
+    assignedStaffName: full.assignedStaffName,
     qrPayload: buildAppointmentQrUrl({
       appUrl: resolveConfiguredAppBaseUrl(),
       appointmentId: record.appointmentId,
     }),
     bookedAt: full.bookedAt,
     trackingTokenExpiresAt: record.trackingTokenExpiresAt || null,
-    auditHistory: reveal
-      ? full.auditHistory
-      : (full.auditHistory || []).map((ev) => ({
-          action: ev.action,
-          actorUserId: 'MUN COMPUTER Desk',
-          at: ev.at,
-        })),
+    auditHistory: full.auditHistory,
     company: full.company,
     instructions: full.instructions,
   };
@@ -1018,32 +882,28 @@ async function generateAppointmentSlipPdfBuffer(
   const { default: PDFDocument } = await import('pdfkit');
   const isPublicMasked = Boolean(options?.publicMasked);
   const baseSlip = isPublicMasked
-    ? buildPublicConfirmationSlip(record, p3, { revealVerifiedFields: false })
+    ? buildPublicConfirmationSlip(record, p3, { revealVerifiedFields: Boolean(options?.trackingToken) })
     : buildConfirmationSlip(record, p3);
-  const shouldMask = isPublicMasked || Boolean(options?.maskCustomerName);
-  const slip = shouldMask
+  const slip = options?.maskCustomerName
     ? {
         ...baseSlip,
-        customerName: maskCustomerName(record.customerName),
+        customerName: maskCustomerName(baseSlip.customerName),
         mobile: maskMobile(record.mobile),
         existingCustomerId: '',
         referenceNumber: '',
-        remarks: '',
-        fatherOrHusbandName: '',
-        auditHistory: (Array.isArray(record.auditHistory) ? record.auditHistory : []).map((ev) => ({
-          action: ev.action,
-          actorUserId: 'MUN COMPUTER Desk',
-          actorRole: undefined,
-          reason: '',
-          notes: '',
-          at: ev.at,
+        auditHistory: (baseSlip.auditHistory || []).map((ev) => ({
+          ...ev,
+          actorUserId: isPublicMasked ? 'MUN COMPUTER Desk' : ev.actorUserId,
+          actorRole: isPublicMasked ? undefined : ev.actorRole,
+          reason: isPublicMasked ? '' : ev.reason,
+          notes: isPublicMasked ? 'Status recorded' : ev.notes,
         })),
       }
     : baseSlip;
   const qrContent = buildAppointmentQrUrl({
     appUrl: resolveConfiguredAppBaseUrl(),
     appointmentId: record.appointmentId,
-    trackingToken: isPublicMasked ? null : options?.trackingToken || null,
+    trackingToken: options?.trackingToken || null,
   });
   const qrBuffer = await QRCode.toBuffer(qrContent, {
     width: 150,
@@ -1114,19 +974,18 @@ async function generateAppointmentSlipPdfBuffer(
         align: 'right',
       });
 
-    // Status badge (status-aware colors & guidance)
-    const statusMeta = getPublicStatusMeta(slip.status);
+    // Status badge
     const statusText = options?.paymentStatusLabel
-      ? `${statusMeta.label} · ${options.paymentStatusLabel.toUpperCase()}`
-      : statusMeta.label;
-    const badgeW = Math.max(72, Math.min(250, statusText.length * 5.6 + 20));
+      ? `${String(slip.status || 'CONFIRMED').toUpperCase()} · ${options.paymentStatusLabel.toUpperCase()}`
+      : String(slip.status || 'CONFIRMED').toUpperCase();
+    const badgeW = Math.max(68, Math.min(240, statusText.length * 5.6 + 18));
     doc
       .roundedRect(555 - badgeW, 100, badgeW, 16, 3)
-      .fillAndStroke(statusMeta.bg, statusMeta.border);
+      .fillAndStroke('#ecfdf5', '#0f172a');
     doc
       .font('Helvetica-Bold')
       .fontSize(7.5)
-      .fillColor(statusMeta.text)
+      .fillColor('#0f172a')
       .text(statusText, 555 - badgeW, 104, { width: badgeW, align: 'center' });
 
     doc.moveTo(40, 124).lineTo(555, 124).strokeColor('#0f172a').lineWidth(1.5).stroke();
@@ -1223,7 +1082,7 @@ async function generateAppointmentSlipPdfBuffer(
         .fontSize(9)
         .fillColor('#334155')
         .text(
-          `${Number(item.durationSnapshot || 15)}m · Rs. ${Number(item.feeSnapshot || 0).toFixed(2)}`,
+          `${item.durationSnapshot}m · Rs. ${Number(item.feeSnapshot || 0).toFixed(2)}`,
           420,
           sy,
           { width: 123, align: 'right' }
@@ -1246,29 +1105,14 @@ async function generateAppointmentSlipPdfBuffer(
       .fillColor('#334155')
       .text(slip.appointmentId, qrBoxX + 6, qrTop + 123, { width: qrBoxW - 12, align: 'center' });
 
-    // Status guidance banner for visitor
-    const guidanceTop = qrTop + qrBoxH + 14;
-    doc
-      .roundedRect(40, guidanceTop, 515, 26, 4)
-      .fillAndStroke(statusMeta.bg, statusMeta.border);
-    doc
-      .font('Helvetica-Bold')
-      .fontSize(8.2)
-      .fillColor(statusMeta.text)
-      .text(statusMeta.guidance, 50, guidanceTop + 8, { width: 495, align: 'center' });
-
-    // Footer: Visitor-only Status Timeline (public) or Full Audit History (staff)
-    const auditTop = guidanceTop + 38;
+    // Footer: Audit History
+    const auditTop = qrTop + qrBoxH + 22;
     doc.moveTo(40, auditTop).lineTo(555, auditTop).strokeColor('#cbd5e1').lineWidth(0.8).stroke();
     doc
       .font('Helvetica-Bold')
       .fontSize(9.5)
       .fillColor('#0f172a')
-      .text(
-        isPublicMasked ? 'Booking Status Timeline' : `Audit History (${slip.bookingSource})`,
-        40,
-        auditTop + 10
-      );
+      .text(`Audit History (${slip.bookingSource})`, 40, auditTop + 10);
 
     const auditEntries =
       Array.isArray(slip.auditHistory) && slip.auditHistory.length > 0
@@ -1276,19 +1120,15 @@ async function generateAppointmentSlipPdfBuffer(
         : [
             {
               action: 'BOOKED',
-              actorUserId: isPublicMasked ? '' : slip.bookingSource,
-              notes: isPublicMasked ? '' : `Confirmed via ${slip.bookingSource}`,
+              actorUserId: slip.bookingSource,
+              notes: `Confirmed via ${slip.bookingSource}`,
               at: slip.bookedAt,
             },
           ];
 
     let ay = auditTop + 28;
     for (const ev of auditEntries) {
-      if (ay > 775) break;
-      const notesText = 'notes' in ev && ev.notes ? ` — ${ev.notes}` : '';
-      const desc = isPublicMasked
-        ? `${ev.action}`
-        : `${ev.action}${ev.actorUserId ? ` by ${ev.actorUserId}` : ''}${notesText}`;
+      const desc = `${ev.action}${ev.actorUserId ? ` by ${ev.actorUserId}` : ''}${ev.notes ? ` — ${ev.notes}` : ''}`;
       doc
         .font('Helvetica')
         .fontSize(8.2)
@@ -3065,7 +2905,6 @@ export function registerAppointmentRoutes(
       data: {
         appointment: sanitizeAppointmentForResponse(record),
         trackingToken,
-        slipPrintToken: issuePublicSlipPrintToken(record.appointmentId, record.mobile),
         slip: responseSlip,
       },
       meta: { timestamp: new Date().toISOString() },
@@ -3085,20 +2924,16 @@ export function registerAppointmentRoutes(
   });
 
   const findAppointmentRecordForPublicTracking = async (
-    referenceOrId: string
+    appointmentId: string
   ): Promise<AppointmentRecord | undefined> => {
-    const cleanRef = String(referenceOrId || '').trim().toUpperCase();
-    if (!cleanRef) return undefined;
     const inMem = erp.appointments.find(
-      (a) =>
-        a.appointmentId.toUpperCase() === cleanRef ||
-        (a.referenceNumber && a.referenceNumber.toUpperCase() === cleanRef)
+      (a) => a.appointmentId.toUpperCase() === appointmentId
     );
     if (inMem && inMem.trackingTokenHash) return inMem;
     const db = getFirebaseAdminFirestore();
     if (db) {
       try {
-        const snap = await db.collection('appointments').doc(sanitizeKey(cleanRef)).get();
+        const snap = await db.collection('appointments').doc(sanitizeKey(appointmentId)).get();
         if (snap.exists) {
           const data = snap.data() as AppointmentRecord;
           if (data && data.appointmentId) {
@@ -3308,212 +3143,70 @@ export function registerAppointmentRoutes(
 
   const resolvePublicSlipLookupRecord = async (
     req: Request,
-    res: Response,
-    options?: {
-      allowPrintToken?: boolean;
-      appointmentIdOverride?: string;
-      dedupePrefix?: string;
-    }
+    res: Response
   ): Promise<
     | {
         ok: true;
         record: AppointmentRecord;
         matchedBy: 'trackingToken' | 'appointmentIdAndMobile';
         trackingTokenProvided: boolean;
-        slipPrintToken: string;
       }
     | { ok: false }
   > => {
-    const policies = resolveRateLimitPolicies();
-    const dedupePrefix = options?.dedupePrefix || 'public_appointment_slip_lookup';
-
     if (rateLimitOptions?.enableRateLimit !== false) {
+      const trackPolicy = resolveRateLimitPolicies().public_appointment_track;
       const ipDecision = await evaluateRequestRateLimit({
         req,
-        policy: policies.public_appointment_track,
+        policy: trackPolicy,
         backend: rateLimitOptions?.rateLimitBackend,
         localBucketsMap: securityStore.rateLimitBuckets,
-        dedupeKey: `${dedupePrefix}:ip`,
+        dedupeKey: 'public_appointment_slip_lookup',
       });
       applyRateLimitHeaders(res, ipDecision);
       if (!ipDecision.allowed) {
         if (ipDecision.unavailable) {
-          failTrackSlip(
-            res,
-            503,
-            'RATE_LIMIT_UNAVAILABLE',
-            null,
-            'lookup',
-            formatRateLimitUnavailableMessage(ipDecision)
-          );
+          fail(res, formatRateLimitUnavailableMessage(ipDecision), 503);
           return { ok: false };
         }
-        failTrackSlip(
-          res,
-          429,
-          'RATE_LIMITED_IP',
-          null,
-          'lookup',
-          policies.public_appointment_track.message
-        );
+        fail(res, trackPolicy.message, 429);
         return { ok: false };
       }
     }
 
     const appointmentId = sanitizeText(
-      String(
-        options?.appointmentIdOverride ||
-          req.query.appointmentId ||
-          req.query.bookingId ||
-          req.query.trackAppointment ||
-          req.query.referenceNumber ||
-          req.query.ref ||
-          ''
-      )
+      String(req.query.appointmentId || req.query.bookingId || req.query.trackAppointment || '')
     ).toUpperCase();
     const trackingToken = String(
       req.query.trackingToken || req.query.token || req.query.t || ''
     ).trim();
     const rawMobile = String(req.query.mobile || '').trim();
-    const captchaId = String(req.query.captchaId || '').trim();
-    const captchaAnswer = String(req.query.captchaAnswer || '').trim();
-    const captchaToken = String(req.query.captchaToken || '').trim();
-    const slipPrintToken = String(req.query.slipPrintToken || req.query.printToken || '').trim();
 
-    if (!appointmentId && !trackingToken) {
-      failTrackSlip(
+    if (!trackingToken && !(appointmentId && rawMobile)) {
+      fail(
         res,
-        400,
-        'REFERENCE_REQUIRED',
-        'appointmentId',
-        'lookup',
-        'Enter your Appointment ID / Reference Number (or Tracking Token) and registered 10-digit mobile number.'
+        'Provide a valid Tracking Token, or both Appointment ID and registered 10-digit Mobile Number.',
+        400
       );
       return { ok: false };
     }
 
-    if (!rawMobile) {
-      failTrackSlip(
-        res,
-        400,
-        'MOBILE_REQUIRED',
-        'mobile',
-        'lookup',
-        'Enter both your reference number and registered 10-digit mobile number.'
-      );
-      return { ok: false };
-    }
-
-    const mobCheck = normalizeAppointmentMobile(rawMobile);
-    if (!mobCheck.valid) {
-      failTrackSlip(
-        res,
-        400,
-        'INVALID_MOBILE',
-        'mobile',
-        'lookup',
-        mobCheck.message || 'Enter a valid 10-digit Indian mobile number.'
-      );
-      return { ok: false };
-    }
-    const normalizedMobile = mobCheck.mobile;
-
-    // Per-reference rate limit across ALL IPs (prevents distributed enumeration)
-    if (rateLimitOptions?.enableRateLimit !== false) {
-      const refSeed = appointmentId || trackingToken;
-      const refHash = sha256(`ref:${refSeed}`);
-      const refDecision = await evaluateRequestRateLimit({
-        req,
-        policy: policies.public_appointment_track_ref,
-        backend: rateLimitOptions?.rateLimitBackend,
-        localBucketsMap: securityStore.rateLimitBuckets,
-        identityOverride: refHash,
-        dedupeKey: `${dedupePrefix}:ref`,
-      });
-      if (!refDecision.allowed) {
-        applyRateLimitHeaders(res, refDecision);
-        if (refDecision.unavailable) {
-          failTrackSlip(
-            res,
-            503,
-            'RATE_LIMIT_UNAVAILABLE',
-            null,
-            'lookup',
-            formatRateLimitUnavailableMessage(refDecision)
-          );
-          return { ok: false };
-        }
-        failTrackSlip(
-          res,
-          429,
-          'RATE_LIMITED_REF',
-          'appointmentId',
-          'lookup',
-          policies.public_appointment_track_ref.message
-        );
+    let normalizedMobile = '';
+    if (rawMobile) {
+      const mobCheck = normalizeAppointmentMobile(rawMobile);
+      if (!mobCheck.valid) {
+        fail(res, mobCheck.message || 'Enter a valid 10-digit Indian mobile number.', 400);
         return { ok: false };
       }
+      normalizedMobile = mobCheck.mobile;
     }
-
-    const hasCaptchaCredentials = Boolean((captchaId && captchaAnswer) || captchaToken);
-    let verifiedByPrintToken = false;
-    if (options?.allowPrintToken && slipPrintToken && !hasCaptchaCredentials) {
-      // Defer cryptographic binding check until record is loaded; reject malformed prefix early
-      if (!slipPrintToken.startsWith('spt1.')) {
-        failTrackSlip(
-          res,
-          400,
-          'CAPTCHA_REQUIRED',
-          'captchaAnswer',
-          'lookup',
-          'Complete the security CAPTCHA verification to continue.'
-        );
-        return { ok: false };
-      }
-      verifiedByPrintToken = true;
-    } else {
-      if (!hasCaptchaCredentials) {
-        failTrackSlip(
-          res,
-          400,
-          'CAPTCHA_REQUIRED',
-          'captchaAnswer',
-          'lookup',
-          'Complete the security CAPTCHA verification to view your appointment slip.'
-        );
-        return { ok: false };
-      }
-      const capCheck = await verifyServerCaptcha({
-        store: securityStore,
-        captchaId,
-        captchaAnswer,
-        captchaToken,
-        remoteIp: getClientIp(req),
-      });
-      if (!capCheck.valid) {
-        failTrackSlip(
-          res,
-          400,
-          'CAPTCHA_INVALID',
-          'captchaAnswer',
-          'lookup',
-          capCheck.reason || 'Invalid or expired security CAPTCHA. Please try again.'
-        );
-        return { ok: false };
-      }
-    }
-
-    // Resolve record while keeping error responses strictly generic (zero enumeration)
-    let record: AppointmentRecord | undefined;
-    let matchedBy: 'trackingToken' | 'appointmentIdAndMobile' = 'appointmentIdAndMobile';
 
     if (trackingToken) {
-      record = appointmentId
+      const record = appointmentId
         ? await findAppointmentRecordForPublicTracking(appointmentId)
         : await findAppointmentRecordByTrackingToken(trackingToken);
 
       if (!record) {
-        failTrackSlip(res, 404, 'SLIP_NOT_FOUND', null, 'lookup', GENERIC_SLIP_NOT_FOUND_MESSAGE);
+        fail(res, 'No matching appointment slip found.', 404);
         return { ok: false };
       }
 
@@ -3527,9 +3220,9 @@ export function registerAppointmentRoutes(
           severity: 'MEDIUM',
           ip: getClientIp(req),
           appointmentId: appointmentId || record.appointmentId,
-          reason: 'Invalid tracking token presented on public lookup',
+          reason: 'Invalid tracking token presented on public slip-lookup',
         });
-        failTrackSlip(res, 404, 'SLIP_NOT_FOUND', null, 'lookup', GENERIC_SLIP_NOT_FOUND_MESSAGE);
+        fail(res, 'No matching appointment slip found.', 404);
         return { ok: false };
       }
 
@@ -3539,49 +3232,46 @@ export function registerAppointmentRoutes(
           severity: 'LOW',
           ip: getClientIp(req),
           appointmentId: record.appointmentId,
-          reason: 'Expired tracking token presented on public lookup',
+          reason: 'Expired tracking token presented on public slip-lookup',
         });
-        failTrackSlip(res, 404, 'SLIP_NOT_FOUND', null, 'lookup', GENERIC_SLIP_NOT_FOUND_MESSAGE);
+        fail(
+          res,
+          'Tracking link has expired. Please contact MUN COMPUTER desk for assistance.',
+          410
+        );
         return { ok: false };
       }
 
-      if (record.mobile !== normalizedMobile) {
-        failTrackSlip(res, 404, 'SLIP_NOT_FOUND', null, 'lookup', GENERIC_SLIP_NOT_FOUND_MESSAGE);
+      if (normalizedMobile && record.mobile !== normalizedMobile) {
+        fail(res, 'No matching appointment slip found.', 404);
         return { ok: false };
       }
 
-      matchedBy = 'trackingToken';
-    } else {
-      // Appointment ID / Reference Number + exact 10-digit mobile match (also supports legacy bookings without trackingTokenHash)
-      record = await findAppointmentRecordForPublicTracking(appointmentId);
-      if (!record || record.mobile !== normalizedMobile) {
-        failTrackSlip(res, 404, 'SLIP_NOT_FOUND', null, 'lookup', GENERIC_SLIP_NOT_FOUND_MESSAGE);
-        return { ok: false };
-      }
-      matchedBy = 'appointmentIdAndMobile';
+      return {
+        ok: true,
+        record,
+        matchedBy: 'trackingToken',
+        trackingTokenProvided: true,
+      };
     }
 
-    if (
-      verifiedByPrintToken &&
-      !verifyPublicSlipPrintToken(slipPrintToken, record.appointmentId, record.mobile)
-    ) {
-      failTrackSlip(res, 404, 'SLIP_NOT_FOUND', null, 'lookup', GENERIC_SLIP_NOT_FOUND_MESSAGE);
+    // Appointment ID + exact 10-digit mobile match (no enumeration on mismatch)
+    const record = await findAppointmentRecordForPublicTracking(appointmentId);
+    if (!record || record.mobile !== normalizedMobile) {
+      fail(res, 'No matching appointment slip found.', 404);
       return { ok: false };
     }
 
     return {
       ok: true,
       record,
-      matchedBy,
-      trackingTokenProvided: Boolean(trackingToken),
-      slipPrintToken: issuePublicSlipPrintToken(record.appointmentId, record.mobile),
+      matchedBy: 'appointmentIdAndMobile',
+      trackingTokenProvided: false,
     };
   };
 
   app.get('/api/public/appointments/slip-lookup', async (req, res) => {
-    const resolved = await resolvePublicSlipLookupRecord(req, res, {
-      dedupePrefix: 'public_appointment_slip_lookup',
-    });
+    const resolved = await resolvePublicSlipLookupRecord(req, res);
     if (!resolved.ok) return;
     const match = buildPublicSlipLookupMatch(
       resolved.record,
@@ -3590,17 +3280,13 @@ export function registerAppointmentRoutes(
     );
     return ok(res, {
       ...match,
-      slipPrintToken: resolved.slipPrintToken,
       count: 1,
-      results: [{ ...match, slipPrintToken: resolved.slipPrintToken }],
+      results: [match],
     });
   });
 
   app.get('/api/public/appointments/slip-lookup.pdf', async (req, res) => {
-    const resolved = await resolvePublicSlipLookupRecord(req, res, {
-      allowPrintToken: true,
-      dedupePrefix: 'public_appointment_slip_lookup_pdf',
-    });
+    const resolved = await resolvePublicSlipLookupRecord(req, res);
     if (!resolved.ok) return;
     const ledger = computeAppointmentLedgerSummary(resolved.record);
     try {
@@ -3616,73 +3302,204 @@ export function registerAppointmentRoutes(
         `attachment; filename="MUN_Appointment_${resolved.record.appointmentId}.pdf"`
       );
       return res.status(200).send(pdfBuf);
-    } catch {
-      return failTrackSlip(
+    } catch (err) {
+      return fail(
         res,
-        500,
-        'PDF_GENERATION_FAILED',
-        null,
-        'lookup',
-        'Unable to generate appointment slip PDF right now. Please retry.'
+        err instanceof Error ? err.message : 'Unable to generate PDF slip.',
+        500
       );
     }
   });
 
   app.get('/api/public/appointments/track', async (req, res) => {
-    const resolved = await resolvePublicSlipLookupRecord(req, res, {
-      dedupePrefix: 'public_appointment_track',
-    });
-    if (!resolved.ok) return;
-    const ledger = computeAppointmentLedgerSummary(resolved.record);
-    const publicSlip = buildPublicConfirmationSlip(resolved.record, p3, {
-      revealVerifiedFields: false,
-    });
-    const publicAppointment = sanitizePublicAppointment(resolved.record);
+    if (rateLimitOptions?.enableRateLimit !== false) {
+      const trackPolicy = resolveRateLimitPolicies().public_appointment_track;
+      const ipDecision = await evaluateRequestRateLimit({
+        req,
+        policy: trackPolicy,
+        backend: rateLimitOptions?.rateLimitBackend,
+        localBucketsMap: securityStore.rateLimitBuckets,
+        dedupeKey: 'public_appointment_track',
+      });
+      applyRateLimitHeaders(res, ipDecision);
+      if (!ipDecision.allowed) {
+        if (ipDecision.unavailable) {
+          return fail(res, formatRateLimitUnavailableMessage(ipDecision), 503);
+        }
+        return fail(res, trackPolicy.message, 429);
+      }
+    }
+
+    const appointmentId = sanitizeText(
+      String(req.query.appointmentId || req.query.bookingId || req.query.trackAppointment || '')
+    ).toUpperCase();
+    const trackingToken = String(
+      req.query.trackingToken || req.query.token || req.query.t || ''
+    ).trim();
+    const rawMobile = String(req.query.mobile || '').trim();
+
+    if (!trackingToken) {
+      return fail(
+        res,
+        'Valid tracking token is required. Mobile-only appointment tracking is disabled for privacy protection.',
+        403
+      );
+    }
+
+    const record = appointmentId
+      ? await findAppointmentRecordForPublicTracking(appointmentId)
+      : await findAppointmentRecordByTrackingToken(trackingToken);
+    if (!record) {
+      return fail(res, 'Appointment not found.', 404);
+    }
+
+    const tokenMatches =
+      Boolean(record.trackingTokenHash) &&
+      verifyTimingSafeHex(record.trackingTokenHash!, sha256(trackingToken));
+
+    if (!tokenMatches) {
+      void phase1Store.recordSecurityFlag(getPhase1Firestore(), {
+        type: 'TRACKING_TOKEN_INVALID',
+        severity: 'MEDIUM',
+        ip: getClientIp(req),
+        appointmentId: appointmentId || record.appointmentId,
+        reason: 'Invalid tracking token presented on /track',
+      });
+      return fail(
+        res,
+        'Invalid tracking token for this appointment.',
+        403
+      );
+    }
+
+    if (isTrackingTokenExpired(record)) {
+      void phase1Store.recordSecurityFlag(getPhase1Firestore(), {
+        type: 'TRACKING_TOKEN_EXPIRED',
+        severity: 'LOW',
+        ip: getClientIp(req),
+        appointmentId,
+        reason: 'Expired tracking token presented on /track',
+      });
+      return fail(
+        res,
+        'Tracking link has expired. Please contact MUN COMPUTER desk for assistance.',
+        410
+      );
+    }
+
+    if (rawMobile) {
+      const mobCheck = normalizeAppointmentMobile(rawMobile);
+      if (!mobCheck.valid || mobCheck.mobile !== record.mobile) {
+        return fail(
+          res,
+          'Registered 10-digit mobile number does not match this appointment.',
+          403
+        );
+      }
+    }
+
     return ok(res, {
       appointment: {
-        ...publicAppointment,
-        customerName: maskCustomerName(resolved.record.customerName),
-        customerNameMasked: maskCustomerName(resolved.record.customerName),
-        mobileMasked: maskMobile(resolved.record.mobile),
-        paymentStatus: ledger.paymentStatus,
+        ...sanitizePublicAppointment(record),
+        mobile: record.mobile,
+        existingCustomerId: record.existingCustomerId || '',
+        referenceNumber: record.referenceNumber || '',
       },
-      slip: {
-        ...publicSlip,
-        paymentStatus: ledger.paymentStatus,
-      },
-      slipPrintToken: resolved.slipPrintToken,
+      slip: buildPublicConfirmationSlip(record, p3, { revealVerifiedFields: true }),
     });
   });
 
   app.get('/api/public/appointments/:appointmentId/slip.pdf', async (req, res) => {
-    const resolved = await resolvePublicSlipLookupRecord(req, res, {
-      allowPrintToken: true,
-      appointmentIdOverride: String(req.params.appointmentId || ''),
-      dedupePrefix: 'public_appointment_slip_pdf',
-    });
-    if (!resolved.ok) return;
-    const ledger = computeAppointmentLedgerSummary(resolved.record);
+    if (rateLimitOptions?.enableRateLimit !== false) {
+      const trackPolicy = resolveRateLimitPolicies().public_appointment_track;
+      const ipDecision = await evaluateRequestRateLimit({
+        req,
+        policy: trackPolicy,
+        backend: rateLimitOptions?.rateLimitBackend,
+        localBucketsMap: securityStore.rateLimitBuckets,
+        dedupeKey: 'public_appointment_track',
+      });
+      applyRateLimitHeaders(res, ipDecision);
+      if (!ipDecision.allowed) {
+        if (ipDecision.unavailable) {
+          return fail(res, formatRateLimitUnavailableMessage(ipDecision), 503);
+        }
+        return fail(res, trackPolicy.message, 429);
+      }
+    }
+
+    const appointmentId = sanitizeText(String(req.params.appointmentId || '')).toUpperCase();
+    const trackingToken = String(
+      req.query.trackingToken || req.query.token || req.query.t || ''
+    ).trim();
+    const rawMobile = String(req.query.mobile || '').trim();
+
+    if (!trackingToken) {
+      return fail(
+        res,
+        'Valid tracking token is required to download slip PDF. Mobile-only lookup is disabled.',
+        403
+      );
+    }
+
+    const record = await findAppointmentRecordForPublicTracking(appointmentId);
+    if (!record) {
+      return fail(res, 'Appointment not found.', 404);
+    }
+
+    const tokenMatches =
+      Boolean(record.trackingTokenHash) &&
+      verifyTimingSafeHex(record.trackingTokenHash!, sha256(trackingToken));
+
+    if (!tokenMatches) {
+      void phase1Store.recordSecurityFlag(getPhase1Firestore(), {
+        type: 'TRACKING_TOKEN_INVALID',
+        severity: 'MEDIUM',
+        ip: getClientIp(req),
+        appointmentId,
+        reason: 'Invalid tracking token presented on public slip.pdf',
+      });
+      return fail(res, 'Invalid tracking token to download slip PDF.', 403);
+    }
+
+    if (isTrackingTokenExpired(record)) {
+      void phase1Store.recordSecurityFlag(getPhase1Firestore(), {
+        type: 'TRACKING_TOKEN_EXPIRED',
+        severity: 'LOW',
+        ip: getClientIp(req),
+        appointmentId,
+        reason: 'Expired tracking token presented on public slip.pdf',
+      });
+      return fail(
+        res,
+        'Tracking link has expired. Please contact MUN COMPUTER desk for assistance.',
+        410
+      );
+    }
+
+    if (rawMobile) {
+      const mobCheck = normalizeAppointmentMobile(rawMobile);
+      if (!mobCheck.valid || mobCheck.mobile !== record.mobile) {
+        return fail(res, 'Registered 10-digit mobile number does not match this appointment.', 403);
+      }
+    }
+
     try {
-      const pdfBuf = await generateAppointmentSlipPdfBuffer(resolved.record, p3, {
+      const pdfBuf = await generateAppointmentSlipPdfBuffer(record, p3, {
         publicMasked: true,
-        trackingToken: null,
-        maskCustomerName: true,
-        paymentStatusLabel: ledger.paymentStatus,
+        trackingToken,
       });
       res.setHeader('Content-Type', 'application/pdf');
       res.setHeader(
         'Content-Disposition',
-        `attachment; filename="MUN_Appointment_${resolved.record.appointmentId}.pdf"`
+        `attachment; filename="MUN_Appointment_${record.appointmentId}.pdf"`
       );
       return res.status(200).send(pdfBuf);
-    } catch {
-      return failTrackSlip(
+    } catch (err) {
+      return fail(
         res,
-        500,
-        'PDF_GENERATION_FAILED',
-        null,
-        'lookup',
-        'Unable to generate appointment slip PDF right now. Please retry.'
+        err instanceof Error ? err.message : 'Unable to generate PDF slip.',
+        500
       );
     }
   });

@@ -1,10 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Lock, Plus, Search, ShieldAlert } from 'lucide-react';
+import { FilePlus2, Plus, Search, ShieldAlert } from 'lucide-react';
 import type { LpgCrmConsumerSnapshot, LpgOverviewPayload } from '../../services/lpgApi';
 import { lpgApi } from '../../services/lpgApi';
 import type { PageKey } from '../../modules/types';
 import type {
   LpgBookingStatus,
+  LpgCaseRecord,
   LpgCategory,
   LpgConnectionType,
   LpgReminderBasis,
@@ -70,6 +71,8 @@ interface PanelsAProps {
   onNavigateTab: (tab: LpgTabKey) => void;
   onNavigateErp: (page: PageKey) => void;
   onSearchConsumers: (q: string) => Promise<void>;
+  lpgCases?: LpgCaseRecord[];
+  onOpenNewCase?: () => void;
 }
 
 export const LpgSubPanelsA: React.FC<PanelsAProps> = ({
@@ -86,6 +89,8 @@ export const LpgSubPanelsA: React.FC<PanelsAProps> = ({
   onNavigateTab,
   onNavigateErp,
   onSearchConsumers,
+  lpgCases = [],
+  onOpenNewCase,
 }) => {
   const [consumerQ, setConsumerQ] = useState('');
   const [selectedCustId, setSelectedCustId] = useState('');
@@ -286,42 +291,40 @@ export const LpgSubPanelsA: React.FC<PanelsAProps> = ({
 
       {tab === 'consumers' && (
         <div className="space-y-4">
-          <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60 rounded-lg px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-amber-900 dark:text-amber-200">
-            <span className="flex items-center gap-2">
-              <Lock className="h-4 w-4 shrink-0" />
-              Single Customer Master: Search existing CRM customers only. Registration and profile edits happen in Existing Customer CRM.
-            </span>
-            <button
-              type="button"
-              onClick={() => onNavigateErp('customers')}
-              className="px-3 py-1.5 rounded bg-amber-900 text-white dark:bg-amber-600 font-semibold cursor-pointer whitespace-nowrap"
-            >
-              Open Existing Customer CRM
-            </button>
-          </div>
-          <div className="flex gap-2">
-            <div className="relative flex-1 max-w-md">
-              <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={consumerQ}
-                onChange={(e) => setConsumerQ(e.target.value)}
-                onKeyDown={(e) => e.key === 'Enter' && void onSearchConsumers(consumerQ)}
-                placeholder="Search Customer ID, ERP Ref, Name, Mobile, Village..."
-                className="w-full pl-9 pr-3 py-2 text-xs rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-              />
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-1 min-w-[240px] gap-2">
+              <div className="relative flex-1 max-w-md">
+                <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={consumerQ}
+                  onChange={(e) => setConsumerQ(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && void onSearchConsumers(consumerQ)}
+                  placeholder="Search Customer ID, ERP Ref, Name, Mobile, Village..."
+                  className="w-full pl-9 pr-3 py-2 text-xs rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 focus:outline-none focus:border-amber-600"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => void onSearchConsumers(consumerQ)}
+                className="px-4 py-2 rounded bg-slate-800 hover:bg-slate-900 dark:bg-slate-700 dark:hover:bg-slate-600 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+              >
+                Search CRM
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => void onSearchConsumers(consumerQ)}
-              className="px-4 py-2 rounded bg-[#0D2A6C] text-white text-xs font-semibold cursor-pointer"
-            >
-              Search CRM
-            </button>
+            {canOperate && onOpenNewCase && (
+              <button
+                type="button"
+                onClick={onOpenNewCase}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded bg-amber-700 hover:bg-amber-800 text-white text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors"
+              >
+                <FilePlus2 className="h-3.5 w-3.5" /> New LPG Booking / Case
+              </button>
+            )}
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg divide-y divide-slate-100 dark:divide-slate-800">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg divide-y divide-slate-100 dark:divide-slate-800 max-h-[380px] overflow-y-auto">
               {consumers.length === 0 ? (
                 <p className="p-6 text-xs text-slate-500 text-center">No customers found in Existing Customer CRM yet. Register customers in Existing Customer CRM first.</p>
               ) : (
@@ -330,7 +333,7 @@ export const LpgSubPanelsA: React.FC<PanelsAProps> = ({
                     key={c.customerId}
                     type="button"
                     onClick={() => setSelectedCustId(c.customerId)}
-                    className={`w-full text-left px-4 py-3 text-xs cursor-pointer ${activeCust?.customerId === c.customerId ? 'bg-[#F4F7FC] dark:bg-blue-950/30' : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'}`}
+                    className={`w-full text-left px-4 py-3 text-xs cursor-pointer ${activeCust?.customerId === c.customerId ? 'bg-amber-50 dark:bg-amber-950/30' : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'}`}
                   >
                     <p className="font-semibold text-slate-900 dark:text-white">{c.fullName}</p>
                     <p className="font-mono text-slate-500">{c.customerId} · {c.mobile} · {c.village}</p>
@@ -350,6 +353,95 @@ export const LpgSubPanelsA: React.FC<PanelsAProps> = ({
               ) : (
                 <p className="text-slate-500">Select a CRM customer to view read-only snapshot.</p>
               )}
+            </div>
+          </div>
+
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                LPG Booking / Case Snapshots ({lpgCases.length})
+              </h3>
+              {canOperate && onOpenNewCase && (
+                <button
+                  type="button"
+                  onClick={onOpenNewCase}
+                  className="text-xs font-semibold text-amber-700 dark:text-amber-400 hover:underline cursor-pointer"
+                >
+                  + Create Case
+                </button>
+              )}
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead className="bg-slate-50 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 text-slate-500">
+                  <tr>
+                    <th className="px-4 py-2.5">Case ID &amp; Customer</th>
+                    <th className="px-4 py-2.5">Beneficiary</th>
+                    <th className="px-4 py-2.5">Consumer / Install No</th>
+                    <th className="px-4 py-2.5">Portal Ref</th>
+                    <th className="px-4 py-2.5">Charges</th>
+                    <th className="px-4 py-2.5">Follow-up</th>
+                    <th className="px-4 py-2.5">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {lpgCases.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="px-4 py-8 text-center text-slate-500">
+                        No LPG cases recorded yet. Click &ldquo;New LPG Booking / Case&rdquo; to link an existing Customer and create a case.
+                      </td>
+                    </tr>
+                  ) : (
+                    lpgCases.map((c) => (
+                      <tr key={c.caseId} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                        <td className="px-4 py-3 font-mono">
+                          <div className="font-semibold text-slate-900 dark:text-white">{c.caseId}</div>
+                          <div className="text-[11px] text-slate-500">{c.customerId}</div>
+                        </td>
+                        <td className="px-4 py-3">
+                          <div className="font-semibold text-slate-900 dark:text-white">{c.beneficiaryName}</div>
+                          <div className="text-[11px] text-slate-500 font-mono">{c.mobile}</div>
+                        </td>
+                        <td className="px-4 py-3 font-mono tabular-nums">
+                          <div className="font-semibold">{c.consumerId}</div>
+                          <div className="text-[11px] text-slate-500">Inst: {c.installationNo}</div>
+                        </td>
+                        <td className="px-4 py-3 font-mono">
+                          {c.portalReferences.length > 0 ? (
+                            <div className="space-y-0.5">
+                              {c.portalReferences.map((pr, idx) => (
+                                <div key={`${pr.scope}-${idx}`} className="text-[11px]">
+                                  {pr.scope}: {pr.refNo}
+                                </div>
+                              ))}
+                            </div>
+                          ) : (
+                            '—'
+                          )}
+                        </td>
+                        <td className="px-4 py-3 font-mono tabular-nums">
+                          <div>CSC {c.serviceCharge !== null ? `₹${c.serviceCharge}` : '—'}</div>
+                          <div className="text-[11px] text-slate-500">
+                            Fee {c.govtFee !== null ? `₹${c.govtFee}` : '—'}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3 font-mono tabular-nums">
+                          {c.nextFollowUpDate || '—'}
+                          {c.followUpSlot && (
+                            <div className="text-[11px] text-slate-500 font-sans">{c.followUpSlot}</div>
+                          )}
+                        </td>
+                        <td className="px-4 py-3">
+                          <div className="font-semibold text-slate-900 dark:text-white">{c.status}</div>
+                          <div className="text-[11px] text-amber-700 dark:text-amber-400">
+                            {c.syncState === 'synced' ? 'Synced' : 'Local Draft'}
+                          </div>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
             </div>
           </div>
         </div>

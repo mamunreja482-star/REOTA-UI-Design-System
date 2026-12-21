@@ -2359,16 +2359,6 @@ export function registerErpRoutes(
           const resolvedSegment = (
             allowedSegments.includes(String(b.segment)) ? String(b.segment) : 'Regular'
           ) as ErpCustomer['segment'];
-          const resolvedCustomerType: 'Individual' | 'Wholesale' =
-            b.customerType === 'Wholesale' ? 'Wholesale' : 'Individual';
-          const resolvedWholesaleShopId =
-            resolvedCustomerType === 'Wholesale' && typeof b.wholesaleShopId === 'string' && b.wholesaleShopId.trim()
-              ? sanitizeText(b.wholesaleShopId.trim()).slice(0, 80)
-              : undefined;
-          const resolvedWholesaleShopCode =
-            resolvedCustomerType === 'Wholesale' && typeof b.wholesaleShopCode === 'string' && b.wholesaleShopCode.trim()
-              ? sanitizeText(b.wholesaleShopCode.trim().toUpperCase()).slice(0, 40)
-              : undefined;
 
           const normalizedWa = rawWhatsapp ? validateCustomerMobileValue(rawWhatsapp).normalized : mobile;
 
@@ -2418,9 +2408,6 @@ export function registerErpRoutes(
                 ? actor.userId
                 : null,
             segment: resolvedSegment,
-            customerType: resolvedCustomerType,
-            ...(resolvedWholesaleShopId ? { wholesaleShopId: resolvedWholesaleShopId } : {}),
-            ...(resolvedWholesaleShopCode ? { wholesaleShopCode: resolvedWholesaleShopCode } : {}),
             crmTag: resolvedSegment === 'VIP' ? 'VIP' : 'New',
             status: 'Active',
             verificationStatus: consents.every((c) => c.category === 'PROMOTIONAL_CONSENT' || c.granted)
@@ -2867,29 +2854,6 @@ export function registerErpRoutes(
       if (['Regular', 'General', 'VIP', 'Individual', 'Corporate', 'Government'].includes(String(b.segment))) {
         customer.segment = b.segment;
         if (b.segment === 'VIP') customer.crmTag = 'VIP';
-      }
-      if (b.customerType === 'Individual' || b.customerType === 'Wholesale') {
-        customer.customerType = b.customerType;
-        if (b.customerType === 'Individual') {
-          delete customer.wholesaleShopId;
-          delete customer.wholesaleShopCode;
-        }
-      }
-      if (typeof b.wholesaleShopId === 'string') {
-        const cleanShopId = sanitizeText(b.wholesaleShopId.trim()).slice(0, 80);
-        if (cleanShopId && (customer.customerType ?? 'Individual') === 'Wholesale') {
-          customer.wholesaleShopId = cleanShopId;
-        } else if (!cleanShopId) {
-          delete customer.wholesaleShopId;
-        }
-      }
-      if (typeof b.wholesaleShopCode === 'string') {
-        const cleanShopCode = sanitizeText(b.wholesaleShopCode.trim().toUpperCase()).slice(0, 40);
-        if (cleanShopCode && (customer.customerType ?? 'Individual') === 'Wholesale') {
-          customer.wholesaleShopCode = cleanShopCode;
-        } else if (!cleanShopCode) {
-          delete customer.wholesaleShopCode;
-        }
       }
       if (typeof b.crmTag === 'string') customer.crmTag = b.crmTag;
 

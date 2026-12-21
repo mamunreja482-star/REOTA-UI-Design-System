@@ -261,22 +261,54 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
         : '';
     const errorMessage = redactSensitiveErrorText(err);
     const safeStack = err instanceof Error && err.stack ? redactSensitiveErrorText(err.stack) : undefined;
-    console.error(`[${context}] ${req.method} ${req.originalUrl}`, {
+    const safeUrl = redactSensitiveErrorText(req.originalUrl);
+    console.error(`[${context}] ${req.method} ${safeUrl}`, {
       errorName,
       errorCode: errorCode || undefined,
       errorMessage,
       stack: safeStack,
     });
     if (!res.headersSent) {
-      const safeDetail = formatSafeAuthErrorDetail(err);
       if (err instanceof FirestorePersistenceError) {
-        return apiError(res, `${fallbackMessage} (${safeDetail})`, err.statusCode, {
+        return apiError(res, `${fallbackMessage}. Please retry shortly.`, err.statusCode, {
           code: [err.code],
         });
       }
+      const safeDetail = formatSafeAuthErrorDetail(err);
       return apiError(res, `${fallbackMessage} (${safeDetail})`, 500);
     }
     return undefined;
+  };
+
+  const respondWithPersistenceError = (
+    res: Response,
+    context: string,
+    err: unknown,
+    fallbackMessage: string
+  ) => {
+    console.error(`[${context}]`, redactSensitiveErrorText(err));
+    const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
+    const code =
+      err instanceof FirestorePersistenceError && err.code
+        ? err.code
+        : 'AUTH_PERSISTENCE_UNAVAILABLE';
+    return apiError(res, fallbackMessage, status, { code: [code] });
+  };
+
+  const resolveRequiredStageCode = (
+    stage: AuthChallengeStage
+  ): 'CAPTCHA_REQUIRED' | 'OTP_REQUIRED' | 'TOTP_REQUIRED' | 'STEP_OUT_OF_ORDER' => {
+    if (stage === 'CAPTCHA') return 'CAPTCHA_REQUIRED';
+    if (stage === 'SMS_OTP') return 'OTP_REQUIRED';
+    if (stage === 'TOTP') return 'TOTP_REQUIRED';
+    return 'STEP_OUT_OF_ORDER';
+  };
+
+  const getVerifiedDeviceCookieHash = (req: Request): string | undefined => {
+    const reqCookies = parseCookies(req.headers.cookie);
+    const verified = verifyDeviceBindingToken(reqCookies[DEVICE_BINDING_COOKIE]);
+    if (!verified) return undefined;
+    return sha256(typeof verified === 'string' ? verified : String(reqCookies[DEVICE_BINDING_COOKIE] || ''));
   };
 
   const sealChallengeToken = (prefix: 'ch1' | 'ch2' | 'ch3', payload: Record<string, unknown>): string => {
@@ -303,7 +335,9 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
   ): Promise<AuthChallenge | null> => {
     const id = String(challengeId || '').trim();
     if (!id) {
-      apiError(res, 'Authentication challenge ID is required.', 422);
+      apiError(res, 'Authentication challenge ID is required.', 422, {
+        code: [resolveRequiredStageCode(expectedStage)],
+      });
       return null;
     }
     if (
@@ -311,7 +345,12 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
       store.revokedTokenHashes.has(sha256(`ch2-used:${id}`)) ||
       store.revokedTokenHashes.has(sha256(`ch3-used:${id}`))
     ) {
-      apiError(res, 'Authentication challenge has already been verified or superseded. Restart login from Step 1.', 403);
+      apiError(
+        res,
+        'Authentication challenge has already been verified or superseded. Restart login from Step 1.',
+        403,
+        { code: ['STEP_OUT_OF_ORDER'] }
+      );
       return null;
     }
     const cloudChallenge = await inspectAuthChallengeInFirebase(id);
@@ -323,7 +362,8 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
       apiError(
         res,
         'Authentication challenge has already been verified or superseded. Restart login from Step 1.',
-        403
+        403,
+        { code: ['STEP_OUT_OF_ORDER'] }
       );
       return null;
     }
@@ -345,12 +385,24 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
       }
     }
     if (!challenge && (id.startsWith('ch1.') || id.startsWith('ch2.') || id.startsWith('ch3.'))) {
+      // Fail closed when authoritative Firestore persistence is required for OTP challenges
+      // so attempt counters cannot reset to 0 on fallback reconstruction.
+      if (id.startsWith('ch2.') && isAuthoritativeFirestoreRequired() && !cloudChallenge.checked) {
+        apiError(
+          res,
+          'Authentication verification service is temporarily unavailable. Please retry.',
+          503,
+          { code: ['AUTH_PERSISTENCE_UNAVAILABLE'] }
+        );
+        return null;
+      }
       try {
         const rawEnc = Buffer.from(id.slice(4), 'base64url').toString('utf8');
         const parsed = JSON.parse(decryptSensitiveField(rawEnc)) as {
           u?: string;
           rm?: boolean;
           ua?: string;
+          db?: string;
           c?: number;
           e?: number;
           s?: AuthChallengeStage;
@@ -358,6 +410,7 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
           ov?: number;
           oid?: string;
           oh?: string;
+          oa?: number;
           oe?: number;
           or?: number;
           ds?: 'DELIVERED' | 'SANDBOX' | 'FAILED';
@@ -368,6 +421,13 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
           : id.startsWith('ch2.')
             ? 'SMS_OTP'
             : 'TOTP';
+        // Reject prefix-swapped challenge tokens
+        if (parsed.s && parsed.s !== derivedStage) {
+          apiError(res, 'Authentication session expired or invalid. Restart login from Step 1.', 401, {
+            code: ['STEP_OUT_OF_ORDER'],
+          });
+          return null;
+        }
         const stage = parsed.s || derivedStage;
         if (parsed.u && parsed.ua && parsed.c && parsed.e && parsed.e > Date.now()) {
           challenge = {
@@ -377,6 +437,7 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
             rememberMe: Boolean(parsed.rm),
             ipAddress: getClientIp(req),
             userAgentHash: parsed.ua,
+            deviceCookieHash: typeof parsed.db === 'string' && parsed.db ? parsed.db : undefined,
             captchaVerifiedAt: parsed.cv,
             otpSaltId: parsed.oid,
             otpHash: parsed.oh,
@@ -384,7 +445,10 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
             otpResendAvailableAt: parsed.or,
             otpDeliveryStatus: parsed.ds,
             otpVerifiedAt: parsed.ov,
-            otpAttempts: 0,
+            otpAttempts:
+              typeof parsed.oa === 'number' && Number.isFinite(parsed.oa)
+                ? Math.max(0, Math.trunc(parsed.oa))
+                : 0,
             otpMaxAttempts: 5,
             totpAttempts: 0,
             totpMaxAttempts: 5,
@@ -405,7 +469,9 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
       }
     }
     if (!challenge) {
-      apiError(res, 'Authentication session expired or invalid. Restart login from Step 1.', 401);
+      apiError(res, 'Authentication session expired or invalid. Restart login from Step 1.', 401, {
+        code: ['STEP_OUT_OF_ORDER'],
+      });
       return null;
     }
     if (challenge.expiresAt <= Date.now()) {
@@ -413,7 +479,9 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
       await removeAuthChallengeFromFirebase(id).catch((err) => {
         logSafeFirestoreSyncError(`auth_challenges delete ${id}`, err);
       });
-      apiError(res, 'Authentication challenge timed out. Restart login from Step 1.', 401);
+      apiError(res, 'Authentication challenge timed out. Restart login from Step 1.', 401, {
+        code: ['STEP_OUT_OF_ORDER'],
+      });
       return null;
     }
     if (challenge.stage !== expectedStage) {
@@ -428,7 +496,8 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
       apiError(
         res,
         `Sequential security violation: current required step is ${challenge.stage}.`,
-        403
+        403,
+        { code: [resolveRequiredStageCode(challenge.stage)] }
       );
       return null;
     }
@@ -442,7 +511,28 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
         deviceInfo: getDeviceInfo(req),
         summary: 'Blocked auth challenge reuse from mismatched browser/client User-Agent.',
       });
-      apiError(res, 'Client device signature mismatch. Restart sign-in.', 403);
+      apiError(res, 'Client device signature mismatch. Restart sign-in.', 403, {
+        code: ['STEP_OUT_OF_ORDER'],
+      });
+      return null;
+    }
+    const currentDeviceCookieHash = getVerifiedDeviceCookieHash(req);
+    if (
+      challenge.deviceCookieHash &&
+      currentDeviceCookieHash &&
+      challenge.deviceCookieHash !== currentDeviceCookieHash
+    ) {
+      store.addSecurityLog({
+        actorUserId: challenge.userId,
+        eventType: 'UNAUTHORIZED_ACCESS',
+        result: 'BLOCKED',
+        ipAddress: getClientIp(req),
+        deviceInfo: getDeviceInfo(req),
+        summary: 'Blocked auth challenge reuse from mismatched bound device cookie.',
+      });
+      apiError(res, 'Client device signature mismatch. Restart sign-in.', 403, {
+        code: ['STEP_OUT_OF_ORDER'],
+      });
       return null;
     }
     return challenge;
@@ -543,7 +633,9 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
           deviceInfo: getDeviceInfo(req),
           summary: 'Step 1 credentials failed for unknown User ID.',
         });
-        return apiError(res, 'Invalid User ID or password.', 401);
+        return apiError(res, 'Invalid User ID or password.', 401, {
+          code: ['INVALID_CREDENTIALS'],
+        });
       }
 
       if (store.clearExpiredLock(user)) {
@@ -565,7 +657,8 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
         return apiError(
           res,
           'Account is temporarily locked due to failed login attempts. Try again later or use password reset.',
-          423
+          423,
+          { code: ['ACCOUNT_LOCKED'] }
         );
       }
 
@@ -597,23 +690,24 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
           summary: `Blocked Step 1 login attempt for account status: ${user.status}.`,
         });
         if (!nonActivePwdMatches) {
-          return apiError(res, 'Invalid User ID or password.', 401);
+          return apiError(res, 'Invalid User ID or password.', 401, {
+            code: ['INVALID_CREDENTIALS'],
+          });
         }
         return apiError(
           res,
           'Unable to sign in to this account. Contact an Administrator if assistance is needed.',
-          403
+          403,
+          { code: ['ACCOUNT_UNAVAILABLE'] }
         );
       }
 
       if (typeof user.passwordHash !== 'string' || user.passwordHash.trim().length === 0) {
         verifyPassword(cleanPassword, DUMMY_BCRYPT_HASH);
         console.error('[Auth Step 1 Error] Missing or invalid passwordHash on user record:', user.userId);
-        return apiError(
-          res,
-          'Account credential configuration is incomplete. Reset your password or contact Administrator.',
-          500
-        );
+        return apiError(res, 'Invalid User ID or password.', 401, {
+          code: ['INVALID_CREDENTIALS'],
+        });
       }
 
       const localPasswordMatches = verifyPassword(cleanPassword, user.passwordHash);
@@ -669,20 +763,21 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
           );
         } catch (err) {
           Object.assign(user, prevUserBeforeStep1);
-          const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
-          return apiError(
+          return respondWithPersistenceError(
             res,
-            err instanceof Error ? err.message : 'Unable to persist login security state to Cloud Firestore.',
-            status
+            'Auth Step 1 Persistence Error',
+            err,
+            'Authentication service is temporarily unavailable. Please retry shortly.'
           );
         }
         persistSecurityState?.();
         return apiError(
           res,
           shouldLock
-            ? 'Account temporarily locked after repeated failed attempts.'
+            ? 'Account is temporarily locked due to failed login attempts. Try again later or use password reset.'
             : 'Invalid User ID or password.',
-          shouldLock ? 423 : 401
+          shouldLock ? 423 : 401,
+          { code: [shouldLock ? 'ACCOUNT_LOCKED' : 'INVALID_CREDENTIALS'] }
         );
       }
 
@@ -703,13 +798,16 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
 
       const now = Date.now();
       const userAgentHash = sha256(getDeviceInfo(req));
+      const deviceCookieHash = getVerifiedDeviceCookieHash(req);
       const sealedStep1 = Buffer.from(
         encryptSensitiveField(
           JSON.stringify({
             r: generateToken(8),
             u: user.userId,
+            s: 'CAPTCHA',
             rm: Boolean(rememberMe),
             ua: userAgentHash,
+            ...(deviceCookieHash ? { db: deviceCookieHash } : {}),
             c: now,
             e: now + CHALLENGE_TTL_MS,
           })
@@ -723,6 +821,7 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
         rememberMe: Boolean(rememberMe),
         ipAddress: getClientIp(req),
         userAgentHash,
+        ...(deviceCookieHash ? { deviceCookieHash } : {}),
         otpAttempts: 0,
         otpMaxAttempts: 5,
         totpAttempts: 0,
@@ -744,11 +843,11 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
           phase08Store.passwordHistory.delete(user.userId);
         }
         store.authChallenges.delete(challengeId);
-        const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
-        return apiError(
+        return respondWithPersistenceError(
           res,
-          err instanceof Error ? err.message : 'Unable to persist authentication challenge to Cloud Firestore.',
-          status
+          'Auth Step 1 Challenge Persistence Error',
+          err,
+          'Authentication service is temporarily unavailable. Please retry shortly.'
         );
       }
       persistSecurityState?.();
@@ -778,7 +877,7 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
         if (err instanceof FirestorePersistenceError) {
           return apiError(
             res,
-            formatSafeAuthErrorDetail(err),
+            'Authentication service is temporarily unavailable. Please retry shortly.',
             err.statusCode,
             { code: [err.code] }
           );
@@ -826,9 +925,12 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
           summary: `Step 2 CAPTCHA failed: ${captchaCheck.reason}`,
         });
         const freshCaptcha = issueSvgCaptcha(store);
+        const captchaMsg = captchaCheck.reason || 'Invalid or expired CAPTCHA.';
         return res.status(422).json({
           success: false,
-          message: captchaCheck.reason || 'Invalid or expired CAPTCHA.',
+          code: 'CAPTCHA_REQUIRED',
+          error: { code: 'CAPTCHA_REQUIRED', message: captchaMsg },
+          message: captchaMsg,
           data: {
             captcha: {
               provider: getCaptchaConfig().provider,
@@ -849,9 +951,12 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
       );
       if (recentSends.length >= phase08Store.settings.otpMaxResendsPerHour) {
         const freshCaptcha = issueSvgCaptcha(store);
+        const limitMsg = 'Hourly OTP dispatch limit reached. Try again later.';
         return res.status(429).json({
           success: false,
-          message: 'Hourly OTP dispatch limit reached. Try again later.',
+          code: 'OTP_RATE_LIMITED',
+          error: { code: 'OTP_RATE_LIMITED', message: limitMsg },
+          message: limitMsg,
           data: {
             captcha: {
               provider: getCaptchaConfig().provider,
@@ -941,12 +1046,14 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
         u: challenge.userId,
         rm: challenge.rememberMe,
         ua: challenge.userAgentHash,
+        ...(challenge.deviceCookieHash ? { db: challenge.deviceCookieHash } : {}),
         c: challenge.createdAt,
         e: challenge.expiresAt,
         s: 'SMS_OTP',
         cv: now,
         oid: otpSaltId,
         oh: challenge.otpHash,
+        oa: 0,
         oe: challenge.otpExpiresAt,
         or: challenge.otpResendAvailableAt,
         ds: challenge.otpDeliveryStatus,
@@ -969,11 +1076,11 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
         store.authChallenges.set(prevChallengeSnap.id, prevChallengeSnap);
         if (!prevHadCh1Used) store.revokedTokenHashes.delete(ch1UsedHash);
         Object.assign(challenge, prevChallengeSnap);
-        const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
-        return apiError(
+        return respondWithPersistenceError(
           res,
-          err instanceof Error ? err.message : 'Unable to persist OTP challenge to Cloud Firestore.',
-          status
+          'Auth Step 2 Persistence Error',
+          err,
+          'Authentication service is temporarily unavailable. Please retry shortly.'
         );
       }
 
@@ -1113,12 +1220,14 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
           u: authChallenge.userId,
           rm: authChallenge.rememberMe,
           ua: authChallenge.userAgentHash,
+          ...(authChallenge.deviceCookieHash ? { db: authChallenge.deviceCookieHash } : {}),
           c: authChallenge.createdAt,
           e: authChallenge.expiresAt,
           s: 'SMS_OTP',
           cv: authChallenge.captchaVerifiedAt || now,
           oid: otpSaltId,
           oh: authChallenge.otpHash,
+          oa: 0,
           oe: authChallenge.otpExpiresAt,
           or: authChallenge.otpResendAvailableAt,
           ds: authChallenge.otpDeliveryStatus,
@@ -1139,11 +1248,11 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
           } else {
             store.otpStep1Cooldowns.delete(user.userId);
           }
-          const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
-          return apiError(
+          return respondWithPersistenceError(
             res,
-            err instanceof Error ? err.message : 'Unable to persist resent OTP challenge to Cloud Firestore.',
-            status
+            'Auth Resend OTP Persistence Error',
+            err,
+            'Authentication service is temporarily unavailable. Please retry shortly.'
           );
         }
 
@@ -1306,11 +1415,11 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
           store.otpChallenges.delete(nextChallengeId);
           store.otpChallenges.set(prevExistingSnap.id, prevExistingSnap);
           if (!prevHadFpUsed) store.revokedTokenHashes.delete(fpUsedHash);
-          const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
-          return apiError(
+          return respondWithPersistenceError(
             res,
-            err instanceof Error ? err.message : 'Unable to persist resent OTP challenge to Cloud Firestore.',
-            status
+            'Auth Resend OTP Persistence Error',
+            err,
+            'Authentication service is temporarily unavailable. Please retry shortly.'
           );
         }
         persistSecurityState?.();
@@ -1326,11 +1435,11 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
           );
         } catch (err) {
           Object.assign(existing, prevExistingSnap);
-          const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
-          return apiError(
+          return respondWithPersistenceError(
             res,
-            err instanceof Error ? err.message : 'Unable to persist resent OTP challenge to Cloud Firestore.',
-            status
+            'Auth Resend OTP Persistence Error',
+            err,
+            'Authentication service is temporarily unavailable. Please retry shortly.'
           );
         }
       }
@@ -1382,20 +1491,28 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
 
       const cleanOtp = String(otp || '').replace(/\s+/g, '');
       if (!/^\d{6}$/.test(cleanOtp)) {
-        return apiError(res, 'Enter the valid 6-digit SMS OTP.', 422);
+        return apiError(res, 'Enter the valid 6-digit SMS OTP.', 422, {
+          code: ['OTP_REQUIRED'],
+        });
       }
 
       const otpLog = phase08Store.otpLogs.find((l) => l.challengeId === challenge.id);
       if (challenge.otpVerifiedAt) {
-        return apiError(res, 'SMS OTP has already been verified.', 400);
+        return apiError(res, 'SMS OTP has already been verified.', 400, {
+          code: ['STEP_OUT_OF_ORDER'],
+        });
       }
       if (!challenge.otpExpiresAt || challenge.otpExpiresAt <= Date.now()) {
         if (otpLog) otpLog.outcome = 'EXPIRED';
-        return apiError(res, 'SMS OTP has expired. Request a new code.', 400);
+        return apiError(res, 'SMS OTP has expired. Request a new code.', 400, {
+          code: ['OTP_EXPIRED'],
+        });
       }
       if (challenge.otpAttempts >= challenge.otpMaxAttempts) {
         if (otpLog) otpLog.outcome = 'LOCKED';
-        return apiError(res, 'Maximum OTP verification attempts exceeded.', 429);
+        return apiError(res, 'Maximum OTP verification attempts exceeded.', 429, {
+          code: ['OTP_MAX_ATTEMPTS'],
+        });
       }
 
       const prevChallengeSnap = structuredClone(challenge);
@@ -1415,11 +1532,11 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
           );
         } catch (err) {
           Object.assign(challenge, prevChallengeSnap);
-          const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
-          return apiError(
+          return respondWithPersistenceError(
             res,
-            err instanceof Error ? err.message : 'Unable to persist OTP attempt state to Cloud Firestore.',
-            status
+            'Auth Step 3 OTP Attempt Persistence Error',
+            err,
+            'Authentication service is temporarily unavailable. Please retry shortly.'
           );
         }
         store.addSecurityLog({
@@ -1433,7 +1550,8 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
         return apiError(
           res,
           `Invalid SMS OTP. ${Math.max(0, challenge.otpMaxAttempts - challenge.otpAttempts)} attempt(s) remaining.`,
-          401
+          401,
+          { code: ['OTP_INVALID'] }
         );
       }
 
@@ -1535,13 +1653,11 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
         );
         Object.assign(user, prevUserSnap);
         Object.assign(challenge, prevChallengeSnap);
-        const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
-        apiError(
+        respondWithPersistenceError(
           res,
-          err instanceof Error
-            ? err.message
-            : 'Unable to persist device registration state to Cloud Firestore.',
-          status
+          'Auth Step 3 Device Persistence Error',
+          err,
+          'Authentication service is temporarily unavailable. Please retry shortly.'
         );
         return null;
       });
@@ -1650,11 +1766,11 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
         store.revokedTokenHashes.clear();
         prevRevokedTokenHashes.forEach((h) => store.revokedTokenHashes.add(h));
         if (prevCooldown !== undefined) store.otpStep1Cooldowns.set(user.userId, prevCooldown);
-        const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
-        return apiError(
+        return respondWithPersistenceError(
           res,
-          err instanceof Error ? err.message : 'Unable to persist authenticated session to Cloud Firestore.',
-          status
+          'Auth Step 3 Session Persistence Error',
+          err,
+          'Authentication service is temporarily unavailable. Please retry shortly.'
         );
       }
 
@@ -1755,7 +1871,8 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
     return apiError(
       res,
       'Google Authenticator (TOTP) verification has been permanently removed. Sign in using 3-layer authentication (Password -> CAPTCHA -> Fast2SMS OTP).',
-      410
+      410,
+      { code: ['TOTP_REMOVED'] }
     );
   });
 
@@ -1822,11 +1939,11 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
         );
       } catch (err) {
         Object.assign(challenge, prevChallengeSnap);
-        const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
-        return apiError(
+        return respondWithPersistenceError(
           res,
-          err instanceof Error ? err.message : 'Unable to persist OTP attempt state to Cloud Firestore.',
-          status
+          'Auth OTP Attempt Persistence Error',
+          err,
+          'Authentication service is temporarily unavailable. Please retry shortly.'
         );
       }
       return apiError(
@@ -1845,11 +1962,11 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
         );
       } catch (err) {
         store.otpChallenges.set(prevChallengeSnap.id, prevChallengeSnap);
-        const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
-        return apiError(
+        return respondWithPersistenceError(
           res,
-          err instanceof Error ? err.message : 'Unable to persist OTP verification to Cloud Firestore.',
-          status
+          'Auth OTP Verification Persistence Error',
+          err,
+          'Authentication service is temporarily unavailable. Please retry shortly.'
         );
       }
       return apiSuccess(
@@ -1865,11 +1982,11 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
       );
     } catch (err) {
       Object.assign(challenge, prevChallengeSnap);
-      const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
-      return apiError(
+      return respondWithPersistenceError(
         res,
-        err instanceof Error ? err.message : 'Unable to persist OTP verification to Cloud Firestore.',
-        status
+        'Auth OTP Verification Persistence Error',
+        err,
+        'Authentication service is temporarily unavailable. Please retry shortly.'
       );
     }
 
@@ -1978,11 +2095,11 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
       } catch (err) {
         store.otpChallenges.delete(challengeId);
         mobileOtpCooldowns.delete(normalizedMobile);
-        const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
-        return apiError(
+        return respondWithPersistenceError(
           res,
-          err instanceof Error ? err.message : 'Unable to persist mobile OTP challenge to Cloud Firestore.',
-          status
+          'Auth Mobile OTP Persistence Error',
+          err,
+          'Authentication service is temporarily unavailable. Please retry shortly.'
         );
       }
 
@@ -2119,11 +2236,11 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
         );
       } catch (err) {
         store.otpChallenges.delete(challengeId);
-        const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
-        return apiError(
+        return respondWithPersistenceError(
           res,
-          err instanceof Error ? err.message : 'Unable to persist password reset OTP challenge to Cloud Firestore.',
-          status
+          'Auth Password Reset OTP Persistence Error',
+          err,
+          'Authentication service is temporarily unavailable. Please retry shortly.'
         );
       }
 
@@ -2272,11 +2389,11 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
           );
         } catch (err) {
           Object.assign(challenge, prevChallengeForAttempt);
-          const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
-          return apiError(
+          return respondWithPersistenceError(
             res,
-            err instanceof Error ? err.message : 'Unable to persist OTP attempt state to Cloud Firestore.',
-            status
+            'Auth Password Reset Attempt Persistence Error',
+            err,
+            'Authentication service is temporarily unavailable. Please retry shortly.'
           );
         }
         return apiError(res, 'Invalid password reset OTP.', 401);
@@ -2384,11 +2501,11 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
         store.sessions.clear();
         prevSessionsSnap.forEach((s, k) => store.sessions.set(k, s));
         if (prevCooldown !== undefined) store.otpStep1Cooldowns.set(user.userId, prevCooldown);
-        const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
-        return apiError(
+        return respondWithPersistenceError(
           res,
-          err instanceof Error ? err.message : 'Unable to persist password reset to Cloud Firestore.',
-          status
+          'Auth Password Reset Persistence Error',
+          err,
+          'Authentication service is temporarily unavailable. Please retry shortly.'
         );
       }
 
@@ -2431,7 +2548,7 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
       }).catch((err) => {
         console.warn(
           '[Auth Password Change SMS Warning]',
-          err instanceof Error ? err.message : String(err)
+          redactSensitiveErrorText(err)
         );
       });
 
@@ -2474,7 +2591,8 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
     apiError(
       res,
       'Google Authenticator (TOTP) has been permanently removed from Node.js authentication.',
-      410
+      410,
+      { code: ['TOTP_REMOVED'] }
     );
 
   app.post('/api/auth/totp/setup', rateLimit('auth_sensitive'), requireAuth, handleTotpRemoved);
@@ -2577,11 +2695,11 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
       prevRevoked.forEach((h) => store.revokedTokenHashes.add(h));
       store.sessions.clear();
       prevSessionsSnap.forEach((s, k) => store.sessions.set(k, s));
-      const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
-      return apiError(
+      return respondWithPersistenceError(
         res,
-        err instanceof Error ? err.message : 'Unable to persist rotated session to Cloud Firestore.',
-        status
+        'Auth Reauthenticate Persistence Error',
+        err,
+        'Authentication service is temporarily unavailable. Please retry shortly.'
       );
     }
 
@@ -2645,11 +2763,11 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
       store.revokedTokenHashes.clear();
       prevRevoked.forEach((h) => store.revokedTokenHashes.add(h));
       if (prevCooldown !== undefined) store.otpStep1Cooldowns.set(user.userId, prevCooldown);
-      const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
-      return apiError(
+      return respondWithPersistenceError(
         res,
-        err instanceof Error ? err.message : 'Unable to persist session logout to Cloud Firestore.',
-        status
+        'Auth Logout Persistence Error',
+        err,
+        'Unable to complete logout right now. Please retry.'
       );
     }
     clearSessionCookies(res);
@@ -3220,11 +3338,11 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
       targetSession.status = prevStatus;
       store.revokedTokenHashes.clear();
       prevRevoked.forEach((h) => store.revokedTokenHashes.add(h));
-      const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
-      return apiError(
+      return respondWithPersistenceError(
         res,
-        err instanceof Error ? err.message : 'Unable to persist session revocation to Cloud Firestore.',
-        status
+        'Auth Session Revocation Persistence Error',
+        err,
+        'Authentication service is temporarily unavailable. Please retry shortly.'
       );
     }
     persistSecurityState?.();

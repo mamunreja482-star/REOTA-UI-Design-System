@@ -985,10 +985,27 @@ export class SecurityStore {
     );
   }
 
+  /**
+   * Enforces one-time-use semantics for numeric TOTP time-steps without touching secrets.
+   * Returns false if the step is invalid or was already used (replay rejected).
+   */
+  public recordTotpStepIfUnused(user: ServerUser, step: number): boolean {
+    if (!Number.isInteger(step) || step <= 0) return false;
+    if (typeof user.lastTotpStepUsed === 'number' && step <= user.lastTotpStepUsed) {
+      return false;
+    }
+    user.lastTotpStepUsed = step;
+    return true;
+  }
+
   public getEffectivePermissions(user: ServerUser): Record<string, boolean> {
     const isMaster = this.isMasterAdminUser(user);
     const hasKnownRole = Object.prototype.hasOwnProperty.call(ROLE_PERMISSION_MATRIX, user.role);
     const roleMatrix = hasKnownRole ? ROLE_PERMISSION_MATRIX[user.role] : undefined;
+    const customPermissions =
+      user.customPermissions && typeof user.customPermissions === 'object'
+        ? user.customPermissions
+        : {};
     const effective: Record<string, boolean> = {};
 
     for (const mod of ALL_MODULES) {
@@ -997,8 +1014,8 @@ export class SecurityStore {
         const key = `${mod}.${perm}`;
         if (isMaster) {
           effective[key] = true;
-        } else if (hasKnownRole && Object.prototype.hasOwnProperty.call(user.customPermissions, key)) {
-          effective[key] = Boolean(user.customPermissions[key]);
+        } else if (hasKnownRole && Object.prototype.hasOwnProperty.call(customPermissions, key)) {
+          effective[key] = Boolean(customPermissions[key]);
         } else {
           effective[key] = allowed.includes(perm);
         }
@@ -1009,8 +1026,8 @@ export class SecurityStore {
     for (const rKey of REPORT_PERMISSION_KEYS) {
       if (isMaster) {
         effective[rKey] = true;
-      } else if (hasKnownRole && Object.prototype.hasOwnProperty.call(user.customPermissions, rKey)) {
-        effective[rKey] = Boolean(user.customPermissions[rKey]);
+      } else if (hasKnownRole && Object.prototype.hasOwnProperty.call(customPermissions, rKey)) {
+        effective[rKey] = Boolean(customPermissions[rKey]);
       } else {
         effective[rKey] = Boolean(reportDefaults?.[rKey]);
       }
@@ -1020,8 +1037,8 @@ export class SecurityStore {
     for (const cKey of CSC_OPERATOR_PERMISSION_KEYS) {
       if (isMaster) {
         effective[cKey] = true;
-      } else if (hasKnownRole && Object.prototype.hasOwnProperty.call(user.customPermissions, cKey)) {
-        effective[cKey] = Boolean(user.customPermissions[cKey]);
+      } else if (hasKnownRole && Object.prototype.hasOwnProperty.call(customPermissions, cKey)) {
+        effective[cKey] = Boolean(customPermissions[cKey]);
       } else {
         effective[cKey] = Boolean(cscDefaults?.[cKey]);
       }
@@ -1033,8 +1050,8 @@ export class SecurityStore {
     for (const fKey of FEEDBACK_REWARDS_PERMISSION_KEYS) {
       if (isMaster) {
         effective[fKey] = true;
-      } else if (hasKnownRole && Object.prototype.hasOwnProperty.call(user.customPermissions, fKey)) {
-        effective[fKey] = Boolean(user.customPermissions[fKey]);
+      } else if (hasKnownRole && Object.prototype.hasOwnProperty.call(customPermissions, fKey)) {
+        effective[fKey] = Boolean(customPermissions[fKey]);
       } else {
         let fallback = false;
         if (fKey === 'feedback_rewards.moderate') {

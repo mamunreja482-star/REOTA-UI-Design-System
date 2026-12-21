@@ -141,9 +141,6 @@ export interface ErpCustomer {
   photoNicVerifiedAt?: string | null;
   photoNicVerifiedBy?: string | null;
   segment: 'Regular' | 'General' | 'VIP' | 'Individual' | 'Corporate' | 'Government';
-  customerType?: 'Individual' | 'Wholesale';
-  wholesaleShopId?: string;
-  wholesaleShopCode?: string;
   crmTag: 'New' | 'Regular' | 'VIP' | 'Active' | 'Inactive' | 'Follow-up Required' | 'Pending Payment' | 'Service Completed';
   status: CustomerStatus;
   verificationStatus: CustomerVerificationStatus;

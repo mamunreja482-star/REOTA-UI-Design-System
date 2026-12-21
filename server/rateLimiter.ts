@@ -280,7 +280,7 @@ export function resolveRateLimitPolicies(
       maxRequests: 10,
       unverifiedFallbackMax: 10,
       windowMs: 5 * 60_000,
-      message: 'Too many lookup attempts for this reference. Please wait a few minutes and retry.',
+      message: 'Too many lookup attempts for this appointment reference. Please wait a few minutes and retry.',
     },
   };
 }
@@ -580,20 +580,11 @@ export async function evaluateRequestRateLimit(params: {
   backend?: RateLimitBackend;
   localBucketsMap?: Map<string, { count: number; resetAt: number }>;
   identitySuffix?: string;
-  identityOverride?: string;
+  explicitIdentity?: string;
   nowMs?: number;
   dedupeKey?: string;
 }): Promise<RateLimitDecision> {
-  const {
-    req,
-    policy,
-    backend,
-    localBucketsMap,
-    identitySuffix,
-    identityOverride,
-    nowMs,
-    dedupeKey,
-  } = params;
+  const { req, policy, backend, localBucketsMap, identitySuffix, explicitIdentity, nowMs, dedupeKey } = params;
   const scopeKey = dedupeKey || policy.scope;
   const existingForReq = requestAppliedScopes.get(req)?.get(scopeKey);
   if (existingForReq) {
@@ -602,11 +593,11 @@ export async function evaluateRequestRateLimit(params: {
 
   const ipInfo = extractClientIp(req);
   const limit =
-    !ipInfo.verified && typeof policy.unverifiedFallbackMax === 'number'
+    !explicitIdentity && !ipInfo.verified && typeof policy.unverifiedFallbackMax === 'number'
       ? Math.max(1, Math.min(policy.maxRequests, policy.unverifiedFallbackMax))
       : policy.maxRequests;
-  const identity = identityOverride
-    ? identityOverride
+  const identity = explicitIdentity
+    ? explicitIdentity
     : identitySuffix
       ? `${ipInfo.rateLimitIdentity}:${identitySuffix}`
       : ipInfo.rateLimitIdentity;

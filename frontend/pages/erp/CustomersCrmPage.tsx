@@ -3,7 +3,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   BadgeCheck,
-  Building2,
   CheckCircle2,
   FilePlus2,
   GitMerge,
@@ -25,11 +24,6 @@ import {
   UserMinus,
   Users,
 } from 'lucide-react';
-import type { WholesaleShop } from '../../../shared/cscTypes';
-import {
-  WholesaleShopsPanel,
-  isWholesaleShopComplete,
-} from '../../components/crm/WholesaleShopsPanel';
 import { lpgApi, isLpgEndpointNotFoundError } from '../../services/lpgApi';
 import {
   CustomerSegment,
@@ -287,13 +281,8 @@ export const CustomersCrmPage: React.FC<CustomersCrmPageProps> = ({
     sameAsMobile: true,
     permanentAddress: '',
     segment: 'Regular' as CustomerSegment,
-    customerType: 'Individual' as 'Individual' | 'Wholesale',
-    wholesaleShopId: '',
-    wholesaleShopCode: '',
     overrideDuplicateReason: '',
   };
-  const [crmView, setCrmView] = useState<'customers' | 'wholesale'>('customers');
-  const [registeredWholesaleShops, setRegisteredWholesaleShops] = useState<WholesaleShop[]>([]);
   const [form, setForm] = useState(() => {
     const saved = loadFormDraft<typeof defaultRegForm>(crmDraftKey);
     return saved ? { ...defaultRegForm, ...saved } : defaultRegForm;
@@ -969,9 +958,6 @@ export const CustomersCrmPage: React.FC<CustomersCrmPageProps> = ({
       sameAsMobile: true,
       permanentAddress: '',
       segment: 'Regular',
-      customerType: 'Individual',
-      wholesaleShopId: '',
-      wholesaleShopCode: '',
       overrideDuplicateReason: '',
     });
     setSelectedPhoto(null);
@@ -1016,21 +1002,13 @@ export const CustomersCrmPage: React.FC<CustomersCrmPageProps> = ({
     const panErr = validatePanNumber(form.panNumber, false);
     if (panErr) nextErrors.panNumber = panErr;
 
-    if (form.customerType === 'Wholesale') {
-      const linkedShop = registeredWholesaleShops.find((s) => s.id === form.wholesaleShopId);
-      if (!form.wholesaleShopId || !isWholesaleShopComplete(linkedShop)) {
-        nextErrors.wholesaleShopId =
-          'Select or register a complete Wholesale Partner Shop before saving a Wholesale customer.';
-      }
-    }
-
     if (selectedPhoto) {
       const photoErr = validateCustomerPhotoFile(selectedPhoto.file);
       if (photoErr) nextErrors.photo = photoErr;
     }
 
     return nextErrors;
-  }, [form, selectedPhoto, registeredWholesaleShops]);
+  }, [form, selectedPhoto]);
 
   const hasFormValidationErrors = useMemo(() => {
     return Object.keys(validateRegistrationForm()).length > 0;
@@ -1413,11 +1391,6 @@ export const CustomersCrmPage: React.FC<CustomersCrmPageProps> = ({
         photoNicVerifiedAt: null,
         photoNicVerifiedBy: null,
         segment: form.segment || 'Regular',
-        customerType: form.customerType === 'Wholesale' ? 'Wholesale' : 'Individual',
-        wholesaleShopId:
-          form.customerType === 'Wholesale' ? form.wholesaleShopId || undefined : undefined,
-        wholesaleShopCode:
-          form.customerType === 'Wholesale' ? form.wholesaleShopCode || undefined : undefined,
         consents: CONSENT_LABELS.map((c) => ({
           category: c.key,
           granted: Boolean(newConsents[c.key]),
@@ -1445,15 +1418,6 @@ export const CustomersCrmPage: React.FC<CustomersCrmPageProps> = ({
         deletedAt: res.data.deletedAt ?? null,
         status: res.data.status || 'Active',
         segment: res.data.segment || form.segment || 'Regular',
-        customerType:
-          res.data.customerType ||
-          (form.customerType === 'Wholesale' ? 'Wholesale' : 'Individual'),
-        wholesaleShopId:
-          res.data.wholesaleShopId ||
-          (form.customerType === 'Wholesale' ? form.wholesaleShopId || undefined : undefined),
-        wholesaleShopCode:
-          res.data.wholesaleShopCode ||
-          (form.customerType === 'Wholesale' ? form.wholesaleShopCode || undefined : undefined),
         createdAt: res.data.createdAt || new Date().toISOString(),
       };
 
@@ -2899,55 +2863,7 @@ export const CustomersCrmPage: React.FC<CustomersCrmPageProps> = ({
         </div>
       </div>
 
-      {/* Customer Type Register Switcher (Individual vs Wholesale Partner Shops) */}
-      <div className="flex flex-wrap items-center justify-between gap-2 bg-white dark:bg-[#0B132B]/90 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-2">
-        <div className="inline-flex rounded-md border border-slate-200 dark:border-neutral-700 overflow-hidden bg-[#F4F6FA] dark:bg-[#070D1F]" role="tablist" aria-label="CRM Customer Type">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={crmView === 'customers'}
-            onClick={() => setCrmView('customers')}
-            className={`px-3 h-8 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
-              crmView === 'customers'
-                ? 'bg-[#0B132B] text-white dark:bg-[#0D2A6C]'
-                : 'text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800'
-            }`}
-          >
-            <Users className="h-3.5 w-3.5" />
-            <span>Individual Customers ({summaryMetrics.totalCustomers})</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={crmView === 'wholesale'}
-            onClick={() => setCrmView('wholesale')}
-            className={`px-3 h-8 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer border-l border-slate-200 dark:border-neutral-700 transition-colors ${
-              crmView === 'wholesale'
-                ? 'bg-[#0B132B] text-white dark:bg-[#0D2A6C]'
-                : 'text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800'
-            }`}
-          >
-            <Building2 className="h-3.5 w-3.5" />
-            <span>Registered Wholesale Partner Shops</span>
-          </button>
-        </div>
-        <span className="text-[11px] text-neutral-500">
-          {crmView === 'wholesale'
-            ? 'Wholesale PVC orders & Master Settings rate controls link directly to this register.'
-            : 'Switch to Wholesale Partner Shops to add or update partner shop records.'}
-        </span>
-      </div>
-
-      {crmView === 'wholesale' && (
-        <WholesaleShopsPanel
-          currentUser={currentUser}
-          onShowToast={onShowToast}
-          onShopsChange={setRegisteredWholesaleShops}
-        />
-      )}
-
       {/* Filters Bar */}
-      {crmView === 'customers' && (
       <div className="bg-white dark:bg-[#0B132B]/90 border border-slate-200 dark:border-slate-800 rounded-lg p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Customer status filters">
@@ -3066,9 +2982,7 @@ export const CustomersCrmPage: React.FC<CustomersCrmPageProps> = ({
           </div>
         </div>
       </div>
-      )}
 
-      {crmView === 'customers' && (
       <div className="bg-white dark:bg-[#0B132B]/90 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
         <SmartPaginationBar
           records={customers}
@@ -3125,7 +3039,6 @@ export const CustomersCrmPage: React.FC<CustomersCrmPageProps> = ({
           ariaLabel="CRM pagination bottom"
         />
       </div>
-      )}
 
       {/* Register Customer Modal */}
       <Modal
@@ -3895,65 +3808,7 @@ export const CustomersCrmPage: React.FC<CustomersCrmPageProps> = ({
                   <option value="General">General</option>
                 </select>
               </div>
-
-              <div className="sm:col-span-2">
-                <label htmlFor="crm-customer-type" className="block font-medium mb-1">
-                  Customer Type *
-                </label>
-                <select
-                  id="crm-customer-type"
-                  aria-label="Customer Type"
-                  value={form.customerType}
-                  onChange={(e) => {
-                    const nextType = e.target.value === 'Wholesale' ? 'Wholesale' : 'Individual';
-                    setForm({
-                      ...form,
-                      customerType: nextType,
-                      ...(nextType === 'Individual'
-                        ? { wholesaleShopId: '', wholesaleShopCode: '' }
-                        : {}),
-                    });
-                    setFieldErrors((prev) => ({ ...prev, wholesaleShopId: '' }));
-                  }}
-                  className="w-full h-9 px-3 border border-slate-300 dark:border-neutral-700 rounded bg-white dark:bg-[#070D1F]"
-                >
-                  <option value="Individual">Individual (Standard Registration &amp; PVC Flow)</option>
-                  <option value="Wholesale">Wholesale (Link Registered Partner Shop)</option>
-                </select>
-              </div>
             </div>
-
-            {form.customerType === 'Wholesale' && (
-              <div className="space-y-2 pt-1">
-                {fieldErrors.wholesaleShopId && (
-                  <p role="alert" className="text-[11px] text-[#E61C24] font-medium">
-                    {fieldErrors.wholesaleShopId}
-                  </p>
-                )}
-                <WholesaleShopsPanel
-                  compact
-                  currentUser={currentUser}
-                  onShowToast={onShowToast}
-                  selectedShopId={form.wholesaleShopId}
-                  onShopsChange={setRegisteredWholesaleShops}
-                  onSelectShop={(shop) => {
-                    setForm((prev) => ({
-                      ...prev,
-                      wholesaleShopId: shop.id,
-                      wholesaleShopCode: shop.shopCode,
-                      fullName: prev.fullName.trim() ? prev.fullName : shop.ownerName || shop.shopName,
-                      mobile: prev.mobile.trim() ? prev.mobile : String(shop.mobile || '').replace(/\D/g, '').slice(-10),
-                      whatsapp: prev.whatsapp.trim()
-                        ? prev.whatsapp
-                        : String(shop.whatsapp || shop.mobile || '').replace(/\D/g, '').slice(-10),
-                      village: prev.village.trim() ? prev.village : shop.address || '',
-                      pinCode: prev.pinCode.trim() ? prev.pinCode : shop.pinCode || '',
-                    }));
-                    setFieldErrors((prev) => ({ ...prev, wholesaleShopId: '' }));
-                  }}
-                />
-              </div>
-            )}
 
             <div className="border-t border-slate-200 dark:border-slate-800 pt-3">
               <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
