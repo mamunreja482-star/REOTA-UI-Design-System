@@ -12,7 +12,11 @@ import {
   isCustomerOtpConsentLocked,
   REASONS_REQUIRED_STATUSES,
 } from './erpStore.js';
-import { normalizeServiceName } from '../shared/serviceDedupe.js';
+import {
+  matchesServiceIdentifier,
+  mergeDuplicateServiceCategories,
+  normalizeServiceName,
+} from '../shared/serviceDedupe.js';
 import {
   WBSEDCL_SERVICE_ID,
   WBSEDCL_SERVICE_NAME,
@@ -4911,7 +4915,11 @@ export function registerErpRoutes(
   app.get('/api/erp/service-categories', requireAuth, (req: AuthedRequest, res) => {
     const actor = checkPerm(req, res, 'services', 'VIEW');
     if (!actor) return;
-    const sorted = [...erp.serviceCategories].sort(
+    const { categories: merged } = mergeDuplicateServiceCategories(
+      erp.serviceCategories,
+      erp.services
+    );
+    const sorted = [...merged].sort(
       (a, b) => (a.displayOrder ?? a.id) - (b.displayOrder ?? b.id)
     );
     return ok(res, sorted);
@@ -5529,11 +5537,26 @@ export function registerErpRoutes(
     return ok(res, erp.withServiceSerial(created), `Service ${created.serviceCode} created.`, 201);
   }));
 
+  app.get('/api/erp/services/:serviceId', requireAuth, (req: AuthedRequest, res) => {
+    const actor = checkPerm(req, res, 'services', 'VIEW');
+    if (!actor) return;
+    const rawId = req.params.serviceId;
+    const svc = erp.services.find((s) => !s.deletedAt && matchesServiceIdentifier(s, rawId));
+    if (svc) {
+      return ok(res, erp.withServiceSerial(svc));
+    }
+    const unified = req.app?.locals?.unifiedServicesStore?.getServiceById?.(rawId, true);
+    if (unified) {
+      return ok(res, unified);
+    }
+    return fail(res, 'Service not found.', 404);
+  });
+
   app.put('/api/erp/services/:serviceId', requireAuth, (req: AuthedRequest, res) => {
     const actor = checkPerm(req, res, 'services', 'EDIT');
     if (!actor) return;
 
-    const svc = erp.services.find((s) => s.serviceId === req.params.serviceId);
+    const svc = erp.services.find((s) => matchesServiceIdentifier(s, req.params.serviceId));
     if (!svc) return fail(res, 'Service not found.', 404);
 
     const b = req.body ?? {};
@@ -5729,7 +5752,7 @@ export function registerErpRoutes(
   app.patch('/api/erp/services/:serviceId/status', requireAuth, (req: AuthedRequest, res) => {
     const actor = checkPerm(req, res, 'services', 'EDIT');
     if (!actor) return;
-    const svc = erp.services.find((s) => s.serviceId === decodeURIComponent(req.params.serviceId));
+    const svc = erp.services.find((s) => matchesServiceIdentifier(s, req.params.serviceId));
     if (!svc) return fail(res, 'Service not found.', 404);
 
     const requested = String(req.body?.status ?? '');
@@ -5772,8 +5795,7 @@ export function registerErpRoutes(
     const actor = checkPerm(req, res, 'services', 'DELETE');
     if (!actor) return;
 
-    const serviceId = decodeURIComponent(req.params.serviceId);
-    const idx = erp.services.findIndex((s) => s.serviceId === serviceId || s.serviceCode === serviceId);
+    const idx = erp.services.findIndex((s) => matchesServiceIdentifier(s, req.params.serviceId));
     if (idx === -1) {
       return fail(res, 'Service not found.', 404);
     }
@@ -5872,7 +5894,7 @@ export function registerErpRoutes(
     const actor = checkPerm(req, res, 'services', 'EDIT');
     if (!actor) return;
 
-    const svc = erp.services.find((s) => s.serviceId === req.params.serviceId);
+    const svc = erp.services.find((s) => matchesServiceIdentifier(s, req.params.serviceId));
     if (!svc) return fail(res, 'Service not found.', 404);
 
     const { fields } = req.body ?? {};

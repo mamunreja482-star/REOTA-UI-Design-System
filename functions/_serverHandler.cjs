@@ -37654,6 +37654,115 @@ var ADDITIVE_PAN_TAX_SERVICE_NAMES = [
   "PAN Card Reprint",
   "PAN Card Find"
 ];
+function canonicalizeCategoryName(name) {
+  return String(name ?? "").trim().toLowerCase().replace(/\s*&\s*/g, " & ").replace(/\s+/g, " ").replace(/\s+services?$/i, "").trim();
+}
+function normalizeServiceIdentifierKey(raw) {
+  let str = String(raw ?? "").trim();
+  try {
+    str = decodeURIComponent(str);
+  } catch {
+  }
+  return str.trim().toLowerCase().replace(/[\s_]+/g, "-").replace(/-+/g, "-");
+}
+function matchesServiceIdentifier(svc, rawIdentifier) {
+  const target = String(rawIdentifier ?? "").trim();
+  if (!target) return false;
+  let decoded = target;
+  try {
+    decoded = decodeURIComponent(target).trim();
+  } catch {
+    decoded = target;
+  }
+  const upper = decoded.toUpperCase();
+  const normKey = normalizeServiceIdentifierKey(decoded);
+  const normName = normalizeServiceName(decoded);
+  const candidates = [
+    svc.serviceId,
+    svc.serviceCode,
+    svc.id !== void 0 ? String(svc.id) : void 0,
+    svc.cscServiceId,
+    svc.cscServiceCode,
+    svc.legacyCode
+  ];
+  for (const cand of candidates) {
+    if (!cand) continue;
+    const trimmed = String(cand).trim();
+    if (!trimmed) continue;
+    if (trimmed === decoded || trimmed.toUpperCase() === upper) return true;
+    if (normKey && normalizeServiceIdentifierKey(trimmed) === normKey) return true;
+  }
+  if (svc.name) {
+    if (normName && normalizeServiceName(svc.name) === normName) return true;
+    const nameSlug = normalizeServiceIdentifierKey(svc.name).replace(/[^a-z0-9-]+/g, "");
+    const querySlug = normKey.replace(/[^a-z0-9-]+/g, "");
+    if (nameSlug && querySlug && nameSlug.length >= 6 && nameSlug === querySlug) return true;
+  }
+  return false;
+}
+function mergeDuplicateServiceCategories(categories, services = []) {
+  const activeCountByCatId = /* @__PURE__ */ new Map();
+  for (const svc of services) {
+    if (!svc || svc.deletedAt) continue;
+    activeCountByCatId.set(svc.categoryId, (activeCountByCatId.get(svc.categoryId) || 0) + 1);
+  }
+  const grouped = /* @__PURE__ */ new Map();
+  const orderedKeys = [];
+  for (const cat of categories) {
+    if (!cat) continue;
+    const key = canonicalizeCategoryName(cat.name) || `__id_${cat.id}`;
+    const existing = grouped.get(key);
+    if (existing) {
+      existing.push(cat);
+    } else {
+      grouped.set(key, [cat]);
+      orderedKeys.push(key);
+    }
+  }
+  const keptCategories = [];
+  const redirectMap = /* @__PURE__ */ new Map();
+  const mergedGroups = [];
+  for (const key of orderedKeys) {
+    const group = grouped.get(key) || [];
+    if (group.length === 1) {
+      keptCategories.push(group[0]);
+      redirectMap.set(group[0].id, group[0]);
+      continue;
+    }
+    const sorted = [...group].sort((a, b) => {
+      const aActive = a.status === "archived" ? 0 : 1;
+      const bActive = b.status === "archived" ? 0 : 1;
+      if (aActive !== bActive) return bActive - aActive;
+      const aCount = activeCountByCatId.get(a.id) || 0;
+      const bCount = activeCountByCatId.get(b.id) || 0;
+      if (aCount !== bCount) return bCount - aCount;
+      const aHasServicesSuffix = /\bservices$/i.test(a.name.trim()) ? 1 : 0;
+      const bHasServicesSuffix = /\bservices$/i.test(b.name.trim()) ? 1 : 0;
+      if (aHasServicesSuffix !== bHasServicesSuffix) return bHasServicesSuffix - aHasServicesSuffix;
+      const aOrder = a.displayOrder ?? a.id;
+      const bOrder = b.displayOrder ?? b.id;
+      if (aOrder !== bOrder) return aOrder - bOrder;
+      return a.id - b.id;
+    });
+    const kept = sorted[0];
+    const removed = sorted.slice(1);
+    let reassignedServiceCount = 0;
+    keptCategories.push(kept);
+    redirectMap.set(kept.id, kept);
+    for (const rem of removed) {
+      redirectMap.set(rem.id, kept);
+      reassignedServiceCount += activeCountByCatId.get(rem.id) || 0;
+    }
+    mergedGroups.push({
+      canonicalKey: key,
+      kept,
+      removed,
+      reassignedServiceCount
+    });
+  }
+  keptCategories.sort((a, b) => (a.displayOrder ?? a.id) - (b.displayOrder ?? b.id) || a.id - b.id);
+  return { categories: keptCategories, redirectMap, mergedGroups };
+}
 
 // shared/servicesCatalog675.ts
 function getRawItems(rawCode) {
@@ -55770,7 +55879,7 @@ async function inspectAndBackupTombstoneChunks(stores) {
     generatedAt: (/* @__PURE__ */ new Date()).toISOString(),
     source: useFirestore ? "firestore" : "memory",
     projectId: cfg.projectId || null,
-    databaseId: cfg.databaseId || null,
+    databaseId: cfg.firestoreDatabaseId || null,
     quarantinedSections,
     manifestDoc,
     rawShardDocs,
@@ -71301,7 +71410,11 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
   app.get("/api/erp/service-categories", requireAuth, (req, res) => {
     const actor = checkPerm(req, res, "services", "VIEW");
     if (!actor) return;
-    const sorted = [...erp.serviceCategories].sort(
+    const { categories: merged } = mergeDuplicateServiceCategories(
+      erp.serviceCategories,
+      erp.services
+    );
+    const sorted = [...merged].sort(
       (a, b) => (a.displayOrder ?? a.id) - (b.displayOrder ?? b.id)
     );
     return ok(res, sorted);
@@ -71813,10 +71926,24 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
     req.app?.locals?.unifiedServicesStore?.syncFromErpService?.(created, actor.userId);
     return ok(res, erp.withServiceSerial(created), `Service ${created.serviceCode} created.`, 201);
   }));
+  app.get("/api/erp/services/:serviceId", requireAuth, (req, res) => {
+    const actor = checkPerm(req, res, "services", "VIEW");
+    if (!actor) return;
+    const rawId = req.params.serviceId;
+    const svc = erp.services.find((s2) => !s2.deletedAt && matchesServiceIdentifier(s2, rawId));
+    if (svc) {
+      return ok(res, erp.withServiceSerial(svc));
+    }
+    const unified = req.app?.locals?.unifiedServicesStore?.getServiceById?.(rawId, true);
+    if (unified) {
+      return ok(res, unified);
+    }
+    return fail(res, "Service not found.", 404);
+  });
   app.put("/api/erp/services/:serviceId", requireAuth, (req, res) => {
     const actor = checkPerm(req, res, "services", "EDIT");
     if (!actor) return;
-    const svc = erp.services.find((s2) => s2.serviceId === req.params.serviceId);
+    const svc = erp.services.find((s2) => matchesServiceIdentifier(s2, req.params.serviceId));
     if (!svc) return fail(res, "Service not found.", 404);
     const b = req.body ?? {};
     const now = (/* @__PURE__ */ new Date()).toISOString();
@@ -71971,7 +72098,7 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
   app.patch("/api/erp/services/:serviceId/status", requireAuth, (req, res) => {
     const actor = checkPerm(req, res, "services", "EDIT");
     if (!actor) return;
-    const svc = erp.services.find((s2) => s2.serviceId === decodeURIComponent(req.params.serviceId));
+    const svc = erp.services.find((s2) => matchesServiceIdentifier(s2, req.params.serviceId));
     if (!svc) return fail(res, "Service not found.", 404);
     const requested = String(req.body?.status ?? "");
     const nextStatus = ["Active", "Inactive", "Temporarily Suspended", "Archived"].includes(requested) ? requested : "Active";
@@ -72004,8 +72131,7 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
   app.delete("/api/erp/services/:serviceId", requireAuth, safeAsyncHandler(async (req, res) => {
     const actor = checkPerm(req, res, "services", "DELETE");
     if (!actor) return;
-    const serviceId = decodeURIComponent(req.params.serviceId);
-    const idx = erp.services.findIndex((s2) => s2.serviceId === serviceId || s2.serviceCode === serviceId);
+    const idx = erp.services.findIndex((s2) => matchesServiceIdentifier(s2, req.params.serviceId));
     if (idx === -1) {
       return fail(res, "Service not found.", 404);
     }
@@ -72092,7 +72218,7 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
   app.post("/api/erp/services/:serviceId/form-versions", requireAuth, (req, res) => {
     const actor = checkPerm(req, res, "services", "EDIT");
     if (!actor) return;
-    const svc = erp.services.find((s2) => s2.serviceId === req.params.serviceId);
+    const svc = erp.services.find((s2) => matchesServiceIdentifier(s2, req.params.serviceId));
     if (!svc) return fail(res, "Service not found.", 404);
     const { fields } = req.body ?? {};
     if (!Array.isArray(fields) || fields.length === 0) {
@@ -89250,10 +89376,12 @@ function sanitizeAppointmentForResponse(record) {
   return {
     ...safe,
     serviceItems,
+    services: serviceItems,
     totalServices,
     totalFee,
     totalDurationMinutes,
     totalCapacityUnits,
+    totalUnits: totalCapacityUnits,
     reservedSlots,
     slotStartTimeDisplay: formatTime12h(safe.slotStartTime),
     slotEndTimeDisplay: formatTime12h(safe.slotEndTime),
@@ -89342,11 +89470,16 @@ function buildConfirmationSlip(record, p3) {
     categoryName: record.categoryName,
     estimatedCharge: totalFee,
     serviceItems,
+    services: serviceItems,
     totalServices,
     totalFee,
     totalDurationMinutes,
     totalCapacityUnits,
+    totalUnits: totalCapacityUnits,
     reservedSlots: resolveRecordReservedSlots(record),
+    pastSlotOverride: Boolean(record.pastSlotOverride),
+    pastSlotOverrideReason: record.pastSlotOverrideReason || null,
+    overrideLabel: record.overrideLabel || (record.pastSlotOverride ? "Admin Override / Past Slot" : record.capacityOverride ? "Admin Override" : null),
     customerName: record.customerName,
     fatherOrHusbandName: record.fatherOrHusbandName || "",
     mobile: record.mobile,
@@ -89411,10 +89544,12 @@ function buildPublicConfirmationSlip(record, p3, options) {
     categoryName: full.categoryName,
     estimatedCharge: full.estimatedCharge,
     serviceItems: full.serviceItems,
+    services: full.serviceItems,
     totalServices: full.totalServices,
     totalFee: full.totalFee,
     totalDurationMinutes: full.totalDurationMinutes,
     totalCapacityUnits: full.totalCapacityUnits,
+    totalUnits: full.totalCapacityUnits,
     reservedSlots: full.reservedSlots,
     customerName: full.customerName,
     mobile: reveal ? record.mobile : maskMobile2(record.mobile),
@@ -89612,14 +89747,22 @@ function generateSlotsForDate(erp, dateStr, now = /* @__PURE__ */ new Date(), se
     const cursor = parseTimeToMinutes(raw.slotStartTime);
     const remainingSlotCap = Math.max(0, eff.maxCustomersPerSlot - slotBookedCount);
     let status = "AVAILABLE";
+    let availabilityReason = "AVAILABLE";
     if (!eff.bookingEnabled) {
       status = "CLOSED";
+      availabilityReason = "CLOSED";
     } else if (isPastDate || dateStr === todayIst && cursor < nowMinutesIst + eff.minAdvanceBookingMinutes) {
       status = "PAST";
+      availabilityReason = "PAST";
     } else if (!eff.isWorkingDay || eff.isClosed || !isWithinWindow) {
       status = "CLOSED";
-    } else if (slotBookedCount >= eff.maxCustomersPerSlot || remainingCapacity <= 0) {
+      availabilityReason = "CLOSED";
+    } else if (slotBookedCount >= eff.maxCustomersPerSlot) {
       status = "BOOKED";
+      availabilityReason = "SLOT_FULL";
+    } else if (remainingCapacity <= 0) {
+      status = "BOOKED";
+      availabilityReason = "DAY_FULL";
     }
     return {
       slotStartTime: raw.slotStartTime,
@@ -89629,9 +89772,10 @@ function generateSlotsForDate(erp, dateStr, now = /* @__PURE__ */ new Date(), se
       session: raw.session,
       label: raw.label,
       status,
+      availabilityReason,
       bookedCount: slotBookedCount,
       maxCustomersPerSlot: eff.maxCustomersPerSlot,
-      remainingSlotCapacity: status === "AVAILABLE" ? remainingSlotCap : 0,
+      remainingSlotCapacity: remainingSlotCap,
       capacityRemainingForDay: remainingCapacity,
       dailyCapacity: eff.dailyCapacity,
       ...slotBookings[0] ? { appointmentId: slotBookings[0].appointmentId } : {}
@@ -91132,7 +91276,8 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
         requiredDurationMinutes: totalDurationMinutes,
         baseSlotMinutes: effectiveBaseSlotMinutes,
         effectiveAdvanceDays: effectivePublicMax,
-        serviceLabel: service.name
+        serviceLabel: service.name,
+        allowPastSlotOverride: false
       });
       if (!validation.ok) {
         if (validation.code === "DAY_CLOSED") {
@@ -91185,17 +91330,25 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
         return { errorStatus: validation.statusCode, errorMessage: validation.message };
       }
       const requestedSlot = validation.slot;
-      const slotAllocations = validation.slotAllocations;
-      const duplicateBooking = findDuplicateActiveAppointment(erp, {
-        mobile: mobCheck.mobile,
-        serviceId: service.serviceId,
-        appointmentDate
-      });
-      if (duplicateBooking) {
+      if (dayInfo.isPastDate || requestedSlot.status === "PAST") {
         return {
-          errorStatus: 409,
-          errorMessage: `Duplicate booking prevented: Mobile ${mobCheck.mobile} already has an active appointment (${duplicateBooking.appointmentId} \xB7 Token ${duplicateBooking.tokenNumber}) for ${service.name} on ${formatDateDdMmYyyy(appointmentDate)}.`
+          errorStatus: 400,
+          errorMessage: "Selected time slot has already passed in IST. Past-slot booking is not allowed on the Public Portal."
         };
+      }
+      const slotAllocations = validation.slotAllocations;
+      for (const svc of resolvedServices) {
+        const duplicateBooking = findDuplicateActiveAppointment(erp, {
+          mobile: mobCheck.mobile,
+          serviceId: svc.serviceId,
+          appointmentDate
+        });
+        if (duplicateBooking) {
+          return {
+            errorStatus: 409,
+            errorMessage: `Duplicate booking prevented: Mobile ${mobCheck.mobile} already has an active appointment (${duplicateBooking.appointmentId} \xB7 Token ${duplicateBooking.tokenNumber}) for ${svc.name} on ${formatDateDdMmYyyy(appointmentDate)}.`
+          };
+        }
       }
       const prevDocSeq = structuredClone(p3.docSequence.exportState());
       const prefix = p3.globalConfig.prefixes.APPOINTMENT || "MAP";
@@ -91207,8 +91360,8 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
       const nowIso = (/* @__PURE__ */ new Date()).toISOString();
       const resolvedCustomerId = existingCustomerId || void 0;
       const resolvedReferenceNo = referenceNumber || void 0;
-      const computedSlotEndTime = formatMinutesToHHMM(
-        parseTimeToMinutes(requestedSlot.slotStartTime) + totalDurationMinutes
+      const computedSlotEndTime = validation.bookingEndTime || formatMinutesToHHMM(
+        parseTimeToMinutes(requestedSlot.slotStartTime) + Math.max(totalDurationMinutes, totalCapacityUnits * effectiveBaseSlotMinutes)
       );
       const trackingTokenExpiresAt = computeTrackingTokenExpiry(appointmentDate);
       const appUrl = resolveConfiguredAppBaseUrl();
@@ -120553,10 +120706,19 @@ var UnifiedServicesStore = class {
   }
   resolveCategoryForCsc(cscCat) {
     const normCat = normalizeServiceName(cscCat.name);
-    const existing = this.erp.serviceCategories.find(
-      (c) => c.code.toUpperCase() === cscCat.id.toUpperCase() || c.code.toUpperCase() === cscCat.code.toUpperCase() || normalizeServiceName(c.name) === normCat
+    const canonCat = canonicalizeCategoryName(cscCat.name);
+    const byName = this.erp.serviceCategories.find(
+      (c) => normalizeServiceName(c.name) === normCat || canonCat && canonicalizeCategoryName(c.name) === canonCat
     );
-    if (existing) return existing;
+    if (byName) return byName;
+    const bySemanticCode = this.erp.serviceCategories.find(
+      (c) => c.code.toUpperCase() === cscCat.code.toUpperCase()
+    );
+    if (bySemanticCode) return bySemanticCode;
+    const byIdIfCompatible = this.erp.serviceCategories.find(
+      (c) => c.code.toUpperCase() === cscCat.id.toUpperCase() && (!canonCat || canonicalizeCategoryName(c.name) === canonCat)
+    );
+    if (byIdIfCompatible) return byIdIfCompatible;
     const nextId = this.erp.serviceCategories.reduce((m, c) => Math.max(m, c.id), 0) + 1;
     const now = (/* @__PURE__ */ new Date()).toISOString();
     const created = {
@@ -120661,12 +120823,18 @@ var UnifiedServicesStore = class {
     return record;
   }
   listCategories(includeInactive = false) {
-    const cscCatByNorm = /* @__PURE__ */ new Map();
+    const cscCatByCanon = /* @__PURE__ */ new Map();
     for (const c of this.csc.categories) {
-      cscCatByNorm.set(normalizeServiceName(c.name), c);
+      cscCatByCanon.set(canonicalizeCategoryName(c.name) || normalizeServiceName(c.name), c);
     }
-    return this.erp.serviceCategories.filter((c) => includeInactive || c.status !== "archived").sort((a, b) => (a.displayOrder ?? a.id) - (b.displayOrder ?? b.id) || a.id - b.id).map((c) => {
-      const matchCsc = cscCatByNorm.get(normalizeServiceName(c.name));
+    const filtered = this.erp.serviceCategories.filter(
+      (c) => includeInactive || c.status !== "archived"
+    );
+    const { categories: merged } = mergeDuplicateServiceCategories(filtered, this.erp.services);
+    return merged.sort((a, b) => (a.displayOrder ?? a.id) - (b.displayOrder ?? b.id) || a.id - b.id).map((c) => {
+      const matchCsc = cscCatByCanon.get(
+        canonicalizeCategoryName(c.name) || normalizeServiceName(c.name)
+      );
       return {
         id: c.id,
         code: c.code,
@@ -120724,21 +120892,77 @@ var UnifiedServicesStore = class {
   getServiceById(idOrCode, includeInternalCost = false) {
     const target = String(idOrCode || "").trim();
     if (!target) return null;
-    const upper = target.toUpperCase();
     const byErp = this.erp.services.find(
-      (s2) => !s2.deletedAt && (s2.serviceId === target || s2.serviceCode.toUpperCase() === upper || String(s2.id) === target)
+      (s2) => !s2.deletedAt && matchesServiceIdentifier(s2, target)
     );
     if (byErp) {
       return this.toUnifiedService(byErp, { includeInternalCost });
     }
     const byCsc = this.csc.services.find(
-      (s2) => !this.csc.deletedServiceIds?.has?.(s2.id) && (s2.id === target || s2.code.toUpperCase() === upper)
+      (s2) => !this.csc.deletedServiceIds?.has?.(s2.id) && matchesServiceIdentifier(
+        {
+          id: s2.id,
+          serviceId: s2.id,
+          serviceCode: s2.code,
+          name: s2.name,
+          cscServiceId: s2.id,
+          cscServiceCode: s2.code
+        },
+        target
+      )
     );
     if (byCsc) {
       const erpMatch = this.findLinkedErpService(byCsc);
       if (erpMatch) {
         return this.toUnifiedService(erpMatch, { includeInternalCost });
       }
+      const cscCat = this.csc.categories.find((c) => c.id === byCsc.categoryId);
+      const serviceCharge = round2(Number(byCsc.serviceCharge ?? 0));
+      const govtFee = round2(Number(byCsc.govtFee ?? 0));
+      const total = round2(Number(byCsc.totalAmount ?? serviceCharge + govtFee));
+      const slaDays = 3;
+      const isActive = byCsc.active !== false && byCsc.availability === "Available";
+      return {
+        id: byCsc.id,
+        serviceId: byCsc.id,
+        service_code: byCsc.code,
+        serviceCode: byCsc.code,
+        serialNumber: "0",
+        name: byCsc.name,
+        category_id: 0,
+        categoryId: 0,
+        categoryCode: cscCat?.code || byCsc.categoryId || "CAT-00",
+        categoryName: cscCat?.name || byCsc.categoryName || "General Services",
+        subcategory_id: null,
+        subcategoryId: void 0,
+        subcategoryName: byCsc.subGroup,
+        subGroup: byCsc.subGroup,
+        price: total,
+        serviceCharge,
+        govtFee,
+        additionalCharges: 0,
+        customerCharge: total,
+        totalCustomerCharge: total,
+        unitType: byCsc.unitType || "Per Application",
+        rateConfigured: Boolean(byCsc.rateConfigured || total > 0 || serviceCharge > 0 || govtFee > 0),
+        sla_days: slaDays,
+        slaDays,
+        slaSummary: `Standard ${slaDays} day(s)`,
+        active: isActive,
+        status: isActive ? "Active" : "Inactive",
+        availability: byCsc.availability || (isActive ? "Available" : "Unavailable"),
+        description: byCsc.description || "",
+        requiredDocuments: (byCsc.requiredDocs || []).map((doc, idx) => ({
+          id: `doc-${idx + 1}`,
+          name: doc,
+          mandatory: true
+        })),
+        cscServiceId: byCsc.id,
+        cscServiceCode: byCsc.code,
+        displayOrder: 9999,
+        appointmentBookingEnabled: true,
+        updatedAt: byCsc.updatedAt
+      };
     }
     return null;
   }

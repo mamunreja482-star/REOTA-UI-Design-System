@@ -349,10 +349,12 @@ function sanitizeAppointmentForResponse(record: AppointmentRecord) {
   return {
     ...safe,
     serviceItems,
+    services: serviceItems,
     totalServices,
     totalFee,
     totalDurationMinutes,
     totalCapacityUnits,
+    totalUnits: totalCapacityUnits,
     reservedSlots,
     slotStartTimeDisplay: formatTime12h(safe.slotStartTime),
     slotEndTimeDisplay: formatTime12h(safe.slotEndTime),
@@ -475,11 +477,16 @@ function buildConfirmationSlip(
     categoryName: record.categoryName,
     estimatedCharge: totalFee,
     serviceItems,
+    services: serviceItems,
     totalServices,
     totalFee,
     totalDurationMinutes,
     totalCapacityUnits,
+    totalUnits: totalCapacityUnits,
     reservedSlots: resolveRecordReservedSlots(record),
+    pastSlotOverride: Boolean(record.pastSlotOverride),
+    pastSlotOverrideReason: record.pastSlotOverrideReason || null,
+    overrideLabel: record.overrideLabel || (record.pastSlotOverride ? 'Admin Override / Past Slot' : record.capacityOverride ? 'Admin Override' : null),
     customerName: record.customerName,
     fatherOrHusbandName: record.fatherOrHusbandName || '',
     mobile: record.mobile,
@@ -551,10 +558,12 @@ function buildPublicConfirmationSlip(
     categoryName: full.categoryName,
     estimatedCharge: full.estimatedCharge,
     serviceItems: full.serviceItems,
+    services: full.serviceItems,
     totalServices: full.totalServices,
     totalFee: full.totalFee,
     totalDurationMinutes: full.totalDurationMinutes,
     totalCapacityUnits: full.totalCapacityUnits,
+    totalUnits: full.totalCapacityUnits,
     reservedSlots: full.reservedSlots,
     customerName: full.customerName,
     mobile: reveal ? record.mobile : maskMobile(record.mobile),
@@ -850,14 +859,22 @@ export function generateSlotsForDate(
     const remainingSlotCap = Math.max(0, eff.maxCustomersPerSlot - slotBookedCount);
 
     let status: AppointmentSlotInfo['status'] = 'AVAILABLE';
+    let availabilityReason: NonNullable<AppointmentSlotInfo['availabilityReason']> = 'AVAILABLE';
     if (!eff.bookingEnabled) {
       status = 'CLOSED';
+      availabilityReason = 'CLOSED';
     } else if (isPastDate || (dateStr === todayIst && cursor < nowMinutesIst + eff.minAdvanceBookingMinutes)) {
       status = 'PAST';
+      availabilityReason = 'PAST';
     } else if (!eff.isWorkingDay || eff.isClosed || !isWithinWindow) {
       status = 'CLOSED';
-    } else if (slotBookedCount >= eff.maxCustomersPerSlot || remainingCapacity <= 0) {
+      availabilityReason = 'CLOSED';
+    } else if (slotBookedCount >= eff.maxCustomersPerSlot) {
       status = 'BOOKED';
+      availabilityReason = 'SLOT_FULL';
+    } else if (remainingCapacity <= 0) {
+      status = 'BOOKED';
+      availabilityReason = 'DAY_FULL';
     }
 
     return {
@@ -868,9 +885,10 @@ export function generateSlotsForDate(
       session: raw.session,
       label: raw.label,
       status,
+      availabilityReason,
       bookedCount: slotBookedCount,
       maxCustomersPerSlot: eff.maxCustomersPerSlot,
-      remainingSlotCapacity: status === 'AVAILABLE' ? remainingSlotCap : 0,
+      remainingSlotCapacity: remainingSlotCap,
       capacityRemainingForDay: remainingCapacity,
       dailyCapacity: eff.dailyCapacity,
       ...(slotBookings[0] ? { appointmentId: slotBookings[0].appointmentId } : {}),
@@ -2759,6 +2777,7 @@ export function registerAppointmentRoutes(
         baseSlotMinutes: effectiveBaseSlotMinutes,
         effectiveAdvanceDays: effectivePublicMax,
         serviceLabel: service.name,
+        allowPastSlotOverride: false,
       });
       if (!validation.ok) {
         if (validation.code === 'DAY_CLOSED') {
@@ -2814,18 +2833,26 @@ export function registerAppointmentRoutes(
       }
 
       const requestedSlot = validation.slot;
+      if (dayInfo.isPastDate || requestedSlot.status === 'PAST') {
+        return {
+          errorStatus: 400,
+          errorMessage: 'Selected time slot has already passed in IST. Past-slot booking is not allowed on the Public Portal.',
+        };
+      }
       const slotAllocations = validation.slotAllocations;
 
-      const duplicateBooking = findDuplicateActiveAppointment(erp, {
-        mobile: mobCheck.mobile,
-        serviceId: service.serviceId,
-        appointmentDate,
-      });
-      if (duplicateBooking) {
-        return {
-          errorStatus: 409,
-          errorMessage: `Duplicate booking prevented: Mobile ${mobCheck.mobile} already has an active appointment (${duplicateBooking.appointmentId} · Token ${duplicateBooking.tokenNumber}) for ${service.name} on ${formatDateDdMmYyyy(appointmentDate)}.`,
-        };
+      for (const svc of resolvedServices) {
+        const duplicateBooking = findDuplicateActiveAppointment(erp, {
+          mobile: mobCheck.mobile,
+          serviceId: svc.serviceId,
+          appointmentDate,
+        });
+        if (duplicateBooking) {
+          return {
+            errorStatus: 409,
+            errorMessage: `Duplicate booking prevented: Mobile ${mobCheck.mobile} already has an active appointment (${duplicateBooking.appointmentId} · Token ${duplicateBooking.tokenNumber}) for ${svc.name} on ${formatDateDdMmYyyy(appointmentDate)}.`,
+          };
+        }
       }
 
       const prevDocSeq = structuredClone(p3.docSequence.exportState());
@@ -2841,8 +2868,8 @@ export function registerAppointmentRoutes(
       const resolvedCustomerId = existingCustomerId || undefined;
       const resolvedReferenceNo = referenceNumber || undefined;
 
-      const computedSlotEndTime = formatMinutesToHHMM(
-        parseTimeToMinutes(requestedSlot.slotStartTime) + totalDurationMinutes
+      const computedSlotEndTime = validation.bookingEndTime || formatMinutesToHHMM(
+        parseTimeToMinutes(requestedSlot.slotStartTime) + Math.max(totalDurationMinutes, totalCapacityUnits * effectiveBaseSlotMinutes)
       );
       const trackingTokenExpiresAt = computeTrackingTokenExpiry(appointmentDate);
       const appUrl = resolveConfiguredAppBaseUrl();

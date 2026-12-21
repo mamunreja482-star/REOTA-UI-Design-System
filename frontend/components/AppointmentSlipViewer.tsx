@@ -1,4 +1,5 @@
 import React, { useCallback, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertCircle,
   Download,
@@ -19,6 +20,7 @@ import {
 } from '../services/formatters';
 import { Button } from './Button';
 import { AppointmentConfirmationSlipCard } from './AppointmentConfirmationSlipCard';
+import { triggerIsolatedA4Print } from '../services/printAcknowledgement';
 
 export interface AppointmentSlipViewerProps {
   mode: 'public' | 'staff';
@@ -178,9 +180,10 @@ export const AppointmentSlipViewer: React.FC<AppointmentSlipViewerProps> = ({
   );
 
   const handlePrint = useCallback(() => {
-    if (typeof window !== 'undefined') {
-      window.print();
-    }
+    void triggerIsolatedA4Print({
+      containerId: 'print-acknowledgement',
+      bodyClass: 'mun-printing-acknowledgement',
+    });
   }, []);
 
   const handleDownloadPdf = useCallback(async () => {
@@ -588,6 +591,18 @@ export const AppointmentSlipViewer: React.FC<AppointmentSlipViewerProps> = ({
               </div>
             </div>
           )}
+          {typeof document !== 'undefined' &&
+            createPortal(
+              <div id="print-acknowledgement" aria-hidden="true">
+                <AppointmentConfirmationSlipCard
+                  slip={activeMatch.slip}
+                  expectedAppUrl={expectedAppUrl}
+                  showLegacyAuditDetail={mode === 'staff'}
+                  className="mun-print-sheet"
+                />
+              </div>,
+              document.body
+            )}
         </div>
       )}
     </div>

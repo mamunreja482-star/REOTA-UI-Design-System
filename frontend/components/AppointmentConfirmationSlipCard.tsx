@@ -158,6 +158,15 @@ export const AppointmentConfirmationSlipCard: React.FC<AppointmentConfirmationSl
       record?.totalCapacityUnits ??
       Math.max(1, serviceItems.reduce((sum, item) => sum + Number(item.capacityUnits || 1), 0))
   );
+  const overrideLabel =
+    record?.overrideLabel ||
+    (slip as { overrideLabel?: string | null } | null | undefined)?.overrideLabel ||
+    (record?.pastSlotOverride ? 'Admin Override / Past Slot' : record?.capacityOverride ? 'Admin Override' : '');
+  const overrideReason =
+    record?.pastSlotOverrideReason ||
+    record?.capacityOverrideReason ||
+    (slip as { pastSlotOverrideReason?: string | null } | null | undefined)?.pastSlotOverrideReason ||
+    '';
 
   const effectiveQrRaw = qrPayloadOverride || slip?.qrPayload || record?.qrPayload || '';
   const [qrDataUrl, setQrDataUrl] = useState('');
@@ -326,12 +335,18 @@ export const AppointmentConfirmationSlipCard: React.FC<AppointmentConfirmationSl
                 ))}
               </div>
             )}
+            {overrideLabel && (
+              <div className="mt-1.5 inline-block px-2 py-0.5 rounded border border-amber-500 bg-amber-50 text-amber-900 font-semibold text-[10px]">
+                {overrideLabel}
+                {showLegacyAuditDetail && overrideReason ? ` — ${overrideReason}` : ''}
+              </div>
+            )}
             <div className="text-neutral-700 mt-1">{bookingSource}</div>
           </div>
         </div>
 
         {/* Services Box */}
-        <div className="p-3 rounded-lg border border-slate-200 bg-white space-y-2">
+        <div className="p-3 rounded-lg border border-slate-200 bg-white space-y-2 print-avoid-break">
           <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-slate-200">
             <span className="font-bold text-neutral-800">Services ({totalServices})</span>
             <span className="font-mono font-bold text-neutral-950 tabular-nums">
@@ -362,12 +377,17 @@ export const AppointmentConfirmationSlipCard: React.FC<AppointmentConfirmationSl
         </div>
 
         {/* Centered QR Code Box */}
-        <div className="flex justify-center">
-          <div className="text-center p-4 border border-slate-200 rounded-lg bg-slate-50/40 min-w-[200px]">
+        <div className="flex justify-center print-avoid-break">
+          <div
+            data-qr-box="true"
+            data-qr-state={qrDataUrl ? 'ready' : 'loading'}
+            className="text-center p-4 border border-slate-200 rounded-lg bg-slate-50/40 min-w-[200px] print-avoid-break"
+          >
             {qrDataUrl ? (
               <img
                 src={qrDataUrl}
                 alt={`QR code for ${appointmentId}`}
+                data-qr-ready="true"
                 className="h-32 w-32 mx-auto bg-white p-1 border border-slate-200 rounded"
               />
             ) : (
@@ -395,7 +415,7 @@ export const AppointmentConfirmationSlipCard: React.FC<AppointmentConfirmationSl
             <span className="text-[11px] text-neutral-500">Loading audit logs...</span>
           )}
         </div>
-        <div className="max-h-52 overflow-y-auto print:max-h-none divide-y divide-neutral-100 border border-slate-200 rounded-md">
+        <div className="max-h-52 overflow-y-auto print:max-h-none print:overflow-visible divide-y divide-neutral-100 border border-slate-200 rounded-md">
           {resolvedAuditEntries.map((ev, idx) => (
             <div
               key={ev.key || `${ev.action}-${idx}`}

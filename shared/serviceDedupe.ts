@@ -172,3 +172,180 @@ export const ADDITIVE_PAN_TAX_SERVICE_NAMES = [
   'PAN Card Reprint',
   'PAN Card Find',
 ] as const;
+
+export function canonicalizeCategoryName(name: unknown): string {
+  return String(name ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s*&\s*/g, ' & ')
+    .replace(/\s+/g, ' ')
+    .replace(/\s+services?$/i, '')
+    .trim();
+}
+
+export function normalizeServiceIdentifierKey(raw: unknown): string {
+  let str = String(raw ?? '').trim();
+  try {
+    str = decodeURIComponent(str);
+  } catch {
+    // Keep raw string if malformed percent sequence
+  }
+  return str
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_]+/g, '-')
+    .replace(/-+/g, '-');
+}
+
+export interface ServiceIdentifierLike {
+  id?: string | number;
+  serviceId?: string;
+  serviceCode?: string;
+  name?: string;
+  cscServiceId?: string;
+  cscServiceCode?: string;
+  legacyCode?: string;
+}
+
+export function matchesServiceIdentifier(
+  svc: ServiceIdentifierLike,
+  rawIdentifier: unknown
+): boolean {
+  const target = String(rawIdentifier ?? '').trim();
+  if (!target) return false;
+  let decoded = target;
+  try {
+    decoded = decodeURIComponent(target).trim();
+  } catch {
+    decoded = target;
+  }
+  const upper = decoded.toUpperCase();
+  const normKey = normalizeServiceIdentifierKey(decoded);
+  const normName = normalizeServiceName(decoded);
+
+  const candidates = [
+    svc.serviceId,
+    svc.serviceCode,
+    svc.id !== undefined ? String(svc.id) : undefined,
+    svc.cscServiceId,
+    svc.cscServiceCode,
+    svc.legacyCode,
+  ];
+  for (const cand of candidates) {
+    if (!cand) continue;
+    const trimmed = String(cand).trim();
+    if (!trimmed) continue;
+    if (trimmed === decoded || trimmed.toUpperCase() === upper) return true;
+    if (normKey && normalizeServiceIdentifierKey(trimmed) === normKey) return true;
+  }
+  if (svc.name) {
+    if (normName && normalizeServiceName(svc.name) === normName) return true;
+    const nameSlug = normalizeServiceIdentifierKey(svc.name).replace(/[^a-z0-9-]+/g, '');
+    const querySlug = normKey.replace(/[^a-z0-9-]+/g, '');
+    if (nameSlug && querySlug && nameSlug.length >= 6 && nameSlug === querySlug) return true;
+  }
+  return false;
+}
+
+export interface CategoryMergeCandidate {
+  id: number;
+  code: string;
+  name: string;
+  displayOrder?: number;
+  status?: string;
+}
+
+export interface ServiceCategoryLinkLike {
+  categoryId: number;
+  categoryName?: string;
+  deletedAt?: string | null;
+}
+
+export interface MergedCategoryGroup<T extends CategoryMergeCandidate> {
+  canonicalKey: string;
+  kept: T;
+  removed: T[];
+  reassignedServiceCount: number;
+}
+
+export function mergeDuplicateServiceCategories<
+  TCat extends CategoryMergeCandidate,
+  TSvc extends ServiceCategoryLinkLike = ServiceCategoryLinkLike,
+>(
+  categories: readonly TCat[],
+  services: readonly TSvc[] = []
+): {
+  categories: TCat[];
+  redirectMap: Map<number, TCat>;
+  mergedGroups: MergedCategoryGroup<TCat>[];
+} {
+  const activeCountByCatId = new Map<number, number>();
+  for (const svc of services) {
+    if (!svc || svc.deletedAt) continue;
+    activeCountByCatId.set(svc.categoryId, (activeCountByCatId.get(svc.categoryId) || 0) + 1);
+  }
+
+  const grouped = new Map<string, TCat[]>();
+  const orderedKeys: string[] = [];
+  for (const cat of categories) {
+    if (!cat) continue;
+    const key = canonicalizeCategoryName(cat.name) || `__id_${cat.id}`;
+    const existing = grouped.get(key);
+    if (existing) {
+      existing.push(cat);
+    } else {
+      grouped.set(key, [cat]);
+      orderedKeys.push(key);
+    }
+  }
+
+  const keptCategories: TCat[] = [];
+  const redirectMap = new Map<number, TCat>();
+  const mergedGroups: MergedCategoryGroup<TCat>[] = [];
+
+  for (const key of orderedKeys) {
+    const group = grouped.get(key) || [];
+    if (group.length === 1) {
+      keptCategories.push(group[0]);
+      redirectMap.set(group[0].id, group[0]);
+      continue;
+    }
+    const sorted = [...group].sort((a, b) => {
+      const aActive = a.status === 'archived' ? 0 : 1;
+      const bActive = b.status === 'archived' ? 0 : 1;
+      if (aActive !== bActive) return bActive - aActive;
+
+      const aCount = activeCountByCatId.get(a.id) || 0;
+      const bCount = activeCountByCatId.get(b.id) || 0;
+      if (aCount !== bCount) return bCount - aCount;
+
+      const aHasServicesSuffix = /\bservices$/i.test(a.name.trim()) ? 1 : 0;
+      const bHasServicesSuffix = /\bservices$/i.test(b.name.trim()) ? 1 : 0;
+      if (aHasServicesSuffix !== bHasServicesSuffix) return bHasServicesSuffix - aHasServicesSuffix;
+
+      const aOrder = a.displayOrder ?? a.id;
+      const bOrder = b.displayOrder ?? b.id;
+      if (aOrder !== bOrder) return aOrder - bOrder;
+
+      return a.id - b.id;
+    });
+    const kept = sorted[0];
+    const removed = sorted.slice(1);
+    let reassignedServiceCount = 0;
+    keptCategories.push(kept);
+    redirectMap.set(kept.id, kept);
+    for (const rem of removed) {
+      redirectMap.set(rem.id, kept);
+      reassignedServiceCount += activeCountByCatId.get(rem.id) || 0;
+    }
+    mergedGroups.push({
+      canonicalKey: key,
+      kept,
+      removed,
+      reassignedServiceCount,
+    });
+  }
+
+  keptCategories.sort((a, b) => (a.displayOrder ?? a.id) - (b.displayOrder ?? b.id) || a.id - b.id);
+  return { categories: keptCategories, redirectMap, mergedGroups };
+}

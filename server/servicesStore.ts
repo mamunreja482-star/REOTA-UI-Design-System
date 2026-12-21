@@ -4,7 +4,12 @@ import { ErpStore } from './erpStore.js';
 import { ErpService, ServiceCategory } from './erpTypes.js';
 import { Phase03Store } from './phase03Store.js';
 import { CscCategory, CscService, UnitType } from '../shared/cscTypes.js';
-import { normalizeServiceName } from '../shared/serviceDedupe.js';
+import {
+  canonicalizeCategoryName,
+  matchesServiceIdentifier,
+  mergeDuplicateServiceCategories,
+  normalizeServiceName,
+} from '../shared/serviceDedupe.js';
 import {
   UnifiedCatalogStats,
   UnifiedCategory,
@@ -81,13 +86,26 @@ export class UnifiedServicesStore {
 
   private resolveCategoryForCsc(cscCat: CscCategory): ServiceCategory {
     const normCat = normalizeServiceName(cscCat.name);
-    const existing = this.erp.serviceCategories.find(
+    const canonCat = canonicalizeCategoryName(cscCat.name);
+    // Match by exact or canonicalized category name FIRST to avoid CAT-14 / CAT-15 seed ID collisions
+    const byName = this.erp.serviceCategories.find(
       (c) =>
-        c.code.toUpperCase() === cscCat.id.toUpperCase() ||
-        c.code.toUpperCase() === cscCat.code.toUpperCase() ||
-        normalizeServiceName(c.name) === normCat
+        normalizeServiceName(c.name) === normCat ||
+        (canonCat && canonicalizeCategoryName(c.name) === canonCat)
     );
-    if (existing) return existing;
+    if (byName) return byName;
+
+    const bySemanticCode = this.erp.serviceCategories.find(
+      (c) => c.code.toUpperCase() === cscCat.code.toUpperCase()
+    );
+    if (bySemanticCode) return bySemanticCode;
+
+    const byIdIfCompatible = this.erp.serviceCategories.find(
+      (c) =>
+        c.code.toUpperCase() === cscCat.id.toUpperCase() &&
+        (!canonCat || canonicalizeCategoryName(c.name) === canonCat)
+    );
+    if (byIdIfCompatible) return byIdIfCompatible;
     const nextId =
       this.erp.serviceCategories.reduce((m, c) => Math.max(m, c.id), 0) + 1;
     const now = new Date().toISOString();
@@ -219,15 +237,20 @@ export class UnifiedServicesStore {
   }
 
   public listCategories(includeInactive = false): UnifiedCategory[] {
-    const cscCatByNorm = new Map<string, CscCategory>();
+    const cscCatByCanon = new Map<string, CscCategory>();
     for (const c of this.csc.categories) {
-      cscCatByNorm.set(normalizeServiceName(c.name), c);
+      cscCatByCanon.set(canonicalizeCategoryName(c.name) || normalizeServiceName(c.name), c);
     }
-    return this.erp.serviceCategories
-      .filter((c) => includeInactive || c.status !== 'archived')
+    const filtered = this.erp.serviceCategories.filter(
+      (c) => includeInactive || c.status !== 'archived'
+    );
+    const { categories: merged } = mergeDuplicateServiceCategories(filtered, this.erp.services);
+    return merged
       .sort((a, b) => (a.displayOrder ?? a.id) - (b.displayOrder ?? b.id) || a.id - b.id)
       .map((c) => {
-        const matchCsc = cscCatByNorm.get(normalizeServiceName(c.name));
+        const matchCsc = cscCatByCanon.get(
+          canonicalizeCategoryName(c.name) || normalizeServiceName(c.name)
+        );
         return {
           id: c.id,
           code: c.code,
@@ -306,14 +329,9 @@ export class UnifiedServicesStore {
   ): UnifiedService | null {
     const target = String(idOrCode || '').trim();
     if (!target) return null;
-    const upper = target.toUpperCase();
 
     const byErp = this.erp.services.find(
-      (s) =>
-        !s.deletedAt &&
-        (s.serviceId === target ||
-          s.serviceCode.toUpperCase() === upper ||
-          String(s.id) === target)
+      (s) => !s.deletedAt && matchesServiceIdentifier(s, target)
     );
     if (byErp) {
       return this.toUnifiedService(byErp, { includeInternalCost });
@@ -322,13 +340,70 @@ export class UnifiedServicesStore {
     const byCsc = this.csc.services.find(
       (s) =>
         !this.csc.deletedServiceIds?.has?.(s.id) &&
-        (s.id === target || s.code.toUpperCase() === upper)
+        matchesServiceIdentifier(
+          {
+            id: s.id,
+            serviceId: s.id,
+            serviceCode: s.code,
+            name: s.name,
+            cscServiceId: s.id,
+            cscServiceCode: s.code,
+          },
+          target
+        )
     );
     if (byCsc) {
       const erpMatch = this.findLinkedErpService(byCsc);
       if (erpMatch) {
         return this.toUnifiedService(erpMatch, { includeInternalCost });
       }
+      const cscCat = this.csc.categories.find((c) => c.id === byCsc.categoryId);
+      const serviceCharge = round2(Number(byCsc.serviceCharge ?? 0));
+      const govtFee = round2(Number(byCsc.govtFee ?? 0));
+      const total = round2(Number(byCsc.totalAmount ?? serviceCharge + govtFee));
+      const slaDays = 3;
+      const isActive = byCsc.active !== false && byCsc.availability === 'Available';
+      return {
+        id: byCsc.id,
+        serviceId: byCsc.id,
+        service_code: byCsc.code,
+        serviceCode: byCsc.code,
+        serialNumber: '0',
+        name: byCsc.name,
+        category_id: 0,
+        categoryId: 0,
+        categoryCode: cscCat?.code || byCsc.categoryId || 'CAT-00',
+        categoryName: cscCat?.name || byCsc.categoryName || 'General Services',
+        subcategory_id: null,
+        subcategoryId: undefined,
+        subcategoryName: byCsc.subGroup,
+        subGroup: byCsc.subGroup,
+        price: total,
+        serviceCharge,
+        govtFee,
+        additionalCharges: 0,
+        customerCharge: total,
+        totalCustomerCharge: total,
+        unitType: byCsc.unitType || 'Per Application',
+        rateConfigured: Boolean(byCsc.rateConfigured || total > 0 || serviceCharge > 0 || govtFee > 0),
+        sla_days: slaDays,
+        slaDays,
+        slaSummary: `Standard ${slaDays} day(s)`,
+        active: isActive,
+        status: isActive ? 'Active' : 'Inactive',
+        availability: byCsc.availability || (isActive ? 'Available' : 'Unavailable'),
+        description: byCsc.description || '',
+        requiredDocuments: (byCsc.requiredDocuments || []).map((doc, idx) => ({
+          id: `doc-${idx + 1}`,
+          name: doc,
+          mandatory: true,
+        })),
+        cscServiceId: byCsc.id,
+        cscServiceCode: byCsc.code,
+        displayOrder: 9999,
+        appointmentBookingEnabled: true,
+        updatedAt: byCsc.updatedAt,
+      };
     }
     return null;
   }

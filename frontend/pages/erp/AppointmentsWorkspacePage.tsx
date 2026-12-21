@@ -1,5 +1,6 @@
 import { deriveCustomerReferenceNo } from '../../../shared/referenceRegistry';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import QRCode from 'qrcode';
 import {
   AlertTriangle,
@@ -36,6 +37,7 @@ import {
   AppointmentSettings,
   AppointmentSlotsResponse,
 } from '../../services/appointmentApi';
+import { triggerIsolatedA4Print } from '../../services/printAcknowledgement';
 import { erpApi } from '../../services/erpApi';
 import { SecurityApiError } from '../../services/securityApi';
 import { extractFriendlyErrorMessage } from '../../services/firebase';
@@ -3627,7 +3629,17 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
             />
 
             <div className="flex justify-end gap-2 print:hidden">
-              <Button variant="outline" size="sm" onClick={() => window.print()} icon={<Printer className="h-3.5 w-3.5" />}>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  void triggerIsolatedA4Print({
+                    containerId: 'print-acknowledgement',
+                    bodyClass: 'mun-printing-acknowledgement',
+                  });
+                }}
+                icon={<Printer className="h-3.5 w-3.5" />}
+              >
                 Print
               </Button>
               <Button
@@ -3639,6 +3651,20 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
                 Download PDF Slip
               </Button>
             </div>
+
+            {typeof document !== 'undefined' &&
+              createPortal(
+                <div id="print-acknowledgement" aria-hidden="true">
+                  <AppointmentConfirmationSlipCard
+                    record={inspectTarget}
+                    auditLogs={inspectAuditLogs}
+                    auditLoading={inspectAuditLoading}
+                    showLegacyAuditDetail
+                    className="mun-print-sheet"
+                  />
+                </div>,
+                document.body
+              )}
           </div>
         )}
       </Modal>

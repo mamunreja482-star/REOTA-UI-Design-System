@@ -192,12 +192,23 @@
   }
 
   #print-acknowledgement .overflow-hidden,
-  #print-csc-receipt .overflow-hidden {
+  #print-acknowledgement .overflow-y-auto,
+  #print-acknowledgement .overflow-x-auto,
+  #print-csc-receipt .overflow-hidden,
+  #print-csc-receipt .overflow-y-auto,
+  #print-csc-receipt .overflow-x-auto {
     overflow: visible !important;
+    max-height: none !important;
   }
 
+  #print-acknowledgement .print-avoid-break,
   #print-acknowledgement img,
-  #print-csc-receipt img {
+  #print-acknowledgement svg,
+  #print-acknowledgement canvas,
+  #print-csc-receipt .print-avoid-break,
+  #print-csc-receipt img,
+  #print-csc-receipt svg,
+  #print-csc-receipt canvas {
     break-inside: avoid !important;
     page-break-inside: avoid !important;
   }

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertCircle,
   ArrowLeft,
@@ -28,6 +29,7 @@ import {
   PublicAppointmentConfig,
   PublicAppointmentServiceItem,
 } from '../services/appointmentApi';
+import { triggerIsolatedA4Print } from '../services/printAcknowledgement';
 import {
   AppointmentSlotSession,
   calculateCapacityUnits,
@@ -1144,7 +1146,12 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                 <Button
                   variant="outline"
                   size="sm"
-                  onClick={() => window.print()}
+                  onClick={() => {
+                    void triggerIsolatedA4Print({
+                      containerId: 'print-acknowledgement',
+                      bodyClass: 'mun-printing-acknowledgement',
+                    });
+                  }}
                   icon={<Printer className="h-3.5 w-3.5" />}
                 >
                   Print
@@ -1200,6 +1207,18 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
               slip={confirmedSlip}
               expectedAppUrl={expectedAppUrl}
             />
+
+            {typeof document !== 'undefined' &&
+              createPortal(
+                <div id="print-acknowledgement" aria-hidden="true">
+                  <AppointmentConfirmationSlipCard
+                    slip={confirmedSlip}
+                    expectedAppUrl={expectedAppUrl}
+                    className="mun-print-sheet"
+                  />
+                </div>,
+                document.body
+              )}
           </div>
         ) : tab === 'track' ? (
           /* PUBLIC TRACK & DOWNLOAD SLIP */

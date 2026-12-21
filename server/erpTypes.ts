@@ -1040,6 +1040,7 @@ export interface AppointmentSlotInfo {
   dailyCapacity: number;
   appointmentId?: string;
   baseSlotStatus?: 'AVAILABLE' | 'BOOKED' | 'PAST' | 'CLOSED';
+  availabilityReason?: 'AVAILABLE' | 'SLOT_FULL' | 'DAY_FULL' | 'PAST' | 'CLOSED';
   unavailableReason?: string;
   slotAllocations?: Array<{ slotStartTime: string; units: number }>;
 }

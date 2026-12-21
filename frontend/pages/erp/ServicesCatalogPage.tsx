@@ -34,6 +34,7 @@ import {
   ADDITIVE_PAN_TAX_SERVICE_NAMES,
   BUSINESS_TAX_CATEGORY_CODE,
   dedupeServicesByNormalizedName,
+  mergeDuplicateServiceCategories,
   normalizeServiceName,
 } from '../../../shared/serviceDedupe';
 import { computeCanonicalCatalogCounts } from '../../../shared/catalogStats';
@@ -302,7 +303,7 @@ export const ServicesCatalogPage: React.FC<ServicesCatalogPageProps> = ({
 
   // Merge API & Firestore strictly by newest timestamp while honoring all tombstones
   // (Never let older Firestore docs or pending latency-compensated snapshots revert newer saves)
-  const categories = useMemo(() => {
+  const categoryMergeResult = useMemo(() => {
     const filterCat = (c: ServiceCategoryItem) => !tombstones.deletedCategoryCodes.has(c.code);
     const map = new Map<string, ServiceCategoryItem>();
     for (const c of apiCategories) {
@@ -323,16 +324,25 @@ export const ServicesCatalogPage: React.FC<ServicesCatalogPageProps> = ({
         }
       }
     }
-    return Array.from(map.values()).sort(
+    const sorted = Array.from(map.values()).sort(
       (a, b) => (a.displayOrder ?? a.id) - (b.displayOrder ?? b.id) || a.id - b.id
     );
-  }, [apiCategories, fsCategories, activeSessionUid, firestoreAuthoritative, tombstones.deletedCategoryCodes]);
+    return mergeDuplicateServiceCategories(sorted, [...apiServices, ...fsServices]);
+  }, [apiCategories, fsCategories, apiServices, fsServices, activeSessionUid, firestoreAuthoritative, tombstones.deletedCategoryCodes]);
+
+  const categories = categoryMergeResult.categories;
+  const categoryRedirectMap = categoryMergeResult.redirectMap;
 
   const subcategories = useMemo(() => {
     const activeCatIds = new Set(categories.map((c) => c.id));
-    const filterSub = (sc: ServiceSubcategoryItem) =>
-      !tombstones.deletedSubcategoryCodes.has(sc.code) &&
-      (activeCatIds.size === 0 || activeCatIds.has(sc.categoryId));
+    const filterSub = (sc: ServiceSubcategoryItem) => {
+      const targetCat = categoryRedirectMap.get(sc.categoryId);
+      const effCatId = targetCat ? targetCat.id : sc.categoryId;
+      return (
+        !tombstones.deletedSubcategoryCodes.has(sc.code) &&
+        (activeCatIds.size === 0 || activeCatIds.has(effCatId))
+      );
+    };
 
     const map = new Map<string, ServiceSubcategoryItem>();
     for (const sc of apiSubcategories) {
@@ -409,7 +419,19 @@ export const ServicesCatalogPage: React.FC<ServicesCatalogPageProps> = ({
       }
     }
     const deduped = dedupeServicesByNormalizedName(Array.from(map.values())).masters;
-    return computeContinuousServiceSerials(deduped);
+    const remapped = deduped.map((svc) => {
+      const targetCat = categoryRedirectMap.get(svc.categoryId);
+      if (!targetCat || (targetCat.id === svc.categoryId && targetCat.name === svc.categoryName)) {
+        return svc;
+      }
+      // Preserve serviceId and serviceCode (MCS ID) intact while consolidating duplicate category labels
+      return {
+        ...svc,
+        categoryId: targetCat.id,
+        categoryName: targetCat.name,
+      };
+    });
+    return computeContinuousServiceSerials(remapped);
   }, [
     apiServices,
     fsServices,
@@ -417,6 +439,7 @@ export const ServicesCatalogPage: React.FC<ServicesCatalogPageProps> = ({
     firestoreAuthoritative,
     tombstones.deletedServiceIds,
     tombstones.deletedServiceCodes,
+    categoryRedirectMap,
   ]);
 
   // Filtering & Pagination state

@@ -982,7 +982,9 @@ export const ApplicationCreateWizard: React.FC<ApplicationCreateWizardProps> = (
     loadWbsedclConfig();
   }, [hasWbsedclSelected, loadWbsedclConfig]);
 
-  const flushSyncQueue = useCallback(async (silent = false) => {
+  const [confirmDiscardQueueId, setConfirmDiscardQueueId] = useState<string | null>(null);
+
+  const flushSyncQueue = useCallback(async (silent = false, targetQueueId?: string) => {
     const pending = loadApplicationSyncQueue();
     if (pending.length === 0) {
       setSyncQueue([]);
@@ -990,24 +992,35 @@ export const ApplicationCreateWizard: React.FC<ApplicationCreateWizardProps> = (
     }
     setSyncingQueue(true);
     try {
-      const result = await replayApplicationSyncQueue(async (item) => {
-        const res = await erpApi.createApplication(item.payload, {
-          idempotencyKey: item.idempotencyKey,
-        });
-        const savedApp = await saveApplicationToFirestore(res.data, {
-          isExplicitCreate: true,
-        });
-        for (const pay of savedApp.payments || []) {
-          await savePaymentToFirestore({ ...pay, applicationNo: savedApp.applicationNo }, savedApp);
-        }
-        return savedApp;
-      });
+      const result = await replayApplicationSyncQueue(
+        async (item) => {
+          const res = await erpApi.createApplication(item.payload, {
+            idempotencyKey: item.idempotencyKey,
+          });
+          const savedApp = await saveApplicationToFirestore(res.data, {
+            isExplicitCreate: true,
+          });
+          for (const pay of savedApp.payments || []) {
+            await savePaymentToFirestore({ ...pay, applicationNo: savedApp.applicationNo }, savedApp);
+          }
+          return savedApp;
+        },
+        undefined,
+        targetQueueId ? { targetQueueId } : undefined
+      );
       setSyncQueue(result.remaining);
       if (result.synced.length > 0 && !silent) {
         onShowToast(
           'success',
           `Synced ${result.synced.length} Queued Application${result.synced.length > 1 ? 's' : ''}`,
           result.synced.map((a) => a.applicationNo).join(', ')
+        );
+      }
+      if (result.conflicts.length > 0 && !silent) {
+        onShowToast(
+          'error',
+          `${result.conflicts.length} Conflict${result.conflicts.length > 1 ? 's' : ''} Need Review`,
+          result.conflicts[0].conflictReason || result.conflicts[0].lastError || 'Review before retrying.'
         );
       } else if (result.errors.length > 0 && !silent) {
         onShowToast(
@@ -1850,14 +1863,19 @@ export const ApplicationCreateWizard: React.FC<ApplicationCreateWizardProps> = (
   return (
     <div className="space-y-5 max-w-5xl">
       {syncQueue.length > 0 && (
-        <div className="p-3.5 rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50/90 dark:bg-amber-950/30 flex flex-wrap items-center justify-between gap-3 text-xs">
-          <div className="flex items-center gap-2 text-amber-900 dark:text-amber-200">
-            <WifiOff className="w-4 h-4 shrink-0" />
-            <span>
-              <strong>{syncQueue.length} application{syncQueue.length > 1 ? 's' : ''}</strong> queued offline and waiting to sync with backend/Firestore.
-            </span>
-          </div>
-          <div className="flex items-center gap-2">
+        <div className="p-3.5 rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50/90 dark:bg-amber-950/30 space-y-2.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2 text-amber-900 dark:text-amber-200">
+              <WifiOff className="w-4 h-4 shrink-0" />
+              <span>
+                <strong>{syncQueue.length} queued application{syncQueue.length > 1 ? 's' : ''}</strong> saved locally (deduplicated).
+                {syncQueue.some((i) => i.status === 'conflict') && (
+                  <span className="ml-1.5 font-semibold text-red-700 dark:text-red-300">
+                    {syncQueue.filter((i) => i.status === 'conflict').length} conflict(s) paused for review.
+                  </span>
+                )}
+              </span>
+            </div>
             <Button
               type="button"
               size="sm"
@@ -1866,18 +1884,83 @@ export const ApplicationCreateWizard: React.FC<ApplicationCreateWizardProps> = (
               onClick={() => flushSyncQueue(false)}
             >
               <RefreshCw className={`w-3.5 h-3.5 ${syncingQueue ? 'animate-spin' : ''}`} />
-              {syncingQueue ? 'Syncing...' : 'Sync Now'}
+              {syncingQueue ? 'Syncing...' : 'Retry All Safe'}
             </Button>
-            <button
-              type="button"
-              onClick={() => {
-                const next = removeQueuedApplicationSubmission(syncQueue[0].queueId);
-                setSyncQueue(next);
-              }}
-              className="text-[11px] underline text-amber-900 dark:text-amber-300 cursor-pointer"
-            >
-              Discard oldest
-            </button>
+          </div>
+          <div className="divide-y divide-amber-200/80 dark:divide-amber-900/60 border border-amber-200/80 dark:border-amber-900/60 rounded bg-white/80 dark:bg-[#0B132B]/70">
+            {syncQueue.map((item) => {
+              const badgeCls =
+                item.status === 'conflict'
+                  ? 'bg-red-100 text-red-800 dark:bg-red-950/60 dark:text-red-300'
+                  : item.status === 'failed'
+                    ? 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300'
+                    : item.status === 'retrying'
+                      ? 'bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-300'
+                      : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300';
+              const isConfirmingDiscard = confirmDiscardQueueId === item.queueId;
+              return (
+                <div key={item.queueId} className="px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${badgeCls}`}>
+                        {item.status}
+                      </span>
+                      <span className="font-semibold text-neutral-900 dark:text-white truncate">
+                        {item.customerName}
+                      </span>
+                      <span className="font-mono text-[10px] text-neutral-500">
+                        {item.serviceId} · {item.attempts} attempt{item.attempts === 1 ? '' : 's'}
+                      </span>
+                    </div>
+                    {(item.conflictReason || item.lastError) && (
+                      <div className="text-[11px] text-red-700 dark:text-red-300 break-words">
+                        {item.conflictReason || item.lastError}
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={syncingQueue}
+                      onClick={() => flushSyncQueue(false, item.queueId)}
+                      className="text-[11px] font-semibold text-[#0D2A6C] dark:text-blue-300 underline cursor-pointer disabled:opacity-50"
+                    >
+                      Retry
+                    </button>
+                    {isConfirmingDiscard ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next = removeQueuedApplicationSubmission(item.queueId);
+                            setSyncQueue(next);
+                            setConfirmDiscardQueueId(null);
+                          }}
+                          className="text-[11px] font-bold text-red-700 dark:text-red-300 underline cursor-pointer"
+                        >
+                          Confirm Discard
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDiscardQueueId(null)}
+                          className="text-[11px] text-neutral-600 dark:text-neutral-300 cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDiscardQueueId(item.queueId)}
+                        className="text-[11px] underline text-amber-900 dark:text-amber-300 cursor-pointer"
+                      >
+                        Discard
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </div>
       )}
