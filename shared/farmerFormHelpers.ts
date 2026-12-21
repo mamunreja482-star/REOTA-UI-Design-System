@@ -238,3 +238,79 @@ export function isFarmerIdFieldReadOnly(params: {
   const populated = resolveFarmerIdCustomerAutoFillValue(params.fieldKey, params.customer);
   return Boolean(populated && populated.trim().length > 0);
 }
+
+
+export function isFarmerLandServiceCandidate(service: {
+  serviceId?: string | null;
+  name?: string | null;
+  categoryCode?: string | null;
+  categoryName?: string | null;
+}): boolean {
+  if (isFarmerIdService(service.serviceId)) return true;
+  if (String(service.categoryCode || '').trim().toUpperCase() === 'CAT-22') return true;
+  const hay = [service.name, service.categoryName]
+    .map((v) => String(v || '').toLowerCase())
+    .join(' ');
+  return /\b(farmer|krishak|kisan|land|khatian|mouza|shasya\s*bima|agriculture|agricultural)\b/.test(hay);
+}
+
+export function shouldShowFarmerLandDetails(params: {
+  selectedServices: Array<{
+    serviceId?: string | null;
+    name?: string | null;
+    categoryCode?: string | null;
+    categoryName?: string | null;
+  }>;
+  activeFields: Array<{ fieldKey: string; enabled?: boolean }>;
+}): boolean {
+  const hasCandidate = (params.selectedServices || []).some((svc) => isFarmerLandServiceCandidate(svc));
+  if (!hasCandidate) return false;
+  const landSet = new Set<string>(FARMER_LAND_FIELD_KEYS);
+  return (params.activeFields || []).some(
+    (field) => field.enabled !== false && landSet.has(field.fieldKey)
+  );
+}
+
+export function sanitizeMouzaInput(value: unknown): string {
+  return String(value ?? '').toUpperCase().replace(/[^A-Z0-9 .,'/()-]/g, '').replace(/\s{2,}/g, ' ');
+}
+
+export function sanitizeJlNoInput(value: unknown): string {
+  return String(value ?? '').replace(/\D/g, '').slice(0, 4);
+}
+
+export function isValidJlNoValue(value: unknown): boolean {
+  const raw = String(value ?? '').trim();
+  if (!raw) return true;
+  return /^\d{1,4}$/.test(raw);
+}
+
+export function sanitizeKhatianInput(value: unknown, allowSubNo: boolean): string {
+  const raw = String(value ?? '');
+  if (!allowSubNo) {
+    return raw.replace(/\D/g, '').slice(0, 7);
+  }
+  const stripped = raw.replace(/[^0-9/]/g, '').replace(/^\/+/, '');
+  const slashIdx = stripped.indexOf('/');
+  if (slashIdx === -1) {
+    return stripped.replace(/\D/g, '').slice(0, 7);
+  }
+  const mainPart = stripped.slice(0, slashIdx).replace(/\D/g, '').slice(0, 7);
+  const subPart = stripped.slice(slashIdx + 1).replace(/\D/g, '').slice(0, 4);
+  return mainPart + '/' + subPart;
+}
+
+export function isValidKhatianValue(value: unknown, allowSubNo: boolean): boolean {
+  const raw = String(value ?? '').trim();
+  if (!raw) return true;
+  if (!allowSubNo) {
+    return /^\d{1,7}$/.test(raw);
+  }
+  return /^\d{1,7}(?:\/\d{1,4})?$/.test(raw);
+}
+
+export function shouldExpandDagDetails(value: unknown): boolean {
+  const raw = String(value ?? '');
+  if (!raw) return false;
+  return /[,;\n]/.test(raw) || raw.length > 36;
+}

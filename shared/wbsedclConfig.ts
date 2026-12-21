@@ -660,3 +660,35 @@ export function buildWbsedclApplicationSnapshot(params: {
     computedAt: now,
   };
 }
+
+
+export const WBSEDCL_DEFAULT_BILL_DATE = '2026-12-21';
+
+export function sanitizeWbsedclConsumerId(value: unknown): string {
+  return String(value ?? '').replace(/\D/g, '').slice(0, 9);
+}
+
+export function sanitizeWbsedclInstallationNo(value: unknown): string {
+  return String(value ?? '').replace(/\D/g, '').slice(0, 8);
+}
+
+export function applyWbsedclPaymentDefaults<T extends Record<string, unknown>>(formData: T): T & {
+  consumerId: string;
+  installationNo: string;
+  billDate: string;
+  installmentId: string;
+} {
+  const consumerId = sanitizeWbsedclConsumerId(formData.consumerId);
+  const rawInst = String(formData.installationNo ?? '').trim();
+  const installationNo = rawInst ? rawInst.replace(/\D/g, '') : consumerId;
+  const rawDate = String(formData.billDate ?? '').trim();
+  const billDate = rawDate || WBSEDCL_DEFAULT_BILL_DATE;
+  const installmentId = String(formData.installmentId ?? '').trim();
+  return {
+    ...formData,
+    consumerId,
+    installationNo,
+    billDate,
+    installmentId,
+  };
+}

@@ -1156,6 +1156,7 @@ export function registerAppointmentRoutes(
   onPersistRuntime?: () => void,
   rateLimitOptions?: {
     enableRateLimit?: boolean;
+    enforceTrackCaptcha?: boolean;
     rateLimitBackend?: RateLimitBackend;
   }
 ) {

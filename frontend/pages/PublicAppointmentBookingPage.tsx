@@ -124,7 +124,6 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
     initialTrackAppointmentId || initialTrackToken ? 'track' : initialMode
   );
   const [config, setConfig] = useState<PublicAppointmentConfig | null>(null);
-  const [loadingConfig, setLoadingConfig] = useState(true);
   const [configError, setConfigError] = useState<string | null>(null);
 
   // 5-Step Wizard state (session-scoped draft via shared helper)
@@ -217,9 +216,6 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
 
   const loadConfig = useCallback(
     async (opts?: { silent?: boolean }) => {
-      if (!opts?.silent) {
-        setLoadingConfig(true);
-      }
       setConfigError(null);
       try {
         const cfg = await appointmentApi.getPublicConfig();
@@ -229,10 +225,6 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
       } catch (err) {
         if (!opts?.silent) {
           setConfigError(err instanceof Error ? err.message : 'Unable to load booking portal.');
-        }
-      } finally {
-        if (!opts?.silent) {
-          setLoadingConfig(false);
         }
       }
     },
@@ -296,9 +288,9 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
     });
   }, [config]);
 
-  const otpRequired = Boolean(config?.otpRequired);
+  const otpRequired = config ? Boolean(config.otpRequired) : true;
   const slotsRequireOtp = useMemo(
-    () => (config ? resolvePublicSlotsRequireOtp(config) : false),
+    () => (config ? resolvePublicSlotsRequireOtp(config) : true),
     [config]
   );
 
@@ -1059,11 +1051,7 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
       </header>
 
       <main className="flex-1 max-w-5xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8">
-        {loadingConfig ? (
-          <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-sm text-slate-500">
-            Loading MUN COMPUTER appointment desk configuration...
-          </div>
-        ) : configError ? (
+        {configError ? (
           <div className="bg-white border border-[#E61C24]/25 rounded-xl p-6 text-center space-y-3">
             <AlertCircle className="h-8 w-8 text-[#E61C24] mx-auto" />
             <div className="text-sm font-semibold text-[#0B132B]">{configError}</div>
@@ -1290,7 +1278,7 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
             />
           </div>
           </>
-        ) : !config?.publicBookingEnabled ? (
+        ) : config && !config.publicBookingEnabled ? (
           <div className="max-w-xl mx-auto bg-white border border-amber-200 rounded-xl p-6 text-center space-y-3">
             <AlertCircle className="h-9 w-9 text-amber-600 mx-auto" />
             <h2 className="text-base font-bold text-[#0B132B]">

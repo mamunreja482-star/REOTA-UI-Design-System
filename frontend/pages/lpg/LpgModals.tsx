@@ -11,7 +11,6 @@ import {
   type LpgDistributorRecord,
   type LpgDistributorStatus,
   type LpgKycStatus,
-  type LpgPortalReference,
 } from '../../../shared/lpgTypes';
 
 interface AddDistributorModalProps {
@@ -69,12 +68,12 @@ export const AddDistributorModal: React.FC<AddDistributorModalProps> = ({
         name: cleanName,
         phone: phone.trim(),
         areaCovered: areaCovered.trim(),
-        agencyType,
-        status,
         contactPerson: '',
         serviceWindow: '',
         notes: notes.trim(),
-      });
+        ...(agencyType ? { agencyType } : {}),
+        ...(status ? { status } : {}),
+      } as Parameters<typeof lpgApi.createDistributor>[0]);
       setCode('');
       setName('');
       setPhone('');
@@ -240,7 +239,15 @@ interface NewLpgConsumerModalProps {
   onCreated: (connection: LpgConnectionRecord) => Promise<void> | void;
 }
 
-function makeEmptyRef(refType: 'PRIMARY' | 'SECONDARY', idx: number): LpgPortalReference {
+interface LegacyPortalReference {
+  id: string;
+  label: string;
+  referenceValue: string;
+  refType: 'PRIMARY' | 'SECONDARY';
+  notes: string;
+}
+
+function makeEmptyRef(refType: 'PRIMARY' | 'SECONDARY', idx: number): LegacyPortalReference {
   return {
     id: `REF-${Date.now()}-${idx}`,
     label: refType === 'PRIMARY' ? 'Primary Portal Reference' : `Additional Reference ${idx}`,
@@ -279,7 +286,7 @@ export const NewLpgConsumerModal: React.FC<NewLpgConsumerModalProps> = ({
   const [appRegistrationStatus, setAppRegistrationStatus] = useState<LpgAppRegStatus>('Not Using App');
 
   // Section D — Portal references (PRIMARY + Add another)
-  const [portalRefs, setPortalRefs] = useState<LpgPortalReference[]>([makeEmptyRef('PRIMARY', 1)]);
+  const [portalRefs, setPortalRefs] = useState<LegacyPortalReference[]>([makeEmptyRef('PRIMARY', 1)]);
 
   // Section E — Status & follow-up
   const [followUpSlot, setFollowUpSlot] = useState('Morning (10 AM - 1 PM)');
@@ -344,7 +351,7 @@ export const NewLpgConsumerModal: React.FC<NewLpgConsumerModalProps> = ({
     setPortalRefs((prev) => [...prev, makeEmptyRef('SECONDARY', prev.length + 1)]);
   };
 
-  const handleUpdatePortalRef = (idx: number, patch: Partial<LpgPortalReference>) => {
+  const handleUpdatePortalRef = (idx: number, patch: Partial<LegacyPortalReference>) => {
     setPortalRefs((prev) => prev.map((item, i) => (i === idx ? { ...item, ...patch } : item)));
   };
 
@@ -401,7 +408,7 @@ export const NewLpgConsumerModal: React.FC<NewLpgConsumerModalProps> = ({
         remarks: remarks.trim(),
         smsConsent,
         whatsappConsent,
-      });
+      } as Parameters<typeof lpgApi.createConnection>[0]);
       setConsumerNumber('');
       setLpgId('');
       setSvNumber('');
@@ -571,7 +578,7 @@ export const NewLpgConsumerModal: React.FC<NewLpgConsumerModalProps> = ({
                   {distributors.map((d) => (
                     <option key={d.distributorId} value={d.distributorId}>
                       {d.code ? `[${d.code}] ` : ''}
-                      {d.name} ({d.agencyType ?? 'IOCL'})
+                      {d.name} ({(d as LpgDistributorRecord & { agencyType?: string }).agencyType ?? 'IOCL'})
                     </option>
                   ))}
                 </select>

@@ -33,7 +33,9 @@ export const LpgOverviewPanels: React.FC<LpgOverviewPanelsProps> = ({
   const activeRule = data.reminderRules[0];
   const pendingRefCount = data.bookings.filter((b) => b.refVerificationStatus === 'Pending Verification').length;
   const dueSoonCount = data.reminders.filter((r) => r.status !== 'Upcoming').length;
-  const stock = data.stock;
+  type LegacyStockVariant = { variant: string; filled: number; empty: number; varianceStatus: string };
+  type LegacyStockSummary = { overallStatus?: string; totals: { filled: number; empty: number }; variants: LegacyStockVariant[] };
+  const stock = (data as LpgOverviewPayload & { stock?: LegacyStockSummary }).stock;
 
   return (
     <div className="space-y-5">
