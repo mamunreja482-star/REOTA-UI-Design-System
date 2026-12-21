@@ -190,6 +190,7 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
 
   // Step 5: Submission & Confirmed Slip
   const bookingInFlightRef = useRef(false);
+  const slotRequestRef = useRef(0);
   const [bookingSubmitting, setBookingSubmitting] = useState(false);
   const [bookingError, setBookingError] = useState<string | null>(null);
   const [confirmedSlip, setConfirmedSlip] = useState<AppointmentConfirmationSlip | null>(null);
@@ -460,6 +461,13 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
     const digits = normalizeIndianMobile10(val).slice(0, 10);
     setMobile(digits);
     setOtpError(null);
+    if (digits !== mobile) {
+      setOtpChallengeId(null);
+      setOtpMaskedMobile(null);
+      setOtpCode('');
+      setOtpNotice(null);
+      setResendSeconds(0);
+    }
     if (otpProof && otpProof.verifiedPhone !== digits) {
       clearPublicOtpProof(bookingSessionId);
       setOtpProof(null);
@@ -579,6 +587,7 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
       if (slotsRequireOtp && !otpGate.unlocked) return;
       setLoadingSlots(true);
       setSlotsError(null);
+      const reqId = ++slotRequestRef.current;
       try {
         const data = await appointmentApi.getPublicSlots(dateVal, serviceIds, {
           mobile: cleanMobile10 || undefined,
@@ -586,6 +595,7 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
           bookingToken: otpProof?.bookingToken || undefined,
           bookingSessionId,
         });
+        if (reqId !== slotRequestRef.current) return;
         setSlotsData(data);
         setSelectedSlotStart((prevSlot) => {
           if (!prevSlot) return '';
@@ -595,6 +605,7 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
           return stillOpen ? prevSlot : '';
         });
       } catch (err) {
+        if (reqId !== slotRequestRef.current) return;
         const status = (err as { status?: number })?.status;
         if (status === 401 && slotsRequireOtp) {
           clearPublicOtpProof(bookingSessionId);
@@ -606,7 +617,7 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
         }
         setSlotsError(err instanceof Error ? err.message : 'Unable to load available time slots.');
       } finally {
-        setLoadingSlots(false);
+        if (reqId === slotRequestRef.current) setLoadingSlots(false);
       }
     },
     [slotsRequireOtp, otpGate.unlocked, cleanMobile10, otpProof, bookingSessionId]
@@ -774,17 +785,13 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
   );
   const maxDate = addIsoDays(minDate, effectiveAdvanceDays);
 
-  const firstAvailableSlot = useMemo(
-    () => slotsData?.slots.find((s) => s.status === 'AVAILABLE') ?? null,
-    [slotsData]
-  );
-
-  const effectiveSlotStart = selectedSlotStart || firstAvailableSlot?.slotStartTime || '';
-
-  const selectedSlotInfo = useMemo(
-    () => slotsData?.slots.find((s) => s.slotStartTime === effectiveSlotStart) ?? null,
-    [slotsData, effectiveSlotStart]
-  );
+  const selectedSlotInfo =
+    slotsData?.date === selectedDate
+      ? slotsData.slots.find(
+          (s) => s.slotStartTime === selectedSlotStart && s.status === 'AVAILABLE'
+        ) ?? null
+      : null;
+  const effectiveSlotStart = selectedSlotInfo?.slotStartTime ?? '';
 
   const classifySlotSession = (slot: {
     session?: string;
@@ -817,6 +824,7 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
 
   const handleBookAppointment = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (currentStep !== 5) return;
     if (bookingInFlightRef.current || bookingSubmitting) return;
     setBookingError(null);
 
@@ -953,6 +961,12 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
     void refreshUnifiedServices();
   };
 
+  const leaveSlip = (next: 'book' | 'track') => {
+    if (confirmedSlip && tab === 'book') resetForAnotherBooking();
+    setConfirmedSlip(null);
+    setTab(next);
+  };
+
   const step1Done =
     isValidIndianMobile10(cleanMobile10) &&
     customerName.trim().length >= 2 &&
@@ -1003,10 +1017,7 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
           <div className="flex items-center gap-2 shrink-0 flex-wrap">
             <button
               type="button"
-              onClick={() => {
-                setConfirmedSlip(null);
-                setTab('book');
-              }}
+              onClick={() => leaveSlip('book')}
               className={`px-3.5 py-2 text-xs font-semibold rounded-md border transition-colors whitespace-nowrap ${
                 tab === 'book'
                   ? 'bg-[#0B132B] text-white border-[#0B132B]'
@@ -1017,10 +1028,7 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
             </button>
             <button
               type="button"
-              onClick={() => {
-                setConfirmedSlip(null);
-                setTab('track');
-              }}
+              onClick={() => leaveSlip('track')}
               className={`px-3.5 py-2 text-xs font-semibold rounded-md border transition-colors whitespace-nowrap ${
                 tab === 'track'
                   ? 'bg-[#0B132B] text-white border-[#0B132B]'
@@ -1787,6 +1795,12 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                     </div>
                   )}
                 </div>
+
+                {bookingError && (
+                  <div role="alert" className="p-3 rounded-lg bg-[#E61C24]/5 border border-[#E61C24]/25 text-xs text-[#E61C24]">
+                    {bookingError}
+                  </div>
+                )}
 
                 {slotsRequireOtp && !otpGate.unlocked ? (
                   <div className="p-4 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-950 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
