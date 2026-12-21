@@ -893,6 +893,7 @@ export interface AppointmentAuditEntry {
     | 'BOOKED'
     | 'EDITED'
     | 'CAPACITY_OVERRIDE'
+    | 'PAST_SLOT_OVERRIDE'
     | 'ADVANCE_BOOKING_OVERRIDE'
     | 'RESCHEDULED'
     | 'STATUS_CHANGED'
@@ -923,6 +924,7 @@ export interface AppointmentSettings {
   minAdvanceBookingMinutes?: number; // default 30
   cancelCutoffMinutes?: number; // default 60
   maxCustomersPerSlot?: number; // default 1
+  slotCapMode?: 'FIXED_HOURS' | 'AUTO_EXTEND_HOURS' | 'AUTO_PARALLEL_CAPACITY';
   maxServicesPerAppointment?: number;
   perServiceSettings?: Record<string, ServiceAppointmentSetting>;
   holidays?: AppointmentHolidayRecord[];
@@ -965,6 +967,9 @@ export interface AppointmentRecord {
   assignedCounterCode?: string | null;
   capacityOverride?: boolean;
   capacityOverrideReason?: string | null;
+  pastSlotOverride?: boolean;
+  pastSlotOverrideReason?: string | null;
+  overrideLabel?: string | null;
   trackingTokenHash?: string;
   trackingTokenExpiresAt?: string;
   qrPayload?: string;

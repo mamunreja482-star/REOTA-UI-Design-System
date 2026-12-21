@@ -39907,6 +39907,87 @@ function generateOperatingDaySlots(params) {
   }
   return slots;
 }
+var MAX_AUTO_EXTEND_END_MINUTES = 23 * 60 + 45;
+var MAX_CUSTOMERS_PER_SLOT = 20;
+function resolveSlotCapMode(raw) {
+  if (raw === "AUTO_EXTEND_HOURS" || raw === "AUTO_PARALLEL_CAPACITY") {
+    return raw;
+  }
+  return "FIXED_HOURS";
+}
+function resolveDailyCapSlotPlan(params) {
+  const mode = resolveSlotCapMode(params.slotCapMode);
+  const baseMaxPerSlot = Math.max(
+    1,
+    Math.min(MAX_CUSTOMERS_PER_SLOT, Math.round(Number(params.maxCustomersPerSlot) || 1))
+  );
+  const targetDailyCap = Math.max(1, Math.trunc(Number(params.dailyCapacity) || 1));
+  const dur = Math.max(5, Math.min(240, Math.round(Number(params.slotDurationMinutes) || DEFAULT_SLOT_DURATION_MINUTES)));
+  const baseSlots = generateOperatingDaySlots({
+    startTime: params.startTime,
+    endTime: params.endTime,
+    slotDurationMinutes: dur,
+    lunchBreakEnabled: params.lunchBreakEnabled,
+    lunchStartTime: params.lunchStartTime,
+    lunchEndTime: params.lunchEndTime
+  });
+  let rawSlots = baseSlots;
+  let effectiveEndTime = normalizeTimeTo24h(params.endTime) || params.endTime;
+  let effectiveMaxCustomersPerSlot = baseMaxPerSlot;
+  const baseSupply = baseSlots.length * baseMaxPerSlot;
+  if (mode === "AUTO_PARALLEL_CAPACITY" && baseSlots.length > 0 && targetDailyCap > baseSupply) {
+    effectiveMaxCustomersPerSlot = Math.max(
+      baseMaxPerSlot,
+      Math.min(MAX_CUSTOMERS_PER_SLOT, Math.ceil(targetDailyCap / baseSlots.length))
+    );
+  } else if (mode === "AUTO_EXTEND_HOURS" && targetDailyCap > baseSupply) {
+    const startMin = parseTimeToMinutes(params.startTime);
+    const baseEndMin = parseTimeToMinutes(params.endTime);
+    if (Number.isFinite(startMin) && Number.isFinite(baseEndMin) && baseEndMin > startMin) {
+      const lunchEnabled = params.lunchBreakEnabled !== false;
+      const lunchStart = lunchEnabled ? parseTimeToMinutes(params.lunchStartTime || DEFAULT_LUNCH_START_TIME) : NaN;
+      const lunchEnd = lunchEnabled ? parseTimeToMinutes(params.lunchEndTime || DEFAULT_LUNCH_END_TIME) : NaN;
+      const hasValidLunch = lunchEnabled && Number.isFinite(lunchStart) && Number.isFinite(lunchEnd) && lunchEnd > lunchStart;
+      const extended = [...baseSlots];
+      const lastBaseEnd = baseSlots.length > 0 ? parseTimeToMinutes(baseSlots[baseSlots.length - 1].slotEndTime) : baseEndMin;
+      let cursor = Number.isFinite(lastBaseEnd) ? Math.max(lastBaseEnd, baseEndMin) : baseEndMin;
+      while (extended.length * baseMaxPerSlot < targetDailyCap && cursor + dur <= MAX_AUTO_EXTEND_END_MINUTES) {
+        const slotEnd = cursor + dur;
+        if (hasValidLunch && cursor < lunchEnd && slotEnd > lunchStart) {
+          cursor = Math.max(cursor + 1, lunchEnd);
+          continue;
+        }
+        const sStr = formatMinutesToHHMM(cursor);
+        const eStr = formatMinutesToHHMM(slotEnd);
+        const session = cursor < 12 * 60 ? "MORNING" : cursor >= 17 * 60 ? "EVENING" : "AFTERNOON";
+        extended.push({
+          slotStartTime: sStr,
+          slotEndTime: eStr,
+          label: formatSlotRange12h(sStr, eStr),
+          session
+        });
+        cursor = slotEnd;
+      }
+      rawSlots = extended;
+      if (extended.length > baseSlots.length) {
+        effectiveEndTime = extended[extended.length - 1].slotEndTime;
+      }
+    }
+  }
+  const slotUnitCapacity = rawSlots.length * effectiveMaxCustomersPerSlot;
+  return {
+    slotCapMode: mode,
+    baseSlots,
+    rawSlots,
+    baseSlotCount: baseSlots.length,
+    totalSlotCount: rawSlots.length,
+    extendedSlotsAdded: Math.max(0, rawSlots.length - baseSlots.length),
+    effectiveEndTime,
+    effectiveMaxCustomersPerSlot,
+    slotUnitCapacity,
+    shortfallUnits: Math.max(0, targetDailyCap - slotUnitCapacity)
+  };
+}
 function formatIsoDateDdMmYyyy(isoDate) {
   const raw = String(isoDate || "").trim();
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
@@ -40122,6 +40203,8 @@ function getAppointmentSlotAllocations(record, baseSlotMinutes, slots) {
 }
 function validateAppointmentSlotSelection(params) {
   const { dayInfo } = params;
+  const allowPastSlotOverride = Boolean(params.allowPastSlotOverride);
+  let usedPastSlotOverride = false;
   const requiredUnits = Math.max(1, Math.trunc(Number(params.requiredUnits) || 1));
   const baseSlotMinutes = Math.max(
     5,
@@ -40142,12 +40225,15 @@ function validateAppointmentSlotSelection(params) {
     };
   }
   if (dayInfo.isPastDate) {
-    return {
-      ok: false,
-      code: "PAST_DATE",
-      statusCode: 400,
-      message: "Cannot book appointments for past dates."
-    };
+    if (!allowPastSlotOverride) {
+      return {
+        ok: false,
+        code: "PAST_DATE",
+        statusCode: 400,
+        message: "Cannot book appointments for past dates."
+      };
+    }
+    usedPastSlotOverride = true;
   }
   if (dayInfo.isWorkingDay === false || dayInfo.isClosed) {
     return {
@@ -40157,7 +40243,7 @@ function validateAppointmentSlotSelection(params) {
       message: "Appointments are not available on this holiday. Please select another working day."
     };
   }
-  if (dayInfo.isWithinWindow === false) {
+  if (dayInfo.isWithinWindow === false && !(allowPastSlotOverride && dayInfo.isPastDate)) {
     const maxDays = Math.max(1, Math.trunc(Number(params.effectiveAdvanceDays) || 14));
     return {
       ok: false,
@@ -40190,12 +40276,15 @@ function validateAppointmentSlotSelection(params) {
   }
   const startSlot = dayInfo.slots[slotIndex];
   if (startSlot.status === "PAST") {
-    return {
-      ok: false,
-      code: "SLOT_PAST",
-      statusCode: 400,
-      message: "Selected time slot has already passed or is within the minimum advance booking cutoff. Choose an upcoming slot."
-    };
+    if (!allowPastSlotOverride) {
+      return {
+        ok: false,
+        code: "SLOT_PAST",
+        statusCode: 400,
+        message: "Selected time slot has already passed or is within the minimum advance booking cutoff. Choose an upcoming slot."
+      };
+    }
+    usedPastSlotOverride = true;
   }
   if (startSlot.status === "CLOSED") {
     return {
@@ -40250,13 +40339,24 @@ function validateAppointmentSlotSelection(params) {
       }
     }
     const rawStatus = check2.baseSlotStatus ?? check2.status;
-    if (rawStatus === "PAST" || rawStatus === "CLOSED") {
+    if (rawStatus === "CLOSED") {
       return {
         ok: false,
         code: "CONTIGUOUS_UNAVAILABLE",
         statusCode: 409,
-        message: `Selected time slot cannot fit ${requiredDurationMinutes} continuous minutes (${requiredUnits} unit${requiredUnits === 1 ? "" : "s"}) because ${formatTime12h(check2.slotStartTime)} IST is unavailable.`
+        message: `Selected time slot cannot fit ${requiredDurationMinutes} continuous minutes (${requiredUnits} unit${requiredUnits === 1 ? "" : "s"}) because ${formatTime12h(check2.slotStartTime)} IST is closed.`
       };
+    }
+    if (rawStatus === "PAST") {
+      if (!allowPastSlotOverride) {
+        return {
+          ok: false,
+          code: "CONTIGUOUS_UNAVAILABLE",
+          statusCode: 409,
+          message: `Selected time slot cannot fit ${requiredDurationMinutes} continuous minutes (${requiredUnits} unit${requiredUnits === 1 ? "" : "s"}) because ${formatTime12h(check2.slotStartTime)} IST is unavailable.`
+        };
+      }
+      usedPastSlotOverride = true;
     }
     const slotMax = Math.max(1, Math.trunc(Number(check2.maxCustomersPerSlot || defaultSlotMax)));
     const slotUsed = Math.max(0, Math.trunc(Number(check2.bookedCount || 0)));
@@ -40289,7 +40389,8 @@ function validateAppointmentSlotSelection(params) {
     bookingEndTime,
     requiredDurationMinutes,
     requiredUnits,
-    slotAllocations
+    slotAllocations,
+    ...usedPastSlotOverride ? { usedPastSlotOverride: true } : {}
   };
 }
 
@@ -88853,7 +88954,7 @@ function resolveEffectiveDaySchedule(settings, dateStr, serviceId) {
     isHoliday = false;
     isClosed = true;
   }
-  const rawSlots = generateOperatingDaySlots({
+  const baseRawSlots = generateOperatingDaySlots({
     startTime,
     endTime,
     slotDurationMinutes,
@@ -88864,17 +88965,37 @@ function resolveEffectiveDaySchedule(settings, dateStr, serviceId) {
   const hasCustomServiceDims = Boolean(
     svcSetting && (svcSetting.startTime || svcSetting.endTime || svcSetting.slotDurationMinutes || svcSetting.lunchBreakEnabled !== void 0 || svcSetting.maxCustomersPerSlot)
   );
-  const dailyCapacity = svcSetting?.dailyCapacity !== void 0 && Number.isFinite(Number(svcSetting.dailyCapacity)) ? Math.max(1, Math.trunc(Number(svcSetting.dailyCapacity))) : hasCustomServiceDims ? Math.max(1, rawSlots.length * maxCustomersPerSlot) : specialWorking && (specialWorking.customStartTime || specialWorking.customEndTime) ? Math.max(1, rawSlots.length * maxCustomersPerSlot) : Math.max(1, settings.dailyCapacity);
+  const dailyCapacity = svcSetting?.dailyCapacity !== void 0 && Number.isFinite(Number(svcSetting.dailyCapacity)) ? Math.max(1, Math.trunc(Number(svcSetting.dailyCapacity))) : hasCustomServiceDims ? Math.max(1, baseRawSlots.length * maxCustomersPerSlot) : specialWorking && (specialWorking.customStartTime || specialWorking.customEndTime) ? Math.max(1, baseRawSlots.length * maxCustomersPerSlot) : Math.max(1, settings.dailyCapacity);
+  const slotCapMode = resolveSlotCapMode(settings.slotCapMode);
+  const capPlan = resolveDailyCapSlotPlan({
+    startTime,
+    endTime,
+    slotDurationMinutes,
+    lunchBreakEnabled,
+    lunchStartTime,
+    lunchEndTime,
+    maxCustomersPerSlot,
+    dailyCapacity,
+    slotCapMode
+  });
   return {
     bookingEnabled,
     startTime,
-    endTime,
+    endTime: capPlan.effectiveEndTime,
+    baseEndTime: endTime,
     lunchBreakEnabled,
     lunchStartTime,
     lunchEndTime,
     slotDurationMinutes,
     workingDays,
-    maxCustomersPerSlot,
+    maxCustomersPerSlot: capPlan.effectiveMaxCustomersPerSlot,
+    baseMaxCustomersPerSlot: maxCustomersPerSlot,
+    slotCapMode: capPlan.slotCapMode,
+    baseSlotCount: capPlan.baseSlotCount,
+    totalSlotCount: capPlan.totalSlotCount,
+    extendedSlotsAdded: capPlan.extendedSlotsAdded,
+    slotUnitCapacity: capPlan.slotUnitCapacity,
+    shortfallUnits: capPlan.shortfallUnits,
     advanceBookingDays,
     minAdvanceBookingMinutes,
     dailyCapacity,
@@ -88884,7 +89005,7 @@ function resolveEffectiveDaySchedule(settings, dateStr, serviceId) {
     isSpecialWorkingDay,
     holidayInfo,
     closedReason,
-    rawSlots,
+    rawSlots: capPlan.rawSlots,
     serviceSettingsApplied: Boolean(svcSetting)
   };
 }
@@ -89010,6 +89131,15 @@ function generateSlotsForDate(erp, dateStr, now = /* @__PURE__ */ new Date(), se
     lunchEndTimeDisplay: formatTime12h(eff.lunchEndTime),
     slotDurationMinutes: eff.slotDurationMinutes,
     maxCustomersPerSlot: eff.maxCustomersPerSlot,
+    baseMaxCustomersPerSlot: eff.baseMaxCustomersPerSlot,
+    slotCapMode: eff.slotCapMode,
+    baseSlotCount: eff.baseSlotCount,
+    totalSlotCount: eff.totalSlotCount,
+    availableSlotsCount: slots.filter((s2) => s2.status === "AVAILABLE").length,
+    pastSlotsCount: slots.filter((s2) => s2.status === "PAST").length,
+    extendedSlotsAdded: eff.extendedSlotsAdded,
+    slotUnitCapacity: eff.slotUnitCapacity,
+    shortfallUnits: eff.shortfallUnits,
     minAdvanceBookingMinutes: eff.minAdvanceBookingMinutes,
     ...includeNextLookup ? { nextAvailableWorkingDate, nextAvailableSlot } : {},
     slots
@@ -90252,6 +90382,8 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
       requiredDurationMinutes: totalDurationMinutes,
       requiredUnits,
       slots: enrichedSlots,
+      allowPastSlotOverride: false,
+      isPublicPortal: true,
       publicMaxAdvanceDays: PUBLIC_MAX_ADVANCE_BOOKING_DAYS,
       publicSlotsRequireOtp: slotsRequireOtp,
       publicBookingEnabled: erp.appointmentSettings.publicBookingEnabled,
@@ -91507,6 +91639,7 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
       minAdvanceBookingMinutes: nextMinAdvance,
       cancelCutoffMinutes: nextCancelCutoff,
       maxCustomersPerSlot: nextMaxPerSlot,
+      slotCapMode: req.body?.slotCapMode !== void 0 ? resolveSlotCapMode(req.body.slotCapMode) : resolveSlotCapMode(cur.slotCapMode),
       perServiceSettings: cur.perServiceSettings || {},
       holidays: cur.holidays || [],
       updatedAt: (/* @__PURE__ */ new Date()).toISOString(),
@@ -91964,8 +92097,14 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
         ...validation.ok ? { slotAllocations: validation.slotAllocations } : { unavailableReason: validation.message }
       };
     });
+    const availableSlotsCount = enrichedSlots.filter((s2) => s2.status === "AVAILABLE").length;
+    const pastSlotsCount = enrichedSlots.filter((s2) => (s2.baseSlotStatus ?? s2.status) === "PAST").length;
+    const allowPastSlotOverride = actor.role !== "CUSTOMER";
     return ok4(res, {
       ...slotInfo,
+      availableSlotsCount,
+      pastSlotsCount,
+      allowPastSlotOverride,
       requiredDurationMinutes: totalDurationMinutes,
       requiredUnits,
       slots: enrichedSlots,
@@ -92047,6 +92186,8 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
     const targetSummaryDate = dateFilter && dateFilter !== "ALL" ? dateFilter : todayIst;
     const dateRecords = erp.appointments.filter((a) => a.appointmentDate === targetSummaryDate);
     const activeOnDate = dateRecords.filter((a) => !INACTIVE_SLOT_STATUSES.has(a.status));
+    const summarySlotInfo = generateSlotsForDate(erp, targetSummaryDate, /* @__PURE__ */ new Date(), serviceFilter && serviceFilter !== "ALL" ? serviceFilter : void 0, false, void 0, { ignoreAdvanceWindow: true });
+    const occupiedUnitsForDate = calculateDayBookedUnits(activeOnDate, targetSummaryDate);
     const staffList = securityStore.users.filter((u) => u.status === "ACTIVE" && ["ADMIN", "MANAGER", "STAFF", "EMPLOYEE"].includes(u.role)).map((u) => ({ userId: u.userId, fullName: u.fullName, role: u.role }));
     return ok4(res, {
       appointments: filtered,
@@ -92054,8 +92195,18 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
       summaryDate: targetSummaryDate,
       summary: {
         totalActiveForDate: activeOnDate.length,
-        dailyCapacity: erp.appointmentSettings.dailyCapacity,
-        remainingForDate: Math.max(0, erp.appointmentSettings.dailyCapacity - activeOnDate.length),
+        occupiedUnitsForDate,
+        remainingUnitsForDate: Math.max(0, summarySlotInfo.dailyCapacity - occupiedUnitsForDate),
+        dailyCapacity: summarySlotInfo.dailyCapacity,
+        remainingForDate: Math.max(0, summarySlotInfo.dailyCapacity - occupiedUnitsForDate),
+        totalSlotCount: summarySlotInfo.totalSlotCount,
+        baseSlotCount: summarySlotInfo.baseSlotCount,
+        availableSlotsCount: summarySlotInfo.availableSlotsCount,
+        pastSlotsCount: summarySlotInfo.pastSlotsCount,
+        slotUnitCapacity: summarySlotInfo.slotUnitCapacity,
+        shortfallUnits: summarySlotInfo.shortfallUnits,
+        slotCapMode: summarySlotInfo.slotCapMode,
+        maxCustomersPerSlot: summarySlotInfo.maxCustomersPerSlot,
         confirmedCount: dateRecords.filter((a) => a.status === "Confirmed").length,
         checkedInCount: dateRecords.filter((a) => a.status === "Checked In").length,
         waitingCount: dateRecords.filter((a) => a.status === "Waiting").length,
@@ -92093,7 +92244,8 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
     const assignedStaffId = sanitizeText(String(req.body?.assignedStaffId || "")) || null;
     const assignedCounterCode = sanitizeText(String(req.body?.assignedCounterCode || "")) || null;
     const capacityOverride = Boolean(req.body?.capacityOverride);
-    const overrideReason = sanitizeText(String(req.body?.overrideReason || ""));
+    const pastSlotOverride = Boolean(req.body?.pastSlotOverride);
+    const overrideReason = sanitizeText(String(req.body?.overrideReason || req.body?.pastSlotOverrideReason || ""));
     const mobCheck = normalizeAppointmentMobile(req.body?.mobile);
     if (!customerName || customerName.length < 2) {
       return fail4(res, "Customer full name is required (minimum 2 characters).", 400);
@@ -92128,6 +92280,14 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
       }
       if (!overrideReason || overrideReason.length < 5) {
         return fail4(res, "Time and capacity override requires a detailed justification reason (min 5 characters).", 422);
+      }
+    }
+    if (pastSlotOverride) {
+      if (!["ADMIN", "MANAGER", "STAFF"].includes(actor.role)) {
+        return fail4(res, "Forbidden: Past-slot override is restricted to Admin and Staff accounts.", 403);
+      }
+      if (!overrideReason || overrideReason.length < 5) {
+        return fail4(res, "Admin Override / Past Slot requires a justification reason (min 5 characters).", 422);
       }
     }
     const canAssignOthersOnCreate = securityStore.isMasterAdminUser(actor) || actor.role === "ADMIN" || actor.role === "MANAGER" || securityStore.hasPermission(actor, "appointments", "ASSIGN");
@@ -92184,12 +92344,14 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
         ignoreAdvanceWindow: true
       });
       const effectiveBaseSlotMinutes = dayInfo.slotDurationMinutes || baseSlotMinutes;
-      if (dayInfo.isPastDate) {
-        return { errorStatus: 400, errorMessage: "Cannot create appointments on a past date." };
+      if (dayInfo.isPastDate && !capacityOverride && !pastSlotOverride) {
+        return { errorStatus: 400, errorMessage: "Cannot create appointments on a past date without Past-Slot Override." };
       }
       let slotAllocations;
       let slotEndTime;
+      let usedPastSlotOverride = false;
       const matchingSlot = dayInfo.slots.find((s2) => s2.slotStartTime === slotStartTime);
+      const isTargetPast = Boolean(dayInfo.isPastDate || matchingSlot?.status === "PAST");
       if (capacityOverride) {
         slotAllocations = buildContiguousSlotAllocations({
           startTime: slotStartTime,
@@ -92200,6 +92362,7 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
         const lastAlloc = slotAllocations[slotAllocations.length - 1];
         const lastMatch = lastAlloc ? dayInfo.slots.find((s2) => s2.slotStartTime === lastAlloc.slotStartTime) : void 0;
         slotEndTime = lastMatch?.slotEndTime || formatMinutesToHHMM(slotMins + Math.max(totalDurationMinutes, totalCapacityUnits * effectiveBaseSlotMinutes));
+        if (isTargetPast) usedPastSlotOverride = true;
       } else {
         const validation = validateAppointmentSlotSelection({
           dayInfo,
@@ -92207,7 +92370,8 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
           requiredUnits: totalCapacityUnits,
           requiredDurationMinutes: totalDurationMinutes,
           baseSlotMinutes: effectiveBaseSlotMinutes,
-          serviceLabel: service.name
+          serviceLabel: service.name,
+          allowPastSlotOverride: pastSlotOverride
         });
         if (!validation.ok) {
           const message2 = validation.code === "DAY_FULL" ? `${validation.message} Enable Admin Capacity Override with reason if urgent.` : validation.code === "DAY_CLOSED" && dayInfo.isHoliday ? `Appointments are not available on this holiday (${dayInfo.closedReason || "Closed"}). Please select another working day.` : validation.message;
@@ -92224,9 +92388,10 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
         }
         slotAllocations = validation.slotAllocations;
         slotEndTime = validation.bookingEndTime;
+        usedPastSlotOverride = Boolean(validation.usedPastSlotOverride || pastSlotOverride && isTargetPast);
       }
-      if (matchingSlot?.status === "PAST" && !capacityOverride) {
-        return { errorStatus: 400, errorMessage: "Selected slot has already passed in IST." };
+      if (isTargetPast && !capacityOverride && !pastSlotOverride) {
+        return { errorStatus: 400, errorMessage: "Selected slot has already passed in IST. Enable Past-Slot Override with a reason to book." };
       }
       const reservedSlots = deriveReservedSlots(slotAllocations);
       const baselineSlotUnitsMap = buildSlotBaselineMap(
@@ -92309,6 +92474,26 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
           summary: `Admin Capacity Override on Appointment ${formattedAppointmentId} (${formatDateDdMmYyyy(appointmentDate)} ${formatSlotRange12h(slotStartTime, slotEndTime)} IST): ${overrideReason}`
         });
       }
+      if (usedPastSlotOverride) {
+        auditHistory.push({
+          at: nowIso,
+          actorUserId: actor.userId,
+          actorRole: actor.role,
+          action: "PAST_SLOT_OVERRIDE",
+          previousValue: "EXPIRED_IST_SLOT",
+          newValue: `${formatDateDdMmYyyy(appointmentDate)} ${formatSlotRange12h(slotStartTime, slotEndTime)} IST`,
+          reason: overrideReason,
+          notes: `Admin Override / Past Slot applied by ${actor.userId} (${actor.role})`
+        });
+        securityStore.addSecurityLog({
+          actorUserId: actor.userId,
+          eventType: "SENSITIVE_ACTION",
+          result: "SUCCESS",
+          ipAddress: getClientIp(req),
+          deviceInfo: String(req.headers["user-agent"] || "Web"),
+          summary: `Admin Override / Past Slot on Appointment ${formattedAppointmentId} (${formatDateDdMmYyyy(appointmentDate)} ${formatSlotRange12h(slotStartTime, slotEndTime)} IST): ${overrideReason}`
+        });
+      }
       const record2 = {
         id: erp.nextNumericId("appointment"),
         appointmentId: formattedAppointmentId,
@@ -92347,6 +92532,9 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
         assignedCounterCode,
         capacityOverride,
         capacityOverrideReason: capacityOverride ? overrideReason : null,
+        pastSlotOverride: usedPastSlotOverride,
+        pastSlotOverrideReason: usedPastSlotOverride ? overrideReason : null,
+        overrideLabel: usedPastSlotOverride ? "Admin Override / Past Slot" : capacityOverride ? "Admin Override" : null,
         trackingTokenHash,
         trackingTokenExpiresAt,
         qrPayload: qrPayloadPersisted,
@@ -92486,8 +92674,20 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
     const actor = req.authUser;
     const appointmentId = sanitizeText(String(req.params.appointmentId || "")).toUpperCase();
     const capacityOverride = Boolean(req.body?.capacityOverride);
+    const pastSlotOverride = Boolean(req.body?.pastSlotOverride);
+    const editOverrideReason = sanitizeText(
+      String(req.body?.overrideReason || req.body?.pastSlotOverrideReason || req.body?.reason || "")
+    );
     if (capacityOverride && !securityStore.isMasterAdminUser(actor) && !securityStore.hasPermission(actor, "settings", "EDIT")) {
       return fail4(res, "Forbidden: capacity override requires Master Admin or settings.EDIT permission.", 403);
+    }
+    if (pastSlotOverride) {
+      if (!["ADMIN", "MANAGER", "STAFF"].includes(actor.role)) {
+        return fail4(res, "Forbidden: Past-slot override is restricted to Admin and Staff accounts.", 403);
+      }
+      if (!editOverrideReason || editOverrideReason.length < 5) {
+        return fail4(res, "Admin Override / Past Slot requires a justification reason (min 5 characters).", 422);
+      }
     }
     const result = await erp.runAppointmentAtomic(async () => {
       const record2 = erp.appointments.find(
@@ -92615,6 +92815,7 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
       let nextReservedSlots = deriveReservedSlots(newSlotAllocations);
       let moveSlotMaxCap = Math.max(1, Number(settings.maxCustomersPerSlot || 2));
       let moveDayMaxCap = Math.max(1, Number(settings.dailyCapacity || 30));
+      let usedPastSlotOverrideOnEdit = false;
       if (allocationChanged) {
         const dayInfo = generateSlotsForDate(
           erp,
@@ -92629,10 +92830,11 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
         moveSlotsRef = dayInfo.slots;
         moveSlotMaxCap = dayInfo.maxCustomersPerSlot;
         moveDayMaxCap = dayInfo.dailyCapacity;
-        if (dayInfo.isPastDate && scheduleChanged) {
-          return { errorStatus: 400, errorMessage: "Cannot move appointment to a past date." };
+        if (dayInfo.isPastDate && scheduleChanged && !capacityOverride && !pastSlotOverride) {
+          return { errorStatus: 400, errorMessage: "Cannot move appointment to a past date without Past-Slot Override." };
         }
         const matchingSlot = dayInfo.slots.find((s2) => s2.slotStartTime === nextSlotStart);
+        const isTargetPast = Boolean(dayInfo.isPastDate || matchingSlot?.status === "PAST");
         if (capacityOverride) {
           newSlotAllocations = buildContiguousSlotAllocations({
             startTime: nextSlotStart,
@@ -92643,6 +92845,7 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
           const lastAlloc = newSlotAllocations[newSlotAllocations.length - 1];
           const lastMatch = lastAlloc ? dayInfo.slots.find((s2) => s2.slotStartTime === lastAlloc.slotStartTime) : void 0;
           resolvedSlotEnd = lastMatch?.slotEndTime || formatMinutesToHHMM(slotMins + Math.max(nextTotalDurationMinutes, nextTotalUnits * moveBaseMinutes));
+          if (isTargetPast) usedPastSlotOverrideOnEdit = true;
         } else {
           const validation = validateAppointmentSlotSelection({
             dayInfo,
@@ -92650,7 +92853,8 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
             requiredUnits: nextTotalUnits,
             requiredDurationMinutes: nextTotalDurationMinutes,
             baseSlotMinutes: moveBaseMinutes,
-            serviceLabel: nextService.name
+            serviceLabel: nextService.name,
+            allowPastSlotOverride: pastSlotOverride || !scheduleChanged && Boolean(record2.pastSlotOverride)
           });
           if (!validation.ok) {
             const message2 = validation.code === "DAY_CLOSED" && dayInfo.isHoliday ? `Appointments are not available on this holiday (${dayInfo.closedReason || "Closed"}). Please select another working day.` : validation.message;
@@ -92658,9 +92862,12 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
           }
           newSlotAllocations = validation.slotAllocations;
           resolvedSlotEnd = validation.bookingEndTime;
+          usedPastSlotOverrideOnEdit = Boolean(
+            pastSlotOverride && isTargetPast || scheduleChanged && validation.usedPastSlotOverride
+          );
         }
-        if (matchingSlot?.status === "PAST" && scheduleChanged && !capacityOverride) {
-          return { errorStatus: 400, errorMessage: "Target time slot has already passed in IST." };
+        if (isTargetPast && scheduleChanged && !capacityOverride && !pastSlotOverride) {
+          return { errorStatus: 400, errorMessage: "Target time slot has already passed in IST. Enable Past-Slot Override with reason." };
         }
         nextReservedSlots = deriveReservedSlots(newSlotAllocations);
         baselineOldSlotUnitsMap = buildSlotBaselineMap(oldDate, oldSlotAllocations, moveBaseMinutes);
@@ -92765,6 +92972,17 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
       record2.assignedStaffId = nextStaffId;
       record2.assignedStaffName = nextStaffName;
       record2.assignedCounterCode = nextCounterCode;
+      if (capacityOverride) {
+        record2.capacityOverride = true;
+        record2.capacityOverrideReason = editOverrideReason || record2.capacityOverrideReason || null;
+      }
+      if (usedPastSlotOverrideOnEdit) {
+        record2.pastSlotOverride = true;
+        record2.pastSlotOverrideReason = editOverrideReason || record2.pastSlotOverrideReason || null;
+        record2.overrideLabel = "Admin Override / Past Slot";
+      } else if (record2.capacityOverride && !record2.overrideLabel) {
+        record2.overrideLabel = "Admin Override";
+      }
       record2.updatedAt = nowIso;
       const newSummary = `${record2.customerName} (${maskMobile2(record2.mobile)}) \xB7 ${nextServiceItems.length} service(s) \xB7 ${formatDateDdMmYyyy(record2.appointmentDate)} ${formatSlotRange12h(record2.slotStartTime, record2.slotEndTime)} IST (${nextTotalUnits} slot(s) \xB7 ${record2.tokenNumber})`;
       const reason = sanitizeText(String(req.body?.reason || ""));
@@ -92775,9 +92993,29 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
         action: "EDITED",
         previousValue: prevSummary,
         newValue: newSummary,
-        reason: reason || void 0,
+        reason: reason || editOverrideReason || void 0,
         notes: changedFields.length > 0 ? `Updated fields: ${changedFields.join(", ")}` : "Appointment details saved"
       });
+      if (usedPastSlotOverrideOnEdit) {
+        record2.auditHistory.push({
+          at: nowIso,
+          actorUserId: actor.userId,
+          actorRole: actor.role,
+          action: "PAST_SLOT_OVERRIDE",
+          previousValue: prevSummary,
+          newValue: `${formatDateDdMmYyyy(record2.appointmentDate)} ${formatSlotRange12h(record2.slotStartTime, record2.slotEndTime)} IST`,
+          reason: editOverrideReason || void 0,
+          notes: `Admin Override / Past Slot applied during edit by ${actor.userId} (${actor.role})`
+        });
+        securityStore.addSecurityLog({
+          actorUserId: actor.userId,
+          eventType: "SENSITIVE_ACTION",
+          result: "SUCCESS",
+          ipAddress: getClientIp(req),
+          deviceInfo: String(req.headers["user-agent"] || "Web"),
+          summary: `Admin Override / Past Slot on Edited Appointment ${record2.appointmentId}: ${editOverrideReason || "Desk override"}`
+        });
+      }
       const phase1Db = getPhase1Firestore();
       try {
         if (phase1Db && allocationChanged && wasActive) {
@@ -92889,6 +93127,7 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
     const newSlotStart = normalizeTimeTo24h(rawNewSlotStart) || rawNewSlotStart;
     const reason = sanitizeText(String(req.body?.reason || ""));
     const capacityOverride = Boolean(req.body?.capacityOverride);
+    const pastSlotOverride = Boolean(req.body?.pastSlotOverride);
     if (!isValidIsoDate(newDate) || parseHhMmToMinutes(newSlotStart) < 0) {
       return fail4(res, "Valid target appointmentDate (YYYY-MM-DD) and appointment time (12-hour AM/PM IST) are required.", 400);
     }
@@ -92897,6 +93136,9 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
     }
     if (capacityOverride && !securityStore.isMasterAdminUser(actor) && !securityStore.hasPermission(actor, "settings", "EDIT")) {
       return fail4(res, "Forbidden: capacity override requires Master Admin or settings.EDIT permission.", 403);
+    }
+    if (pastSlotOverride && !["ADMIN", "MANAGER", "STAFF"].includes(actor.role)) {
+      return fail4(res, "Forbidden: Past-slot override is restricted to Admin and Staff accounts.", 403);
     }
     const result = await erp.runAppointmentAtomic(async () => {
       const record2 = erp.appointments.find(
@@ -92915,10 +93157,11 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
         };
       }
       const dayInfo = generateSlotsForDate(erp, newDate, /* @__PURE__ */ new Date(), record2.serviceId, true, void 0, {
-        ignoreAdvanceWindow: true
+        ignoreAdvanceWindow: true,
+        excludeAppointmentId: record2.appointmentId
       });
-      if (dayInfo.isPastDate) {
-        return { errorStatus: 400, errorMessage: "Cannot reschedule into a past date." };
+      if (dayInfo.isPastDate && !capacityOverride && !pastSlotOverride) {
+        return { errorStatus: 400, errorMessage: "Cannot reschedule into a past date without Past-Slot Override." };
       }
       if ((dayInfo.isClosed || !dayInfo.isWorkingDay) && !capacityOverride) {
         return {
@@ -92930,18 +93173,20 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
       if (!matchingSlot && !capacityOverride) {
         return { errorStatus: 400, errorMessage: "Target slot is outside configured working hours or falls during the Lunch Break." };
       }
-      if (matchingSlot?.status === "PAST" && !capacityOverride) {
-        return { errorStatus: 400, errorMessage: "Target time slot has already passed in IST." };
+      const isReschPast = Boolean(dayInfo.isPastDate || matchingSlot?.status === "PAST");
+      if (isReschPast && !capacityOverride && !pastSlotOverride) {
+        return { errorStatus: 400, errorMessage: "Target time slot has already passed in IST. Enable Past-Slot Override to move into a past slot." };
       }
       const recordUnits = getAppointmentCapacityUnits(record2);
       const wasActive = !INACTIVE_SLOT_STATUSES.has(record2.status);
       const reschBaseMinutes = dayInfo.slotDurationMinutes || resolveBaseSlotMinutes(erp.appointmentSettings);
       const oldSlotAllocations = getAppointmentSlotAllocations(record2, reschBaseMinutes);
-      const newSlotAllocations = getAppointmentSlotAllocations(
-        { ...record2, slotStartTime: newSlotStart, totalCapacityUnits: recordUnits },
-        reschBaseMinutes,
-        dayInfo.slots
-      );
+      const newSlotAllocations = buildContiguousSlotAllocations({
+        startTime: newSlotStart,
+        totalUnits: recordUnits,
+        baseSlotMinutes: reschBaseMinutes,
+        slots: dayInfo.slots
+      });
       const baselineOldSlotUnitsMap = buildSlotBaselineMap(record2.appointmentDate, oldSlotAllocations, reschBaseMinutes);
       const baselineNewSlotUnitsMap = buildSlotBaselineMap(newDate, newSlotAllocations, reschBaseMinutes, void 0, dayInfo.slots);
       const baselineOldSlotUnits = baselineOldSlotUnitsMap[record2.slotStartTime] ?? 0;
@@ -93010,6 +93255,11 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
       record2.slotDurationMinutes = Math.max(totalReschDur, recordUnits * reschBaseMinutes);
       record2.reservedSlots = deriveReservedSlots(newSlotAllocations);
       record2.status = "Confirmed";
+      if (isReschPast && (pastSlotOverride || capacityOverride)) {
+        record2.pastSlotOverride = true;
+        record2.pastSlotOverrideReason = reason;
+        record2.overrideLabel = "Admin Override / Past Slot";
+      }
       record2.updatedAt = nowIso;
       record2.auditHistory.push({
         at: nowIso,
@@ -93020,6 +93270,18 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
         newValue: `${formatDateDdMmYyyy(newDate)} ${formatTime12h(newSlotStart)} IST (${record2.tokenNumber})`,
         reason
       });
+      if (isReschPast && (pastSlotOverride || capacityOverride)) {
+        record2.auditHistory.push({
+          at: nowIso,
+          actorUserId: actor.userId,
+          actorRole: actor.role,
+          action: "PAST_SLOT_OVERRIDE",
+          previousValue: `${formatDateDdMmYyyy(prevDate)} ${formatTime12h(prevSlot)} IST`,
+          newValue: `${formatDateDdMmYyyy(newDate)} ${formatTime12h(newSlotStart)} IST`,
+          reason,
+          notes: `Admin Override / Past Slot applied during reschedule by ${actor.userId} (${actor.role})`
+        });
+      }
       const phase1Db = getPhase1Firestore();
       try {
         if (phase1Db) {
@@ -94210,11 +94472,12 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
       const sameSlotMove = record2.appointmentDate === newDate && record2.slotStartTime === newSlotStart;
       const portalBaseMinutes = dayInfo.slotDurationMinutes || resolveBaseSlotMinutes(erp.appointmentSettings);
       const oldSlotAllocations = getAppointmentSlotAllocations(record2, portalBaseMinutes);
-      const newSlotAllocations = getAppointmentSlotAllocations(
-        { ...record2, slotStartTime: newSlotStart, totalCapacityUnits: recordUnits },
-        portalBaseMinutes,
-        dayInfo.slots
-      );
+      const newSlotAllocations = buildContiguousSlotAllocations({
+        startTime: newSlotStart,
+        totalUnits: recordUnits,
+        baseSlotMinutes: portalBaseMinutes,
+        slots: dayInfo.slots
+      });
       const baselineOldSlotUnitsMap = buildSlotBaselineMap(record2.appointmentDate, oldSlotAllocations, portalBaseMinutes);
       const baselineNewSlotUnitsMap = buildSlotBaselineMap(newDate, newSlotAllocations, portalBaseMinutes, void 0, dayInfo.slots);
       const baselineOldSlotUnits = baselineOldSlotUnitsMap[record2.slotStartTime] ?? 0;

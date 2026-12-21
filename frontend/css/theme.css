@@ -48,6 +48,11 @@
   transform: translateZ(0);
 }
 
+#print-acknowledgement,
+#print-csc-receipt {
+  display: none;
+}
+
 @page {
   size: A4;
   margin: 14mm 12mm 18mm 12mm;
@@ -97,14 +102,14 @@
   }
 
   /* Isolate standalone appointment slip viewer when printing outside a modal */
-  body:not(.mun-printing-cr80):not(:has(> .mun-print-modal-backdrop)):has(.mun-slip-viewer-print) * {
+  body:not(.mun-printing-cr80):not(.mun-printing-acknowledgement):not(.mun-printing-csc-receipt):not(:has(> .mun-print-modal-backdrop)):not(:has(> #print-acknowledgement)):not(:has(> #print-csc-receipt)):has(.mun-slip-viewer-print) * {
     visibility: hidden;
   }
-  body:not(.mun-printing-cr80):not(:has(> .mun-print-modal-backdrop)):has(.mun-slip-viewer-print) .mun-slip-viewer-print,
-  body:not(.mun-printing-cr80):not(:has(> .mun-print-modal-backdrop)):has(.mun-slip-viewer-print) .mun-slip-viewer-print * {
+  body:not(.mun-printing-cr80):not(.mun-printing-acknowledgement):not(.mun-printing-csc-receipt):not(:has(> .mun-print-modal-backdrop)):not(:has(> #print-acknowledgement)):not(:has(> #print-csc-receipt)):has(.mun-slip-viewer-print) .mun-slip-viewer-print,
+  body:not(.mun-printing-cr80):not(.mun-printing-acknowledgement):not(.mun-printing-csc-receipt):not(:has(> .mun-print-modal-backdrop)):not(:has(> #print-acknowledgement)):not(:has(> #print-csc-receipt)):has(.mun-slip-viewer-print) .mun-slip-viewer-print * {
     visibility: visible;
   }
-  body:not(.mun-printing-cr80):not(:has(> .mun-print-modal-backdrop)):has(.mun-slip-viewer-print) .mun-slip-viewer-print {
+  body:not(.mun-printing-cr80):not(.mun-printing-acknowledgement):not(.mun-printing-csc-receipt):not(:has(> .mun-print-modal-backdrop)):not(:has(> #print-acknowledgement)):not(:has(> #print-csc-receipt)):has(.mun-slip-viewer-print) .mun-slip-viewer-print {
     position: absolute;
     top: 0;
     left: 0;
@@ -112,7 +117,7 @@
     background: #ffffff !important;
     color: #000000 !important;
   }
-  body:not(.mun-printing-cr80):not(:has(> .mun-print-modal-backdrop)):has(.mun-slip-viewer-print) .mun-slip-viewer-print .no-print {
+  body:not(.mun-printing-cr80):not(.mun-printing-acknowledgement):not(.mun-printing-csc-receipt):not(:has(> .mun-print-modal-backdrop)):not(:has(> #print-acknowledgement)):not(:has(> #print-csc-receipt)):has(.mun-slip-viewer-print) .mun-slip-viewer-print .no-print {
     display: none !important;
   }
 
@@ -133,8 +138,72 @@
     page-break-inside: avoid;
   }
 
+  /* Dedicated A4 Application Acknowledgement & Receipt Print Portals (outside modal scroll wrappers) */
+  body.mun-printing-acknowledgement > *:not(#print-acknowledgement),
+  body.mun-printing-csc-receipt > *:not(#print-csc-receipt),
+  body:not(.mun-printing-cr80):not(.mun-printing-acknowledgement):has(> #print-csc-receipt) > *:not(#print-csc-receipt),
+  body:not(.mun-printing-cr80):not(.mun-printing-csc-receipt):not(:has(> #print-csc-receipt)):has(> #print-acknowledgement) > *:not(#print-acknowledgement) {
+    display: none !important;
+  }
+
+  body.mun-printing-acknowledgement #print-acknowledgement,
+  body.mun-printing-csc-receipt #print-csc-receipt,
+  body:not(.mun-printing-cr80):not(.mun-printing-acknowledgement):has(> #print-csc-receipt) #print-csc-receipt,
+  body:not(.mun-printing-cr80):not(.mun-printing-csc-receipt):not(:has(> #print-csc-receipt)):has(> #print-acknowledgement) #print-acknowledgement {
+    display: block !important;
+    position: static !important;
+    inset: auto !important;
+    overflow: visible !important;
+    width: 100% !important;
+    max-width: none !important;
+    height: auto !important;
+    max-height: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    border: none !important;
+    box-shadow: none !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  #print-acknowledgement .no-print,
+  #print-csc-receipt .no-print {
+    display: none !important;
+  }
+
+  #print-acknowledgement *,
+  #print-csc-receipt * {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  #print-acknowledgement .mun-print-sheet,
+  #print-csc-receipt .mun-print-sheet {
+    position: static !important;
+    overflow: visible !important;
+    width: 100% !important;
+    max-width: none !important;
+    height: auto !important;
+    max-height: none !important;
+    box-shadow: none !important;
+    margin: 0 !important;
+  }
+
+  #print-acknowledgement .overflow-hidden,
+  #print-csc-receipt .overflow-hidden {
+    overflow: visible !important;
+  }
+
+  #print-acknowledgement img,
+  #print-csc-receipt img {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+
   /* When a print preview or dialog modal is open, isolate it from background workspace */
-  body:not(.mun-printing-cr80):has(> .mun-print-modal-backdrop) > *:not(.mun-print-modal-backdrop) {
+  body:not(.mun-printing-cr80):not(.mun-printing-acknowledgement):not(.mun-printing-csc-receipt):not(:has(> #print-acknowledgement)):not(:has(> #print-csc-receipt)):has(> .mun-print-modal-backdrop) > *:not(.mun-print-modal-backdrop) {
     display: none !important;
   }
 

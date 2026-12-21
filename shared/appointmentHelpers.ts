@@ -283,6 +283,135 @@ export function generateOperatingDaySlots(params: {
   return slots;
 }
 
+export type SlotCapMode = 'FIXED_HOURS' | 'AUTO_EXTEND_HOURS' | 'AUTO_PARALLEL_CAPACITY';
+
+export const MAX_AUTO_EXTEND_END_MINUTES = 23 * 60 + 45; // 11:45 PM IST
+export const MAX_CUSTOMERS_PER_SLOT = 20;
+
+export function resolveSlotCapMode(raw: unknown): SlotCapMode {
+  if (raw === 'AUTO_EXTEND_HOURS' || raw === 'AUTO_PARALLEL_CAPACITY') {
+    return raw;
+  }
+  return 'FIXED_HOURS';
+}
+
+export interface DailyCapSlotPlan {
+  slotCapMode: SlotCapMode;
+  baseSlots: RawGeneratedSlot[];
+  rawSlots: RawGeneratedSlot[];
+  baseSlotCount: number;
+  totalSlotCount: number;
+  extendedSlotsAdded: number;
+  effectiveEndTime: string;
+  effectiveMaxCustomersPerSlot: number;
+  slotUnitCapacity: number;
+  shortfallUnits: number;
+}
+
+/**
+ * Computes the effective operating slot list and per-slot parallel unit capacity
+ * from dailyCapacity and slotCapMode:
+ * - FIXED_HOURS: preserves exact start/end times and maxCustomersPerSlot.
+ * - AUTO_PARALLEL_CAPACITY: scales per-slot unit capacity (up to 20/slot) to meet dailyCapacity.
+ * - AUTO_EXTEND_HOURS: extends closing time (up to 23:45 IST) to generate additional slots.
+ */
+export function resolveDailyCapSlotPlan(params: {
+  startTime: string;
+  endTime: string;
+  slotDurationMinutes: number;
+  lunchBreakEnabled?: boolean;
+  lunchStartTime?: string;
+  lunchEndTime?: string;
+  maxCustomersPerSlot: number;
+  dailyCapacity: number;
+  slotCapMode?: SlotCapMode;
+}): DailyCapSlotPlan {
+  const mode = resolveSlotCapMode(params.slotCapMode);
+  const baseMaxPerSlot = Math.max(
+    1,
+    Math.min(MAX_CUSTOMERS_PER_SLOT, Math.round(Number(params.maxCustomersPerSlot) || 1))
+  );
+  const targetDailyCap = Math.max(1, Math.trunc(Number(params.dailyCapacity) || 1));
+  const dur = Math.max(5, Math.min(240, Math.round(Number(params.slotDurationMinutes) || DEFAULT_SLOT_DURATION_MINUTES)));
+
+  const baseSlots = generateOperatingDaySlots({
+    startTime: params.startTime,
+    endTime: params.endTime,
+    slotDurationMinutes: dur,
+    lunchBreakEnabled: params.lunchBreakEnabled,
+    lunchStartTime: params.lunchStartTime,
+    lunchEndTime: params.lunchEndTime,
+  });
+
+  let rawSlots = baseSlots;
+  let effectiveEndTime = normalizeTimeTo24h(params.endTime) || params.endTime;
+  let effectiveMaxCustomersPerSlot = baseMaxPerSlot;
+
+  const baseSupply = baseSlots.length * baseMaxPerSlot;
+
+  if (mode === 'AUTO_PARALLEL_CAPACITY' && baseSlots.length > 0 && targetDailyCap > baseSupply) {
+    effectiveMaxCustomersPerSlot = Math.max(
+      baseMaxPerSlot,
+      Math.min(MAX_CUSTOMERS_PER_SLOT, Math.ceil(targetDailyCap / baseSlots.length))
+    );
+  } else if (mode === 'AUTO_EXTEND_HOURS' && targetDailyCap > baseSupply) {
+    const startMin = parseTimeToMinutes(params.startTime);
+    const baseEndMin = parseTimeToMinutes(params.endTime);
+    if (Number.isFinite(startMin) && Number.isFinite(baseEndMin) && baseEndMin > startMin) {
+      const lunchEnabled = params.lunchBreakEnabled !== false;
+      const lunchStart = lunchEnabled
+        ? parseTimeToMinutes(params.lunchStartTime || DEFAULT_LUNCH_START_TIME)
+        : NaN;
+      const lunchEnd = lunchEnabled
+        ? parseTimeToMinutes(params.lunchEndTime || DEFAULT_LUNCH_END_TIME)
+        : NaN;
+      const hasValidLunch =
+        lunchEnabled && Number.isFinite(lunchStart) && Number.isFinite(lunchEnd) && lunchEnd > lunchStart;
+
+      const extended: RawGeneratedSlot[] = [...baseSlots];
+      const lastBaseEnd =
+        baseSlots.length > 0 ? parseTimeToMinutes(baseSlots[baseSlots.length - 1].slotEndTime) : baseEndMin;
+      let cursor = Number.isFinite(lastBaseEnd) ? Math.max(lastBaseEnd, baseEndMin) : baseEndMin;
+      while (extended.length * baseMaxPerSlot < targetDailyCap && cursor + dur <= MAX_AUTO_EXTEND_END_MINUTES) {
+        const slotEnd = cursor + dur;
+        if (hasValidLunch && cursor < lunchEnd && slotEnd > lunchStart) {
+          cursor = Math.max(cursor + 1, lunchEnd);
+          continue;
+        }
+        const sStr = formatMinutesToHHMM(cursor);
+        const eStr = formatMinutesToHHMM(slotEnd);
+        const session: AppointmentSlotSession =
+          cursor < 12 * 60 ? 'MORNING' : cursor >= 17 * 60 ? 'EVENING' : 'AFTERNOON';
+        extended.push({
+          slotStartTime: sStr,
+          slotEndTime: eStr,
+          label: formatSlotRange12h(sStr, eStr),
+          session,
+        });
+        cursor = slotEnd;
+      }
+      rawSlots = extended;
+      if (extended.length > baseSlots.length) {
+        effectiveEndTime = extended[extended.length - 1].slotEndTime;
+      }
+    }
+  }
+
+  const slotUnitCapacity = rawSlots.length * effectiveMaxCustomersPerSlot;
+  return {
+    slotCapMode: mode,
+    baseSlots,
+    rawSlots,
+    baseSlotCount: baseSlots.length,
+    totalSlotCount: rawSlots.length,
+    extendedSlotsAdded: Math.max(0, rawSlots.length - baseSlots.length),
+    effectiveEndTime,
+    effectiveMaxCustomersPerSlot,
+    slotUnitCapacity,
+    shortfallUnits: Math.max(0, targetDailyCap - slotUnitCapacity),
+  };
+}
+
 export function formatIsoDateDdMmYyyy(isoDate?: string | null): string {
   const raw = String(isoDate || '').trim();
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
@@ -601,6 +730,7 @@ export type SlotSelectionValidationResult =
       requiredDurationMinutes: number;
       requiredUnits: number;
       slotAllocations: SlotAllocation[];
+      usedPastSlotOverride?: boolean;
     }
   | {
       ok: false;
@@ -756,8 +886,11 @@ export function validateAppointmentSlotSelection(params: {
   baseSlotMinutes?: number;
   effectiveAdvanceDays?: number;
   serviceLabel?: string;
+  allowPastSlotOverride?: boolean;
 }): SlotSelectionValidationResult {
   const { dayInfo } = params;
+  const allowPastSlotOverride = Boolean(params.allowPastSlotOverride);
+  let usedPastSlotOverride = false;
   const requiredUnits = Math.max(1, Math.trunc(Number(params.requiredUnits) || 1));
   const baseSlotMinutes = Math.max(
     5,
@@ -781,12 +914,15 @@ export function validateAppointmentSlotSelection(params: {
     };
   }
   if (dayInfo.isPastDate) {
-    return {
-      ok: false,
-      code: 'PAST_DATE',
-      statusCode: 400,
-      message: 'Cannot book appointments for past dates.',
-    };
+    if (!allowPastSlotOverride) {
+      return {
+        ok: false,
+        code: 'PAST_DATE',
+        statusCode: 400,
+        message: 'Cannot book appointments for past dates.',
+      };
+    }
+    usedPastSlotOverride = true;
   }
   if (dayInfo.isWorkingDay === false || dayInfo.isClosed) {
     return {
@@ -796,7 +932,7 @@ export function validateAppointmentSlotSelection(params: {
       message: 'Appointments are not available on this holiday. Please select another working day.',
     };
   }
-  if (dayInfo.isWithinWindow === false) {
+  if (dayInfo.isWithinWindow === false && !(allowPastSlotOverride && dayInfo.isPastDate)) {
     const maxDays = Math.max(1, Math.trunc(Number(params.effectiveAdvanceDays) || 14));
     return {
       ok: false,
@@ -838,13 +974,16 @@ export function validateAppointmentSlotSelection(params: {
 
   const startSlot = dayInfo.slots[slotIndex];
   if (startSlot.status === 'PAST') {
-    return {
-      ok: false,
-      code: 'SLOT_PAST',
-      statusCode: 400,
-      message:
-        'Selected time slot has already passed or is within the minimum advance booking cutoff. Choose an upcoming slot.',
-    };
+    if (!allowPastSlotOverride) {
+      return {
+        ok: false,
+        code: 'SLOT_PAST',
+        statusCode: 400,
+        message:
+          'Selected time slot has already passed or is within the minimum advance booking cutoff. Choose an upcoming slot.',
+      };
+    }
+    usedPastSlotOverride = true;
   }
   if (startSlot.status === 'CLOSED') {
     return {
@@ -903,13 +1042,24 @@ export function validateAppointmentSlotSelection(params: {
       }
     }
     const rawStatus = check.baseSlotStatus ?? check.status;
-    if (rawStatus === 'PAST' || rawStatus === 'CLOSED') {
+    if (rawStatus === 'CLOSED') {
       return {
         ok: false,
         code: 'CONTIGUOUS_UNAVAILABLE',
         statusCode: 409,
-        message: `Selected time slot cannot fit ${requiredDurationMinutes} continuous minutes (${requiredUnits} unit${requiredUnits === 1 ? '' : 's'}) because ${formatTime12h(check.slotStartTime)} IST is unavailable.`,
+        message: `Selected time slot cannot fit ${requiredDurationMinutes} continuous minutes (${requiredUnits} unit${requiredUnits === 1 ? '' : 's'}) because ${formatTime12h(check.slotStartTime)} IST is closed.`,
       };
+    }
+    if (rawStatus === 'PAST') {
+      if (!allowPastSlotOverride) {
+        return {
+          ok: false,
+          code: 'CONTIGUOUS_UNAVAILABLE',
+          statusCode: 409,
+          message: `Selected time slot cannot fit ${requiredDurationMinutes} continuous minutes (${requiredUnits} unit${requiredUnits === 1 ? '' : 's'}) because ${formatTime12h(check.slotStartTime)} IST is unavailable.`,
+        };
+      }
+      usedPastSlotOverride = true;
     }
     const slotMax = Math.max(1, Math.trunc(Number(check.maxCustomersPerSlot || defaultSlotMax)));
     const slotUsed = Math.max(0, Math.trunc(Number(check.bookedCount || 0)));
@@ -952,6 +1102,7 @@ export function validateAppointmentSlotSelection(params: {
     requiredDurationMinutes,
     requiredUnits,
     slotAllocations,
+    ...(usedPastSlotOverride ? { usedPastSlotOverride: true } : {}),
   };
 }
 

@@ -25,8 +25,12 @@ import { securityRequest } from '../../services/securityApi';
 import { appointmentApi, AppointmentSettings } from '../../services/appointmentApi';
 import {
   DEFAULT_MAX_SERVICES_PER_APPOINTMENT,
+  formatTime12h,
+  MAX_CUSTOMERS_PER_SLOT,
   MAX_SERVICES_PER_APPOINTMENT,
   MIN_SERVICES_PER_APPOINTMENT,
+  resolveDailyCapSlotPlan,
+  SlotCapMode,
 } from '../../../shared/appointmentHelpers';
 import { saveDailyCashToFirestore } from '../../services/erpFirestore';
 import {
@@ -632,6 +636,11 @@ export const GlobalLocalizationPanel: React.FC<{
         publicSlotsRequireOtp: aptSettings.publicSlotsRequireOtp !== false,
         dailyCapacity: aptSettings.dailyCapacity,
         slotDurationMinutes: aptSettings.slotDurationMinutes,
+        maxCustomersPerSlot: Math.max(
+          1,
+          Math.min(MAX_CUSTOMERS_PER_SLOT, Math.round(Number(aptSettings.maxCustomersPerSlot) || 1))
+        ),
+        slotCapMode: aptSettings.slotCapMode || 'FIXED_HOURS',
         maxServicesPerAppointment:
           aptSettings.maxServicesPerAppointment ?? DEFAULT_MAX_SERVICES_PER_APPOINTMENT,
         startTime: aptSettings.startTime,
@@ -643,7 +652,7 @@ export const GlobalLocalizationPanel: React.FC<{
       onShowToast(
         'success',
         'Appointment Settings Saved',
-        `Capacity ${res.data.settings.dailyCapacity}/day · ${res.data.settings.slotDurationMinutes} min · ${res.data.settings.confirmationMode}`
+        `Capacity ${res.data.settings.dailyCapacity}/day · ${res.data.settings.slotDurationMinutes} min · ${res.data.settings.maxCustomersPerSlot || 1}/slot (${res.data.settings.slotCapMode || 'FIXED_HOURS'})`
       );
     } catch (err) {
       onShowToast(
@@ -1018,7 +1027,95 @@ export const GlobalLocalizationPanel: React.FC<{
                     title={`Maximum number of services per Admin appointment (${MIN_SERVICES_PER_APPOINTMENT}–${MAX_SERVICES_PER_APPOINTMENT})`}
                   />
                 </div>
+
+                <div>
+                  <label className={labelCls}>Units / Customers per Slot</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={MAX_CUSTOMERS_PER_SLOT}
+                    disabled={!isAdmin}
+                    value={aptSettings.maxCustomersPerSlot ?? 1}
+                    onChange={(e) => {
+                      const raw = Math.trunc(Number(e.target.value));
+                      const clamped = Number.isFinite(raw)
+                        ? Math.max(1, Math.min(MAX_CUSTOMERS_PER_SLOT, raw))
+                        : 1;
+                      setAptSettings({
+                        ...aptSettings,
+                        maxCustomersPerSlot: clamped,
+                      });
+                    }}
+                    className={`${inputCls} font-mono tabular-nums`}
+                    title={`Parallel units/customers allowed in the same IST slot (1–${MAX_CUSTOMERS_PER_SLOT})`}
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className={labelCls}>Daily Cap vs Slot Generation Mode</label>
+                  <select
+                    disabled={!isAdmin}
+                    value={aptSettings.slotCapMode || 'FIXED_HOURS'}
+                    onChange={(e) =>
+                      setAptSettings({
+                        ...aptSettings,
+                        slotCapMode: e.target.value as SlotCapMode,
+                      })
+                    }
+                    className={inputCls}
+                  >
+                    <option value="FIXED_HOURS">Fixed Hours &amp; Per-Slot Limit (Strict Schedule)</option>
+                    <option value="AUTO_PARALLEL_CAPACITY">Auto Parallel Capacity (Scale Units/Slot to Meet Daily Cap)</option>
+                    <option value="AUTO_EXTEND_HOURS">Auto Extend Hours (Add Slots After End Time up to 11:45 PM IST)</option>
+                  </select>
+                </div>
               </div>
+
+              {(() => {
+                const plan = resolveDailyCapSlotPlan({
+                  startTime: aptSettings.startTime,
+                  endTime: aptSettings.endTime,
+                  slotDurationMinutes: aptSettings.slotDurationMinutes,
+                  lunchBreakEnabled: aptSettings.lunchBreakEnabled,
+                  lunchStartTime: aptSettings.lunchStartTime,
+                  lunchEndTime: aptSettings.lunchEndTime,
+                  maxCustomersPerSlot: aptSettings.maxCustomersPerSlot ?? 1,
+                  dailyCapacity: aptSettings.dailyCapacity,
+                  slotCapMode: aptSettings.slotCapMode || 'FIXED_HOURS',
+                });
+                return (
+                  <div
+                    className={`rounded-md border p-3 text-xs flex flex-col gap-1.5 ${
+                      plan.shortfallUnits > 0
+                        ? 'bg-amber-50 border-amber-200 text-amber-950 dark:bg-amber-950/30 dark:border-amber-800 dark:text-amber-200'
+                        : 'bg-emerald-50/70 border-emerald-200 text-emerald-950 dark:bg-emerald-950/20 dark:border-emerald-800 dark:text-emerald-200'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 font-semibold">
+                      <span>Live Slot Supply Calculator</span>
+                      <span className="font-mono tabular-nums">
+                        Slot Supply: {plan.slotUnitCapacity} units vs Daily Cap: {aptSettings.dailyCapacity}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] font-mono tabular-nums">
+                      <span>Base Slots: {plan.baseSlotCount}</span>
+                      <span>
+                        Generated Slots: {plan.totalSlotCount}
+                        {plan.extendedSlotsAdded > 0 ? ` (+${plan.extendedSlotsAdded} extended)` : ''}
+                      </span>
+                      <span>
+                        Effective Hours: {formatTime12h(aptSettings.startTime)} – {formatTime12h(plan.effectiveEndTime)} IST
+                      </span>
+                      <span>Effective Units/Slot: {plan.effectiveMaxCustomersPerSlot}</span>
+                    </div>
+                    {plan.shortfallUnits > 0 && (
+                      <div className="text-[11px]">
+                        Shortfall of <strong>{plan.shortfallUnits} units</strong> — bookings stop at {plan.slotUnitCapacity} units unless you extend Desk End Time, raise Units/Slot, or switch to Auto Parallel Capacity / Auto Extend Hours.
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               <div>
                 <label className={labelCls}>Working Days (IST)</label>

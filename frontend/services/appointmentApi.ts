@@ -10,6 +10,7 @@ import {
 import type {
   AppointmentServiceItem,
   AppointmentServiceItemStatus,
+  SlotCapMode,
 } from '../../shared/appointmentHelpers';
 import { apiRequest } from './apiClient';
 import { resolveApiUrl } from './authTokenStorage';
@@ -186,6 +187,7 @@ export interface PublicAppointmentConfig {
   minAdvanceBookingMinutes?: number;
   cancelCutoffMinutes?: number;
   maxCustomersPerSlot?: number;
+  slotCapMode?: SlotCapMode;
   maxServicesPerAppointment?: number;
   perServiceSettings?: Record<string, ServiceAppointmentSetting>;
   holidays?: AppointmentHolidayRecord[];
@@ -232,6 +234,7 @@ export interface AppointmentSlotsResponse {
   timezone?: string;
   startTime?: string;
   endTime?: string;
+  baseEndTime?: string;
   startTimeDisplay?: string;
   endTimeDisplay?: string;
   lunchBreakEnabled?: boolean;
@@ -243,6 +246,17 @@ export interface AppointmentSlotsResponse {
   requiredDurationMinutes?: number;
   requiredUnits?: number;
   maxCustomersPerSlot?: number;
+  baseMaxCustomersPerSlot?: number;
+  slotCapMode?: SlotCapMode;
+  baseSlotCount?: number;
+  totalSlotCount?: number;
+  availableSlotsCount?: number;
+  pastSlotsCount?: number;
+  extendedSlotsAdded?: number;
+  slotUnitCapacity?: number;
+  shortfallUnits?: number;
+  allowPastSlotOverride?: boolean;
+  isPublicPortal?: boolean;
   minAdvanceBookingMinutes?: number;
   nextAvailableWorkingDate?: string | null;
   nextAvailableSlot?: string | null;
@@ -255,8 +269,18 @@ export interface AdminAppointmentsListResponse {
   summaryDate: string;
   summary: {
     totalActiveForDate: number;
+    occupiedUnitsForDate?: number;
+    remainingUnitsForDate?: number;
     dailyCapacity: number;
     remainingForDate: number;
+    totalSlotCount?: number;
+    baseSlotCount?: number;
+    availableSlotsCount?: number;
+    pastSlotsCount?: number;
+    slotUnitCapacity?: number;
+    shortfallUnits?: number;
+    slotCapMode?: SlotCapMode;
+    maxCustomersPerSlot?: number;
     confirmedCount: number;
     checkedInCount: number;
     waitingCount?: number;
@@ -727,6 +751,7 @@ export const appointmentApi = {
       assignedStaffId?: string;
       assignedCounterCode?: string;
       capacityOverride?: boolean;
+      pastSlotOverride?: boolean;
       overrideReason?: string;
     },
     opts?: { idempotencyKey?: string }
@@ -758,6 +783,8 @@ export const appointmentApi = {
       assignedCounterCode?: string | null;
       reason?: string;
       capacityOverride?: boolean;
+      pastSlotOverride?: boolean;
+      overrideReason?: string;
     }
   ) =>
     apiRequest<{
@@ -775,6 +802,7 @@ export const appointmentApi = {
       slotStartTime: string;
       reason: string;
       capacityOverride?: boolean;
+      pastSlotOverride?: boolean;
     }
   ) =>
     apiRequest<{

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Archive,
   CheckCircle2,
@@ -74,6 +75,7 @@ import { StatusText } from '../../components/StatusText';
 import { AmPmTimePicker } from '../../components/annapurna/AmPmTimePicker';
 import { formatCurrency } from '../../services/apiClient';
 import { formatAmountInWordsINR, formatDateIST, formatIndianMobile, formatTimeIST } from '../../services/formatters';
+import { triggerIsolatedA4Print } from '../../services/printAcknowledgement';
 
 interface ApplicationProfileViewProps {
   applicationNo: string;
@@ -180,10 +182,34 @@ export const ApplicationProfileView: React.FC<ApplicationProfileViewProps> = ({
 
   const [catalogServices, setCatalogServices] = useState<ErpServiceItem[]>([]);
   const [printCopyLayout, setPrintCopyLayout] = useState<'dual' | 'single'>('dual');
+  const [printingAck, setPrintingAck] = useState(false);
   const { companyProfile, printSettings, paymentQrSettings, maxDiscountPercent } = useCompanyBranding();
 
   const onShowToastRef = useRef(onShowToast);
   onShowToastRef.current = onShowToast;
+
+  const handlePrintAcknowledgement = useCallback(async () => {
+    if (printingAck) return;
+    setPrintingAck(true);
+    try {
+      await triggerIsolatedA4Print({
+        containerId: 'print-acknowledgement',
+        bodyClass: 'mun-printing-acknowledgement',
+        onBlockedOrError: ({ reason, message }) => {
+          onShowToastRef.current(
+            reason === 'blocked' ? 'info' : 'error',
+            reason === 'blocked' ? 'Print Preview Blocked' : 'Print Failed',
+            message
+          );
+        },
+        onAfterPrint: () => {
+          setPrintingAck(false);
+        },
+      });
+    } finally {
+      setPrintingAck(false);
+    }
+  }, [printingAck]);
   const loadedAppNoRef = useRef<string | null>(null);
   const editingFormRef = useRef(editingForm);
   editingFormRef.current = editingForm;
@@ -3146,6 +3172,38 @@ export const ApplicationProfileView: React.FC<ApplicationProfileViewProps> = ({
             </div>
           );
 
+          const ackSheetContent =
+            printCopyLayout === 'dual' ? (
+              <div className="mun-print-sheet mun-dual-copy-sheet p-4 sm:p-5 bg-white text-neutral-950 rounded border border-neutral-300 space-y-3">
+                {renderAckCopy('CUSTOMER COPY', true)}
+                <div className="mun-cut-divider flex items-center gap-2 text-[10px] font-mono text-neutral-500 select-none">
+                  <span className="flex-1 border-t border-dashed border-neutral-400" />
+                  <span>✂ CUT HERE · CUSTOMER COPY ABOVE / OFFICE COPY BELOW ✂</span>
+                  <span className="flex-1 border-t border-dashed border-neutral-400" />
+                </div>
+                {renderAckCopy('OFFICE COPY', true)}
+              </div>
+            ) : (
+              <div className="mun-print-sheet p-6 sm:p-8 border-2 border-neutral-950 rounded bg-white text-neutral-950 text-xs space-y-5">
+                <PrintDocumentHeader
+                  company={companyProfile}
+                  documentTitle="APPLICATION ACKNOWLEDGEMENT"
+                  documentSubtitle="Official Customer Copy (Internal Staff Notes Excluded)"
+                  referenceNo={app.applicationNo}
+                  secondaryRefLabel={
+                    receiptNumbersSummary
+                      ? `Receipt: ${receiptNumbersSummary} · ${app.status}`
+                      : `Status: ${app.status}`
+                  }
+                  dateValue={app.submissionDate || app.createdAt}
+                  financialYear={app.financialYear}
+                  includeLogo={printSettings.includeLogo}
+                  rightBadgeText="CUSTOMER COPY"
+                />
+                {renderAckCopy('CUSTOMER COPY', false)}
+              </div>
+            );
+
           return (
             <div className="space-y-4">
               <div className="no-print flex flex-wrap items-center justify-between gap-3 bg-[#F4F6FA] dark:bg-[#070D1F] border border-slate-200 dark:border-slate-800 rounded p-2.5 text-xs">
@@ -3173,44 +3231,37 @@ export const ApplicationProfileView: React.FC<ApplicationProfileViewProps> = ({
                     Single Detailed Copy
                   </button>
                 </div>
-                <Button size="sm" variant="primary" onClick={() => window.print()} icon={<Printer className="h-3.5 w-3.5" />}>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  loading={printingAck}
+                  disabled={printingAck}
+                  onClick={() => void handlePrintAcknowledgement()}
+                  icon={<Printer className="h-3.5 w-3.5" />}
+                >
                   Print A4 Acknowledgement
                 </Button>
               </div>
 
-              {printCopyLayout === 'dual' ? (
-                <div className="mun-print-sheet mun-dual-copy-sheet p-4 sm:p-5 bg-white text-neutral-950 rounded border border-neutral-300 space-y-3">
-                  {renderAckCopy('CUSTOMER COPY', true)}
-                  <div className="mun-cut-divider flex items-center gap-2 text-[10px] font-mono text-neutral-500 select-none">
-                    <span className="flex-1 border-t border-dashed border-neutral-400" />
-                    <span>✂ CUT HERE · CUSTOMER COPY ABOVE / OFFICE COPY BELOW ✂</span>
-                    <span className="flex-1 border-t border-dashed border-neutral-400" />
-                  </div>
-                  {renderAckCopy('OFFICE COPY', true)}
-                </div>
-              ) : (
-                <div className="mun-print-sheet p-6 sm:p-8 border-2 border-neutral-950 rounded bg-white text-neutral-950 text-xs space-y-5">
-                  <PrintDocumentHeader
-                    company={companyProfile}
-                    documentTitle="APPLICATION ACKNOWLEDGEMENT"
-                    documentSubtitle="Official Customer Copy (Internal Staff Notes Excluded)"
-                    referenceNo={app.applicationNo}
-                    secondaryRefLabel={
-                      receiptNumbersSummary
-                        ? `Receipt: ${receiptNumbersSummary} · ${app.status}`
-                        : `Status: ${app.status}`
-                    }
-                    dateValue={app.submissionDate || app.createdAt}
-                    financialYear={app.financialYear}
-                    includeLogo={printSettings.includeLogo}
-                    rightBadgeText="CUSTOMER COPY"
-                  />
-                  {renderAckCopy('CUSTOMER COPY', false)}
-                </div>
-              )}
+              {ackSheetContent}
+
+              {typeof document !== 'undefined' &&
+                createPortal(
+                  <div id="print-acknowledgement" aria-hidden="true">
+                    {ackSheetContent}
+                  </div>,
+                  document.body
+                )}
 
               <div className="flex justify-end no-print">
-                <Button size="sm" variant="primary" onClick={() => window.print()} icon={<Printer className="h-3.5 w-3.5" />}>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  loading={printingAck}
+                  disabled={printingAck}
+                  onClick={() => void handlePrintAcknowledgement()}
+                  icon={<Printer className="h-3.5 w-3.5" />}
+                >
                   Print A4 Acknowledgement
                 </Button>
               </div>

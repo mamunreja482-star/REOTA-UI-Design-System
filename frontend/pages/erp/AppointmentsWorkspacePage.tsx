@@ -19,6 +19,7 @@ import {
   RefreshCw,
   Search,
   ShieldAlert,
+  SlidersHorizontal,
   Sparkles,
   UserCheck,
   X,
@@ -66,9 +67,12 @@ import {
   deriveReservedSlots,
   formatSlotRange12h,
   formatTime12h,
+  MAX_CUSTOMERS_PER_SLOT,
   resolveBaseSlotMinutes,
+  resolveDailyCapSlotPlan,
   resolveMaxServicesPerAppointment,
   resolveServiceDurationMinutes,
+  SlotCapMode,
   synthesizeAppointmentServiceItems,
   validateAppointmentSlotSelection,
 } from '../../../shared/appointmentHelpers';
@@ -638,6 +642,9 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
   } = useServicesStore();
   const isAdmin = currentUser.role === 'ADMIN';
   const canInternalOverride = ['ADMIN', 'MANAGER', 'STAFF'].includes(currentUser.role);
+  const settingsPerms = currentUser.permissions?.settings;
+  const canCapacityOverride =
+    isAdmin || (Array.isArray(settingsPerms) && settingsPerms.includes('EDIT'));
   const apptPerms = currentUser.permissions?.appointments;
   const canAdd = isAdmin || (Array.isArray(apptPerms) ? apptPerms.includes('ADD') : Boolean(apptPerms));
   const canEdit = isAdmin || (Array.isArray(apptPerms) ? apptPerms.includes('EDIT') : Boolean(apptPerms));
@@ -697,6 +704,7 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
     assignedStaffId: '',
     assignedCounterCode: '',
     capacityOverride: false,
+    pastSlotOverride: false,
     overrideReason: '',
   });
   const [createSlotFilter, setCreateSlotFilter] = useState<'ALL' | 'Morning' | 'Afternoon' | 'Evening'>('ALL');
@@ -719,8 +727,25 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
     assignedCounterCode: '',
     reason: '',
     capacityOverride: false,
+    pastSlotOverride: false,
+    overrideReason: '',
   });
   const [savingEdit, setSavingEdit] = useState(false);
+
+  // Inline Slot & Cap Settings Modal (Admin only)
+  const [slotSettingsOpen, setSlotSettingsOpen] = useState(false);
+  const [savingSlotSettings, setSavingSlotSettings] = useState(false);
+  const [slotSettingsDraft, setSlotSettingsDraft] = useState<{
+    dailyCapacity: number;
+    maxCustomersPerSlot: number;
+    slotCapMode: SlotCapMode;
+    endTime: string;
+  }>({
+    dailyCapacity: 30,
+    maxCustomersPerSlot: 1,
+    slotCapMode: 'FIXED_HOURS',
+    endTime: '16:00',
+  });
 
   // Share Public Booking Link & WhatsApp QR Poster Modal
   const [shareOpen, setShareOpen] = useState(false);
@@ -733,6 +758,7 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
   const [rescheduleSlot, setRescheduleSlot] = useState('');
   const [rescheduleReason, setRescheduleReason] = useState('');
   const [rescheduleOverride, setRescheduleOverride] = useState(false);
+  const [reschedulePastOverride, setReschedulePastOverride] = useState(false);
   const [rescheduling, setRescheduling] = useState(false);
 
   // Assign Staff / Counter Modal
@@ -1217,7 +1243,7 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
     [listData?.counters]
   );
 
-  const handleOpenCreateModal = (prefillSlot?: string) => {
+  const handleOpenCreateModal = (prefillSlot?: string, opts?: { pastOverride?: boolean }) => {
     const draft = loadFormDraft<typeof createForm>(createDraftKey);
     const defaultForm = {
       serviceIds: activeServices[0]?.serviceId ? [activeServices[0].serviceId] : [],
@@ -1232,6 +1258,7 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
       assignedStaffId: '',
       assignedCounterCode: '',
       capacityOverride: false,
+      pastSlotOverride: Boolean(opts?.pastOverride && canInternalOverride),
       overrideReason: '',
     };
     if (draft) {
@@ -1239,11 +1266,59 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
         ...defaultForm,
         ...draft,
         ...(prefillSlot ? { appointmentDate: selectedDate, slotStartTime: prefillSlot } : {}),
+        ...(opts?.pastOverride && canInternalOverride ? { pastSlotOverride: true } : {}),
       });
     } else {
       setCreateForm(defaultForm);
     }
     setCreateOpen(true);
+  };
+
+  const handleOpenSlotSettings = () => {
+    const current = listData?.settings;
+    setSlotSettingsDraft({
+      dailyCapacity: current?.dailyCapacity ?? slotsData?.dailyCapacity ?? 30,
+      maxCustomersPerSlot:
+        current?.maxCustomersPerSlot ?? slotsData?.baseMaxCustomersPerSlot ?? slotsData?.maxCustomersPerSlot ?? 1,
+      slotCapMode: current?.slotCapMode ?? slotsData?.slotCapMode ?? 'FIXED_HOURS',
+      endTime: current?.endTime ?? slotsData?.baseEndTime ?? slotsData?.endTime ?? '16:00',
+    });
+    setSlotSettingsOpen(true);
+  };
+
+  const handleSaveSlotSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isAdmin) return;
+    setSavingSlotSettings(true);
+    try {
+      const clampedCap = Math.max(1, Math.min(500, Math.round(Number(slotSettingsDraft.dailyCapacity) || 30)));
+      const clampedPerSlot = Math.max(
+        1,
+        Math.min(MAX_CUSTOMERS_PER_SLOT, Math.round(Number(slotSettingsDraft.maxCustomersPerSlot) || 1))
+      );
+      const res = await appointmentApi.saveSettings({
+        dailyCapacity: clampedCap,
+        maxCustomersPerSlot: clampedPerSlot,
+        slotCapMode: slotSettingsDraft.slotCapMode,
+        endTime: slotSettingsDraft.endTime,
+      });
+      onShowToast(
+        'success',
+        'Slot & Cap Settings Updated',
+        `Cap ${res.data.settings.dailyCapacity}/day · ${res.data.settings.maxCustomersPerSlot || 1}/slot · ${res.data.settings.slotCapMode || 'FIXED_HOURS'}`
+      );
+      setSlotSettingsOpen(false);
+      emitApiSyncTopic(API_SYNC_TOPICS.appointments);
+      void loadWorkspace();
+    } catch (err) {
+      onShowToast(
+        'error',
+        'Failed to Save Slot Settings',
+        err instanceof Error ? err.message : undefined
+      );
+    } finally {
+      setSavingSlotSettings(false);
+    }
   };
 
   useEffect(() => {
@@ -1281,6 +1356,8 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
       assignedCounterCode: apt.assignedCounterCode || '',
       reason: '',
       capacityOverride: false,
+      pastSlotOverride: false,
+      overrideReason: '',
     });
   };
 
@@ -1295,13 +1372,24 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
       onShowToast('error', 'Slot Required', 'Select an available appointment start time.');
       return;
     }
-    if (editSlotsData && !editForm.capacityOverride) {
+    const useCapOverride = canCapacityOverride && editForm.capacityOverride;
+    const usePastOverride = canInternalOverride && editForm.pastSlotOverride;
+    if ((useCapOverride || usePastOverride) && editForm.overrideReason.trim().length < 5) {
+      onShowToast(
+        'error',
+        'Override Reason Required',
+        'Enter at least 5 characters explaining the override for the audit log.'
+      );
+      return;
+    }
+    if (editSlotsData && !useCapOverride) {
       const check = validateAppointmentSlotSelection({
         dayInfo: editSlotsData,
         slotStartTime: editForm.slotStartTime,
         requiredUnits: editSelectionTotals.requiredUnits,
         requiredDurationMinutes: editSelectionTotals.totalDurationMinutes,
         baseSlotMinutes: editSelectionTotals.baseSlotMinutes,
+        allowPastSlotOverride: usePastOverride,
       });
       if (!check.ok) {
         onShowToast('error', 'Slot Window Unavailable', check.message);
@@ -1324,7 +1412,9 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
         assignedStaffId: editForm.assignedStaffId || null,
         assignedCounterCode: editForm.assignedCounterCode || null,
         reason: editForm.reason.trim() || undefined,
-        capacityOverride: editForm.capacityOverride,
+        capacityOverride: useCapOverride,
+        pastSlotOverride: usePastOverride,
+        overrideReason: useCapOverride || usePastOverride ? editForm.overrideReason.trim() : undefined,
       });
       await saveAppointmentToFirestore(res.data.appointment);
       onShowToast(
@@ -1369,13 +1459,24 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
       );
       return;
     }
-    if (createSlotsData && !createForm.capacityOverride) {
+    const useCapOverride = canCapacityOverride && createForm.capacityOverride;
+    const usePastOverride = canInternalOverride && createForm.pastSlotOverride;
+    if ((useCapOverride || usePastOverride) && createForm.overrideReason.trim().length < 5) {
+      onShowToast(
+        'error',
+        'Override Reason Required',
+        'Enter at least 5 characters explaining the override for the audit log.'
+      );
+      return;
+    }
+    if (createSlotsData && !useCapOverride) {
       const check = validateAppointmentSlotSelection({
         dayInfo: createSlotsData,
         slotStartTime: resolvedSlotStartTime,
         requiredUnits: createSelectionTotals.requiredUnits,
         requiredDurationMinutes: createSelectionTotals.totalDurationMinutes,
         baseSlotMinutes: createSelectionTotals.baseSlotMinutes,
+        allowPastSlotOverride: usePastOverride,
       });
       if (!check.ok) {
         onShowToast('error', 'Slot Window Unavailable', check.message);
@@ -1397,8 +1498,9 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
         slotStartTime: resolvedSlotStartTime,
         assignedStaffId: createForm.assignedStaffId || undefined,
         assignedCounterCode: createForm.assignedCounterCode || undefined,
-        capacityOverride: createForm.capacityOverride,
-        overrideReason: createForm.capacityOverride ? createForm.overrideReason.trim() : undefined,
+        capacityOverride: useCapOverride,
+        pastSlotOverride: usePastOverride,
+        overrideReason: useCapOverride || usePastOverride ? createForm.overrideReason.trim() : undefined,
       });
       await saveAppointmentToFirestore(res.data.appointment);
       onShowToast(
@@ -1472,7 +1574,8 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
         appointmentDate: rescheduleDate,
         slotStartTime: rescheduleSlot,
         reason: rescheduleReason.trim(),
-        capacityOverride: rescheduleOverride,
+        capacityOverride: canCapacityOverride ? rescheduleOverride : false,
+        pastSlotOverride: canInternalOverride ? reschedulePastOverride : false,
       });
       await saveAppointmentToFirestore(res.data.appointment);
       onShowToast(
@@ -1637,13 +1740,19 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
       {/* KPI Metrics Row */}
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
         <div className="bg-white dark:bg-[#0B132B]/90 border border-slate-200 dark:border-slate-800 rounded-lg p-3.5">
-          <div className="text-[11px] font-medium text-neutral-500">Units / Daily Cap</div>
+          <div className="text-[11px] font-medium text-neutral-500">Occupied Units / Daily Cap</div>
           <div className="text-xl font-bold font-mono tabular-nums text-[#0B132B] dark:text-white mt-1">
-            {summary?.totalActiveForDate ?? 0} / {summary?.dailyCapacity ?? 30}
+            {summary?.occupiedUnitsForDate ?? slotsData?.bookedCount ?? 0} / {summary?.dailyCapacity ?? slotsData?.dailyCapacity ?? 30}
           </div>
-          <div className="text-[11px] text-emerald-700 dark:text-emerald-400 mt-0.5">
-            {summary?.remainingForDate ?? 30} units remaining ({formatAppointmentDateDDMMYYYY(selectedDate)})
+          <div className="text-[11px] text-emerald-700 dark:text-emerald-400 mt-0.5 font-mono tabular-nums">
+            {summary?.remainingUnitsForDate ?? summary?.remainingForDate ?? slotsData?.remainingCapacity ?? 30} units left ·{' '}
+            {slotsData?.availableSlotsCount ?? summary?.availableSlotsCount ?? 0}/{slotsData?.totalSlotCount ?? summary?.totalSlotCount ?? slotsData?.slots.length ?? 0} slots open
           </div>
+          {(slotsData?.shortfallUnits ?? summary?.shortfallUnits ?? 0) > 0 && (
+            <div className="text-[10px] text-amber-700 dark:text-amber-400 font-semibold mt-0.5">
+              Supply shortfall: {slotsData?.slotUnitCapacity ?? summary?.slotUnitCapacity ?? 0} unit supply
+            </div>
+          )}
         </div>
         <div className="bg-white dark:bg-[#0B132B]/90 border border-slate-200 dark:border-slate-800 rounded-lg p-3.5">
           <div className="text-[11px] font-medium text-neutral-500">Public Online Bookings</div>
@@ -1699,6 +1808,7 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
             >
               <option value="ALL">All Sources</option>
               <option value="Public Online Booking">Public Online Booking</option>
+              <option value="Customer Portal Booking">Customer Portal Booking</option>
               <option value="Admin Created Booking">Admin Created Booking</option>
             </select>
             <select
@@ -1728,57 +1838,155 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
         </div>
 
         {/* Slot Availability Grid on Calendar Tab */}
-        {activeTab === 'calendar' && slotsData && (
-          <div className="space-y-2">
-            <div className="flex items-center justify-between text-xs">
-              <span className="font-semibold text-neutral-800 dark:text-neutral-200">
-                15-Minute IST Slot Grid ({formatAppointmentDateDDMMYYYY(selectedDate)}) — {canAdd ? 'Click an open slot to book' : 'View slot occupancy'}
-              </span>
-              <span className="text-neutral-500 font-mono">
-                {slotsData.bookedCount}/{slotsData.dailyCapacity} Occupied
-              </span>
-            </div>
-            <div className="grid grid-cols-4 sm:grid-cols-8 md:grid-cols-10 lg:grid-cols-12 gap-1.5">
-              {slotsData.slots.map((s) => {
-                const open = s.status === 'AVAILABLE';
-                return (
-                  <button
-                    key={s.slotStartTime}
-                    type="button"
-                    disabled={(!open || !canAdd) && s.status !== 'BOOKED'}
-                    onClick={() => {
-                      if (open && canAdd) {
-                        handleOpenCreateModal(s.slotStartTime);
-                      } else if (s.appointmentId) {
-                        const match = appointments.find((a) => a.appointmentId === s.appointmentId);
-                        if (match) setInspectTarget(match);
+        {activeTab === 'calendar' && slotsData && (() => {
+          const totalSlotsCount = slotsData.totalSlotCount ?? slotsData.slots.length;
+          const availSlotsCount =
+            slotsData.availableSlotsCount ??
+            slotsData.slots.filter((s) => s.status === 'AVAILABLE').length;
+          const pastSlotsCount =
+            slotsData.pastSlotsCount ??
+            slotsData.slots.filter((s) => (s.baseSlotStatus ?? s.status) === 'PAST').length;
+          const perSlotMax = slotsData.maxCustomersPerSlot ?? 1;
+          const unitSupply = slotsData.slotUnitCapacity ?? totalSlotsCount * perSlotMax;
+          const shortfall = slotsData.shortfallUnits ?? Math.max(0, slotsData.dailyCapacity - unitSupply);
+          const hasActiveFilter =
+            sourceFilter !== 'ALL' || statusFilter !== 'ALL' || Boolean(searchQuery.trim());
+          const filteredApptIds = new Set(appointments.map((a) => a.appointmentId));
+
+          return (
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-semibold text-neutral-800 dark:text-neutral-200">
+                    {slotsData.slotDurationMinutes || 15}-Minute IST Slot Grid ({formatAppointmentDateDDMMYYYY(selectedDate)}) —{' '}
+                    {canAdd ? 'Click an open or past slot to book' : 'View slot occupancy'}
+                  </span>
+                  {hasActiveFilter && (
+                    <span className="px-1.5 py-0.5 rounded bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 text-[10px] font-semibold text-sky-800 dark:text-sky-300">
+                      Filter active: {sourceFilter !== 'ALL' ? sourceFilter : 'All Sources'} · {statusFilter !== 'ALL' ? statusFilter : 'All Statuses'}
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] tabular-nums">
+                  <span className="text-neutral-700 dark:text-neutral-300">
+                    Occupied Units / Daily Cap:{' '}
+                    <strong>{slotsData.bookedCount}/{slotsData.dailyCapacity}</strong>
+                  </span>
+                  <span className="text-emerald-700 dark:text-emerald-400">
+                    Available Slots: <strong>{availSlotsCount}/{totalSlotsCount}</strong>
+                  </span>
+                  <span className="text-neutral-500">
+                    Supply: {unitSupply} units ({perSlotMax}/slot
+                    {(slotsData.extendedSlotsAdded ?? 0) > 0
+                      ? ` · +${slotsData.extendedSlotsAdded} ext`
+                      : ''}
+                    )
+                  </span>
+                  {pastSlotsCount > 0 && (
+                    <span className="text-amber-700 dark:text-amber-400">
+                      Past: {pastSlotsCount}
+                    </span>
+                  )}
+                  {isAdmin && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={handleOpenSlotSettings}
+                      icon={<SlidersHorizontal className="h-3 w-3" />}
+                    >
+                      Slot &amp; Cap
+                    </Button>
+                  )}
+                </div>
+              </div>
+
+              {shortfall > 0 && (
+                <div className="px-3 py-2 rounded-md bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-[11px] text-amber-950 dark:text-amber-200 flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    <AlertTriangle className="h-3.5 w-3.5 inline mr-1 -mt-0.5" />
+                    Daily cap is <strong>{slotsData.dailyCapacity}</strong>, but current schedule generates{' '}
+                    <strong>{totalSlotsCount} slots × {perSlotMax}/slot = {unitSupply} units</strong>{' '}
+                    (shortfall: {shortfall} units).
+                  </span>
+                  {isAdmin && (
+                    <button
+                      type="button"
+                      onClick={handleOpenSlotSettings}
+                      className="font-semibold underline hover:text-amber-700 dark:hover:text-amber-100"
+                    >
+                      Expand Slots or Parallel Capacity
+                    </button>
+                  )}
+                </div>
+              )}
+
+              <div className="grid grid-cols-4 sm:grid-cols-8 md:grid-cols-10 lg:grid-cols-12 gap-1.5">
+                {slotsData.slots.map((s) => {
+                  const rawStatus = s.baseSlotStatus ?? s.status;
+                  const open = s.status === 'AVAILABLE';
+                  const isPast = rawStatus === 'PAST';
+                  const isBooked = s.status === 'BOOKED' || Number(s.bookedCount || 0) > 0;
+                  const matchedAppt = s.appointmentId
+                    ? appointments.find((a) => a.appointmentId === s.appointmentId)
+                    : undefined;
+                  const matchesFilter =
+                    !hasActiveFilter || (s.appointmentId ? filteredApptIds.has(s.appointmentId) : false);
+                  const canClickPastOverride = isPast && canInternalOverride && canAdd && !slotsData.isClosed && slotsData.isWorkingDay;
+                  const clickable = (open && canAdd) || (isBooked && Boolean(s.appointmentId)) || canClickPastOverride;
+
+                  return (
+                    <button
+                      key={s.slotStartTime}
+                      type="button"
+                      disabled={!clickable}
+                      onClick={() => {
+                        if (open && canAdd) {
+                          handleOpenCreateModal(s.slotStartTime);
+                        } else if (canClickPastOverride) {
+                          handleOpenCreateModal(s.slotStartTime, { pastOverride: true });
+                        } else if (s.appointmentId) {
+                          if (matchedAppt) setInspectTarget(matchedAppt);
+                        }
+                      }}
+                      className={`px-1.5 py-1.5 rounded border text-[11px] font-mono tabular-nums text-center transition-colors ${
+                        open && canAdd
+                          ? 'bg-white dark:bg-[#070D1F] border-slate-300 dark:border-neutral-700 hover:border-[#0D2A6C] text-neutral-900 dark:text-neutral-100'
+                          : isBooked
+                            ? matchesFilter
+                              ? 'bg-[#0D2A6C]/10 dark:bg-blue-950/60 border-[#0D2A6C]/40 dark:border-blue-600 text-[#0D2A6C] dark:text-blue-200 font-semibold'
+                              : 'bg-neutral-100 dark:bg-[#0B132B]/70 border-slate-200 dark:border-slate-800 text-neutral-400 opacity-60'
+                            : canClickPastOverride
+                              ? 'bg-amber-50/70 dark:bg-amber-950/20 border-dashed border-amber-400 dark:border-amber-700 text-amber-900 dark:text-amber-300 hover:bg-amber-100 cursor-pointer'
+                              : 'bg-neutral-100 dark:bg-[#0B132B]/90 border-slate-200 dark:border-slate-800 text-neutral-400 cursor-not-allowed'
+                      }`}
+                      title={
+                        s.appointmentId
+                          ? matchedAppt
+                            ? `Booked: ${matchedAppt.appointmentId} (${synthesizeAppointmentServiceItems(matchedAppt).length} svc · ${formatSlotRange12h(matchedAppt.slotStartTime, matchedAppt.slotEndTime)} IST · ${matchedAppt.bookingSource})`
+                            : `Booked: ${s.appointmentId}${hasActiveFilter ? ' (outside current filter)' : ''}`
+                          : canClickPastOverride
+                            ? `${formatTimeIST(s.slotStartTime)} (Past IST — click to create with Admin Override / Past Slot)`
+                            : `${formatTimeIST(s.slotStartTime)} (${rawStatus} · ${s.bookedCount || 0}/${s.maxCustomersPerSlot || perSlotMax})`
                       }
-                    }}
-                    className={`px-2 py-1.5 rounded border text-[11px] font-mono tabular-nums text-center transition-colors ${
-                      open && canAdd
-                        ? 'bg-white dark:bg-[#070D1F] border-slate-300 dark:border-neutral-700 hover:border-[#0D2A6C] text-neutral-900 dark:text-neutral-100'
-                        : s.status === 'BOOKED'
-                          ? 'bg-[#0D2A6C]/5 dark:bg-blue-950/50 border-[#0D2A6C]/25 dark:border-[#0D2A6C] text-[#0D2A6C] dark:text-blue-200 font-semibold'
-                          : 'bg-neutral-100 dark:bg-[#0B132B]/90 border-slate-200 dark:border-slate-800 text-neutral-400 cursor-not-allowed'
-                    }`}
-                    title={
-                      s.appointmentId
-                        ? (() => {
-                            const match = appointments.find((a) => a.appointmentId === s.appointmentId);
-                            if (!match) return `Booked: ${s.appointmentId}`;
-                            const items = synthesizeAppointmentServiceItems(match);
-                            return `Booked: ${match.appointmentId} (${items.length} service${items.length === 1 ? '' : 's'} · ${formatSlotRange12h(match.slotStartTime, match.slotEndTime)} IST)`;
-                          })()
-                        : `${formatTimeIST(s.slotStartTime)} (${s.status})`
-                    }
-                  >
-                    {formatTimeIST(s.slotStartTime)}
-                  </button>
-                );
-              })}
+                    >
+                      <div>{formatTimeIST(s.slotStartTime)}</div>
+                      {perSlotMax > 1 && !isPast && (
+                        <div className="text-[9px] leading-none opacity-80 mt-0.5">
+                          {s.bookedCount || 0}/{s.maxCustomersPerSlot || perSlotMax}
+                        </div>
+                      )}
+                      {canClickPastOverride && (
+                        <div className="text-[8px] leading-none opacity-85 mt-0.5 font-sans font-semibold">
+                          Override
+                        </div>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {/* Tab 1 & Tab 3 Table OR Tab 2 Queue Board */}
         {loading ? (
@@ -1801,6 +2009,11 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
                         {apt.tokenNumber}
                       </div>
                       <div className="text-[11px] font-mono text-neutral-500">{apt.appointmentId}</div>
+                      {apt.pastSlotOverride && (
+                        <div className="text-[10px] font-semibold text-amber-800 dark:text-amber-300 mt-0.5">
+                          {apt.overrideLabel || 'Admin Override / Past Slot'}
+                        </div>
+                      )}
                     </div>
                     <span
                       className={`px-2 py-0.5 text-[11px] font-semibold rounded border ${STATUS_BADGE_MAP[apt.status]}`}
@@ -1928,7 +2141,12 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
                         </div>
                         {apt.capacityOverride && (
                           <div className="text-[10px] text-amber-700 dark:text-amber-400 font-semibold mt-0.5">
-                            Admin Override
+                            Admin Capacity Override
+                          </div>
+                        )}
+                        {apt.pastSlotOverride && (
+                          <div className="text-[10px] text-amber-800 dark:text-amber-300 font-semibold mt-0.5">
+                            {apt.overrideLabel || 'Admin Override / Past Slot'}
                           </div>
                         )}
                       </td>
@@ -2049,6 +2267,7 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
                                   setRescheduleSlot('');
                                   setRescheduleReason('');
                                   setRescheduleOverride(false);
+                                  setReschedulePastOverride(false);
                                 }}
                               >
                                 Reschedule
@@ -2263,6 +2482,10 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
                   if (total < 17 * 60) return 'Afternoon';
                   return 'Evening';
                 };
+                const allowCreatePastOverride =
+                  canInternalOverride &&
+                  (createForm.pastSlotOverride || (canCapacityOverride && createForm.capacityOverride));
+                const allowCreateCapOverride = canCapacityOverride && createForm.capacityOverride;
                 const allSlots = createSlotsData?.slots || [];
                 const validateSlot = (slotStartTime: string) =>
                   createSlotsData
@@ -2272,6 +2495,7 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
                         requiredUnits: createSelectionTotals.requiredUnits,
                         requiredDurationMinutes: createSelectionTotals.totalDurationMinutes,
                         baseSlotMinutes: createSelectionTotals.baseSlotMinutes,
+                        allowPastSlotOverride: allowCreatePastOverride,
                       })
                     : null;
                 const availSlots = allSlots.filter((s) => {
@@ -2317,11 +2541,6 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
                 const isAutoAssigned =
                   !createForm.slotStartTime ||
                   Boolean(firstAvail && createForm.slotStartTime === firstAvail.slotStartTime);
-                const dayClosedOrPast = Boolean(
-                  createSlotsData?.isClosed ||
-                    (createSlotsData && !createSlotsData.isWorkingDay) ||
-                    createSlotsData?.isPastDate
-                );
 
                 return (
                   <div className="space-y-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-[#F4F6FA]/60 dark:bg-[#070D1F]/60 p-2.5">
@@ -2412,9 +2631,13 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
                           const slotValidation = validateSlot(slot.slotStartTime);
                           const isAvailable = slotValidation ? slotValidation.ok : slot.status === 'AVAILABLE';
                           const isBlockedBySpan = !isAvailable && rawStatus === 'AVAILABLE';
+                          const isPastRaw = rawStatus === 'PAST';
                           const isFull = rawStatus === 'BOOKED' || booked >= cap || isBlockedBySpan;
-                          const canOverrideSlot =
-                            canInternalOverride && createForm.capacityOverride && isFull && !dayClosedOrPast;
+                          const canOverridePastSlot =
+                            allowCreatePastOverride && isPastRaw && !createSlotsData?.isClosed && createSlotsData?.isWorkingDay !== false;
+                          const canOverrideFullSlot =
+                            allowCreateCapOverride && isFull && !createSlotsData?.isClosed && createSlotsData?.isWorkingDay !== false;
+                          const canOverrideSlot = canOverridePastSlot || canOverrideFullSlot;
                           const canPick = isAvailable || canOverrideSlot;
                           const isSelected = createForm.slotStartTime === slot.slotStartTime;
                           const isInSelectedWindow =
@@ -2512,7 +2735,7 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
                     {summarySlot && (
                       <div
                         className={`px-2.5 py-2 rounded border text-[11px] space-y-1.5 ${
-                          summaryValidation && !summaryValidation.ok && !createForm.capacityOverride
+                          summaryValidation && !summaryValidation.ok && !allowCreateCapOverride
                             ? 'bg-red-50 dark:bg-red-950/30 border-red-200 dark:border-red-900 text-red-900 dark:text-red-200'
                             : 'bg-emerald-50/70 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-900 text-emerald-900 dark:text-emerald-200'
                         }`}
@@ -2532,7 +2755,11 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
                               {createSelectionTotals.totalDurationMinutes} min
                               {' · '}
                               {formatINR(createSelectionTotals.totalFee)}
-                              {summaryValidation && !summaryValidation.ok && createForm.capacityOverride ? ' (Override)' : ''}
+                              {summaryValidation?.ok && summaryValidation.usedPastSlotOverride
+                                ? ' (Admin Override / Past Slot)'
+                                : summaryValidation && !summaryValidation.ok && allowCreateCapOverride
+                                  ? ' (Capacity Override)'
+                                  : ''}
                             </span>
                           </span>
                         </div>
@@ -2549,14 +2776,14 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
                             ))}
                           </div>
                         )}
-                        {summaryValidation && !summaryValidation.ok && !createForm.capacityOverride && (
+                        {summaryValidation && !summaryValidation.ok && !allowCreateCapOverride && (
                           <div className="text-[10px] font-medium">{summaryValidation.message}</div>
                         )}
                       </div>
                     )}
 
                     {/* Manual off-schedule time picker when override is enabled */}
-                    {createForm.capacityOverride && (
+                    {(allowCreateCapOverride || allowCreatePastOverride) && (
                       <div className="pt-1 border-t border-amber-200 dark:border-amber-800/60">
                         <span className="block text-[10px] font-semibold text-amber-900 dark:text-amber-200 mb-1">
                           Custom Override Time (Optional)
@@ -2621,22 +2848,38 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
               <label className="flex items-center gap-2 font-semibold text-amber-950 dark:text-amber-200 cursor-pointer">
                 <input
                   type="checkbox"
-                  checked={createForm.capacityOverride}
+                  checked={createForm.pastSlotOverride}
                   onChange={(e) =>
                     setCreateForm({
                       ...createForm,
-                      capacityOverride: e.target.checked,
-                      slotStartTime:
-                        e.target.checked && !createForm.slotStartTime
-                          ? '09:30'
-                          : createForm.slotStartTime,
+                      pastSlotOverride: e.target.checked,
                     })
                   }
                 />
                 <ShieldAlert className="h-4 w-4" />
-                Admin/Staff Time & Schedule Override (Audit Logged)
+                Past-Slot Override (Admin Override / Past Slot · Audit Logged)
               </label>
-              {createForm.capacityOverride && (
+              {canCapacityOverride && (
+                <label className="flex items-center gap-2 font-semibold text-amber-950 dark:text-amber-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={createForm.capacityOverride}
+                    onChange={(e) =>
+                      setCreateForm({
+                        ...createForm,
+                        capacityOverride: e.target.checked,
+                        slotStartTime:
+                          e.target.checked && !createForm.slotStartTime
+                            ? '09:30'
+                            : createForm.slotStartTime,
+                      })
+                    }
+                  />
+                  <Lock className="h-4 w-4" />
+                  Admin Capacity Override (Full Slots / Daily Cap · Audit Logged)
+                </label>
+              )}
+              {(createForm.pastSlotOverride || (canCapacityOverride && createForm.capacityOverride)) && (
                 <input
                   type="text"
                   required
@@ -2835,6 +3078,10 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
                   const reqUnits = editSelectionTotals.requiredUnits;
                   const reqDur = editSelectionTotals.totalDurationMinutes;
                   const baseMin = editSelectionTotals.baseSlotMinutes;
+                  const allowEditPastOverride =
+                    canInternalOverride &&
+                    (editForm.pastSlotOverride || (canCapacityOverride && editForm.capacityOverride));
+                  const allowEditCapOverride = canCapacityOverride && editForm.capacityOverride;
                   const evalEditSlot = (slotStart: string) =>
                     editSlotsData
                       ? validateAppointmentSlotSelection({
@@ -2843,6 +3090,7 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
                           requiredUnits: reqUnits,
                           requiredDurationMinutes: reqDur,
                           baseSlotMinutes: baseMin,
+                          allowPastSlotOverride: allowEditPastOverride,
                         })
                       : null;
 
@@ -2871,7 +3119,7 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
                     editForm.slotStartTime &&
                       selectedValidation &&
                       !selectedValidation.ok &&
-                      !editForm.capacityOverride
+                      !allowEditCapOverride
                   );
 
                   return (
@@ -2895,9 +3143,9 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
                           const isOpen = v ? v.ok : s.status === 'AVAILABLE';
                           const endForLabel = v?.ok ? v.bookingEndTime : s.bookingEndTime || s.slotEndTime;
                           const rangeText = formatSlotRange12h(s.slotStartTime, endForLabel);
-                          const disabled = !isOpen && !editForm.capacityOverride;
+                          const disabled = !isOpen && !allowEditCapOverride;
                           const suffix = isOpen
-                            ? `${reqUnits > 1 ? ` · ${reqUnits} slots` : ''}${isCurrent ? ' · Current' : ''}`
+                            ? `${reqUnits > 1 ? ` · ${reqUnits} slots` : ''}${isCurrent ? ' · Current' : ''}${v?.ok && v.usedPastSlotOverride ? ' · Past Override' : ''}`
                             : ` · Unavailable${v && !v.ok ? ` (${v.code === 'SLOT_FULL' ? 'Overlap/Full' : v.code === 'CONTIGUOUS_UNAVAILABLE' ? 'Break/Closing' : v.code === 'SLOT_PAST' ? 'Past' : 'Closed'})` : ''}`;
                           return (
                             <option
@@ -3019,6 +3267,44 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
                   className="w-full h-9 px-3 bg-white dark:bg-[#070D1F] border border-slate-300 dark:border-neutral-700 rounded-md"
                 />
               </div>
+              {canInternalOverride && (
+                <div className="sm:col-span-2 p-3 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 space-y-2">
+                  <label className="flex items-center gap-2 font-semibold text-amber-950 dark:text-amber-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={editForm.pastSlotOverride}
+                      onChange={(e) =>
+                        setEditForm({ ...editForm, pastSlotOverride: e.target.checked })
+                      }
+                    />
+                    <ShieldAlert className="h-4 w-4" />
+                    Past-Slot Override (Admin Override / Past Slot · Audit Logged)
+                  </label>
+                  {canCapacityOverride && (
+                    <label className="flex items-center gap-2 font-semibold text-amber-950 dark:text-amber-200 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={editForm.capacityOverride}
+                        onChange={(e) =>
+                          setEditForm({ ...editForm, capacityOverride: e.target.checked })
+                        }
+                      />
+                      <Lock className="h-4 w-4" />
+                      Admin Capacity Override (Full Slots / Daily Cap · Audit Logged)
+                    </label>
+                  )}
+                  {(editForm.pastSlotOverride || (canCapacityOverride && editForm.capacityOverride)) && (
+                    <input
+                      type="text"
+                      required
+                      value={editForm.overrideReason}
+                      onChange={(e) => setEditForm({ ...editForm, overrideReason: e.target.value })}
+                      placeholder="Mandatory override justification reason (min 5 characters)..."
+                      className="w-full h-9 px-3 bg-white dark:bg-[#070D1F] border border-amber-300 dark:border-amber-700 rounded-md"
+                    />
+                  )}
+                </div>
+              )}
             </div>
             <div className="flex justify-end gap-2 pt-2">
               <Button type="button" variant="outline" onClick={() => setEditTarget(null)}>
@@ -3031,13 +3317,14 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
                 disabled={Boolean(
                   editSlotsData &&
                     editForm.slotStartTime &&
-                    !editForm.capacityOverride &&
+                    !(canCapacityOverride && editForm.capacityOverride) &&
                     !validateAppointmentSlotSelection({
                       dayInfo: editSlotsData,
                       slotStartTime: editForm.slotStartTime,
                       requiredUnits: editSelectionTotals.requiredUnits,
                       requiredDurationMinutes: editSelectionTotals.totalDurationMinutes,
                       baseSlotMinutes: editSelectionTotals.baseSlotMinutes,
+                      allowPastSlotOverride: canInternalOverride && editForm.pastSlotOverride,
                     }).ok
                 )}
               >
@@ -3158,14 +3445,23 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
                     reqUnits > 1
                       ? `${formatSlotRange12h(s.slotStartTime, s.bookingEndTime || s.slotEndTime)} · ${reqUnits} slots`
                       : s.label;
+                  const rawStatus = s.baseSlotStatus ?? s.status;
+                  const isPastSlot = rawStatus === 'PAST';
+                  const allowedByPastOverride =
+                    isPastSlot && canInternalOverride && reschedulePastOverride;
                   return (
                     <option
                       key={s.slotStartTime}
                       value={s.slotStartTime}
-                      disabled={s.status !== 'AVAILABLE'}
+                      disabled={s.status !== 'AVAILABLE' && !allowedByPastOverride}
                     >
                       {formatTimeIST(s.slotStartTime)} ({rangeLabel}
-                      {s.status !== 'AVAILABLE' ? ' · Unavailable' : ''})
+                      {allowedByPastOverride
+                        ? ' · Past Override'
+                        : s.status !== 'AVAILABLE'
+                          ? ' · Unavailable'
+                          : ''}
+                      )
                     </option>
                   );
                 })}
@@ -3183,7 +3479,17 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
               className="w-full h-9 px-3 bg-white dark:bg-[#070D1F] border border-slate-300 dark:border-neutral-700 rounded-md"
             />
           </div>
-          {isAdmin && (
+          {canInternalOverride && (
+            <label className="flex items-center gap-2 font-medium cursor-pointer text-amber-900 dark:text-amber-300">
+              <input
+                type="checkbox"
+                checked={reschedulePastOverride}
+                onChange={(e) => setReschedulePastOverride(e.target.checked)}
+              />
+              Past-Slot Override (Admin Override / Past Slot)
+            </label>
+          )}
+          {canCapacityOverride && (
             <label className="flex items-center gap-2 font-medium cursor-pointer">
               <input
                 type="checkbox"
@@ -3462,6 +3768,128 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
         size="lg"
       >
         <AppointmentSlipViewer mode="staff" />
+      </Modal>
+
+      {/* Modal: Admin Slot & Daily Cap Settings */}
+      <Modal
+        isOpen={slotSettingsOpen}
+        onClose={() => setSlotSettingsOpen(false)}
+        title="Slot Generation & Daily Unit Cap Settings"
+        size="md"
+      >
+        <form onSubmit={handleSaveSlotSettings} className="space-y-4 text-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block font-semibold mb-1">Daily Unit Cap (Shared)</label>
+              <input
+                type="number"
+                min={1}
+                max={500}
+                value={slotSettingsDraft.dailyCapacity}
+                onChange={(e) =>
+                  setSlotSettingsDraft({
+                    ...slotSettingsDraft,
+                    dailyCapacity: Math.max(1, Math.min(500, Math.round(Number(e.target.value) || 30))),
+                  })
+                }
+                className="w-full h-9 px-3 font-mono bg-white dark:bg-[#070D1F] border border-slate-300 dark:border-neutral-700 rounded-md"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold mb-1">Units / Customers per Slot</label>
+              <input
+                type="number"
+                min={1}
+                max={MAX_CUSTOMERS_PER_SLOT}
+                value={slotSettingsDraft.maxCustomersPerSlot}
+                onChange={(e) =>
+                  setSlotSettingsDraft({
+                    ...slotSettingsDraft,
+                    maxCustomersPerSlot: Math.max(
+                      1,
+                      Math.min(MAX_CUSTOMERS_PER_SLOT, Math.round(Number(e.target.value) || 1))
+                    ),
+                  })
+                }
+                className="w-full h-9 px-3 font-mono bg-white dark:bg-[#070D1F] border border-slate-300 dark:border-neutral-700 rounded-md"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block font-semibold mb-1">Daily Cap vs Slot Generation Mode</label>
+              <select
+                value={slotSettingsDraft.slotCapMode}
+                onChange={(e) =>
+                  setSlotSettingsDraft({
+                    ...slotSettingsDraft,
+                    slotCapMode: e.target.value as SlotCapMode,
+                  })
+                }
+                className="w-full h-9 px-3 bg-white dark:bg-[#070D1F] border border-slate-300 dark:border-neutral-700 rounded-md"
+              >
+                <option value="FIXED_HOURS">Fixed Hours &amp; Per-Slot Limit</option>
+                <option value="AUTO_PARALLEL_CAPACITY">Auto Parallel Capacity (Scale Units/Slot to Meet Cap)</option>
+                <option value="AUTO_EXTEND_HOURS">Auto Extend Hours (Generate Extra Slots up to 11:45 PM IST)</option>
+              </select>
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block font-semibold mb-1">Base Desk End Time (IST)</label>
+              <AmPmTimePicker
+                value24={slotSettingsDraft.endTime}
+                onChange24={(next) => setSlotSettingsDraft({ ...slotSettingsDraft, endTime: next })}
+              />
+            </div>
+          </div>
+
+          {(() => {
+            const plan = resolveDailyCapSlotPlan({
+              startTime: listData?.settings?.startTime || slotsData?.startTime || '09:30',
+              endTime: slotSettingsDraft.endTime,
+              slotDurationMinutes:
+                listData?.settings?.slotDurationMinutes || slotsData?.slotDurationMinutes || 15,
+              lunchBreakEnabled:
+                listData?.settings?.lunchBreakEnabled ?? slotsData?.lunchBreakEnabled ?? true,
+              lunchStartTime:
+                listData?.settings?.lunchStartTime || slotsData?.lunchStartTime || '13:00',
+              lunchEndTime: listData?.settings?.lunchEndTime || slotsData?.lunchEndTime || '14:00',
+              maxCustomersPerSlot: slotSettingsDraft.maxCustomersPerSlot,
+              dailyCapacity: slotSettingsDraft.dailyCapacity,
+              slotCapMode: slotSettingsDraft.slotCapMode,
+            });
+            return (
+              <div
+                className={`p-3 rounded-md border space-y-1 text-[11px] ${
+                  plan.shortfallUnits > 0
+                    ? 'bg-amber-50 border-amber-200 text-amber-950 dark:bg-amber-950/30 dark:border-amber-800 dark:text-amber-200'
+                    : 'bg-emerald-50/70 border-emerald-200 text-emerald-950 dark:bg-emerald-950/20 dark:border-emerald-800 dark:text-emerald-200'
+                }`}
+              >
+                <div className="font-mono font-semibold tabular-nums">
+                  {plan.totalSlotCount} slots ({plan.baseSlotCount} base
+                  {plan.extendedSlotsAdded > 0 ? ` + ${plan.extendedSlotsAdded} extended` : ''}) ×{' '}
+                  {plan.effectiveMaxCustomersPerSlot}/slot = {plan.slotUnitCapacity} unit supply
+                </div>
+                <div className="font-mono tabular-nums">
+                  Effective End: {formatTime12h(plan.effectiveEndTime)} IST · Target Daily Cap:{' '}
+                  {slotSettingsDraft.dailyCapacity}
+                </div>
+                {plan.shortfallUnits > 0 && (
+                  <div>
+                    Shortfall of <strong>{plan.shortfallUnits} units</strong>. Switch mode to Auto Parallel Capacity or Auto Extend Hours, or raise Units/Slot / End Time.
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
+          <div className="flex justify-end gap-2 pt-1">
+            <Button type="button" variant="outline" onClick={() => setSlotSettingsOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" loading={savingSlotSettings}>
+              Save &amp; Refresh Grid
+            </Button>
+          </div>
+        </form>
       </Modal>
     </div>
   );

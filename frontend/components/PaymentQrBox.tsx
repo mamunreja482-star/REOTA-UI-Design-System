@@ -43,10 +43,12 @@ export const PaymentQrBox: React.FC<PaymentQrBoxProps> = ({
   );
 
   const [generatedDataUrl, setGeneratedDataUrl] = useState<string>('');
+  const [qrError, setQrError] = useState<boolean>(false);
 
   useEffect(() => {
     let active = true;
     setGeneratedDataUrl('');
+    setQrError(false);
     if (!evaluation.shouldRender || !evaluation.qrUri) {
       return () => {
         active = false;
@@ -60,10 +62,16 @@ export const PaymentQrBox: React.FC<PaymentQrBoxProps> = ({
       color: { dark: '#0a0a0a', light: '#ffffff' },
     })
       .then((url) => {
-        if (active) setGeneratedDataUrl(url);
+        if (active) {
+          setGeneratedDataUrl(url);
+          setQrError(false);
+        }
       })
       .catch(() => {
-        if (active) setGeneratedDataUrl('');
+        if (active) {
+          setGeneratedDataUrl('');
+          setQrError(true);
+        }
       });
 
     return () => {
@@ -85,8 +93,12 @@ export const PaymentQrBox: React.FC<PaymentQrBoxProps> = ({
     return null;
   }
 
+  const qrState = qrImgSrc ? 'ready' : qrError ? 'error' : 'loading';
+
   return (
     <div
+      data-qr-box="true"
+      data-qr-state={qrState}
       className={`print-avoid-break border border-neutral-400 rounded bg-white text-[#0B132B] flex items-center gap-2.5 ${
         compact ? 'p-2' : 'p-2.5'
       }`}

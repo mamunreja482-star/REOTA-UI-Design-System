@@ -8,6 +8,7 @@ import {
   Check,
   CheckCircle2,
   ClipboardCheck,
+  Clock,
   Download,
   Lock,
   Plus,
@@ -838,20 +839,30 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
     return 'AFTERNOON';
   };
 
+  const publicUpcomingSlots = useMemo(() => {
+    return (slotsData?.slots || []).filter(
+      (s) => s.status !== 'PAST' && s.baseSlotStatus !== 'PAST'
+    );
+  }, [slotsData]);
+
+  const hiddenPastSlotsCount = useMemo(() => {
+    const all = slotsData?.slots || [];
+    return Math.max(0, all.length - publicUpcomingSlots.length);
+  }, [slotsData, publicUpcomingSlots]);
+
   const slotSessionCounts = useMemo(() => {
     const counts = { ALL: 0, MORNING: 0, AFTERNOON: 0, EVENING: 0 };
-    for (const s of slotsData?.slots || []) {
+    for (const s of publicUpcomingSlots) {
       counts.ALL += 1;
       counts[classifySlotSession(s)] += 1;
     }
     return counts;
-  }, [slotsData]);
+  }, [publicUpcomingSlots]);
 
   const filteredSlots = useMemo(() => {
-    const all = slotsData?.slots || [];
-    if (slotSessionFilter === 'ALL') return all;
-    return all.filter((s) => classifySlotSession(s) === slotSessionFilter);
-  }, [slotsData, slotSessionFilter]);
+    if (slotSessionFilter === 'ALL') return publicUpcomingSlots;
+    return publicUpcomingSlots.filter((s) => classifySlotSession(s) === slotSessionFilter);
+  }, [publicUpcomingSlots, slotSessionFilter]);
 
   const handleBookAppointment = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1981,13 +1992,33 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                                 })}
                               </div>
 
+                              {hiddenPastSlotsCount > 0 && (
+                                <div className="px-3 py-2 rounded-md bg-slate-50 border border-slate-200 text-[11px] text-slate-600 flex items-center gap-2">
+                                  <Clock className="h-3.5 w-3.5 text-slate-500 shrink-0" />
+                                  <span>
+                                    {hiddenPastSlotsCount} earlier IST slot
+                                    {hiddenPastSlotsCount === 1 ? '' : 's'} for today have passed and
+                                    are hidden from online booking.
+                                  </span>
+                                </div>
+                              )}
+
                               {filteredSlots.length === 0 ? (
                                 <div className="p-4 rounded-lg bg-[#F4F6FA] border border-slate-200 text-xs text-slate-600 text-center">
-                                  No slots scheduled in the{' '}
-                                  <strong className="capitalize">
-                                    {slotSessionFilter.toLowerCase()}
-                                  </strong>{' '}
-                                  session for this date. Switch to another session above.
+                                  {publicUpcomingSlots.length === 0 && hiddenPastSlotsCount > 0 ? (
+                                    <>
+                                      All online slots for today have passed. Please select the next
+                                      available working date.
+                                    </>
+                                  ) : (
+                                    <>
+                                      No slots scheduled in the{' '}
+                                      <strong className="capitalize">
+                                        {slotSessionFilter.toLowerCase()}
+                                      </strong>{' '}
+                                      session for this date. Switch to another session above.
+                                    </>
+                                  )}
                                 </div>
                               ) : (
                                 <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 gap-2">

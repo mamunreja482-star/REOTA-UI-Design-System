@@ -21,6 +21,7 @@ import {
   formatCapacityConflictMessage,
   generateOperatingDaySlots,
   PUBLIC_MAX_ADVANCE_BOOKING_DAYS,
+  resolveDailyCapSlotPlan,
   validateAppointmentSlotSelection,
 } from '../shared/appointmentHelpers';
 import { performFourLayerLogin, createTestUser, seedLegacyTestUser } from './testAuthHelper';
@@ -2053,5 +2054,248 @@ test('Admin New Booking, Edit Appointment, and Reschedule allocate consecutive 1
     server.close();
   }
 });
+
+test('Daily unit cap vs slot generation modes, unit-based summary, Admin/Staff past-slot override, and Public Portal isolation', async () => {
+  // 1. Pure slot plan checks for cap=80 against default 09:30–16:00 (lunch 13:00–14:00, 15m => 22 base slots)
+  const fixedPlan = resolveDailyCapSlotPlan({
+    startTime: '09:30',
+    endTime: '16:00',
+    slotDurationMinutes: 15,
+    lunchBreakEnabled: true,
+    lunchStartTime: '13:00',
+    lunchEndTime: '14:00',
+    maxCustomersPerSlot: 1,
+    dailyCapacity: 80,
+    slotCapMode: 'FIXED_HOURS',
+  });
+  assert.equal(fixedPlan.baseSlotCount, 22);
+  assert.equal(fixedPlan.totalSlotCount, 22);
+  assert.equal(fixedPlan.slotUnitCapacity, 22);
+  assert.equal(fixedPlan.shortfallUnits, 58);
+
+  const parallelPlan = resolveDailyCapSlotPlan({
+    startTime: '09:30',
+    endTime: '16:00',
+    slotDurationMinutes: 15,
+    lunchBreakEnabled: true,
+    lunchStartTime: '13:00',
+    lunchEndTime: '14:00',
+    maxCustomersPerSlot: 1,
+    dailyCapacity: 80,
+    slotCapMode: 'AUTO_PARALLEL_CAPACITY',
+  });
+  assert.equal(parallelPlan.totalSlotCount, 22);
+  assert.equal(parallelPlan.effectiveMaxCustomersPerSlot, 4);
+  assert.equal(parallelPlan.slotUnitCapacity, 88);
+  assert.equal(parallelPlan.shortfallUnits, 0);
+
+  const extendPlan = resolveDailyCapSlotPlan({
+    startTime: '09:30',
+    endTime: '16:00',
+    slotDurationMinutes: 15,
+    lunchBreakEnabled: true,
+    lunchStartTime: '13:00',
+    lunchEndTime: '14:00',
+    maxCustomersPerSlot: 1,
+    dailyCapacity: 80,
+    slotCapMode: 'AUTO_EXTEND_HOURS',
+  });
+  assert.ok(extendPlan.extendedSlotsAdded > 0, 'AUTO_EXTEND_HOURS must append slots after 16:00');
+  assert.equal(extendPlan.effectiveEndTime, '23:45', 'Should stop at max 23:45 IST');
+  assert.ok(extendPlan.totalSlotCount > 22);
+  assert.equal(extendPlan.shortfallUnits, Math.max(0, 80 - extendPlan.slotUnitCapacity));
+
+  const { server, erpStore, securityStore } = startTestServer();
+  erpStore.appointmentSettings.otpRequired = false;
+  erpStore.appointmentSettings.publicSlotsRequireOtp = false;
+  erpStore.appointmentSettings.slotDurationMinutes = 15;
+  erpStore.appointmentSettings.maxCustomersPerSlot = 1;
+  erpStore.appointmentSettings.dailyCapacity = 30;
+  erpStore.appointmentSettings.advanceBookingDays = 30;
+  await new Promise<void>((resolve) => server.listen(0, resolve));
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  try {
+    const adminSession = await performFourLayerLogin(baseUrl, securityStore, 'MC2627110001', '8101352105');
+    const adminCookies = adminSession.cookies;
+
+    const staffUser = await createTestUser(baseUrl, adminCookies, { role: 'STAFF' });
+    const staffSession = await performFourLayerLogin(
+      baseUrl,
+      securityStore,
+      staffUser.userId,
+      staffUser.password
+    );
+    const staffCookies = staffSession.cookies;
+
+    // Admin updates daily cap to 80 with AUTO_PARALLEL_CAPACITY
+    const saveSet = await apiReq(
+      baseUrl,
+      'PUT',
+      '/api/appointments/settings',
+      {
+        dailyCapacity: 80,
+        maxCustomersPerSlot: 1,
+        slotCapMode: 'AUTO_PARALLEL_CAPACITY',
+      },
+      adminCookies
+    );
+    assert.equal(saveSet.status, 200, JSON.stringify(saveSet.body));
+    assert.equal(saveSet.body.data.settings.slotCapMode, 'AUTO_PARALLEL_CAPACITY');
+    assert.equal(saveSet.body.data.settings.dailyCapacity, 80);
+
+    const cfgRes = await apiReq(baseUrl, 'GET', '/api/public/appointments/config');
+    assert.equal(cfgRes.status, 200);
+    const serviceIds = (cfgRes.body.data.services as Array<{ serviceId: string }>)
+      .slice(0, 2)
+      .map((s) => s.serviceId);
+
+    // Pick a future working day
+    let futureDate = addDaysIstDate(getTodayIstDate(), 3);
+    for (let i = 0; i < 7; i += 1) {
+      const candidate = addDaysIstDate(getTodayIstDate(), 3 + i);
+      const r = await apiReq(baseUrl, 'GET', `/api/appointments/slots?date=${candidate}`, undefined, adminCookies);
+      if (r.status === 200 && r.body.data.isWorkingDay && !r.body.data.isClosed) {
+        futureDate = candidate;
+        break;
+      }
+    }
+
+    // Verify Admin slots endpoint reflects scaled capacity
+    const adminSlots = await apiReq(baseUrl, 'GET', `/api/appointments/slots?date=${futureDate}`, undefined, adminCookies);
+    assert.equal(adminSlots.status, 200);
+    assert.equal(adminSlots.body.data.dailyCapacity, 80);
+    assert.equal(adminSlots.body.data.maxCustomersPerSlot, 4);
+    assert.equal(adminSlots.body.data.slotUnitCapacity, 88);
+    assert.equal(adminSlots.body.data.shortfallUnits, 0);
+    assert.equal(adminSlots.body.data.allowPastSlotOverride, true);
+
+    // Verify unit-based summary matches occupied units (2 units for 1 booking of 2 services)
+    const twoSvcCreate = await apiReq(
+      baseUrl,
+      'POST',
+      '/api/appointments',
+      {
+        serviceIds,
+        customerName: 'Unit Summary Citizen',
+        mobile: '9832445566',
+        appointmentDate: futureDate,
+        slotStartTime: '09:30',
+      },
+      adminCookies
+    );
+    assert.equal(twoSvcCreate.status, 201, JSON.stringify(twoSvcCreate.body));
+    const listRes = await apiReq(baseUrl, 'GET', `/api/appointments?date=${futureDate}`, undefined, adminCookies);
+    assert.equal(listRes.status, 200);
+    assert.equal(listRes.body.data.summary.occupiedUnitsForDate, 2);
+    assert.equal(listRes.body.data.summary.remainingForDate, 78);
+    assert.equal(listRes.body.data.summary.dailyCapacity, 80);
+    assert.equal(listRes.body.data.summary.slotUnitCapacity, 88);
+
+    // Pick a past working day
+    let pastDate = addDaysIstDate(getTodayIstDate(), -1);
+    for (let i = 1; i <= 7; i += 1) {
+      const candidate = addDaysIstDate(getTodayIstDate(), -i);
+      const r = await apiReq(baseUrl, 'GET', `/api/appointments/slots?date=${candidate}`, undefined, adminCookies);
+      if (r.status === 200 && r.body.data.isWorkingDay && !r.body.data.isClosed) {
+        pastDate = candidate;
+        break;
+      }
+    }
+
+    // Public Portal must isolate override flag and reject past date even if caller sends override booleans
+    const pubSlots = await apiReq(baseUrl, 'GET', `/api/public/appointments/slots?date=${futureDate}`);
+    assert.equal(pubSlots.status, 200);
+    assert.equal(pubSlots.body.data.allowPastSlotOverride, false);
+    assert.equal(pubSlots.body.data.isPublicPortal, true);
+
+    const pubPastBook = await apiReq(baseUrl, 'POST', '/api/public/appointments/book', {
+      serviceIds: [serviceIds[0]],
+      customerName: 'Public Override Attempt',
+      mobile: '9832112233',
+      appointmentDate: pastDate,
+      slotStartTime: '10:00',
+      pastSlotOverride: true,
+      capacityOverride: true,
+      overrideReason: 'Should never work publicly',
+    });
+    assert.equal(pubPastBook.status, 400);
+
+    // Staff attempting capacityOverride must still receive 403
+    const staffCapDenied = await apiReq(
+      baseUrl,
+      'POST',
+      '/api/appointments',
+      {
+        serviceIds: [serviceIds[0]],
+        customerName: 'Staff Cap Attempt',
+        mobile: '9832112244',
+        appointmentDate: futureDate,
+        slotStartTime: '10:00',
+        capacityOverride: true,
+        overrideReason: 'Not allowed for staff',
+      },
+      staffCookies
+    );
+    assert.equal(staffCapDenied.status, 403);
+
+    // Staff pastSlotOverride without reason must fail validation
+    const staffPastNoReason = await apiReq(
+      baseUrl,
+      'POST',
+      '/api/appointments',
+      {
+        serviceIds: [serviceIds[0]],
+        customerName: 'Staff Past No Reason',
+        mobile: '9832112255',
+        appointmentDate: pastDate,
+        slotStartTime: '10:00',
+        pastSlotOverride: true,
+      },
+      staffCookies
+    );
+    assert.equal(staffPastNoReason.status, 422);
+
+    // Staff pastSlotOverride WITH reason succeeds & records audit flag
+    const staffPastOk = await apiReq(
+      baseUrl,
+      'POST',
+      '/api/appointments',
+      {
+        serviceIds: [serviceIds[0]],
+        customerName: 'Staff Past Override Citizen',
+        mobile: '9832112266',
+        appointmentDate: pastDate,
+        slotStartTime: '10:00',
+        pastSlotOverride: true,
+        overrideReason: 'Walk-in token reconciled after counter power outage',
+      },
+      staffCookies
+    );
+    assert.equal(staffPastOk.status, 201, JSON.stringify(staffPastOk.body));
+    const pastApt = staffPastOk.body.data.appointment;
+    const pastToken = staffPastOk.body.data.trackingToken as string;
+    assert.equal(pastApt.pastSlotOverride, true);
+    assert.equal(pastApt.overrideLabel, 'Admin Override / Past Slot');
+    assert.ok(
+      (pastApt.auditHistory as Array<{ action: string }>).some((a) => a.action === 'PAST_SLOT_OVERRIDE'),
+      'Expected PAST_SLOT_OVERRIDE entry in auditHistory'
+    );
+
+    // Public tracking slip must NEVER leak pastSlotOverride / pastSlotOverrideReason / overrideLabel
+    const pubTrack = await apiReq(
+      baseUrl,
+      'GET',
+      `/api/public/appointments/track?appointmentId=${encodeURIComponent(pastApt.appointmentId)}&token=${encodeURIComponent(pastToken)}`
+    );
+    assert.equal(pubTrack.status, 200);
+    assert.equal(pubTrack.body.data.appointment.pastSlotOverride, undefined);
+    assert.equal(pubTrack.body.data.appointment.pastSlotOverrideReason, undefined);
+    assert.equal(pubTrack.body.data.appointment.overrideLabel, undefined);
+  } finally {
+    server.close();
+  }
+});
+
 
 
