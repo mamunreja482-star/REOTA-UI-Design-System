@@ -34,6 +34,7 @@ import {
 } from './seededAuthConstants.js';
 import {
   getRuntimeEnvironment,
+  isAiStudioPreviewHostEnv,
   isEphemeralDevAuthAllowed,
   isLocalDevEnv,
   isPreviewEnv,
@@ -338,15 +339,36 @@ function readValidAppletConfig(): AppletConfigShape {
   };
 }
 
+function isCloudFunctionsRuntime(): boolean {
+  if (isAiStudioPreviewHostEnv()) {
+    return false;
+  }
+  const hasFunctionTarget = Boolean(
+    (process.env.FUNCTION_TARGET || '').trim() ||
+      (process.env.FUNCTIONS_TARGET || '').trim() ||
+      (process.env.FUNCTION_SIGNATURE_TYPE || '').trim()
+  );
+  const kService = (process.env.K_SERVICE || '').trim().toLowerCase();
+  return hasFunctionTarget || (Boolean(kService) && !kService.startsWith('ais-'));
+}
+
 function resolveDefaultProjectId(): string {
+  const cloudProjectId =
+    (process.env.GOOGLE_CLOUD_PROJECT || '').trim() ||
+    (process.env.GCLOUD_PROJECT || '').trim() ||
+    (process.env.GCP_PROJECT || '').trim();
+  const explicitFirebaseProjectId =
+    (process.env.FIREBASE_PROJECT_ID || '').trim() ||
+    (process.env.VITE_FIREBASE_PROJECT_ID || '').trim();
+  if (isCloudFunctionsRuntime()) {
+    return explicitFirebaseProjectId || cloudProjectId || PRODUCTION_FIREBASE_PROJECT_ID;
+  }
   const appletCfg = readValidAppletConfig();
   return (
-    (process.env.FIREBASE_PROJECT_ID || '').trim() ||
-    (process.env.VITE_FIREBASE_PROJECT_ID || '').trim() ||
+    explicitFirebaseProjectId ||
     appletCfg.projectId ||
-    (process.env.GOOGLE_CLOUD_PROJECT || '').trim() ||
-    (process.env.GCP_PROJECT || '').trim() ||
-    'appmuncomputerorg'
+    cloudProjectId ||
+    PRODUCTION_FIREBASE_PROJECT_ID
   );
 }
 
@@ -627,7 +649,8 @@ function shouldUseApplicationDefaultCredentials(): boolean {
   return Boolean(
     (process.env.GOOGLE_APPLICATION_CREDENTIALS || '').trim() ||
       (process.env.FIREBASE_USE_ADC || '').trim().toLowerCase() === 'true' ||
-      process.env.FIRESTORE_EMULATOR_HOST
+      process.env.FIRESTORE_EMULATOR_HOST ||
+      isCloudFunctionsRuntime()
   );
 }
 
@@ -671,7 +694,7 @@ export function ensureFirebaseAdminInitialized(): {
     (process.env.FIREBASE_PROJECT_ID || '').trim() ||
     (process.env.VITE_FIREBASE_PROJECT_ID || '').trim() ||
     saProjectId ||
-    readValidAppletConfig().projectId ||
+    (isCloudFunctionsRuntime() ? resolveDefaultProjectId() : readValidAppletConfig().projectId) ||
     '';
 
   const alignmentCheck = validateAdminTargetProjectAlignment(
