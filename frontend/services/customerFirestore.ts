@@ -157,6 +157,15 @@ export function mapFirestoreCustomerDoc(
       : [],
     deletedBy: typeof data.deletedBy === 'string' ? data.deletedBy : null,
     segment: normalizeSegment(data.segment),
+    customerType: data.customerType === 'Wholesale' ? 'Wholesale' : 'Individual',
+    wholesaleShopId:
+      typeof data.wholesaleShopId === 'string' && data.wholesaleShopId.trim()
+        ? data.wholesaleShopId.trim()
+        : undefined,
+    wholesaleShopCode:
+      typeof data.wholesaleShopCode === 'string' && data.wholesaleShopCode.trim()
+        ? data.wholesaleShopCode.trim().toUpperCase()
+        : undefined,
     crmTag: String(data.crmTag || 'New'),
     status: (data.status as 'Active' | 'Inactive' | 'Blocked') || 'Active',
     verificationStatus: String(data.verificationStatus || 'Unverified'),
@@ -248,6 +257,9 @@ export async function saveNewCustomerToFirestore(
     ...customer,
     name: customer.fullName || customer.name || '',
     segment: normalizeSegment(customer.segment),
+    customerType: customer.customerType === 'Wholesale' ? 'Wholesale' : 'Individual',
+    wholesaleShopId: customer.wholesaleShopId || undefined,
+    wholesaleShopCode: customer.wholesaleShopCode || undefined,
     status: customer.status || 'Active',
     isArchived: Boolean(customer.isArchived || customer.deletedAt),
     totalBusiness: Number(customer.totalBusiness ?? customer.stats?.totalPaid ?? 0) || 0,

@@ -38954,6 +38954,7 @@ var CATALOG_SERVICES_675 = [];
 })();
 
 // shared/farmerFormHelpers.ts
+var FARMER_LAND_FIELD_KEYS = ["mouza", "jlNo", "khatian", "dagDetails"];
 var HISTORICAL_AND_FARMER_FIELD_LABELS = {
   applicant_name: "Farmer Name",
   father_or_husband_name: "Father / Husband Name",
@@ -39069,6 +39070,7 @@ function normalizeCustomerMaskedAadhaar(aadhaarMasked, aadhaarFallback) {
   }
   return "";
 }
+var FARMER_LAND_FIELD_KEY_SET = new Set(FARMER_LAND_FIELD_KEYS);
 
 // shared/billingDiscount.ts
 function toPaise(amount) {
@@ -39628,9 +39630,11 @@ function validateWbsedclFormFields(formData, requireComplete) {
     errors.consumerId = "Consumer ID must be exactly 9 digits.";
   }
   const rawInstallationNo = String(safe.installationNo ?? "").replace(/\s+/g, "");
-  if (rawInstallationNo && !/^\d{8}$/.test(rawInstallationNo)) {
-    errors.installationNo = "Installation No must be exactly 8 digits when provided.";
+  const matchesValidConsumerId = Boolean(rawInstallationNo) && /^\d{9}$/.test(rawConsumerId) && rawInstallationNo === rawConsumerId;
+  if (rawInstallationNo && !/^\d{8}$/.test(rawInstallationNo) && !matchesValidConsumerId) {
+    errors.installationNo = "Installation No must be exactly 8 digits when provided (or leave blank to default to Consumer ID).";
   }
+  const effectiveInstallationNo = rawInstallationNo || rawConsumerId;
   const rawErpCustomerId = String(safe.erpCustomerId ?? "").trim().slice(0, 64);
   const rawBillDate = String(safe.billDate ?? "").trim();
   if (!rawBillDate) {
@@ -39665,7 +39669,7 @@ function validateWbsedclFormFields(formData, requireComplete) {
     errors,
     cleaned: {
       consumerId: rawConsumerId,
-      installationNo: rawInstallationNo,
+      installationNo: effectiveInstallationNo,
       erpCustomerId: rawErpCustomerId,
       billDate: rawBillDate,
       installmentId: rawInstallmentId,
@@ -68284,6 +68288,9 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
           });
           const allowedSegments = ["Regular", "General", "VIP", "Individual", "Corporate", "Government"];
           const resolvedSegment = allowedSegments.includes(String(b.segment)) ? String(b.segment) : "Regular";
+          const resolvedCustomerType = b.customerType === "Wholesale" ? "Wholesale" : "Individual";
+          const resolvedWholesaleShopId = resolvedCustomerType === "Wholesale" && typeof b.wholesaleShopId === "string" && b.wholesaleShopId.trim() ? sanitizeText(b.wholesaleShopId.trim()).slice(0, 80) : void 0;
+          const resolvedWholesaleShopCode = resolvedCustomerType === "Wholesale" && typeof b.wholesaleShopCode === "string" && b.wholesaleShopCode.trim() ? sanitizeText(b.wholesaleShopCode.trim().toUpperCase()).slice(0, 40) : void 0;
           const normalizedWa = rawWhatsapp ? validateCustomerMobileValue(rawWhatsapp).normalized : mobile;
           const newCustomer = {
             id: erp.nextNumericId("customer"),
@@ -68321,6 +68328,9 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
             photoNicVerifiedAt: typeof b.photoNicVerifiedAt === "string" && b.photoNicVerifiedAt.trim() ? sanitizeText(String(b.photoNicVerifiedAt)).slice(0, 64) : rawPhotoUrl || b.photoNicVerified ? now : null,
             photoNicVerifiedBy: typeof b.photoNicVerifiedBy === "string" && b.photoNicVerifiedBy.trim() ? sanitizeText(String(b.photoNicVerifiedBy)).slice(0, 64) : rawPhotoUrl || b.photoNicVerified ? actor.userId : null,
             segment: resolvedSegment,
+            customerType: resolvedCustomerType,
+            ...resolvedWholesaleShopId ? { wholesaleShopId: resolvedWholesaleShopId } : {},
+            ...resolvedWholesaleShopCode ? { wholesaleShopCode: resolvedWholesaleShopCode } : {},
             crmTag: resolvedSegment === "VIP" ? "VIP" : "New",
             status: "Active",
             verificationStatus: consents.every((c) => c.category === "PROMOTIONAL_CONSENT" || c.granted) ? "Consent Verified" : "Unverified",
@@ -68699,6 +68709,29 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
       if (["Regular", "General", "VIP", "Individual", "Corporate", "Government"].includes(String(b.segment))) {
         customer.segment = b.segment;
         if (b.segment === "VIP") customer.crmTag = "VIP";
+      }
+      if (b.customerType === "Individual" || b.customerType === "Wholesale") {
+        customer.customerType = b.customerType;
+        if (b.customerType === "Individual") {
+          delete customer.wholesaleShopId;
+          delete customer.wholesaleShopCode;
+        }
+      }
+      if (typeof b.wholesaleShopId === "string") {
+        const cleanShopId = sanitizeText(b.wholesaleShopId.trim()).slice(0, 80);
+        if (cleanShopId && (customer.customerType ?? "Individual") === "Wholesale") {
+          customer.wholesaleShopId = cleanShopId;
+        } else if (!cleanShopId) {
+          delete customer.wholesaleShopId;
+        }
+      }
+      if (typeof b.wholesaleShopCode === "string") {
+        const cleanShopCode = sanitizeText(b.wholesaleShopCode.trim().toUpperCase()).slice(0, 40);
+        if (cleanShopCode && (customer.customerType ?? "Individual") === "Wholesale") {
+          customer.wholesaleShopCode = cleanShopCode;
+        } else if (!cleanShopCode) {
+          delete customer.wholesaleShopCode;
+        }
       }
       if (typeof b.crmTag === "string") customer.crmTag = b.crmTag;
       if (["Active", "Inactive", "Blocked"].includes(String(b.status)) && b.status !== customer.status) {

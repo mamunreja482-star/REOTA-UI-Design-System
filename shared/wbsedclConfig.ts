@@ -4,6 +4,39 @@ export const WBSEDCL_SERVICE_ID = 'MCS-2026-27-000328';
 export const WBSEDCL_SERVICE_CODE = 'MC2627SRV-328';
 export const WBSEDCL_SERVICE_NAME = 'WBSEDCL Bill Payment';
 export const WBSEDCL_RECEIPT_CHARGE_DEFAULT = 5;
+export const WBSEDCL_DEFAULT_BILL_DATE = '2026-12-21';
+export const WBSEDCL_PAYMENT_FIELD_KEYS = [
+  'consumerId',
+  'installationNo',
+  'billDate',
+  'installmentId',
+] as const;
+
+export function sanitizeWbsedclConsumerId(raw: unknown): string {
+  return String(raw ?? '').replace(/\D/g, '').slice(0, 9);
+}
+
+export function sanitizeWbsedclInstallationNo(raw: unknown): string {
+  return String(raw ?? '').replace(/\D/g, '').slice(0, 8);
+}
+
+export function applyWbsedclPaymentDefaults(
+  formData: Record<string, unknown> | null | undefined
+): Record<string, unknown> {
+  const safe = formData && typeof formData === 'object' ? { ...formData } : {};
+  const cleanConsumerId = sanitizeWbsedclConsumerId(safe.consumerId);
+  const cleanInstallationNo = String(safe.installationNo ?? '').replace(/\s+/g, '');
+  const cleanBillDate = String(safe.billDate ?? '').trim();
+  const cleanInstallmentId = String(safe.installmentId ?? '').trim();
+
+  return {
+    ...safe,
+    consumerId: cleanConsumerId,
+    installationNo: cleanInstallationNo || cleanConsumerId,
+    billDate: cleanBillDate || WBSEDCL_DEFAULT_BILL_DATE,
+    installmentId: cleanInstallmentId,
+  };
+}
 
 export interface WbsedclChargeSlab {
   slabId: string;
@@ -576,9 +609,14 @@ export function validateWbsedclFormFields(
   }
 
   const rawInstallationNo = String(safe.installationNo ?? '').replace(/\s+/g, '');
-  if (rawInstallationNo && !/^\d{8}$/.test(rawInstallationNo)) {
-    errors.installationNo = 'Installation No must be exactly 8 digits when provided.';
+  const matchesValidConsumerId =
+    Boolean(rawInstallationNo) &&
+    /^\d{9}$/.test(rawConsumerId) &&
+    rawInstallationNo === rawConsumerId;
+  if (rawInstallationNo && !/^\d{8}$/.test(rawInstallationNo) && !matchesValidConsumerId) {
+    errors.installationNo = 'Installation No must be exactly 8 digits when provided (or leave blank to default to Consumer ID).';
   }
+  const effectiveInstallationNo = rawInstallationNo || rawConsumerId;
 
   const rawErpCustomerId = String(safe.erpCustomerId ?? '').trim().slice(0, 64);
 
@@ -618,7 +656,7 @@ export function validateWbsedclFormFields(
     errors,
     cleaned: {
       consumerId: rawConsumerId,
-      installationNo: rawInstallationNo,
+      installationNo: effectiveInstallationNo,
       erpCustomerId: rawErpCustomerId,
       billDate: rawBillDate,
       installmentId: rawInstallmentId,

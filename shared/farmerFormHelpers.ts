@@ -238,3 +238,98 @@ export function isFarmerIdFieldReadOnly(params: {
   const populated = resolveFarmerIdCustomerAutoFillValue(params.fieldKey, params.customer);
   return Boolean(populated && populated.trim().length > 0);
 }
+
+export interface FarmerLandServiceLike {
+  serviceId?: string | null;
+  serviceCode?: string | null;
+  name?: string | null;
+  categoryName?: string | null;
+  categoryCode?: string | null;
+  subcategoryName?: string | null;
+}
+
+const FARMER_LAND_FIELD_KEY_SET = new Set<string>(FARMER_LAND_FIELD_KEYS);
+
+const FARMER_LAND_NAME_PATTERN =
+  /\b(farmer|krishak|bangla\s+shasya|pm[\s-]*kisan|kisan|fasal\s+bima|crop\s+loss|crop\s+insurance|soil\s+health|khatian|porcha|mouza|agricultural|agriculture|agri|land\s+record|land\s+support|dag\s+details|mutation)\b/i;
+
+export function isFarmerLandFieldKey(fieldKey?: string | null): boolean {
+  return FARMER_LAND_FIELD_KEY_SET.has(String(fieldKey || '').trim());
+}
+
+export function isFarmerLandServiceCandidate(
+  service?: FarmerLandServiceLike | null
+): boolean {
+  if (!service) return false;
+  if (isFarmerIdService(service.serviceId)) return true;
+  const categoryCode = String(service.categoryCode || '').trim().toUpperCase();
+  if (categoryCode === 'CAT-22') return true;
+  const haystack = [
+    service.name,
+    service.categoryName,
+    service.subcategoryName,
+  ]
+    .filter(Boolean)
+    .join(' ');
+  return FARMER_LAND_NAME_PATTERN.test(haystack);
+}
+
+export function shouldShowFarmerLandDetails(params: {
+  selectedServices: Array<FarmerLandServiceLike | null | undefined>;
+  activeFields: Array<{ fieldKey: string; enabled?: boolean }>;
+}): boolean {
+  const hasEligibleService = params.selectedServices.some((svc) =>
+    isFarmerLandServiceCandidate(svc)
+  );
+  if (!hasEligibleService) return false;
+  return params.activeFields.some(
+    (f) => f.enabled !== false && isFarmerLandFieldKey(f.fieldKey)
+  );
+}
+
+export function sanitizeMouzaInput(raw: string): string {
+  return String(raw ?? '').toUpperCase();
+}
+
+export function sanitizeJlNoInput(raw: string): string {
+  return String(raw ?? '').replace(/\D/g, '').slice(0, 4);
+}
+
+export function sanitizeKhatianInput(raw: string, allowSubNumber = false): string {
+  const str = String(raw ?? '');
+  if (!allowSubNumber) {
+    return str.replace(/\D/g, '').slice(0, 7);
+  }
+  const cleaned = str
+    .replace(/[^0-9/]/g, '')
+    .replace(/\/+/g, '/')
+    .replace(/^\/+/, '');
+  const [mainPart = '', ...restParts] = cleaned.split('/');
+  const cappedMain = mainPart.slice(0, 7);
+  if (restParts.length === 0) {
+    return cappedMain;
+  }
+  const subPart = restParts.join('').slice(0, 4);
+  return `${cappedMain}/${subPart}`;
+}
+
+export function isValidJlNoValue(raw: string): boolean {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) return true;
+  return /^\d{1,4}$/.test(trimmed);
+}
+
+export function isValidKhatianValue(raw: string, allowSubNumber = true): boolean {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) return true;
+  return allowSubNumber
+    ? /^\d{1,7}(\/\d{1,4})?$/.test(trimmed)
+    : /^\d{1,7}$/.test(trimmed);
+}
+
+export function shouldExpandDagDetails(value: string): boolean {
+  const text = String(value ?? '');
+  if (!text) return false;
+  return text.includes('\n') || text.includes(',') || text.includes(';') || text.length > 36;
+}
+
