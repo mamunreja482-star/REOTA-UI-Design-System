@@ -74,8 +74,10 @@ import {
   PUBLIC_MAX_ADVANCE_BOOKING_DAYS,
   ServiceAppointmentSetting,
   SlotAllocation,
+  buildContiguousSlotAllocations,
   calculateCapacityUnits,
   calculateDayBookedUnits,
+  deriveReservedSlots,
   formatCapacityConflictMessage,
   formatDateTime12hIST,
   formatMinutesToHHMM,
@@ -306,10 +308,50 @@ function formatSlotLabel(start: string, end: string): string {
   return formatSlotRange12h(start, end);
 }
 
+function resolveRecordReservedSlots(record: AppointmentRecord, fallbackBaseMinutes?: number): string[] {
+  const units = Math.max(1, getAppointmentCapacityUnits(record) || Number(record.totalCapacityUnits || 1));
+  if (Array.isArray(record.reservedSlots) && record.reservedSlots.length > 0) {
+    const normalized = record.reservedSlots
+      .map((s) => normalizeTimeTo24h(String(s || '')))
+      .filter((s): s is string => Boolean(s));
+    const unique = Array.from(new Set(normalized));
+    if (unique.length === units) return unique;
+  }
+  const inferredBase =
+    fallbackBaseMinutes ||
+    (record.totalDurationMinutes && units > 0
+      ? Math.max(5, Math.round(Number(record.totalDurationMinutes) / units))
+      : DEFAULT_SLOT_DURATION_MINUTES);
+  return deriveReservedSlots(getAppointmentSlotAllocations(record, inferredBase));
+}
+
 function sanitizeAppointmentForResponse(record: AppointmentRecord) {
   const { trackingTokenHash: _omit, ...safe } = record;
+  const serviceItems = synthesizeAppointmentServiceItems(safe);
+  const totalServices = Number(safe.totalServices ?? serviceItems.length);
+  const totalFee = Number(
+    safe.totalFee ??
+      safe.estimatedCharge ??
+      serviceItems.reduce((sum, item) => sum + Number(item.feeSnapshot || 0), 0)
+  );
+  const totalDurationMinutes = Number(
+    safe.totalDurationMinutes ??
+      safe.slotDurationMinutes ??
+      serviceItems.reduce((sum, item) => sum + Number(item.durationSnapshot || 15), 0)
+  );
+  const totalCapacityUnits = Number(
+    safe.totalCapacityUnits ??
+      Math.max(1, serviceItems.reduce((sum, item) => sum + Number(item.capacityUnits || 1), 0))
+  );
+  const reservedSlots = resolveRecordReservedSlots(record);
   return {
     ...safe,
+    serviceItems,
+    totalServices,
+    totalFee,
+    totalDurationMinutes,
+    totalCapacityUnits,
+    reservedSlots,
     slotStartTimeDisplay: formatTime12h(safe.slotStartTime),
     slotEndTimeDisplay: formatTime12h(safe.slotEndTime),
     slotLabelDisplay: formatSlotRange12h(safe.slotStartTime, safe.slotEndTime),
@@ -366,16 +408,18 @@ function findDuplicateActiveAppointment(
     excludeAppointmentId?: string;
   }
 ) {
-  return erp.appointments.find(
-    (a) =>
-      a.appointmentId !== params.excludeAppointmentId &&
-      a.mobile === params.mobile &&
-      a.serviceId === params.serviceId &&
-      a.appointmentDate === params.appointmentDate &&
-      !INACTIVE_SLOT_STATUSES.has(a.status) &&
-      a.status !== 'Completed' &&
-      a.status !== 'No Show'
-  );
+  return erp.appointments.find((a) => {
+    if (a.appointmentId === params.excludeAppointmentId) return false;
+    if (a.mobile !== params.mobile || a.appointmentDate !== params.appointmentDate) return false;
+    if (INACTIVE_SLOT_STATUSES.has(a.status) || a.status === 'Completed' || a.status === 'No Show') {
+      return false;
+    }
+    if (a.serviceId === params.serviceId) return true;
+    return (
+      Array.isArray(a.serviceItems) &&
+      a.serviceItems.some((item) => item.serviceId === params.serviceId && item.serviceStatus !== 'Cancelled')
+    );
+  });
 }
 
 function formatDateSlashDdMmYyyy(isoDate: string): string {
@@ -433,6 +477,7 @@ function buildConfirmationSlip(
     totalFee,
     totalDurationMinutes,
     totalCapacityUnits,
+    reservedSlots: resolveRecordReservedSlots(record),
     customerName: record.customerName,
     fatherOrHusbandName: record.fatherOrHusbandName || '',
     mobile: record.mobile,
@@ -508,6 +553,7 @@ function buildPublicConfirmationSlip(
     totalFee: full.totalFee,
     totalDurationMinutes: full.totalDurationMinutes,
     totalCapacityUnits: full.totalCapacityUnits,
+    reservedSlots: full.reservedSlots,
     customerName: full.customerName,
     mobile: reveal ? record.mobile : maskMobile(record.mobile),
     mobileMasked: maskMobile(record.mobile),
@@ -685,6 +731,7 @@ function groupActiveAppointmentsByDate(erp: ErpStore): Map<string, AppointmentRe
 export interface SlotGenerationOptions {
   maxAdvanceDaysCap?: number;
   ignoreAdvanceWindow?: boolean;
+  excludeAppointmentId?: string;
 }
 
 export function generateSlotsForDate(
@@ -738,7 +785,10 @@ export function generateSlotsForDate(
   const isWithinWindow = opts?.ignoreAdvanceWindow ? !isPastDate : !isPastDate && dateStr <= maxDateIst;
 
   const dateIndex = preGroupedByDate ?? groupActiveAppointmentsByDate(erp);
-  const dayAppointments = dateIndex.get(dateStr) ?? [];
+  const excludeIdUpper = String(opts?.excludeAppointmentId || '').trim().toUpperCase();
+  const dayAppointments = (dateIndex.get(dateStr) ?? []).filter(
+    (a) => !excludeIdUpper || a.appointmentId.toUpperCase() !== excludeIdUpper
+  );
   const bookingsBySlot = new Map<string, AppointmentRecord[]>();
   const unitsBySlot = new Map<string, number>();
   for (const a of dayAppointments) {
@@ -2786,6 +2836,7 @@ export function registerAppointmentRoutes(
         slotDurationMinutes: totalDurationMinutes,
         totalDurationMinutes,
         totalCapacityUnits,
+        reservedSlots: deriveReservedSlots(slotAllocations),
         customerName,
         fatherOrHusbandName: fatherOrHusbandName || undefined,
         mobile: mobCheck.mobile,
@@ -4423,14 +4474,61 @@ export function registerAppointmentRoutes(
       typeof req.query.date === 'string' && req.query.date.trim()
         ? req.query.date.trim()
         : getTodayIstDate();
-    const serviceId =
-      typeof req.query.serviceId === 'string' && req.query.serviceId.trim()
-        ? req.query.serviceId.trim()
+    const excludeAppointmentId =
+      typeof req.query.excludeAppointmentId === 'string' && req.query.excludeAppointmentId.trim()
+        ? req.query.excludeAppointmentId.trim().toUpperCase()
         : undefined;
+
+    const rawServiceIds: string[] = [];
+    if (typeof req.query.serviceIds === 'string' && req.query.serviceIds.trim()) {
+      rawServiceIds.push(
+        ...req.query.serviceIds
+          .split(',')
+          .map((s) => sanitizeText(s))
+          .filter(Boolean)
+      );
+    } else if (Array.isArray(req.query.serviceIds)) {
+      for (const entry of req.query.serviceIds) {
+        if (typeof entry === 'string') {
+          rawServiceIds.push(
+            ...entry
+              .split(',')
+              .map((s) => sanitizeText(s))
+              .filter(Boolean)
+          );
+        }
+      }
+    }
+    if (rawServiceIds.length === 0 && typeof req.query.serviceId === 'string' && req.query.serviceId.trim()) {
+      rawServiceIds.push(sanitizeText(req.query.serviceId));
+    }
+    const requestedServiceIds = Array.from(new Set(rawServiceIds));
+    const serviceId = requestedServiceIds[0];
 
     if (!isValidIsoDate(requestedDate)) {
       return fail(res, 'Invalid date format. Use YYYY-MM-DD.', 400);
     }
+
+    const baseSlotMinutes = resolveBaseSlotMinutes(erp.appointmentSettings);
+    const totalDurationMinutes =
+      requestedServiceIds.length > 0
+        ? requestedServiceIds.reduce(
+            (sum, sid) => sum + resolveServiceDurationMinutes(sid, erp.appointmentSettings),
+            0
+          )
+        : baseSlotMinutes;
+    const requiredUnits =
+      requestedServiceIds.length > 0
+        ? requestedServiceIds.reduce(
+            (sum, sid) =>
+              sum +
+              calculateCapacityUnits(
+                resolveServiceDurationMinutes(sid, erp.appointmentSettings),
+                baseSlotMinutes
+              ),
+            0
+          )
+        : 1;
 
     const slotInfo = generateSlotsForDate(
       erp,
@@ -4439,12 +4537,59 @@ export function registerAppointmentRoutes(
       serviceId,
       true,
       undefined,
-      actor.role === 'CUSTOMER'
-        ? { maxAdvanceDaysCap: PUBLIC_MAX_ADVANCE_BOOKING_DAYS }
-        : { ignoreAdvanceWindow: true }
+      {
+        ...(actor.role === 'CUSTOMER'
+          ? { maxAdvanceDaysCap: PUBLIC_MAX_ADVANCE_BOOKING_DAYS }
+          : { ignoreAdvanceWindow: true }),
+        ...(excludeAppointmentId ? { excludeAppointmentId } : {}),
+      }
     );
+    const effectiveBaseSlotMinutes = slotInfo.slotDurationMinutes || baseSlotMinutes;
+    const effectiveAdvanceDays =
+      actor.role === 'CUSTOMER'
+        ? Math.min(PUBLIC_MAX_ADVANCE_BOOKING_DAYS, Math.max(1, erp.appointmentSettings.advanceBookingDays))
+        : Math.max(1, erp.appointmentSettings.advanceBookingDays);
+
+    const enrichedSlots = slotInfo.slots.map((slot) => {
+      const validation = validateAppointmentSlotSelection({
+        dayInfo: slotInfo,
+        slotStartTime: slot.slotStartTime,
+        requiredUnits,
+        requiredDurationMinutes: totalDurationMinutes,
+        baseSlotMinutes: effectiveBaseSlotMinutes,
+        effectiveAdvanceDays,
+      });
+      const startMin = parseTimeToMinutes(slot.slotStartTime);
+      const endMin = startMin + requiredUnits * effectiveBaseSlotMinutes;
+      const bookingEndTime = validation.ok
+        ? validation.bookingEndTime
+        : formatMinutesToHHMM(endMin);
+      const bookingEndTimeDisplay = formatTime12h(bookingEndTime);
+      const status = validation.ok
+        ? 'AVAILABLE'
+        : slot.status === 'PAST' || slot.status === 'CLOSED'
+          ? slot.status
+          : 'BOOKED';
+      return {
+        ...slot,
+        status,
+        baseSlotStatus: slot.status,
+        bookingEndTime,
+        bookingEndTimeDisplay: `${bookingEndTimeDisplay} IST`,
+        requiredDurationMinutes: totalDurationMinutes,
+        requiredUnits,
+        contiguousFit: validation.ok,
+        ...(validation.ok
+          ? { slotAllocations: validation.slotAllocations }
+          : { unavailableReason: validation.message }),
+      };
+    });
+
     return ok(res, {
       ...slotInfo,
+      requiredDurationMinutes: totalDurationMinutes,
+      requiredUnits,
+      slots: enrichedSlots,
       settings: erp.appointmentSettings,
     });
   });
@@ -4591,7 +4736,14 @@ export function registerAppointmentRoutes(
     const existingCustomerId = sanitizeText(String(req.body?.existingCustomerId || ''));
     const referenceNumber = sanitizeText(String(req.body?.referenceNumber || ''));
     const remarks = sanitizeText(String(req.body?.remarks || '')).slice(0, 400);
-    const serviceId = sanitizeText(String(req.body?.serviceId || ''));
+    const rawServiceIds: string[] = Array.isArray(req.body?.serviceIds)
+      ? req.body.serviceIds.map((id: unknown) => sanitizeText(String(id || ''))).filter(Boolean)
+      : [];
+    const fallbackServiceId = sanitizeText(String(req.body?.serviceId || ''));
+    const uniqueServiceIds = Array.from(
+      new Set(rawServiceIds.length > 0 ? rawServiceIds : fallbackServiceId ? [fallbackServiceId] : [])
+    );
+    const maxServicesAllowed = resolveMaxServicesPerAppointment(settings);
     const appointmentDate = String(req.body?.appointmentDate || '').trim();
     const rawSlotStart = String(req.body?.slotStartTime || '').trim();
     const slotStartTime = normalizeTimeTo24h(rawSlotStart) || rawSlotStart;
@@ -4607,13 +4759,20 @@ export function registerAppointmentRoutes(
     if (!mobCheck.valid) {
       return fail(res, mobCheck.message || 'Valid 10-digit mobile number is required.', 400);
     }
-    if (!serviceId) {
+    if (uniqueServiceIds.length === 0) {
       return fail(res, 'Service selection is required.', 400);
     }
-    const service = erp.services.find((s) => s.serviceId === serviceId && !s.deletedAt);
-    if (!service) {
-      return fail(res, 'Selected service not found.', 404);
+    if (uniqueServiceIds.length > maxServicesAllowed) {
+      return fail(res, `Maximum ${maxServicesAllowed} services allowed per appointment.`, 400);
     }
+    const selectedServices = uniqueServiceIds.map((sid) =>
+      erp.services.find((s) => s.serviceId === sid && !s.deletedAt)
+    );
+    if (selectedServices.some((s) => !s)) {
+      return fail(res, 'One or more selected services were not found.', 404);
+    }
+    const resolvedServices = selectedServices.filter((s): s is NonNullable<typeof s> => Boolean(s));
+    const service = resolvedServices[0];
     if (!isValidIsoDate(appointmentDate)) {
       return fail(res, 'Valid appointment date (YYYY-MM-DD) is required.', 400);
     }
@@ -4670,77 +4829,120 @@ export function registerAppointmentRoutes(
       }
     }
 
+    const baseSlotMinutes = resolveBaseSlotMinutes(settings);
+    const unifiedStore = req.app?.locals?.unifiedServicesStore;
+    const serviceItems: AppointmentServiceItem[] = resolvedServices.map((svc, idx) => {
+      const feeSnapshot = Number(
+        unifiedStore?.getServiceById?.(svc.serviceId)?.price ??
+          svc.totalCustomerCharge ??
+          svc.customerCharge ??
+          0
+      );
+      const durationSnapshot = resolveServiceDurationMinutes(svc.serviceId, settings);
+      const capacityUnits = calculateCapacityUnits(durationSnapshot, baseSlotMinutes);
+      return {
+        itemId: `item-${idx + 1}`,
+        serviceId: svc.serviceId,
+        serviceCode: svc.serviceCode,
+        serviceName: svc.name,
+        categoryName: svc.categoryName,
+        feeSnapshot,
+        durationSnapshot,
+        capacityUnits,
+        serviceStatus: 'Pending',
+      };
+    });
+    const totalFee = serviceItems.reduce((sum, item) => sum + item.feeSnapshot, 0);
+    const totalDurationMinutes = serviceItems.reduce((sum, item) => sum + item.durationSnapshot, 0);
+    const totalCapacityUnits = serviceItems.reduce((sum, item) => sum + item.capacityUnits, 0);
+
     const atomicRes = await erp.runAppointmentAtomic(async () => {
       const dayInfo = generateSlotsForDate(erp, appointmentDate, new Date(), service.serviceId, true, undefined, {
         ignoreAdvanceWindow: true,
       });
+      const effectiveBaseSlotMinutes = dayInfo.slotDurationMinutes || baseSlotMinutes;
       if (dayInfo.isPastDate) {
         return { errorStatus: 400, errorMessage: 'Cannot create appointments on a past date.' };
       }
-      if (!dayInfo.bookingEnabled && !capacityOverride) {
-        return { errorStatus: 400, errorMessage: `Appointment booking is disabled for ${service.name}.` };
-      }
-      if ((dayInfo.isClosed || !dayInfo.isWorkingDay) && !capacityOverride) {
-        return {
-          errorStatus: 400,
-          errorMessage: dayInfo.isHoliday
-            ? `Appointments are not available on this holiday (${dayInfo.closedReason || 'Closed'}). Please select another working day.`
-            : 'Selected date is outside center working days.',
-          extraData: {
-            nextAvailableWorkingDate: dayInfo.nextAvailableWorkingDate || null,
-            nextAvailableSlot: dayInfo.nextAvailableSlot || null,
-          },
-        };
-      }
 
+      let slotAllocations: SlotAllocation[];
+      let slotEndTime: string;
       const matchingSlot = dayInfo.slots.find((s) => s.slotStartTime === slotStartTime);
-      if (!matchingSlot && !capacityOverride) {
-        return {
-          errorStatus: 400,
-          errorMessage: 'Selected slot is outside configured operating hours or falls during the Lunch Break.',
-        };
+
+      if (capacityOverride) {
+        slotAllocations = buildContiguousSlotAllocations({
+          startTime: slotStartTime,
+          totalUnits: totalCapacityUnits,
+          baseSlotMinutes: effectiveBaseSlotMinutes,
+          slots: dayInfo.slots,
+        });
+        const lastAlloc = slotAllocations[slotAllocations.length - 1];
+        const lastMatch = lastAlloc
+          ? dayInfo.slots.find((s) => s.slotStartTime === lastAlloc.slotStartTime)
+          : undefined;
+        slotEndTime =
+          lastMatch?.slotEndTime ||
+          formatMinutesToHHMM(slotMins + Math.max(totalDurationMinutes, totalCapacityUnits * effectiveBaseSlotMinutes));
+      } else {
+        const validation = validateAppointmentSlotSelection({
+          dayInfo,
+          slotStartTime,
+          requiredUnits: totalCapacityUnits,
+          requiredDurationMinutes: totalDurationMinutes,
+          baseSlotMinutes: effectiveBaseSlotMinutes,
+          serviceLabel: service.name,
+        });
+        if (!validation.ok) {
+          const message =
+            validation.code === 'DAY_FULL'
+              ? `${validation.message} Enable Admin Capacity Override with reason if urgent.`
+              : validation.code === 'DAY_CLOSED' && dayInfo.isHoliday
+                ? `Appointments are not available on this holiday (${dayInfo.closedReason || 'Closed'}). Please select another working day.`
+                : validation.message;
+          return {
+            errorStatus: validation.statusCode,
+            errorMessage: message,
+            ...(validation.code === 'DAY_CLOSED'
+              ? {
+                  extraData: {
+                    nextAvailableWorkingDate: dayInfo.nextAvailableWorkingDate || null,
+                    nextAvailableSlot: dayInfo.nextAvailableSlot || null,
+                  },
+                }
+              : {}),
+          };
+        }
+        slotAllocations = validation.slotAllocations;
+        slotEndTime = validation.bookingEndTime;
       }
       if (matchingSlot?.status === 'PAST' && !capacityOverride) {
         return { errorStatus: 400, errorMessage: 'Selected slot has already passed in IST.' };
       }
 
-      const baselineSlotUnits = getActiveUnitsForSlot(appointmentDate, slotStartTime, undefined, dayInfo.slotDurationMinutes, dayInfo.slots);
-      const baselineDayUnits = getActiveUnitsForDay(appointmentDate);
-      const deltaUnits = 1;
-      if (baselineSlotUnits + deltaUnits > dayInfo.maxCustomersPerSlot && !capacityOverride) {
-        return {
-          errorStatus: 409,
-          errorMessage: formatCapacityConflictMessage({
-            scopeLabel: `Slot ${formatTime12h(slotStartTime)} on ${formatDateDdMmYyyy(appointmentDate)}`,
-            used: baselineSlotUnits,
-            max: dayInfo.maxCustomersPerSlot,
-            required: deltaUnits,
-          }),
-        };
-      }
-
-      if (baselineDayUnits + deltaUnits > dayInfo.dailyCapacity && !capacityOverride) {
-        return {
-          errorStatus: 409,
-          errorMessage: `${formatCapacityConflictMessage({
-            scopeLabel: `Daily capacity for ${formatDateDdMmYyyy(appointmentDate)}`,
-            used: baselineDayUnits,
-            max: dayInfo.dailyCapacity,
-            required: deltaUnits,
-          })} Enable Admin Capacity Override with reason if urgent.`,
-        };
-      }
-
-      const duplicateBooking = findDuplicateActiveAppointment(erp, {
-        mobile: mobCheck.mobile,
-        serviceId: service.serviceId,
+      const reservedSlots = deriveReservedSlots(slotAllocations);
+      const baselineSlotUnitsMap = buildSlotBaselineMap(
         appointmentDate,
-      });
-      if (duplicateBooking) {
-        return {
-          errorStatus: 409,
-          errorMessage: `Duplicate booking prevented: Mobile ${mobCheck.mobile} already has an active appointment (${duplicateBooking.appointmentId} · Token ${duplicateBooking.tokenNumber}) for ${service.name} on ${formatDateDdMmYyyy(appointmentDate)}.`,
-        };
+        slotAllocations,
+        effectiveBaseSlotMinutes,
+        undefined,
+        dayInfo.slots
+      );
+      const baselineSlotUnits = baselineSlotUnitsMap[slotStartTime] ?? 0;
+      const baselineDayUnits = getActiveUnitsForDay(appointmentDate);
+      const deltaUnits = totalCapacityUnits;
+
+      for (const svc of resolvedServices) {
+        const duplicateBooking = findDuplicateActiveAppointment(erp, {
+          mobile: mobCheck.mobile,
+          serviceId: svc.serviceId,
+          appointmentDate,
+        });
+        if (duplicateBooking) {
+          return {
+            errorStatus: 409,
+            errorMessage: `Duplicate booking prevented: Mobile ${mobCheck.mobile} already has an active appointment (${duplicateBooking.appointmentId} · Token ${duplicateBooking.tokenNumber}) for ${svc.name} on ${formatDateDdMmYyyy(appointmentDate)}.`,
+          };
+        }
       }
 
       const prefix = p3.globalConfig.prefixes.APPOINTMENT || 'MAP';
@@ -4776,18 +4978,14 @@ export function registerAppointmentRoutes(
         ? securityStore.findUserByUserId(assignedStaffId)
         : undefined;
 
-      const slotEndTime =
-        matchingSlot?.slotEndTime ||
-        formatMinutesToHhMm(slotMins + Math.max(5, dayInfo.slotDurationMinutes || settings.slotDurationMinutes || 10));
-
       const auditHistory: AppointmentRecord['auditHistory'] = [
         {
           at: nowIso,
           actorUserId: actor.userId,
           actorRole: actor.role,
           action: 'BOOKED',
-          newValue: `${formatDateDdMmYyyy(appointmentDate)} ${formatTime12h(slotStartTime)} IST (${tokenAlloc.tokenNumber})`,
-          notes: `Admin Created Booking by ${actor.userId}`,
+          newValue: `${formatDateDdMmYyyy(appointmentDate)} ${formatSlotRange12h(slotStartTime, slotEndTime)} IST (${tokenAlloc.tokenNumber})`,
+          notes: `Admin Created Booking by ${actor.userId} · ${serviceItems.length} service(s) · ${deltaUnits} slot(s)`,
         },
       ];
 
@@ -4797,10 +4995,10 @@ export function registerAppointmentRoutes(
           actorUserId: actor.userId,
           actorRole: actor.role,
           action: 'CAPACITY_OVERRIDE',
-          previousValue: `${baselineDayUnits}/${settings.dailyCapacity}`,
-          newValue: `${baselineDayUnits + deltaUnits}/${settings.dailyCapacity}`,
+          previousValue: `${baselineDayUnits}/${dayInfo.dailyCapacity}`,
+          newValue: `${baselineDayUnits + deltaUnits}/${dayInfo.dailyCapacity}`,
           reason: overrideReason,
-          notes: `Admin capacity/schedule override applied on ${formatDateDdMmYyyy(appointmentDate)} ${formatTime12h(slotStartTime)} IST`,
+          notes: `Admin capacity/schedule override applied on ${formatDateDdMmYyyy(appointmentDate)} ${formatSlotRange12h(slotStartTime, slotEndTime)} IST`,
         });
         securityStore.addSecurityLog({
           actorUserId: actor.userId,
@@ -4808,7 +5006,7 @@ export function registerAppointmentRoutes(
           result: 'SUCCESS',
           ipAddress: getClientIp(req),
           deviceInfo: String(req.headers['user-agent'] || 'Web'),
-          summary: `Admin Capacity Override on Appointment ${formattedAppointmentId} (${formatDateDdMmYyyy(appointmentDate)} ${formatTime12h(slotStartTime)} IST): ${overrideReason}`,
+          summary: `Admin Capacity Override on Appointment ${formattedAppointmentId} (${formatDateDdMmYyyy(appointmentDate)} ${formatSlotRange12h(slotStartTime, slotEndTime)} IST): ${overrideReason}`,
         });
       }
 
@@ -4825,18 +5023,17 @@ export function registerAppointmentRoutes(
         serviceCode: service.serviceCode,
         serviceName: service.name,
         categoryName: service.categoryName,
-        estimatedCharge: Number(
-          req.app?.locals?.unifiedServicesStore?.getServiceById?.(service.serviceId)?.price ??
-            service.totalCustomerCharge ??
-            service.customerCharge ??
-            0
-        ),
+        estimatedCharge: totalFee,
+        serviceItems,
+        totalServices: serviceItems.length,
+        totalFee,
         appointmentDate,
         slotStartTime,
         slotEndTime,
-        slotDurationMinutes: settings.slotDurationMinutes,
-        totalDurationMinutes: settings.slotDurationMinutes,
+        slotDurationMinutes: totalDurationMinutes,
+        totalDurationMinutes,
         totalCapacityUnits: deltaUnits,
+        reservedSlots,
         customerName,
         fatherOrHusbandName: fatherOrHusbandName || undefined,
         mobile: mobCheck.mobile,
@@ -4882,6 +5079,8 @@ export function registerAppointmentRoutes(
                   capacityOverride,
                   baselineSlotUnits,
                   baselineDayUnits,
+                  slotAllocations,
+                  baselineSlotUnitsMap,
                 });
                 tx.set(
                   phase1Db.collection('appointments').doc(safeAppId),
@@ -4898,13 +5097,13 @@ export function registerAppointmentRoutes(
             writeFn: () => syncAppointmentToFirebase(record),
           });
         }
-        phase1Store.syncLocalCounter(
+        syncAllocationsLocally(
           appointmentDate,
-          slotStartTime,
-          baselineSlotUnits + deltaUnits,
+          slotAllocations,
           dayInfo.maxCustomersPerSlot,
-          baselineDayUnits + deltaUnits,
-          dayInfo.dailyCapacity
+          dayInfo.dailyCapacity,
+          effectiveBaseSlotMinutes,
+          dayInfo.slots
         );
       } catch (err) {
         const opCtx = operationContextStorage.getStore();
@@ -5021,6 +5220,8 @@ export function registerAppointmentRoutes(
       const prevRecordSnapshot = {
         ...record,
         auditHistory: [...record.auditHistory],
+        ...(Array.isArray(record.serviceItems) ? { serviceItems: record.serviceItems.map((i) => ({ ...i })) } : {}),
+        ...(Array.isArray(record.reservedSlots) ? { reservedSlots: [...record.reservedSlots] } : {}),
       };
       if (record.status === 'Completed' || record.status === 'Cancelled') {
         return {
@@ -5048,14 +5249,81 @@ export function registerAppointmentRoutes(
         };
       }
 
-      const nextServiceId =
-        req.body?.serviceId !== undefined
-          ? sanitizeText(String(req.body.serviceId || ''))
-          : record.serviceId;
-      const nextService = erp.services.find((s) => s.serviceId === nextServiceId && !s.deletedAt);
-      if (!nextService) {
-        return { errorStatus: 404, errorMessage: 'Selected service not found.' };
+      const settings = erp.appointmentSettings;
+      const baseSlotMinutes = resolveBaseSlotMinutes(settings);
+      const maxServicesAllowed = resolveMaxServicesPerAppointment(settings);
+      const existingServiceIds =
+        Array.isArray(record.serviceItems) && record.serviceItems.length > 0
+          ? record.serviceItems
+              .filter((item) => item && item.serviceStatus !== 'Cancelled')
+              .map((item) => item.serviceId)
+              .filter(Boolean)
+          : record.serviceId
+            ? [record.serviceId]
+            : [];
+      const rawEditServiceIds: string[] = Array.isArray(req.body?.serviceIds)
+        ? req.body.serviceIds.map((id: unknown) => sanitizeText(String(id || ''))).filter(Boolean)
+        : [];
+      const hasExplicitServiceIds = Array.isArray(req.body?.serviceIds);
+      const nextServiceIds = Array.from(
+        new Set(
+          hasExplicitServiceIds
+            ? rawEditServiceIds
+            : req.body?.serviceId !== undefined
+              ? [sanitizeText(String(req.body.serviceId || ''))].filter(Boolean)
+              : existingServiceIds
+        )
+      );
+      if (nextServiceIds.length === 0) {
+        return { errorStatus: 400, errorMessage: 'Select at least 1 service for this appointment.' };
       }
+      if (nextServiceIds.length > maxServicesAllowed) {
+        return { errorStatus: 400, errorMessage: `Maximum ${maxServicesAllowed} services allowed per appointment.` };
+      }
+      const nextServicesResolved = nextServiceIds.map((sid) =>
+        erp.services.find((s) => s.serviceId === sid && !s.deletedAt)
+      );
+      if (nextServicesResolved.some((s) => !s)) {
+        return { errorStatus: 404, errorMessage: 'One or more selected services were not found.' };
+      }
+      const resolvedNextServices = nextServicesResolved.filter(
+        (s): s is NonNullable<typeof s> => Boolean(s)
+      );
+      const nextService = resolvedNextServices[0];
+
+      const unifiedStore = req.app?.locals?.unifiedServicesStore;
+      const existingItemByServiceId = new Map(
+        (record.serviceItems || []).map((item) => [item.serviceId, item])
+      );
+      const nextServiceItems: AppointmentServiceItem[] = resolvedNextServices.map((svc, idx) => {
+        const existingItem = existingItemByServiceId.get(svc.serviceId);
+        const feeSnapshot = Number(
+          unifiedStore?.getServiceById?.(svc.serviceId)?.price ??
+            existingItem?.feeSnapshot ??
+            svc.totalCustomerCharge ??
+            svc.customerCharge ??
+            0
+        );
+        const durationSnapshot = resolveServiceDurationMinutes(svc.serviceId, settings);
+        const capacityUnits = calculateCapacityUnits(durationSnapshot, baseSlotMinutes);
+        return {
+          itemId: existingItem?.itemId || `item-${idx + 1}`,
+          serviceId: svc.serviceId,
+          serviceCode: svc.serviceCode,
+          serviceName: svc.name,
+          categoryName: svc.categoryName,
+          feeSnapshot,
+          durationSnapshot,
+          capacityUnits,
+          serviceStatus: existingItem?.serviceStatus || 'Pending',
+          ...(existingItem?.assignedStaffId ? { assignedStaffId: existingItem.assignedStaffId } : {}),
+          ...(existingItem?.assignedStaffName ? { assignedStaffName: existingItem.assignedStaffName } : {}),
+          ...(existingItem?.notes ? { notes: existingItem.notes } : {}),
+        };
+      });
+      const nextTotalFee = nextServiceItems.reduce((sum, item) => sum + item.feeSnapshot, 0);
+      const nextTotalDurationMinutes = nextServiceItems.reduce((sum, item) => sum + item.durationSnapshot, 0);
+      const nextTotalUnits = nextServiceItems.reduce((sum, item) => sum + item.capacityUnits, 0);
 
       const nextDate =
         req.body?.appointmentDate !== undefined
@@ -5075,109 +5343,108 @@ export function registerAppointmentRoutes(
         return { errorStatus: 400, errorMessage: 'Valid appointment time (12-hour AM/PM IST) is required.' };
       }
 
-      const scheduleChanged = nextDate !== record.appointmentDate || nextSlotStart !== record.slotStartTime;
-      const dateChanged = nextDate !== record.appointmentDate;
+      const servicesChanged =
+        existingServiceIds.length !== nextServiceIds.length ||
+        nextServiceIds.some((id, idx) => existingServiceIds[idx] !== id);
       const oldDate = record.appointmentDate;
       const oldSlotStart = record.slotStartTime;
-      const recordUnits = getAppointmentCapacityUnits(record);
+      const oldUnits = getAppointmentCapacityUnits(record);
+      const scheduleChanged = nextDate !== oldDate || nextSlotStart !== oldSlotStart;
+      const allocationChanged = scheduleChanged || nextTotalUnits !== oldUnits || servicesChanged;
+      const dateChanged = nextDate !== oldDate;
       const wasActive = !INACTIVE_SLOT_STATUSES.has(record.status);
-      const defaultBaseMinutes = resolveBaseSlotMinutes(erp.appointmentSettings);
+      const defaultBaseMinutes = baseSlotMinutes;
       let moveBaseMinutes = defaultBaseMinutes;
       let moveSlotsRef: Array<{ slotStartTime: string; slotEndTime: string }> | undefined;
       const oldSlotAllocations = getAppointmentSlotAllocations(record, defaultBaseMinutes);
-      let newSlotAllocations = getAppointmentSlotAllocations(
-        { ...record, slotStartTime: nextSlotStart, totalCapacityUnits: recordUnits },
-        defaultBaseMinutes
-      );
+      let newSlotAllocations = buildContiguousSlotAllocations({
+        startTime: nextSlotStart,
+        totalUnits: nextTotalUnits,
+        baseSlotMinutes: defaultBaseMinutes,
+      });
       let baselineOldSlotUnitsMap = buildSlotBaselineMap(oldDate, oldSlotAllocations, defaultBaseMinutes);
       let baselineNewSlotUnitsMap = buildSlotBaselineMap(nextDate, newSlotAllocations, defaultBaseMinutes);
       const baselineOldSlotUnits = baselineOldSlotUnitsMap[oldSlotStart] ?? 0;
       const baselineOldDayUnits = getActiveUnitsForDay(oldDate);
       const baselineNewSlotUnits = baselineNewSlotUnitsMap[nextSlotStart] ?? 0;
       const baselineNewDayUnits = getActiveUnitsForDay(nextDate);
-      let resolvedSlotEnd = record.slotEndTime;
-      let moveSlotMaxCap = Math.max(1, Number(erp.appointmentSettings.maxCustomersPerSlot || 2));
-      let moveDayMaxCap = Math.max(1, Number(erp.appointmentSettings.dailyCapacity || 30));
+      let resolvedSlotEnd = formatMinutesToHHMM(slotMins + Math.max(nextTotalDurationMinutes, nextTotalUnits * defaultBaseMinutes));
+      let nextReservedSlots = deriveReservedSlots(newSlotAllocations);
+      let moveSlotMaxCap = Math.max(1, Number(settings.maxCustomersPerSlot || 2));
+      let moveDayMaxCap = Math.max(1, Number(settings.dailyCapacity || 30));
 
-      if (scheduleChanged) {
-        const dayInfo = generateSlotsForDate(erp, nextDate, new Date(), nextService.serviceId, true, undefined, {
-          ignoreAdvanceWindow: true,
-        });
+      if (allocationChanged) {
+        const dayInfo = generateSlotsForDate(
+          erp,
+          nextDate,
+          new Date(),
+          nextService.serviceId,
+          true,
+          undefined,
+          { ignoreAdvanceWindow: true, excludeAppointmentId: record.appointmentId }
+        );
         moveBaseMinutes = dayInfo.slotDurationMinutes || defaultBaseMinutes;
         moveSlotsRef = dayInfo.slots;
         moveSlotMaxCap = dayInfo.maxCustomersPerSlot;
         moveDayMaxCap = dayInfo.dailyCapacity;
-        newSlotAllocations = getAppointmentSlotAllocations(
-          { ...record, slotStartTime: nextSlotStart, totalCapacityUnits: recordUnits },
-          moveBaseMinutes,
-          dayInfo.slots
-        );
-        baselineOldSlotUnitsMap = buildSlotBaselineMap(oldDate, oldSlotAllocations, moveBaseMinutes);
-        baselineNewSlotUnitsMap = buildSlotBaselineMap(nextDate, newSlotAllocations, moveBaseMinutes, undefined, dayInfo.slots);
-        if (dayInfo.isPastDate) {
+        if (dayInfo.isPastDate && scheduleChanged) {
           return { errorStatus: 400, errorMessage: 'Cannot move appointment to a past date.' };
         }
-        if ((dayInfo.isClosed || !dayInfo.isWorkingDay) && !capacityOverride) {
-          return {
-            errorStatus: 400,
-            errorMessage: dayInfo.isHoliday
-              ? `Appointments are not available on this holiday (${dayInfo.closedReason || 'Closed'}). Please select another working day.`
-              : 'Target date is outside center working days.',
-          };
-        }
         const matchingSlot = dayInfo.slots.find((s) => s.slotStartTime === nextSlotStart);
-        if (!matchingSlot && !capacityOverride) {
-          return { errorStatus: 400, errorMessage: 'Target slot is outside configured operating hours or falls during the Lunch Break.' };
+        if (capacityOverride) {
+          newSlotAllocations = buildContiguousSlotAllocations({
+            startTime: nextSlotStart,
+            totalUnits: nextTotalUnits,
+            baseSlotMinutes: moveBaseMinutes,
+            slots: dayInfo.slots,
+          });
+          const lastAlloc = newSlotAllocations[newSlotAllocations.length - 1];
+          const lastMatch = lastAlloc
+            ? dayInfo.slots.find((s) => s.slotStartTime === lastAlloc.slotStartTime)
+            : undefined;
+          resolvedSlotEnd =
+            lastMatch?.slotEndTime ||
+            formatMinutesToHHMM(slotMins + Math.max(nextTotalDurationMinutes, nextTotalUnits * moveBaseMinutes));
+        } else {
+          const validation = validateAppointmentSlotSelection({
+            dayInfo,
+            slotStartTime: nextSlotStart,
+            requiredUnits: nextTotalUnits,
+            requiredDurationMinutes: nextTotalDurationMinutes,
+            baseSlotMinutes: moveBaseMinutes,
+            serviceLabel: nextService.name,
+          });
+          if (!validation.ok) {
+            const message =
+              validation.code === 'DAY_CLOSED' && dayInfo.isHoliday
+                ? `Appointments are not available on this holiday (${dayInfo.closedReason || 'Closed'}). Please select another working day.`
+                : validation.message;
+            return { errorStatus: validation.statusCode, errorMessage: message };
+          }
+          newSlotAllocations = validation.slotAllocations;
+          resolvedSlotEnd = validation.bookingEndTime;
         }
-        if (matchingSlot?.status === 'PAST' && !capacityOverride) {
+        if (matchingSlot?.status === 'PAST' && scheduleChanged && !capacityOverride) {
           return { errorStatus: 400, errorMessage: 'Target time slot has already passed in IST.' };
         }
-        if (!capacityOverride) {
-          for (const alloc of newSlotAllocations) {
-            const otherSlotUnits = getActiveUnitsForSlot(nextDate, alloc.slotStartTime, record.appointmentId, moveBaseMinutes, dayInfo.slots);
-            if (otherSlotUnits + alloc.units > dayInfo.maxCustomersPerSlot) {
-              return {
-                errorStatus: 409,
-                errorMessage: formatCapacityConflictMessage({
-                  scopeLabel: `Slot ${formatTime12h(alloc.slotStartTime)} IST on ${formatDateDdMmYyyy(nextDate)}`,
-                  used: otherSlotUnits,
-                  max: dayInfo.maxCustomersPerSlot,
-                  required: alloc.units,
-                }),
-              };
-            }
-          }
-        }
-        const otherDayUnits = getActiveUnitsForDay(nextDate, record.appointmentId);
-        if (dateChanged && otherDayUnits + recordUnits > dayInfo.dailyCapacity && !capacityOverride) {
-          return {
-            errorStatus: 409,
-            errorMessage: formatCapacityConflictMessage({
-              scopeLabel: `Daily capacity on ${formatDateDdMmYyyy(nextDate)}`,
-              used: otherDayUnits,
-              max: dayInfo.dailyCapacity,
-              required: recordUnits,
-            }),
-          };
-        }
-        resolvedSlotEnd =
-          matchingSlot?.slotEndTime ||
-          formatMinutesToHhMm(
-            slotMins + Math.max(5, dayInfo.slotDurationMinutes || erp.appointmentSettings.slotDurationMinutes || 10)
-          );
+        nextReservedSlots = deriveReservedSlots(newSlotAllocations);
+        baselineOldSlotUnitsMap = buildSlotBaselineMap(oldDate, oldSlotAllocations, moveBaseMinutes);
+        baselineNewSlotUnitsMap = buildSlotBaselineMap(nextDate, newSlotAllocations, moveBaseMinutes, undefined, dayInfo.slots);
       }
 
-      const duplicateBooking = findDuplicateActiveAppointment(erp, {
-        mobile: nextMobileCheck.mobile,
-        serviceId: nextService.serviceId,
-        appointmentDate: nextDate,
-        excludeAppointmentId: record.appointmentId,
-      });
-      if (duplicateBooking) {
-        return {
-          errorStatus: 409,
-          errorMessage: `Duplicate booking prevented: Mobile ${nextMobileCheck.mobile} already has ${duplicateBooking.appointmentId} for ${nextService.name} on ${formatDateDdMmYyyy(nextDate)}.`,
-        };
+      for (const svc of resolvedNextServices) {
+        const duplicateBooking = findDuplicateActiveAppointment(erp, {
+          mobile: nextMobileCheck.mobile,
+          serviceId: svc.serviceId,
+          appointmentDate: nextDate,
+          excludeAppointmentId: record.appointmentId,
+        });
+        if (duplicateBooking) {
+          return {
+            errorStatus: 409,
+            errorMessage: `Duplicate booking prevented: Mobile ${nextMobileCheck.mobile} already has ${duplicateBooking.appointmentId} for ${svc.name} on ${formatDateDdMmYyyy(nextDate)}.`,
+          };
+        }
       }
 
       const nextExistingCustomerId =
@@ -5256,15 +5523,15 @@ export function registerAppointmentRoutes(
       const changedFields: string[] = [];
       if (nextCustomerName !== record.customerName) changedFields.push('customerName');
       if (nextMobileCheck.mobile !== record.mobile) changedFields.push('mobile');
-      if (nextService.serviceId !== record.serviceId) changedFields.push('service');
+      if (servicesChanged || nextService.serviceId !== record.serviceId) changedFields.push('services');
       if ((resolvedCustomerId || '') !== (record.existingCustomerId || '')) changedFields.push('customerId');
       if ((resolvedRefNo || '') !== (record.referenceNumber || '')) changedFields.push('referenceNumber');
-      if (scheduleChanged) changedFields.push('schedule');
+      if (scheduleChanged || allocationChanged) changedFields.push('schedule');
       if ((nextCounterCode || '') !== (record.assignedCounterCode || '')) changedFields.push('counter');
       if ((nextStaffId || '') !== (record.assignedStaffId || '')) changedFields.push('staff');
 
       const prevAuditSnapshot = buildAuditSnapshot(record);
-      const prevSummary = `${record.customerName} (${maskMobile(record.mobile)}) · ${record.serviceCode} · ${formatDateDdMmYyyy(record.appointmentDate)} ${formatTime12h(record.slotStartTime)} IST`;
+      const prevSummary = `${record.customerName} (${maskMobile(record.mobile)}) · ${existingServiceIds.length} service(s) · ${formatDateDdMmYyyy(record.appointmentDate)} ${formatSlotRange12h(record.slotStartTime, record.slotEndTime)} IST`;
 
       if (dateChanged) {
         const nextTok = erp.allocateNextDailyToken(nextDate);
@@ -5282,22 +5549,24 @@ export function registerAppointmentRoutes(
       record.serviceCode = nextService.serviceCode;
       record.serviceName = nextService.name;
       record.categoryName = nextService.categoryName;
-      record.estimatedCharge = Number(
-        req.app?.locals?.unifiedServicesStore?.getServiceById?.(nextService.serviceId)?.price ??
-          nextService.totalCustomerCharge ??
-          nextService.customerCharge ??
-          0
-      );
+      record.estimatedCharge = nextTotalFee;
+      record.serviceItems = nextServiceItems;
+      record.totalServices = nextServiceItems.length;
+      record.totalFee = nextTotalFee;
+      record.totalDurationMinutes = nextTotalDurationMinutes;
+      record.slotDurationMinutes = nextTotalDurationMinutes;
+      record.totalCapacityUnits = nextTotalUnits;
       record.appointmentDate = nextDate;
       record.slotStartTime = nextSlotStart;
       record.slotEndTime = resolvedSlotEnd;
+      record.reservedSlots = nextReservedSlots;
       record.remarks = nextRemarks;
       record.assignedStaffId = nextStaffId;
       record.assignedStaffName = nextStaffName;
       record.assignedCounterCode = nextCounterCode;
       record.updatedAt = nowIso;
 
-      const newSummary = `${record.customerName} (${maskMobile(record.mobile)}) · ${record.serviceCode} · ${formatDateDdMmYyyy(record.appointmentDate)} ${formatTime12h(record.slotStartTime)} IST (${record.tokenNumber})`;
+      const newSummary = `${record.customerName} (${maskMobile(record.mobile)}) · ${nextServiceItems.length} service(s) · ${formatDateDdMmYyyy(record.appointmentDate)} ${formatSlotRange12h(record.slotStartTime, record.slotEndTime)} IST (${nextTotalUnits} slot(s) · ${record.tokenNumber})`;
       const reason = sanitizeText(String(req.body?.reason || ''));
       record.auditHistory.push({
         at: nowIso,
@@ -5315,7 +5584,7 @@ export function registerAppointmentRoutes(
 
       const phase1Db = getPhase1Firestore();
       try {
-        if (phase1Db && scheduleChanged && wasActive) {
+        if (phase1Db && allocationChanged && wasActive) {
           const safeAppId = sanitizeKey(record.appointmentId);
           await runCoordinatorProtectedDirectWrite({
             collection: 'appointments',
@@ -5329,10 +5598,10 @@ export function registerAppointmentRoutes(
                   db: phase1Db,
                   oldDate,
                   oldSlotStartTime: oldSlotStart,
-                  oldUnits: recordUnits,
+                  oldUnits,
                   newDate: nextDate,
                   newSlotStartTime: nextSlotStart,
-                  newUnits: recordUnits,
+                  newUnits: nextTotalUnits,
                   newSlotMaxCapacity: moveSlotMaxCap,
                   newDayMaxCapacity: moveDayMaxCap,
                   capacityOverride,
@@ -5360,7 +5629,7 @@ export function registerAppointmentRoutes(
             writeFn: () => syncAppointmentToFirebase(record),
           });
         }
-        if (scheduleChanged && wasActive) {
+        if (allocationChanged && wasActive) {
           syncAllocationsLocally(
             oldDate,
             oldSlotAllocations,
@@ -5492,11 +5761,12 @@ export function registerAppointmentRoutes(
       const wasActive = !INACTIVE_SLOT_STATUSES.has(record.status);
       const reschBaseMinutes = dayInfo.slotDurationMinutes || resolveBaseSlotMinutes(erp.appointmentSettings);
       const oldSlotAllocations = getAppointmentSlotAllocations(record, reschBaseMinutes);
-      const newSlotAllocations = getAppointmentSlotAllocations(
-        { ...record, slotStartTime: newSlotStart, totalCapacityUnits: recordUnits },
-        reschBaseMinutes,
-        dayInfo.slots
-      );
+      const newSlotAllocations = buildContiguousSlotAllocations({
+        startTime: newSlotStart,
+        totalUnits: recordUnits,
+        baseSlotMinutes: reschBaseMinutes,
+        slots: dayInfo.slots,
+      });
       const baselineOldSlotUnitsMap = buildSlotBaselineMap(record.appointmentDate, oldSlotAllocations, reschBaseMinutes);
       const baselineNewSlotUnitsMap = buildSlotBaselineMap(newDate, newSlotAllocations, reschBaseMinutes, undefined, dayInfo.slots);
       const baselineOldSlotUnits = baselineOldSlotUnitsMap[record.slotStartTime] ?? 0;
@@ -5562,17 +5832,24 @@ export function registerAppointmentRoutes(
         record.tokenSequence = nextTok.tokenSequence;
       }
 
+      const lastReschAlloc = newSlotAllocations[newSlotAllocations.length - 1];
+      const lastReschMatch = lastReschAlloc
+        ? dayInfo.slots.find((s) => s.slotStartTime === lastReschAlloc.slotStartTime)
+        : undefined;
+      const totalReschDur = Number(
+        record.totalDurationMinutes ||
+          record.slotDurationMinutes ||
+          recordUnits * reschBaseMinutes
+      );
       record.rescheduledFromDate = prevDate;
       record.rescheduledFromSlot = prevSlot;
       record.appointmentDate = newDate;
       record.slotStartTime = newSlotStart;
       record.slotEndTime =
-        matchingSlot?.slotEndTime ||
-        formatMinutesToHhMm(
-          parseHhMmToMinutes(newSlotStart) +
-            Math.max(5, dayInfo.slotDurationMinutes || erp.appointmentSettings.slotDurationMinutes || 15)
-        );
-      record.slotDurationMinutes = dayInfo.slotDurationMinutes;
+        lastReschMatch?.slotEndTime ||
+        formatMinutesToHhMm(parseHhMmToMinutes(newSlotStart) + Math.max(totalReschDur, recordUnits * reschBaseMinutes));
+      record.slotDurationMinutes = Math.max(totalReschDur, recordUnits * reschBaseMinutes);
+      record.reservedSlots = deriveReservedSlots(newSlotAllocations);
       record.status = 'Confirmed';
       record.updatedAt = nowIso;
       record.auditHistory.push({
@@ -6908,11 +7185,12 @@ export function registerAppointmentRoutes(
       const sameSlotMove = record.appointmentDate === newDate && record.slotStartTime === newSlotStart;
       const portalBaseMinutes = dayInfo.slotDurationMinutes || resolveBaseSlotMinutes(erp.appointmentSettings);
       const oldSlotAllocations = getAppointmentSlotAllocations(record, portalBaseMinutes);
-      const newSlotAllocations = getAppointmentSlotAllocations(
-        { ...record, slotStartTime: newSlotStart, totalCapacityUnits: recordUnits },
-        portalBaseMinutes,
-        dayInfo.slots
-      );
+      const newSlotAllocations = buildContiguousSlotAllocations({
+        startTime: newSlotStart,
+        totalUnits: recordUnits,
+        baseSlotMinutes: portalBaseMinutes,
+        slots: dayInfo.slots,
+      });
       const baselineOldSlotUnitsMap = buildSlotBaselineMap(record.appointmentDate, oldSlotAllocations, portalBaseMinutes);
       const baselineNewSlotUnitsMap = buildSlotBaselineMap(newDate, newSlotAllocations, portalBaseMinutes, undefined, dayInfo.slots);
       const baselineOldSlotUnits = baselineOldSlotUnitsMap[record.slotStartTime] ?? 0;
@@ -6979,12 +7257,24 @@ export function registerAppointmentRoutes(
         record.tokenSequence = nextTok.tokenSequence;
       }
 
+      const lastPortalAlloc = newSlotAllocations[newSlotAllocations.length - 1];
+      const lastPortalMatch = lastPortalAlloc
+        ? dayInfo.slots.find((s) => s.slotStartTime === lastPortalAlloc.slotStartTime)
+        : undefined;
+      const totalPortalDur = Number(
+        record.totalDurationMinutes ||
+          record.slotDurationMinutes ||
+          recordUnits * portalBaseMinutes
+      );
       record.rescheduledFromDate = prevDate;
       record.rescheduledFromSlot = prevSlot;
       record.appointmentDate = newDate;
       record.slotStartTime = newSlotStart;
-      record.slotEndTime = matchingSlot.slotEndTime;
-      record.slotDurationMinutes = dayInfo.slotDurationMinutes;
+      record.slotEndTime =
+        lastPortalMatch?.slotEndTime ||
+        formatMinutesToHhMm(parseHhMmToMinutes(newSlotStart) + Math.max(totalPortalDur, recordUnits * portalBaseMinutes));
+      record.slotDurationMinutes = Math.max(totalPortalDur, recordUnits * portalBaseMinutes);
+      record.reservedSlots = deriveReservedSlots(newSlotAllocations);
       record.status = 'Confirmed';
       record.updatedAt = nowIso;
       record.auditHistory.push({

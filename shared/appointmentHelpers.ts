@@ -420,6 +420,7 @@ export interface AppointmentLikeRecord {
   slotDurationMinutes?: number;
   totalDurationMinutes?: number;
   totalCapacityUnits?: number;
+  reservedSlots?: string[];
   serviceItems?: AppointmentServiceItem[];
 }
 
@@ -697,6 +698,21 @@ export function buildContiguousSlotAllocations(params: {
 }
 
 /**
+ * Returns normalized unique HH:mm slot keys from slot allocations in order.
+ */
+export function deriveReservedSlots(allocations: SlotAllocation[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const alloc of allocations) {
+    const key = normalizeTimeTo24h(alloc.slotStartTime) || String(alloc.slotStartTime || '').trim();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(key);
+  }
+  return out;
+}
+
+/**
  * Returns the per-base-slot capacity occupancy for an active appointment record.
  * Inactive records (Cancelled / Rescheduled) occupy 0 units.
  */
@@ -707,6 +723,15 @@ export function getAppointmentSlotAllocations(
 ): SlotAllocation[] {
   const units = getAppointmentCapacityUnits(record);
   if (units <= 0) return [];
+  if (Array.isArray(record.reservedSlots) && record.reservedSlots.length === units) {
+    const normalized = record.reservedSlots
+      .map((s) => normalizeTimeTo24h(String(s || '')))
+      .filter((s): s is string => Boolean(s));
+    const unique = Array.from(new Set(normalized));
+    if (unique.length === units) {
+      return unique.map((slotStartTime) => ({ slotStartTime, units: 1 }));
+    }
+  }
   const startTime = String(record.slotStartTime || '').trim();
   if (!startTime) return [];
   return buildContiguousSlotAllocations({

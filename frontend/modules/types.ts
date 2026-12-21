@@ -1605,6 +1605,7 @@ export interface AppointmentRecord {
   slotEndTimeDisplay?: string;
   slotLabelDisplay?: string;
   slotDurationMinutes: number;
+  reservedSlots?: string[];
   customerName: string;
   fatherOrHusbandName?: string;
   mobile: string;
@@ -1662,6 +1663,7 @@ export interface AppointmentConfirmationSlip {
   slotRangeIst?: string;
   slotLabel: string;
   slotDurationMinutes: number;
+  reservedSlots?: string[];
   serviceCode: string;
   serviceName: string;
   categoryName: string;

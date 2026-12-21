@@ -61,11 +61,16 @@ import {
   UserProfile,
 } from '../../modules/types';
 import {
+  buildContiguousSlotAllocations,
   calculateCapacityUnits,
+  deriveReservedSlots,
+  formatSlotRange12h,
+  formatTime12h,
   resolveBaseSlotMinutes,
   resolveMaxServicesPerAppointment,
   resolveServiceDurationMinutes,
   synthesizeAppointmentServiceItems,
+  validateAppointmentSlotSelection,
 } from '../../../shared/appointmentHelpers';
 import { clearFormDraft, loadFormDraft, saveFormDraft } from '../../utils/formDraftStorage';
 import { Button } from '../../components/Button';
@@ -989,14 +994,6 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
       .then((res) => {
         if (!active) return;
         setCreateSlotsData(res.data);
-        setCreateForm((prev) => {
-          if (!prev.slotStartTime || prev.capacityOverride) return prev;
-          const match = res.data.slots.find((s) => s.slotStartTime === prev.slotStartTime);
-          if (!match || match.status !== 'AVAILABLE') {
-            return { ...prev, slotStartTime: '' };
-          }
-          return prev;
-        });
       })
       .catch(() => {
         if (active) setCreateSlotsData(null);
@@ -1015,14 +1012,6 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
       .then((res) => {
         if (!active) return;
         setEditSlotsData(res.data);
-        setEditForm((prev) => {
-          if (!prev.slotStartTime || prev.capacityOverride) return prev;
-          const match = res.data.slots.find((s) => s.slotStartTime === prev.slotStartTime);
-          if (!match || match.status !== 'AVAILABLE') {
-            return { ...prev, slotStartTime: '' };
-          }
-          return prev;
-        });
       })
       .catch(() => {
         if (active) setEditSlotsData(null);
@@ -1183,6 +1172,43 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
     [getUnifiedServiceById]
   );
 
+  const computeSelectionTotals = useCallback(
+    (serviceIds: string[], baseOverride?: number) => {
+      const currentSettings = listData?.settings;
+      const baseSlotMinutes = baseOverride || resolveBaseSlotMinutes(currentSettings);
+      const map = new Map(activeServices.map((s) => [s.serviceId, s]));
+      let totalFee = 0;
+      let totalDurationMinutes = 0;
+      let requiredUnits = 0;
+      for (const sid of serviceIds) {
+        const svc = map.get(sid);
+        if (svc) totalFee += resolveServicePrice(svc);
+        const dur = resolveServiceDurationMinutes(sid, currentSettings);
+        const units = calculateCapacityUnits(dur, baseSlotMinutes);
+        totalDurationMinutes += dur;
+        requiredUnits += units;
+      }
+      return {
+        baseSlotMinutes,
+        serviceCount: serviceIds.length,
+        totalFee,
+        totalDurationMinutes: serviceIds.length > 0 ? totalDurationMinutes : baseSlotMinutes,
+        requiredUnits: Math.max(1, requiredUnits),
+      };
+    },
+    [activeServices, resolveServicePrice, listData?.settings]
+  );
+
+  const createSelectionTotals = useMemo(
+    () => computeSelectionTotals(createForm.serviceIds, createSlotsData?.slotDurationMinutes),
+    [computeSelectionTotals, createForm.serviceIds, createSlotsData?.slotDurationMinutes]
+  );
+
+  const editSelectionTotals = useMemo(
+    () => computeSelectionTotals(editForm.serviceIds, editSlotsData?.slotDurationMinutes),
+    [computeSelectionTotals, editForm.serviceIds, editSlotsData?.slotDurationMinutes]
+  );
+
   const allowedCounters = useMemo(
     () =>
       (listData?.counters || []).filter(
@@ -1265,6 +1291,23 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
       onShowToast('error', 'Service Required', 'Select at least 1 service for this appointment.');
       return;
     }
+    if (!editForm.slotStartTime) {
+      onShowToast('error', 'Slot Required', 'Select an available appointment start time.');
+      return;
+    }
+    if (editSlotsData && !editForm.capacityOverride) {
+      const check = validateAppointmentSlotSelection({
+        dayInfo: editSlotsData,
+        slotStartTime: editForm.slotStartTime,
+        requiredUnits: editSelectionTotals.requiredUnits,
+        requiredDurationMinutes: editSelectionTotals.totalDurationMinutes,
+        baseSlotMinutes: editSelectionTotals.baseSlotMinutes,
+      });
+      if (!check.ok) {
+        onShowToast('error', 'Slot Window Unavailable', check.message);
+        return;
+      }
+    }
     setSavingEdit(true);
     try {
       const res = await appointmentApi.updateAppointment(editTarget.appointmentId, {
@@ -1306,11 +1349,38 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
       onShowToast('error', 'Service Required', 'Select at least 1 service before confirming.');
       return;
     }
-    const firstOpenSlot = (createSlotsData?.slots || []).find((s) => s.status === 'AVAILABLE');
+    const firstOpenSlot = (createSlotsData?.slots || []).find((s) =>
+      createSlotsData
+        ? validateAppointmentSlotSelection({
+            dayInfo: createSlotsData,
+            slotStartTime: s.slotStartTime,
+            requiredUnits: createSelectionTotals.requiredUnits,
+            requiredDurationMinutes: createSelectionTotals.totalDurationMinutes,
+            baseSlotMinutes: createSelectionTotals.baseSlotMinutes,
+          }).ok
+        : s.status === 'AVAILABLE'
+    );
     const resolvedSlotStartTime = createForm.slotStartTime || firstOpenSlot?.slotStartTime || '';
     if (!resolvedSlotStartTime) {
-      onShowToast('error', 'Slot Required', 'No open slot is available for the selected date.');
+      onShowToast(
+        'error',
+        'Slot Required',
+        `No open ${createSelectionTotals.requiredUnits}-slot window (${createSelectionTotals.totalDurationMinutes} min) is available for the selected date.`
+      );
       return;
+    }
+    if (createSlotsData && !createForm.capacityOverride) {
+      const check = validateAppointmentSlotSelection({
+        dayInfo: createSlotsData,
+        slotStartTime: resolvedSlotStartTime,
+        requiredUnits: createSelectionTotals.requiredUnits,
+        requiredDurationMinutes: createSelectionTotals.totalDurationMinutes,
+        baseSlotMinutes: createSelectionTotals.baseSlotMinutes,
+      });
+      if (!check.ok) {
+        onShowToast('error', 'Slot Window Unavailable', check.message);
+        return;
+      }
     }
     setCreating(true);
     try {
@@ -1691,7 +1761,16 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
                           ? 'bg-[#0D2A6C]/5 dark:bg-blue-950/50 border-[#0D2A6C]/25 dark:border-[#0D2A6C] text-[#0D2A6C] dark:text-blue-200 font-semibold'
                           : 'bg-neutral-100 dark:bg-[#0B132B]/90 border-slate-200 dark:border-slate-800 text-neutral-400 cursor-not-allowed'
                     }`}
-                    title={s.appointmentId ? `Booked: ${s.appointmentId}` : `${formatTimeIST(s.slotStartTime)} (${s.status})`}
+                    title={
+                      s.appointmentId
+                        ? (() => {
+                            const match = appointments.find((a) => a.appointmentId === s.appointmentId);
+                            if (!match) return `Booked: ${s.appointmentId}`;
+                            const items = synthesizeAppointmentServiceItems(match);
+                            return `Booked: ${match.appointmentId} (${items.length} service${items.length === 1 ? '' : 's'} · ${formatSlotRange12h(match.slotStartTime, match.slotEndTime)} IST)`;
+                          })()
+                        : `${formatTimeIST(s.slotStartTime)} (${s.status})`
+                    }
                   >
                     {formatTimeIST(s.slotStartTime)}
                   </button>
@@ -1736,6 +1815,7 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
                       const items = synthesizeAppointmentServiceItems(apt);
                       const totalFee = apt.totalFee ?? apt.estimatedCharge;
                       const totalDur = apt.totalDurationMinutes ?? apt.slotDurationMinutes;
+                      const totalUnits = Math.max(1, Number(apt.totalCapacityUnits || items.reduce((s, i) => s + Number(i.capacityUnits || 1), 0) || 1));
                       return (
                         <div className="text-neutral-600 dark:text-neutral-400">
                           <div className="truncate">
@@ -1744,13 +1824,13 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
                               : `${apt.serviceName} (${apt.serviceCode})`}
                           </div>
                           <div className="font-mono text-[10px] text-neutral-500">
-                            {formatINR(totalFee)} · {totalDur}m
+                            {formatINR(totalFee)} · {totalDur}m · {totalUnits} slot{totalUnits === 1 ? '' : 's'}
                           </div>
                         </div>
                       );
                     })()}
                     <div className="font-mono text-neutral-600 dark:text-neutral-400">
-                      {formatTimeIST(apt.slotStartTime)} · {apt.mobile}
+                      {apt.slotEndTime ? formatSlotRange12h(apt.slotStartTime, apt.slotEndTime) : formatTimeIST(apt.slotStartTime)} · {apt.mobile}
                     </div>
                     {(apt.existingCustomerId || apt.referenceNumber) && (
                       <div className="text-[11px] font-mono text-neutral-500">
@@ -1856,9 +1936,14 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
                         <div className="font-semibold text-neutral-900 dark:text-neutral-100">
                           {formatAppointmentDateDDMMYYYY(apt.appointmentDate)}
                         </div>
-                        <div className="text-neutral-600 dark:text-neutral-400">
-                          {formatTimeIST(apt.slotStartTime)}
+                        <div className="text-neutral-600 dark:text-neutral-400 whitespace-nowrap">
+                          {apt.slotEndTime ? formatSlotRange12h(apt.slotStartTime, apt.slotEndTime) : formatTimeIST(apt.slotStartTime)}
                         </div>
+                        {Array.isArray(apt.reservedSlots) && apt.reservedSlots.length > 1 && (
+                          <div className="text-[10px] text-[#0D2A6C] dark:text-blue-300">
+                            {apt.reservedSlots.length} slots reserved
+                          </div>
+                        )}
                       </td>
                       <td className="py-2.5 pr-3 align-top">
                         <div className="font-semibold text-[#0B132B] dark:text-white">
@@ -1890,6 +1975,7 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
                           const items = synthesizeAppointmentServiceItems(apt);
                           const totalFee = apt.totalFee ?? apt.estimatedCharge;
                           const totalDur = apt.totalDurationMinutes ?? apt.slotDurationMinutes;
+                          const totalUnits = Math.max(1, Number(apt.totalCapacityUnits || items.reduce((s, i) => s + Number(i.capacityUnits || 1), 0) || 1));
                           return (
                             <>
                               <div className="font-medium text-neutral-900 dark:text-neutral-100 truncate">
@@ -1901,7 +1987,7 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
                                 {items.length > 1
                                   ? items.map((i) => i.serviceCode).join(', ')
                                   : apt.serviceCode}{' '}
-                                · {formatINR(totalFee)} · {totalDur}m
+                                · {formatINR(totalFee)} · {totalDur}m · {totalUnits} slot{totalUnits === 1 ? '' : 's'}
                               </div>
                             </>
                           );
@@ -2161,7 +2247,14 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
               />
             </div>
             <div className="sm:col-span-2 w-full space-y-2">
-              <label className="block font-semibold">Slot Start Time (IST) *</label>
+              <label className="block font-semibold">
+                Slot Start Time (IST) *{' '}
+                {createSelectionTotals.requiredUnits > 1 && (
+                  <span className="font-mono font-normal text-[11px] text-[#0D2A6C] dark:text-blue-300">
+                    — Reserves {createSelectionTotals.requiredUnits} consecutive × {createSelectionTotals.baseSlotMinutes}m slots ({createSelectionTotals.totalDurationMinutes} min)
+                  </span>
+                )}
+              </label>
               {(() => {
                 const getPeriod = (hhmm: string): 'Morning' | 'Afternoon' | 'Evening' => {
                   const [hStr, mStr] = String(hhmm || '').split(':');
@@ -2171,7 +2264,20 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
                   return 'Evening';
                 };
                 const allSlots = createSlotsData?.slots || [];
-                const availSlots = allSlots.filter((s) => s.status === 'AVAILABLE');
+                const validateSlot = (slotStartTime: string) =>
+                  createSlotsData
+                    ? validateAppointmentSlotSelection({
+                        dayInfo: createSlotsData,
+                        slotStartTime,
+                        requiredUnits: createSelectionTotals.requiredUnits,
+                        requiredDurationMinutes: createSelectionTotals.totalDurationMinutes,
+                        baseSlotMinutes: createSelectionTotals.baseSlotMinutes,
+                      })
+                    : null;
+                const availSlots = allSlots.filter((s) => {
+                  const v = validateSlot(s.slotStartTime);
+                  return v ? v.ok : s.status === 'AVAILABLE';
+                });
                 const firstAvail = availSlots[0] || null;
                 const buckets: Record<'Morning' | 'Afternoon' | 'Evening', typeof allSlots> = {
                   Morning: [],
@@ -2191,7 +2297,26 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
                   ? allSlots.find((s) => s.slotStartTime === createForm.slotStartTime) || null
                   : null;
                 const summarySlot = chosenSlot || firstAvail;
-                const isAutoAssigned = !createForm.slotStartTime || (firstAvail && createForm.slotStartTime === firstAvail.slotStartTime);
+                const summaryValidation = summarySlot ? validateSlot(summarySlot.slotStartTime) : null;
+                const summaryAllocations = summarySlot
+                  ? summaryValidation?.ok
+                    ? summaryValidation.slotAllocations
+                    : buildContiguousSlotAllocations({
+                        startTime: summarySlot.slotStartTime,
+                        totalUnits: createSelectionTotals.requiredUnits,
+                        baseSlotMinutes: createSelectionTotals.baseSlotMinutes,
+                        slots: allSlots,
+                      })
+                  : [];
+                const summaryEndTime = summarySlot
+                  ? summaryValidation?.ok
+                    ? summaryValidation.bookingEndTime
+                    : summarySlot.bookingEndTime || summarySlot.slotEndTime
+                  : '';
+                const summaryReservedChips = deriveReservedSlots(summaryAllocations);
+                const isAutoAssigned =
+                  !createForm.slotStartTime ||
+                  Boolean(firstAvail && createForm.slotStartTime === firstAvail.slotStartTime);
                 const dayClosedOrPast = Boolean(
                   createSlotsData?.isClosed ||
                     (createSlotsData && !createSlotsData.isWorkingDay) ||
@@ -2222,9 +2347,12 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
                       </span>
                       <span className="font-mono text-[10px] opacity-90">
                         {firstAvail
-                          ? `${firstAvail.label} (${firstAvail.bookedCount}/${Math.max(1, Number(firstAvail.maxCustomersPerSlot ?? 1) || 1)})`
+                          ? `${formatSlotRange12h(
+                              firstAvail.slotStartTime,
+                              firstAvail.bookingEndTime || firstAvail.slotEndTime
+                            )} (${createSelectionTotals.requiredUnits} slot${createSelectionTotals.requiredUnits === 1 ? '' : 's'})`
                           : createSlotsData
-                            ? 'No open slot'
+                            ? 'No open window'
                             : 'Loading slots...'}
                       </span>
                     </button>
@@ -2238,7 +2366,10 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
                       >
                         {(['ALL', 'Morning', 'Afternoon', 'Evening'] as const).map((period) => {
                           const bucket = period === 'ALL' ? allSlots : buckets[period];
-                          const openCnt = bucket.filter((s) => s.status === 'AVAILABLE').length;
+                          const openCnt = bucket.filter((s) => {
+                            const v = validateSlot(s.slotStartTime);
+                            return v ? v.ok : s.status === 'AVAILABLE';
+                          }).length;
                           const isEmpty = period !== 'ALL' && bucket.length === 0;
                           const isActive = effectiveFilter === period;
                           const label = period === 'ALL' ? 'All' : period;
@@ -2277,19 +2408,39 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
                         {visibleSlots.map((slot) => {
                           const cap = Math.max(1, Number(slot.maxCustomersPerSlot ?? 1) || 1);
                           const booked = Math.max(0, Number(slot.bookedCount ?? 0) || 0);
-                          const isAvailable = slot.status === 'AVAILABLE';
-                          const isFull = slot.status === 'BOOKED' || booked >= cap;
+                          const rawStatus = slot.baseSlotStatus ?? slot.status;
+                          const slotValidation = validateSlot(slot.slotStartTime);
+                          const isAvailable = slotValidation ? slotValidation.ok : slot.status === 'AVAILABLE';
+                          const isBlockedBySpan = !isAvailable && rawStatus === 'AVAILABLE';
+                          const isFull = rawStatus === 'BOOKED' || booked >= cap || isBlockedBySpan;
                           const canOverrideSlot =
                             canInternalOverride && createForm.capacityOverride && isFull && !dayClosedOrPast;
                           const canPick = isAvailable || canOverrideSlot;
                           const isSelected = createForm.slotStartTime === slot.slotStartTime;
+                          const isInSelectedWindow =
+                            summaryReservedChips.length > 1 &&
+                            !isSelected &&
+                            summaryReservedChips.includes(slot.slotStartTime);
+                          const rangeLabel =
+                            createSelectionTotals.requiredUnits > 1
+                              ? formatSlotRange12h(
+                                  slot.slotStartTime,
+                                  slotValidation?.ok
+                                    ? slotValidation.bookingEndTime
+                                    : slot.bookingEndTime || slot.slotEndTime
+                                )
+                              : slot.label;
                           const capLabel = isAvailable
-                            ? `${booked}/${cap} available`
-                            : slot.status === 'CLOSED'
+                            ? createSelectionTotals.requiredUnits > 1
+                              ? `${createSelectionTotals.requiredUnits} slots open`
+                              : `${booked}/${cap} available`
+                            : rawStatus === 'CLOSED'
                               ? 'Closed'
-                              : slot.status === 'PAST'
+                              : rawStatus === 'PAST'
                                 ? 'Past'
-                                : `${booked}/${cap} full`;
+                                : isBlockedBySpan
+                                  ? `Need ${createSelectionTotals.requiredUnits} free`
+                                  : `${booked}/${cap} full`;
 
                           return (
                             <button
@@ -2297,6 +2448,13 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
                               type="button"
                               disabled={!canPick}
                               aria-pressed={isSelected}
+                              title={
+                                isAvailable
+                                  ? `${rangeLabel} IST (${createSelectionTotals.requiredUnits} slot${createSelectionTotals.requiredUnits === 1 ? '' : 's'})`
+                                  : slotValidation && !slotValidation.ok
+                                    ? slotValidation.message
+                                    : slot.unavailableReason || `${slot.label} (${capLabel})`
+                              }
                               onClick={() =>
                                 setCreateForm((prev) => ({
                                   ...prev,
@@ -2306,16 +2464,20 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
                               className={`p-2 rounded-md border text-left transition-colors ${
                                 isSelected
                                   ? 'bg-[#0D2A6C] text-white border-[#0D2A6C] ring-1 ring-[#0D2A6C]/30 cursor-pointer'
-                                  : isAvailable
-                                    ? 'bg-white dark:bg-[#070D1F] border-slate-200 dark:border-slate-700 hover:border-[#0D2A6C] hover:bg-[#0D2A6C]/5 cursor-pointer'
-                                    : canOverrideSlot
-                                      ? 'bg-amber-50 dark:bg-amber-950/30 border-amber-400 dark:border-amber-700 text-amber-900 dark:text-amber-200 hover:bg-amber-100 cursor-pointer'
-                                      : 'bg-slate-100 dark:bg-[#0B132B] border-slate-200 dark:border-slate-800 text-slate-400 cursor-not-allowed opacity-80'
+                                  : isInSelectedWindow
+                                    ? 'bg-[#0D2A6C]/10 dark:bg-blue-950/40 text-[#0D2A6C] dark:text-blue-200 border-[#0D2A6C]/40'
+                                    : isAvailable
+                                      ? 'bg-white dark:bg-[#070D1F] border-slate-200 dark:border-slate-700 hover:border-[#0D2A6C] hover:bg-[#0D2A6C]/5 cursor-pointer'
+                                      : canOverrideSlot
+                                        ? 'bg-amber-50 dark:bg-amber-950/30 border-amber-400 dark:border-amber-700 text-amber-900 dark:text-amber-200 hover:bg-amber-100 cursor-pointer'
+                                        : 'bg-slate-100 dark:bg-[#0B132B] border-slate-200 dark:border-slate-800 text-slate-400 cursor-not-allowed opacity-80'
                               }`}
                             >
                               <div className="flex items-center justify-between gap-1">
                                 <span className="font-mono font-semibold text-[10px] leading-tight">
-                                  {slot.label}
+                                  {createSelectionTotals.requiredUnits > 1
+                                    ? formatTime12h(slot.slotStartTime)
+                                    : slot.label}
                                 </span>
                                 {!isAvailable && (
                                   <Lock className="w-3 h-3 shrink-0 opacity-75" aria-hidden="true" />
@@ -2325,14 +2487,16 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
                                 className={`text-[10px] font-mono leading-tight ${
                                   isSelected
                                     ? 'text-blue-100'
-                                    : isAvailable
-                                      ? 'text-emerald-700 dark:text-emerald-400'
-                                      : canOverrideSlot
-                                        ? 'text-amber-800 dark:text-amber-300'
-                                        : 'text-slate-400'
+                                    : isInSelectedWindow
+                                      ? 'text-[#0D2A6C] dark:text-blue-300'
+                                      : isAvailable
+                                        ? 'text-emerald-700 dark:text-emerald-400'
+                                        : canOverrideSlot
+                                          ? 'text-amber-800 dark:text-amber-300'
+                                          : 'text-slate-400'
                                 }`}
                               >
-                                {capLabel}
+                                {isInSelectedWindow ? 'Reserved (part)' : capLabel}
                               </div>
                             </button>
                           );
@@ -2346,20 +2510,48 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
 
                     {/* Bottom Summary Strip */}
                     {summarySlot && (
-                      <div className="px-2.5 py-1.5 rounded bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-900 text-[11px] text-emerald-900 dark:text-emerald-200 flex flex-wrap items-center justify-between gap-1.5">
-                        <span>
-                          {isAutoAssigned ? 'Auto-assigned' : 'Selected'}:{' '}
-                          <span className="font-mono font-semibold">{createForm.appointmentDate}</span>
-                          {' · '}
-                          <span className="font-mono font-semibold">{summarySlot.label}</span>
-                          {' · '}
-                          <span className="font-medium">{getPeriod(summarySlot.slotStartTime)}</span>
-                          {' · '}
-                          <span className="font-mono">
-                            {summarySlot.bookedCount}/{Math.max(1, Number(summarySlot.maxCustomersPerSlot ?? 1) || 1)}
-                            {summarySlot.status !== 'AVAILABLE' && createForm.capacityOverride ? ' (Override)' : ''}
+                      <div
+                        className={`px-2.5 py-2 rounded border text-[11px] space-y-1.5 ${
+                          summaryValidation && !summaryValidation.ok && !createForm.capacityOverride
+                            ? 'bg-red-50 dark:bg-red-950/30 border-red-200 dark:border-red-900 text-red-900 dark:text-red-200'
+                            : 'bg-emerald-50/70 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-900 text-emerald-900 dark:text-emerald-200'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-1.5">
+                          <span>
+                            {isAutoAssigned ? 'Auto-assigned' : 'Selected'}:{' '}
+                            <span className="font-mono font-semibold">{createForm.appointmentDate}</span>
+                            {' · '}
+                            <span className="font-mono font-semibold">
+                              {formatSlotRange12h(summarySlot.slotStartTime, summaryEndTime)} IST
+                            </span>
+                            {' · '}
+                            <span className="font-mono">
+                              {createSelectionTotals.requiredUnits} × {createSelectionTotals.baseSlotMinutes}m slots
+                              {' · '}
+                              {createSelectionTotals.totalDurationMinutes} min
+                              {' · '}
+                              {formatINR(createSelectionTotals.totalFee)}
+                              {summaryValidation && !summaryValidation.ok && createForm.capacityOverride ? ' (Override)' : ''}
+                            </span>
                           </span>
-                        </span>
+                        </div>
+                        {summaryReservedChips.length > 1 && (
+                          <div className="flex flex-wrap items-center gap-1">
+                            <span className="text-[10px] font-semibold opacity-80">Reserved slots:</span>
+                            {summaryReservedChips.map((chip) => (
+                              <span
+                                key={chip}
+                                className="px-1.5 py-0.5 rounded bg-white/80 dark:bg-[#070D1F] border border-current/20 font-mono text-[10px]"
+                              >
+                                {formatTime12h(chip)}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        {summaryValidation && !summaryValidation.ok && !createForm.capacityOverride && (
+                          <div className="text-[10px] font-medium">{summaryValidation.message}</div>
+                        )}
                       </div>
                     )}
 
@@ -2630,33 +2822,151 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
                 />
               </div>
               <div>
-                <label className="block font-semibold mb-1">Appointment Time (IST) *</label>
-                <select
-                  required
-                  value={editForm.slotStartTime}
-                  onChange={(e) => setEditForm({ ...editForm, slotStartTime: e.target.value })}
-                  className="w-full h-9 px-3 font-mono bg-white dark:bg-[#070D1F] border border-slate-300 dark:border-neutral-700 rounded-md"
-                >
-                  <option value="">Select slot...</option>
-                  {editForm.appointmentDate === editTarget.appointmentDate &&
-                    editTarget.slotStartTime &&
-                    (!editSlotsData ||
-                      editSlotsData.slots.some(
-                        (s) =>
-                          s.slotStartTime === editTarget.slotStartTime && s.status === 'AVAILABLE'
-                      )) && (
-                      <option value={editTarget.slotStartTime}>
-                        {formatTimeIST(editTarget.slotStartTime)} (Current Slot)
-                      </option>
-                    )}
-                  {(editSlotsData?.slots || [])
-                    .filter((s) => s.status === 'AVAILABLE' && s.slotStartTime !== editTarget.slotStartTime)
-                    .map((s) => (
-                      <option key={s.slotStartTime} value={s.slotStartTime}>
-                        {formatTimeIST(s.slotStartTime)} ({s.label})
-                      </option>
-                    ))}
-                </select>
+                <label className="block font-semibold mb-1">
+                  Appointment Time (IST) *{' '}
+                  {editSelectionTotals.requiredUnits > 1 && (
+                    <span className="font-mono font-normal text-[10px] text-[#0D2A6C] dark:text-blue-300">
+                      ({editSelectionTotals.requiredUnits} slots · {editSelectionTotals.totalDurationMinutes}m)
+                    </span>
+                  )}
+                </label>
+                {(() => {
+                  const allEditSlots = editSlotsData?.slots || [];
+                  const reqUnits = editSelectionTotals.requiredUnits;
+                  const reqDur = editSelectionTotals.totalDurationMinutes;
+                  const baseMin = editSelectionTotals.baseSlotMinutes;
+                  const evalEditSlot = (slotStart: string) =>
+                    editSlotsData
+                      ? validateAppointmentSlotSelection({
+                          dayInfo: editSlotsData,
+                          slotStartTime: slotStart,
+                          requiredUnits: reqUnits,
+                          requiredDurationMinutes: reqDur,
+                          baseSlotMinutes: baseMin,
+                        })
+                      : null;
+
+                  const selectedValidation = editForm.slotStartTime
+                    ? evalEditSlot(editForm.slotStartTime)
+                    : null;
+                  const selectedAllocations = editForm.slotStartTime
+                    ? selectedValidation?.ok
+                      ? selectedValidation.slotAllocations
+                      : buildContiguousSlotAllocations({
+                          startTime: editForm.slotStartTime,
+                          totalUnits: reqUnits,
+                          baseSlotMinutes: baseMin,
+                          slots: allEditSlots,
+                        })
+                    : [];
+                  const selectedChips = deriveReservedSlots(selectedAllocations);
+                  const selectedEndTime = editForm.slotStartTime
+                    ? selectedValidation?.ok
+                      ? selectedValidation.bookingEndTime
+                      : allEditSlots.find((s) => s.slotStartTime === editForm.slotStartTime)
+                          ?.bookingEndTime ||
+                        editTarget.slotEndTime
+                    : '';
+                  const hasWindowError = Boolean(
+                    editForm.slotStartTime &&
+                      selectedValidation &&
+                      !selectedValidation.ok &&
+                      !editForm.capacityOverride
+                  );
+
+                  return (
+                    <div className="space-y-1.5">
+                      <select
+                        required
+                        value={editForm.slotStartTime}
+                        onChange={(e) => setEditForm({ ...editForm, slotStartTime: e.target.value })}
+                        className={`w-full h-9 px-3 font-mono bg-white dark:bg-[#070D1F] border rounded-md ${
+                          hasWindowError
+                            ? 'border-red-400 dark:border-red-700'
+                            : 'border-slate-300 dark:border-neutral-700'
+                        }`}
+                      >
+                        <option value="">Select slot...</option>
+                        {allEditSlots.map((s) => {
+                          const v = evalEditSlot(s.slotStartTime);
+                          const isCurrent =
+                            editForm.appointmentDate === editTarget.appointmentDate &&
+                            s.slotStartTime === editTarget.slotStartTime;
+                          const isOpen = v ? v.ok : s.status === 'AVAILABLE';
+                          const endForLabel = v?.ok ? v.bookingEndTime : s.bookingEndTime || s.slotEndTime;
+                          const rangeText = formatSlotRange12h(s.slotStartTime, endForLabel);
+                          const disabled = !isOpen && !editForm.capacityOverride;
+                          const suffix = isOpen
+                            ? `${reqUnits > 1 ? ` · ${reqUnits} slots` : ''}${isCurrent ? ' · Current' : ''}`
+                            : ` · Unavailable${v && !v.ok ? ` (${v.code === 'SLOT_FULL' ? 'Overlap/Full' : v.code === 'CONTIGUOUS_UNAVAILABLE' ? 'Break/Closing' : v.code === 'SLOT_PAST' ? 'Past' : 'Closed'})` : ''}`;
+                          return (
+                            <option
+                              key={s.slotStartTime}
+                              value={s.slotStartTime}
+                              disabled={disabled}
+                            >
+                              {formatTimeIST(s.slotStartTime)} ({rangeText}{suffix})
+                            </option>
+                          );
+                        })}
+                        {allEditSlots.length === 0 &&
+                          editForm.appointmentDate === editTarget.appointmentDate &&
+                          editTarget.slotStartTime && (
+                            <option value={editTarget.slotStartTime}>
+                              {formatTimeIST(editTarget.slotStartTime)} (
+                              {formatSlotRange12h(
+                                editTarget.slotStartTime,
+                                editTarget.slotEndTime
+                              )}{' '}
+                              · Current)
+                            </option>
+                          )}
+                      </select>
+
+                      {editForm.slotStartTime && (
+                        <div
+                          className={`p-2 rounded border text-[11px] space-y-1 ${
+                            hasWindowError
+                              ? 'bg-red-50 dark:bg-red-950/30 border-red-200 dark:border-red-900 text-red-900 dark:text-red-200'
+                              : 'bg-emerald-50/70 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-900 text-emerald-900 dark:text-emerald-200'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-1 font-mono font-semibold">
+                            <span>
+                              {selectedEndTime
+                                ? `${formatSlotRange12h(editForm.slotStartTime, selectedEndTime)} IST`
+                                : formatTimeIST(editForm.slotStartTime)}
+                            </span>
+                            <span className="font-normal">
+                              {reqUnits} × {baseMin}m slot{reqUnits === 1 ? '' : 's'} · {reqDur}m ·{' '}
+                              {formatINR(editSelectionTotals.totalFee)}
+                            </span>
+                          </div>
+                          {selectedChips.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-1">
+                              <span className="text-[10px] font-semibold opacity-80">
+                                Reserved:
+                              </span>
+                              {selectedChips.map((chip) => (
+                                <span
+                                  key={chip}
+                                  className="px-1.5 py-0.5 rounded bg-white/80 dark:bg-[#070D1F] border border-current/20 font-mono text-[10px]"
+                                >
+                                  {formatTime12h(chip)}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                          {hasWindowError && selectedValidation && !selectedValidation.ok && (
+                            <div className="text-[10px] font-medium">
+                              {selectedValidation.message}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
               <div>
                 <label className="block font-semibold mb-1">Counter Desk</label>
@@ -2714,7 +3024,23 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
               <Button type="button" variant="outline" onClick={() => setEditTarget(null)}>
                 Cancel
               </Button>
-              <Button type="submit" variant="primary" loading={savingEdit}>
+              <Button
+                type="submit"
+                variant="primary"
+                loading={savingEdit}
+                disabled={Boolean(
+                  editSlotsData &&
+                    editForm.slotStartTime &&
+                    !editForm.capacityOverride &&
+                    !validateAppointmentSlotSelection({
+                      dayInfo: editSlotsData,
+                      slotStartTime: editForm.slotStartTime,
+                      requiredUnits: editSelectionTotals.requiredUnits,
+                      requiredDurationMinutes: editSelectionTotals.totalDurationMinutes,
+                      baseSlotMinutes: editSelectionTotals.baseSlotMinutes,
+                    }).ok
+                )}
+              >
                 Save Changes
               </Button>
             </div>
@@ -2826,13 +3152,23 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
                 className="w-full h-9 px-3 font-mono bg-white dark:bg-[#070D1F] border border-slate-300 dark:border-neutral-700 rounded-md"
               >
                 <option value="">Select available slot...</option>
-                {(rescheduleSlots?.slots || [])
-                  .filter((s) => s.status === 'AVAILABLE')
-                  .map((s) => (
-                    <option key={s.slotStartTime} value={s.slotStartTime}>
-                      {s.label}
+                {(rescheduleSlots?.slots || []).map((s) => {
+                  const reqUnits = Math.max(1, Number(s.requiredUnits || rescheduleSlots?.requiredUnits || 1));
+                  const rangeLabel =
+                    reqUnits > 1
+                      ? `${formatSlotRange12h(s.slotStartTime, s.bookingEndTime || s.slotEndTime)} · ${reqUnits} slots`
+                      : s.label;
+                  return (
+                    <option
+                      key={s.slotStartTime}
+                      value={s.slotStartTime}
+                      disabled={s.status !== 'AVAILABLE'}
+                    >
+                      {formatTimeIST(s.slotStartTime)} ({rangeLabel}
+                      {s.status !== 'AVAILABLE' ? ' · Unavailable' : ''})
                     </option>
-                  ))}
+                  );
+                })}
               </select>
             )}
           </div>

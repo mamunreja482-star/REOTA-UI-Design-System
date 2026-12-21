@@ -7,6 +7,8 @@ import {
 } from '../services/appointmentApi';
 import {
   AppointmentServiceItem,
+  formatSlotRange12h,
+  formatTime12h,
   synthesizeAppointmentServiceItems,
 } from '../../shared/appointmentHelpers';
 import { ShopLogoContainer } from './PrintLayout';
@@ -96,6 +98,12 @@ export const AppointmentConfirmationSlipCard: React.FC<AppointmentConfirmationSl
   const status = (slip?.status || record?.status || 'Confirmed').toUpperCase();
   const appointmentDate = slip?.appointmentDate || record?.appointmentDate || '';
   const slotStartTime = slip?.slotStartTime || record?.slotStartTime || '';
+  const slotEndTime = slip?.slotEndTime || record?.slotEndTime || '';
+  const reservedSlots = Array.isArray(slip?.reservedSlots) && slip.reservedSlots.length > 0
+    ? slip.reservedSlots
+    : Array.isArray(record?.reservedSlots) && record.reservedSlots.length > 0
+      ? record.reservedSlots
+      : [];
   const bookingSource = slip?.bookingSource || record?.bookingSource || 'Public Online Booking';
   const customerName = slip?.customerName || record?.customerName || 'Applicant';
   const mobile = slip?.mobile || record?.mobile || '';
@@ -297,9 +305,28 @@ export const AppointmentConfirmationSlipCard: React.FC<AppointmentConfirmationSl
               Schedule (IST)
             </div>
             <div className="text-sm font-mono font-bold text-neutral-950 mt-0.5 tabular-nums">
-              {formatAppointmentDateDDMMYYYY(appointmentDate)} · {formatTimeIST(slotStartTime)}
+              {formatAppointmentDateDDMMYYYY(appointmentDate)} ·{' '}
+              {slotEndTime
+                ? `${formatSlotRange12h(slotStartTime, slotEndTime)} IST`
+                : formatTimeIST(slotStartTime)}
             </div>
-            <div className="text-neutral-700 mt-0.5">{bookingSource}</div>
+            <div className="text-[11px] font-mono text-neutral-600 mt-0.5 tabular-nums">
+              {totalDurationMinutes} min · {totalCapacityUnits} slot
+              {totalCapacityUnits === 1 ? '' : 's'}
+            </div>
+            {reservedSlots.length > 1 && (
+              <div className="flex flex-wrap gap-1 mt-1.5">
+                {reservedSlots.map((slot) => (
+                  <span
+                    key={slot}
+                    className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-300 font-mono text-[10px] text-neutral-800"
+                  >
+                    {formatTime12h(slot)}
+                  </span>
+                ))}
+              </div>
+            )}
+            <div className="text-neutral-700 mt-1">{bookingSource}</div>
           </div>
         </div>
 

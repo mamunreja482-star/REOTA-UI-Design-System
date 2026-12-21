@@ -1860,3 +1860,198 @@ test('Multi-service 3-unit (45 min) booking on capacity-1 slots uses contiguous 
   }
 });
 
+test('Admin New Booking, Edit Appointment, and Reschedule allocate consecutive 15-minute IST slots for multi-service bookings', async () => {
+  const { server, erpStore, securityStore } = startTestServer();
+  erpStore.appointmentSettings.otpRequired = false;
+  erpStore.appointmentSettings.slotDurationMinutes = 15;
+  erpStore.appointmentSettings.maxCustomersPerSlot = 1;
+  erpStore.appointmentSettings.dailyCapacity = 30;
+  erpStore.appointmentSettings.advanceBookingDays = 30;
+  erpStore.appointmentSettings.maxServicesPerAppointment = 4;
+  await new Promise<void>((resolve) => server.listen(0, resolve));
+  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  try {
+    const adminSession = await performFourLayerLogin(baseUrl, securityStore, 'MC2627110001', '8101352105');
+    const adminCookies = adminSession.cookies;
+
+    const cfgRes = await apiReq(baseUrl, 'GET', '/api/public/appointments/config');
+    assert.equal(cfgRes.status, 200);
+    const liveSvcs = (cfgRes.body.data.services as Array<{ serviceId: string; price?: number; totalCustomerCharge?: number; customerCharge?: number }>).slice(0, 3);
+    assert.equal(liveSvcs.length, 3, 'Expected at least 3 active services');
+    const serviceIds = liveSvcs.map((s) => s.serviceId);
+    const expectedTotalFee = liveSvcs.reduce(
+      (sum, s) => sum + Number(s.price ?? s.totalCustomerCharge ?? s.customerCharge ?? 0),
+      0
+    );
+
+    let targetDate = addDaysIstDate(getTodayIstDate(), 4);
+    let initialSlotsRes: HttpResult | null = null;
+    for (let i = 0; i < 7; i += 1) {
+      const candidate = addDaysIstDate(getTodayIstDate(), 4 + i);
+      const r = await apiReq(
+        baseUrl,
+        'GET',
+        `/api/appointments/slots?date=${candidate}&serviceIds=${encodeURIComponent(serviceIds.join(','))}`,
+        undefined,
+        adminCookies
+      );
+      if (r.status === 200 && r.body.data.isWorkingDay && !r.body.data.isClosed) {
+        targetDate = candidate;
+        initialSlotsRes = r;
+        break;
+      }
+    }
+    assert.ok(initialSlotsRes && initialSlotsRes.status === 200, 'Expected open admin working day slots');
+    assert.equal(initialSlotsRes.body.data.requiredUnits, 3);
+    assert.equal(initialSlotsRes.body.data.requiredDurationMinutes, 45);
+    const slots = initialSlotsRes.body.data.slots as Array<any>;
+    const firstSlot = slots[0];
+    assert.equal(firstSlot.slotStartTime, '09:30');
+    assert.equal(firstSlot.bookingEndTime, '10:15');
+    assert.deepEqual(
+      firstSlot.slotAllocations.map((a: any) => a.slotStartTime),
+      ['09:30', '09:45', '10:00']
+    );
+
+    // 1. Admin creates a 1-service booking at 09:30 (occupies 1 slot initially)
+    const createSingleRes = await apiReq(
+      baseUrl,
+      'POST',
+      '/api/appointments',
+      {
+        serviceIds: [serviceIds[0]],
+        serviceId: serviceIds[0],
+        customerName: 'Admin Multi Slot Citizen',
+        mobile: '9832776655',
+        appointmentDate: targetDate,
+        slotStartTime: '09:30',
+      },
+      adminCookies
+    );
+    assert.equal(createSingleRes.status, 201, JSON.stringify(createSingleRes.body));
+    const aptId = createSingleRes.body.data.appointment.appointmentId as string;
+    assert.equal(createSingleRes.body.data.appointment.slotEndTime, '09:45');
+    assert.deepEqual(createSingleRes.body.data.appointment.reservedSlots, ['09:30']);
+
+    // 2. Another booking occupies 10:00 (09:30..10:15 must now overlap!)
+    const blockerRes = await apiReq(
+      baseUrl,
+      'POST',
+      '/api/appointments',
+      {
+        serviceIds: [serviceIds[0]],
+        serviceId: serviceIds[0],
+        customerName: 'Blocker Citizen',
+        mobile: '9832776644',
+        appointmentDate: targetDate,
+        slotStartTime: '10:00',
+      },
+      adminCookies
+    );
+    assert.equal(blockerRes.status, 201, JSON.stringify(blockerRes.body));
+
+    // 3. Edit slots query with excludeAppointmentId MUST disable 09:30 for 3 services (collides with 10:00)
+    const editSlotsConflict = await apiReq(
+      baseUrl,
+      'GET',
+      `/api/appointments/slots?date=${targetDate}&serviceIds=${encodeURIComponent(serviceIds.join(','))}&excludeAppointmentId=${encodeURIComponent(aptId)}`,
+      undefined,
+      adminCookies
+    );
+    assert.equal(editSlotsConflict.status, 200);
+    const editSlot0930 = (editSlotsConflict.body.data.slots as Array<any>).find((s) => s.slotStartTime === '09:30');
+    assert.equal(editSlot0930.baseSlotStatus, 'AVAILABLE', 'Self slot 09:30 must be excluded from occupancy');
+    assert.equal(editSlot0930.status, 'BOOKED', '09:30 cannot fit 3 consecutive slots because 10:00 is taken');
+    assert.equal(editSlot0930.contiguousFit, false);
+
+    // 4. PUT expanding to 3 services at 09:30 MUST fail 409 because 10:00 is occupied
+    const editOverlapRes = await apiReq(
+      baseUrl,
+      'PUT',
+      `/api/appointments/${encodeURIComponent(aptId)}`,
+      {
+        serviceIds,
+        serviceId: serviceIds[0],
+        customerName: 'Admin Multi Slot Citizen',
+        mobile: '9832776655',
+        appointmentDate: targetDate,
+        slotStartTime: '09:30',
+      },
+      adminCookies
+    );
+    assert.equal(editOverlapRes.status, 409, `Expected 409 overlap conflict, got ${editOverlapRes.status}`);
+
+    // 5. PUT expanding to 3 services at 10:15 (free window 10:15-11:00) MUST succeed and update all fields
+    const editSuccessRes = await apiReq(
+      baseUrl,
+      'PUT',
+      `/api/appointments/${encodeURIComponent(aptId)}`,
+      {
+        serviceIds,
+        serviceId: serviceIds[0],
+        customerName: 'Admin Multi Slot Citizen',
+        mobile: '9832776655',
+        appointmentDate: targetDate,
+        slotStartTime: '10:15',
+      },
+      adminCookies
+    );
+    assert.equal(editSuccessRes.status, 200, JSON.stringify(editSuccessRes.body));
+    const updated = editSuccessRes.body.data.appointment;
+    assert.equal(updated.totalServices, 3);
+    assert.equal(updated.totalDurationMinutes, 45);
+    assert.equal(updated.totalCapacityUnits, 3);
+    assert.equal(updated.totalFee, expectedTotalFee);
+    assert.equal(updated.estimatedCharge, expectedTotalFee);
+    assert.equal(updated.serviceItems.length, 3);
+    assert.equal(
+      updated.totalFee,
+      updated.serviceItems.reduce((sum: number, item: any) => sum + Number(item.feeSnapshot || 0), 0)
+    );
+    assert.equal(updated.slotStartTime, '10:15');
+    assert.equal(updated.slotEndTime, '11:00');
+    assert.deepEqual(updated.reservedSlots, ['10:15', '10:30', '10:45']);
+    assert.deepEqual(editSuccessRes.body.data.slip.reservedSlots, ['10:15', '10:30', '10:45']);
+
+    // 6. Verify 15-min slot grid and daily cap: 09:30 freed, 10:00 occupied (1), 10:15/10:30/10:45 occupied (3) => 4/30
+    const gridAfterEdit = await apiReq(
+      baseUrl,
+      'GET',
+      `/api/appointments/slots?date=${targetDate}`,
+      undefined,
+      adminCookies
+    );
+    assert.equal(gridAfterEdit.status, 200);
+    assert.equal(gridAfterEdit.body.data.bookedCount, 4, 'Daily cap must reflect blocker (1) + edited 3-slot appointment (3)');
+    const gridSlots = gridAfterEdit.body.data.slots as Array<any>;
+    assert.equal(gridSlots.find((s) => s.slotStartTime === '09:30').bookedCount, 0);
+    assert.equal(gridSlots.find((s) => s.slotStartTime === '10:00').bookedCount, 1);
+    assert.equal(gridSlots.find((s) => s.slotStartTime === '10:15').bookedCount, 1);
+    assert.equal(gridSlots.find((s) => s.slotStartTime === '10:30').bookedCount, 1);
+    assert.equal(gridSlots.find((s) => s.slotStartTime === '10:45').bookedCount, 1);
+    assert.equal(gridSlots.find((s) => s.slotStartTime === '11:00').bookedCount, 0);
+
+    // 7. Admin reschedule preserves full 45-min / 3-slot window
+    const reschRes = await apiReq(
+      baseUrl,
+      'PATCH',
+      `/api/appointments/${encodeURIComponent(aptId)}/reschedule`,
+      {
+        appointmentDate: targetDate,
+        slotStartTime: '11:00',
+        reason: 'Customer requested later 3-slot window',
+      },
+      adminCookies
+    );
+    assert.equal(reschRes.status, 200, JSON.stringify(reschRes.body));
+    assert.equal(reschRes.body.data.appointment.slotStartTime, '11:00');
+    assert.equal(reschRes.body.data.appointment.slotEndTime, '11:45');
+    assert.equal(reschRes.body.data.appointment.slotDurationMinutes, 45);
+    assert.deepEqual(reschRes.body.data.appointment.reservedSlots, ['11:00', '11:15', '11:30']);
+  } finally {
+    server.close();
+  }
+});
+
+

@@ -131,6 +131,7 @@ export function buildAuditSnapshot(record: AppointmentRecord): Record<string, un
     assignedStaffId: record.assignedStaffId || null,
     assignedCounterCode: record.assignedCounterCode || null,
     capacityUnits: getAppointmentCapacityUnits(record),
+    reservedSlots: Array.isArray(record.reservedSlots) ? record.reservedSlots : [],
     cancelReason: record.cancelReason || null,
   };
 }

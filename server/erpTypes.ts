@@ -973,6 +973,7 @@ export interface AppointmentRecord {
   totalFee?: number;
   totalDurationMinutes?: number;
   totalCapacityUnits?: number;
+  reservedSlots?: string[];
   cancelReason?: string | null;
   rescheduledFromDate?: string | null;
   rescheduledFromSlot?: string | null;
