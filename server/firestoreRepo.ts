@@ -47,6 +47,7 @@ import {
   resolveDuplicateCustomerConflict,
   type CustomerCollectionSource,
 } from './customerIntegrity.js';
+import { getFeedbackFirestoreDocId } from '../shared/referenceRegistry.js';
 import {
   buildOperationCommitResult,
   canonicalizeJsonValue,
@@ -4305,7 +4306,7 @@ function buildDomainOps(domain: RepoDomain, stores: StoreBundle): PendingDocOp[]
       collectArrayDocs(ops, 'refunds', erp.refunds, (r) => String(r.refundId || r.id));
       collectArrayDocs(ops, 'expenses', erp.expenses, (e) => String(e.voucherNo || e.id));
       collectArrayDocs(ops, 'income', erp.incomeVouchers, (v) => String(v.incomeNo || v.id));
-      collectArrayDocs(ops, 'feedbacks', erp.feedbacks, (f) => `FB-${String(f.id)}`);
+      collectArrayDocs(ops, 'feedbacks', erp.feedbacks, (f) => getFeedbackFirestoreDocId(String(f.id)));
       collectArrayDocs(ops, 'notifications', erp.notifications, (n) =>
         `NOTIF-${String(n.id)}`
       );

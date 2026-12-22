@@ -30,6 +30,8 @@ export interface UniversalRefAllocationOptions {
   readonly idempotencyKey?: string;
   readonly date?: Date;
   readonly actorUserId?: string;
+  /** Optional monotonic lower bound (never rewinds counter). */
+  readonly minSerial?: bigint;
   /** Internal flag set by createRecord() when incrementing inside the same transaction. */
   readonly insideTransaction?: boolean;
 }
@@ -43,16 +45,48 @@ export interface UniversalRefSnapshot {
   txnCounter: string;
 }
 
+export interface FirestoreRefCreateRecordOptions<TResult = unknown>
+  extends Required<Pick<UniversalRefAllocationOptions, 'date'>> {
+  readonly idempotencyKey?: string;
+  readonly actorUserId?: string;
+  /** Optional read-only replay loader called inside the transaction when idempotencyKey already exists. */
+  readonly onReplay?: (tx: unknown, existingRef: AllocatedUniversalRef) => Promise<TResult> | TResult;
+}
+
 export interface FirestoreRefStoreAdapter {
   /**
-   * Optional transactional allocator invoked when live Firestore Admin is active.
-   * Must atomically read/increment ref_counters/{prefix} and record ref_idempotency_keys/{key}.
+   * Transactional allocator invoked when live Firestore Admin is active.
+   * Atomically reads/increments ref_counters/{prefix} and records ref_idempotency_keys/{keyHash}.
+   * MUST fail closed (throw) if Firestore is unavailable or transaction fails.
    */
   allocateInTransaction(
     entry: RefPrefixEntry,
     opts: Required<Pick<UniversalRefAllocationOptions, 'date'>> &
-      Pick<UniversalRefAllocationOptions, 'idempotencyKey'>
+      Pick<UniversalRefAllocationOptions, 'idempotencyKey' | 'actorUserId' | 'minSerial'>
   ): Promise<AllocatedUniversalRef>;
+
+  /**
+   * Optional transactional record creator (REQUIRED for gapless financial documents when Firestore is active).
+   * Reserves the next serial AND runs persistInTx(tx, payload, ref) in the SAME Firestore transaction
+   * so any failure rolls back the counter, idempotency record, and target document together.
+   */
+  createRecordInTransaction?<TData extends Record<string, unknown>, TResult>(
+    entry: RefPrefixEntry,
+    data: TData,
+    persistInTx: (
+      tx: unknown,
+      payload: TData & {
+        referenceNo: string;
+        refFy: string;
+        refCreatedAtIst: string;
+      },
+      ref: AllocatedUniversalRef
+    ) => Promise<TResult> | TResult,
+    opts: FirestoreRefCreateRecordOptions<TResult>
+  ): Promise<{ ref: AllocatedUniversalRef; record: TResult }>;
+
+  /** Returns the exact Firestore instance owned by this adapter (used to construct DocRefs inside createRecordWithTransaction). */
+  getFirestore?(): unknown;
 }
 
 export const UNIVERSAL_REF_ROLLOUT_ORDER = [
@@ -130,6 +164,14 @@ export class UniversalReferenceEngine {
 
   public setFirestoreAdapter(adapter: FirestoreRefStoreAdapter | null): void {
     this.firestoreAdapter = adapter;
+  }
+
+  public hasFirestoreAdapter(): boolean {
+    return this.firestoreAdapter !== null;
+  }
+
+  public getFirestore(): unknown {
+    return this.firestoreAdapter?.getFirestore ? this.firestoreAdapter.getFirestore() : null;
   }
 
   public getRegistry(): readonly RefPrefixEntry[] {
@@ -229,6 +271,11 @@ export class UniversalReferenceEngine {
     prefixOrType: string,
     opts: UniversalRefAllocationOptions = {}
   ): AllocatedUniversalRef {
+    if (this.firestoreAdapter && !opts.insideTransaction) {
+      throw new Error(
+        'Reference engine: Firestore adapter is attached; synchronous in-memory allocation is forbidden. Use async allocate() or createRecordWithTransaction().'
+      );
+    }
     const entry = resolveAllocatablePrefix(prefixOrType);
     const cleanKey = typeof opts.idempotencyKey === 'string' ? opts.idempotencyKey.trim() : '';
 
@@ -287,9 +334,14 @@ export class UniversalReferenceEngine {
     const entry = resolveAllocatablePrefix(prefixOrType);
     return this.withLock(async () => {
       if (this.firestoreAdapter) {
+        const memFloor = this.counters.get(entry.prefix) ?? 0n;
+        const reqFloor = opts.minSerial && opts.minSerial > 0n ? opts.minSerial : 0n;
+        const effectiveMinSerial = reqFloor > memFloor ? reqFloor : memFloor;
         const res = await this.firestoreAdapter.allocateInTransaction(entry, {
           date: opts.date ?? new Date(),
           ...(opts.idempotencyKey ? { idempotencyKey: opts.idempotencyKey } : {}),
+          ...(opts.actorUserId ? { actorUserId: opts.actorUserId } : {}),
+          ...(effectiveMinSerial > 0n ? { minSerial: effectiveMinSerial } : {}),
         });
         const parsed = parseUniversalRef(res.referenceNo);
         if (!parsed) {
@@ -300,7 +352,7 @@ export class UniversalReferenceEngine {
           this.counters.set(entry.prefix, parsed.serialNumber);
         }
         this.issued.add(res.referenceNo);
-        if (opts.idempotencyKey) {
+        if (opts.idempotencyKey && opts.idempotencyKey.trim()) {
           this.idempotency.set(`${entry.prefix}::${opts.idempotencyKey.trim()}`, res);
         }
         return res;
@@ -324,7 +376,14 @@ export class UniversalReferenceEngine {
     return candidate;
   }
 
-  public async allocateAtomicTransactionId(date: Date = new Date()): Promise<string> {
+  public async allocateAtomicTransactionId(
+    date: Date = new Date(),
+    opts: Omit<UniversalRefAllocationOptions, 'date'> = {}
+  ): Promise<string> {
+    if (this.isNewReferenceEnabled('TX')) {
+      const allocated = await this.allocate('TX', { ...opts, date });
+      return allocated.referenceNo;
+    }
     return this.withLock(async () => this.allocateAtomicTransactionIdSync(date));
   }
 
@@ -348,11 +407,120 @@ export class UniversalReferenceEngine {
     ) => Promise<TResult> | TResult,
     opts: UniversalRefAllocationOptions = {}
   ): Promise<{ ref: AllocatedUniversalRef; record: TResult }> {
+    const entry = resolveAllocatablePrefix(prefixOrType);
+    if (this.firestoreAdapter) {
+      if (entry.gapless) {
+        throw new Error(
+          `Reference engine: gapless prefix "${entry.prefix}" requires createRecordWithTransaction() when Firestore adapter is active so counter reservation and record save share one transaction.`
+        );
+      }
+      const ref = await this.allocate(entry.prefix, opts);
+      const record = await persistFn(
+        {
+          ...data,
+          referenceNo: ref.referenceNo,
+          refFy: ref.fy,
+          refCreatedAtIst: ref.createdAtIst,
+        },
+        ref
+      );
+      return { ref, record };
+    }
     return this.withLock(async () => {
       const snapshot = this.exportState();
-      const ref = this.allocateSync(prefixOrType, { ...opts, insideTransaction: true });
+      const ref = this.allocateSync(entry.prefix, { ...opts, insideTransaction: true });
       try {
         const record = await persistFn(
+          {
+            ...data,
+            referenceNo: ref.referenceNo,
+            refFy: ref.fy,
+            refCreatedAtIst: ref.createdAtIst,
+          },
+          ref
+        );
+        return { ref, record };
+      } catch (err) {
+        this.restoreState(snapshot);
+        throw err;
+      }
+    });
+  }
+
+  /**
+   * Canonical transaction-bound creator for gapless financial documents (and any record needing
+   * atomic number reservation + document save in the SAME Firestore transaction).
+   * - When a Firestore adapter is attached, MUST execute through createRecordInTransaction()
+   *   and NEVER fall back to in-memory or Date.now() numbering.
+   * - On idempotencyKey replay, returns the existing reference without incrementing the counter
+   *   or re-writing the target record.
+   * - If persistInTx throws, the entire Firestore transaction rolls back (zero gaps).
+   */
+  public async createRecordWithTransaction<TData extends Record<string, unknown>, TResult>(
+    prefixOrType: string,
+    data: TData,
+    persistInTx: (
+      tx: unknown,
+      payload: TData & {
+        referenceNo: string;
+        refFy: string;
+        refCreatedAtIst: string;
+      },
+      ref: AllocatedUniversalRef
+    ) => Promise<TResult> | TResult,
+    opts: UniversalRefAllocationOptions & {
+      readonly onReplay?: (tx: unknown, existingRef: AllocatedUniversalRef) => Promise<TResult> | TResult;
+    } = {}
+  ): Promise<{ ref: AllocatedUniversalRef; record: TResult }> {
+    const entry = resolveAllocatablePrefix(prefixOrType);
+    if (this.firestoreAdapter) {
+      if (typeof this.firestoreAdapter.createRecordInTransaction !== 'function') {
+        throw new Error(
+          `Reference engine: attached Firestore adapter does not implement createRecordInTransaction() required for "${entry.prefix}".`
+        );
+      }
+      const res = await this.firestoreAdapter.createRecordInTransaction(
+        entry,
+        data,
+        persistInTx,
+        {
+          date: opts.date ?? new Date(),
+          ...(opts.idempotencyKey ? { idempotencyKey: opts.idempotencyKey } : {}),
+          ...(opts.actorUserId ? { actorUserId: opts.actorUserId } : {}),
+          ...(opts.onReplay ? { onReplay: opts.onReplay } : {}),
+        }
+      );
+      const parsed = parseUniversalRef(res.ref.referenceNo);
+      if (!parsed) {
+        throw new Error(`Reference engine: Firestore adapter returned invalid ref "${res.ref.referenceNo}".`);
+      }
+      const prev = this.counters.get(entry.prefix) ?? 0n;
+      if (parsed.serialNumber > prev) {
+        this.counters.set(entry.prefix, parsed.serialNumber);
+      }
+      this.issued.add(res.ref.referenceNo);
+      if (opts.idempotencyKey && opts.idempotencyKey.trim()) {
+        this.idempotency.set(`${entry.prefix}::${opts.idempotencyKey.trim()}`, res.ref);
+      }
+      return res;
+    }
+    return this.withLock(async () => {
+      const cleanKey = typeof opts.idempotencyKey === 'string' ? opts.idempotencyKey.trim() : '';
+      if (cleanKey) {
+        const existing = this.idempotency.get(`${entry.prefix}::${cleanKey}`);
+        if (existing) {
+          const replayRef: AllocatedUniversalRef = { ...existing, idempotentReplay: true };
+          const replayRecord = opts.onReplay
+            ? await opts.onReplay(null, replayRef)
+            : (undefined as unknown as TResult);
+          return { ref: replayRef, record: replayRecord };
+        }
+      }
+      const snapshot = this.exportState();
+      const ref = this.allocateSync(entry.prefix, { ...opts, insideTransaction: true });
+      try {
+        const record = await persistInTx(
+          null,
           {
             ...data,
             referenceNo: ref.referenceNo,

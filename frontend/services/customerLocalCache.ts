@@ -1,3 +1,4 @@
+import { parseUniversalRef } from '../../shared/referenceRegistry';
 import { ErpCustomerItem } from '../modules/types';
 import {
   mergeTwoCustomerRecordsMonotonic,
@@ -110,6 +111,14 @@ export function getMaxCachedCustomerSequence(fy = getCurrentFinancialYearString(
       const suffix = cid.slice(prefix.length);
       if (/^\d+$/.test(suffix)) {
         maxSeq = Math.max(maxSeq, Number(suffix));
+      }
+      continue;
+    }
+    const parsedCu = parseUniversalRef(cid);
+    if (parsedCu && parsedCu.prefix === 'CU') {
+      const serialNum = Number(parsedCu.serialNumber);
+      if (Number.isFinite(serialNum)) {
+        maxSeq = Math.max(maxSeq, serialNum);
       }
     }
   }

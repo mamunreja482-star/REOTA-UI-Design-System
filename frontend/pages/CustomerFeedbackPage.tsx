@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Building2,
@@ -162,6 +162,7 @@ const FeedbackPanel: React.FC<{
   const [rating, setRating] = useState(10);
   const [comments, setComments] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const feedbackIdemRef = useRef<{ signature: string; key: string } | null>(null);
   const [togglingId, setTogglingId] = useState<string | null>(null);
   const pagination = usePagination({
     totalItems: feedbacks.length,
@@ -203,16 +204,23 @@ const FeedbackPanel: React.FC<{
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     setSubmitting(true);
     try {
-      await erpApi.createFeedback({
+      const fbPayload = {
         customerName: customerName.trim(),
         mobile: mobile.trim(),
         serviceName: serviceName.trim() || 'General Service',
         invoiceNo: invoiceNo.trim() || undefined,
         rating,
         comments: comments.trim(),
-      });
+      };
+      const sig = JSON.stringify(fbPayload);
+      if (!feedbackIdemRef.current || feedbackIdemRef.current.signature !== sig) {
+        feedbackIdemRef.current = { signature: sig, key: `fd-${crypto.randomUUID()}` };
+      }
+      await erpApi.createFeedback(fbPayload, { idempotencyKey: feedbackIdemRef.current.key });
+      feedbackIdemRef.current = null;
       onShowToast('success', 'Feedback submitted', 'Thank you — feedback has been recorded.');
       setShowCreate(false);
       setCustomerName(currentUser.role === 'CUSTOMER' ? currentUser.fullName : '');

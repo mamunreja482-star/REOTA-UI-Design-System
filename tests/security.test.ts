@@ -1260,7 +1260,7 @@ test('22. Serverless api/index handler awaits async auth response, handles gette
   }
 });
 
-test('23. OTP security lifecycle: missing/wrong creds, SMS failure 502, resend cooldown 429, wrong/expired OTP, and cold-start replay rejection', async () => {
+test('23. OTP security lifecycle: missing/wrong creds, SMS failure 424, resend cooldown 429, wrong/expired OTP, and cold-start replay rejection', async () => {
   const originalFetch = globalThis.fetch;
   const originalEnv = { ...process.env };
   const realFetch = originalFetch;
@@ -1283,7 +1283,7 @@ test('23. OTP security lifecycle: missing/wrong creds, SMS failure 502, resend c
     });
     assert.equal(wrongCreds.status, 401);
 
-    // 3. Production SMS gateway failure (401 from Fast2SMS, ALLOW_SANDBOX_OTP=false) returns 502 without leaking secrets
+    // 3. Production SMS gateway failure (401 from Fast2SMS, ALLOW_SANDBOX_OTP=false) returns 424 without leaking secrets
     process.env.ALLOW_SANDBOX_OTP = 'false';
     process.env.FAST2SMS_API_KEY = 'secret-live-f2s-key-should-not-leak';
     process.env.FAST2SMS_TEMPLATE_ID = '232252';
@@ -1312,7 +1312,7 @@ test('23. OTP security lifecycle: missing/wrong creds, SMS failure 502, resend c
       captchaId: capFail.id,
       captchaAnswer: capFail.answer,
     });
-    assert.equal(smsFailRes.status, 502);
+    assert.equal(smsFailRes.status, 424);
     assert.ok(!JSON.stringify(smsFailRes.body).includes('secret-live-f2s-key-should-not-leak'));
 
     // 4. SMS gateway success returns 200 without exposing OTP in response or security logs

@@ -54,9 +54,16 @@ test('Universal Reference System v2 — single canonical parser rejects legacy v
 
 test('Universal Reference System v2 — Acceptance Test 1, 2 & 10: existing IDs untouched & switch-off restores legacy generator', async () => {
   const p3 = new Phase03Store();
-  assert.equal(p3.docSequence.universal.isNewReferenceEnabled('APPLICATION'), false);
-  assert.equal(p3.docSequence.universal.isNewReferenceEnabled('CUSTOMER'), false);
+  assert.equal(p3.docSequence.universal.isNewReferenceEnabled('APPLICATION'), true);
+  assert.equal(p3.docSequence.universal.isNewReferenceEnabled('CUSTOMER'), true);
+  assert.equal(p3.docSequence.universal.isNewReferenceEnabled('APPOINTMENT'), true);
+  assert.equal(p3.docSequence.universal.isNewReferenceEnabled('GRIEVANCE'), true);
+  assert.equal(p3.docSequence.universal.isNewReferenceEnabled('FEEDBACK'), true);
+  assert.equal(p3.docSequence.universal.isNewReferenceEnabled('RECEIPT'), true);
+  assert.equal(p3.docSequence.universal.isNewReferenceEnabled('INVOICE'), false);
 
+  // Switch OFF -> restores legacy generator immediately
+  p3.docSequence.universal.setPrefixSwitch('AP', false);
   const legacyApp1 = await p3.docSequence.allocateNext('APPLICATION', 'MCA', new Date('2026-11-15T10:00:00+05:30'));
   assert.match(legacyApp1, /^MCA-2026-27-\d{6}$/);
 
@@ -69,7 +76,7 @@ test('Universal Reference System v2 — Acceptance Test 1, 2 & 10: existing IDs 
   assert.equal(newApp1, 'MC-AP-000000001');
   assert.ok(newApp1.length <= 16);
 
-  // Switch OFF -> restores legacy generator immediately
+  // Switch OFF again -> restores legacy generator immediately
   p3.docSequence.universal.setPrefixSwitch('AP', false);
   const legacyApp2 = await p3.docSequence.allocateNext('APPLICATION', 'MCA', new Date('2026-11-15T10:00:00+05:30'));
   assert.match(legacyApp2, /^MCA-2026-27-\d{6}$/);

@@ -8,6 +8,7 @@ import { Phase03Store } from '../server/phase03Store';
 import { CscStore } from '../server/cscStore';
 import { ErpStore } from '../server/erpStore';
 import { performFourLayerLogin, createTestUser } from './testAuthHelper';
+import { attachMockReferenceAdapter } from './mockReferenceFirestore';
 import {
   ALL_CSC_APPLICATION_STATUSES,
   ALL_GRIEVANCE_STATUSES,
@@ -90,6 +91,7 @@ async function loginAs(
 function startCscTestServer() {
   const securityStore = new SecurityStore();
   const phase03Store = new Phase03Store();
+  attachMockReferenceAdapter(phase03Store);
   const cscStore = new CscStore();
   const erpStore = new ErpStore(securityStore, phase03Store);
   const reportStore = new ReportStore();

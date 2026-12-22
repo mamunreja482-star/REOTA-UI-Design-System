@@ -12,6 +12,7 @@ import { ErpStore } from '../server/erpStore';
 import { FinanceStore } from '../server/finance/financeStore';
 import { hmacOtp } from '../server/crypto';
 import { seedTestFixtures } from '../server/testFixtures';
+import { attachMockReferenceAdapter } from './mockReferenceFirestore';
 import {
   applyRuntimeSnapshotToStores,
   exportRuntimeStoresSnapshot,
@@ -146,6 +147,7 @@ const SAMPLE_PDF_B64 = Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<
 function startTestServer() {
   const securityStore = new SecurityStore();
   const phase03Store = new Phase03Store();
+  attachMockReferenceAdapter(phase03Store);
   const erpStore = new ErpStore(securityStore, phase03Store);
   seedTestFixtures({ phase03Store, erpStore });
   const app = createApp(securityStore, {
@@ -190,7 +192,7 @@ test('Q1-Q12: Customer CRM duplicate checks, OTP verification, 7 consents, bulk 
       staffCookies
     );
     assert.equal(c1.status, 201);
-    assert.match(c1.body.data.customerId, /^MCC-\d{4}-\d{2}-\d{6}$/);
+    assert.match(c1.body.data.customerId, /^MC-CU-\d{9}$/);
     assert.equal(c1.body.data.aadhaarMasked, 'XXXX-XXXX-8899');
     assert.equal(c1.body.data.aadhaarEncrypted, undefined);
 
@@ -451,7 +453,7 @@ test('Q13-Q35: Dynamic Form Versioning, Private Docs, 12-Status State Machine, S
     );
     assert.equal(app1Res.status, 201);
     const app1No = app1Res.body.data.applicationNo;
-    assert.match(app1No, /^MCA-\d{4}-\d{2}-\d{6}$/);
+    assert.match(app1No, /^MC-AP-\d{9}$/);
     const v1Count = app1Res.body.data.serviceSnapshot.appliedFormVersion;
 
     const v2Res = await requestApi(
@@ -841,7 +843,7 @@ test('Q36-Q51: Delivery Handover, Payments/UPI Verification, Refunds Guard, Note
       adminCookies
     );
     assert.equal(validRefund.status, 201);
-    assert.match(validRefund.body.data.refundId, /^MCRF-\d{4}-\d{2}-\d{6}$/);
+    assert.match(validRefund.body.data.refundId, /^MC-RF-\d{9}$/);
 
     // Second refund on same payment exceeding 0 remaining -> 422
     const doubleRefund = await requestApi(
@@ -1649,6 +1651,7 @@ test('Offline-Firebase Save Flows: Income Vouchers, Attendance, Employee Photos,
 
   const securityStore = new SecurityStore();
   const phase03Store = new Phase03Store();
+  attachMockReferenceAdapter(phase03Store);
   const erpStore = new ErpStore(securityStore, phase03Store);
   const financeStore = new FinanceStore(securityStore, phase03Store, erpStore);
   seedTestFixtures({ phase03Store, erpStore });
@@ -1951,7 +1954,7 @@ test('Multi-Service Intake, Combined Total Payment + MCR Receipt Persistence & D
 
     assert.equal(createRes.status, 201);
     const created = createRes.body.data;
-    assert.match(created.applicationNo, /^MCA-\d{4}-\d{2}-\d{6}$/);
+    assert.match(created.applicationNo, /^MC-AP-\d{9}$/);
     assert.equal(created.status, 'Submitted');
     assert.ok(created.checklistSummary.requiredDocuments >= 1);
     assert.equal(created.checklistSummary.missingCount, created.checklistSummary.requiredDocuments);
@@ -1962,7 +1965,7 @@ test('Multi-Service Intake, Combined Total Payment + MCR Receipt Persistence & D
     assert.equal(created.financialSummary.balanceDue, 0);
     assert.equal(created.financialSummary.paymentStatus, 'Fully Paid');
     assert.equal(created.payments.length, 1);
-    assert.match(created.payments[0].receiptNo, /^MCR-\d{4}-\d{2}-\d{6}$/);
+    assert.match(created.payments[0].receiptNo, /^MC-RC-\d{9}$/);
     assert.equal(created.payments[0].amount, expectedTotal);
     assert.equal(created.payments[0].paymentMethod, 'Cash');
 
@@ -2056,7 +2059,7 @@ test('Multi-Service Intake, Combined Total Payment + MCR Receipt Persistence & D
     assert.equal(customApp.financialSummary.serviceCharge, expectedCustomTotal);
     assert.equal(customApp.payments.length, 1);
     assert.equal(customApp.payments[0].amount, expectedCustomTotal);
-    assert.match(customApp.payments[0].receiptNo, /^MCR-\d{4}-\d{2}-\d{6}$/);
+    assert.match(customApp.payments[0].receiptNo, /^MC-RC-\d{9}$/);
 
     const customGet = await requestApi(
       baseUrl,

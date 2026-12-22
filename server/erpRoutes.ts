@@ -1,8 +1,15 @@
-import { deriveCustomerReferenceNo } from '../shared/referenceRegistry.js';
+import {
+  deriveCustomerReferenceNo,
+  getFeedbackFirestoreDocId,
+  isAnyCustomerId,
+  matchesFeedbackIdentifier,
+  parseUniversalRef,
+} from '../shared/referenceRegistry.js';
 import { Express, Request, Response } from 'express';
 import crypto from 'node:crypto';
 import { SecurityStore } from './securityStore.js';
 import { Phase03Store } from './phase03Store.js';
+import { stripUndefinedForFirestore } from './referenceFirestoreAdapter.js';
 import {
   addDaysIso,
   ALLOWED_STATUS_TRANSITIONS,
@@ -1504,6 +1511,187 @@ export function registerErpRoutes(
       }
     }
 
+    if (p3.docSequence.universal.isNewReferenceEnabled('CU')) {
+      if (idemKey) {
+        const existingMem = customerReservationIdempotencyMap.get(idemKey);
+        if (existingMem) {
+          if (existingMem.actorUserId && existingMem.actorUserId !== actor.userId) {
+            return fail(res, 'Idempotency key cannot be reused by a different operator.', 409, undefined, 'IDEMPOTENCY_KEY_ACTOR_MISMATCH');
+          }
+          if (existingMem.payloadHash && existingMem.payloadHash !== payloadHash) {
+            return fail(res, 'Idempotency key was already used with different customer registration details.', 409, undefined, 'IDEMPOTENCY_KEY_PAYLOAD_MISMATCH');
+          }
+        }
+      }
+
+      const useFirestoreResv = isFirestoreReservationActive();
+      const idempDocId = idemKey ? buildReservationIdempDocId(idemKey) : '';
+      let firestoreForResv: Awaited<ReturnType<typeof requireAdminFirestore>> | null = null;
+      if (useFirestoreResv) {
+        firestoreForResv = await requireAdminFirestore('customers/reserve-id');
+        if (idempDocId) {
+          const existingSnap = await firestoreForResv
+            .collection(CUSTOMER_RESERVATION_IDEMP_COLLECTION)
+            .doc(idempDocId)
+            .get();
+          if (existingSnap.exists) {
+            const existing = existingSnap.data() as {
+              customerId?: string;
+              referenceNo?: string;
+              payloadHash?: string;
+              actorUserId?: string;
+              status?: 'RESERVED' | 'COMMITTED';
+              committedCustomerId?: string | null;
+            };
+            if (existing.actorUserId && existing.actorUserId !== actor.userId) {
+              return fail(res, 'Idempotency key cannot be reused by a different operator.', 409, undefined, 'IDEMPOTENCY_KEY_ACTOR_MISMATCH');
+            }
+            if (existing.payloadHash && existing.payloadHash !== payloadHash) {
+              return fail(res, 'Idempotency key was already used with different customer registration details.', 409, undefined, 'IDEMPOTENCY_KEY_PAYLOAD_MISMATCH');
+            }
+            const existingCid = String(existing.customerId || '').trim();
+            if (existingCid) {
+              const existingRefNo = deriveCustomerReferenceNo(existingCid, String(existing.referenceNo || ''));
+              const alreadyCommitted =
+                existing.status === 'COMMITTED' ||
+                Boolean(existing.committedCustomerId) ||
+                erp.customers.some((c) => c.customerId === existingCid);
+              return ok(
+                res,
+                {
+                  customerId: existingCid,
+                  referenceNo: existingRefNo,
+                  status: alreadyCommitted ? 'COMMITTED' : 'RESERVED',
+                  correlationId,
+                  replayed: true,
+                },
+                `Replayed reserved Customer ID ${existingCid}.`
+              );
+            }
+          }
+        }
+      }
+
+      let allocatedCu;
+      try {
+        allocatedCu = await p3.docSequence.universal.allocate('CU', {
+          idempotencyKey: idemKey || undefined,
+          actorUserId: actor.userId,
+          ...(minSeqNormalized && minSeqNormalized > 0 ? { minSerial: BigInt(minSeqNormalized) } : {}),
+        });
+      } catch (err) {
+        const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
+        const code = err instanceof FirestorePersistenceError ? err.code : 'REFERENCE_STORE_UNAVAILABLE';
+        const message =
+          err instanceof Error
+            ? err.message
+            : 'Unable to allocate Customer ID from central reference generator. Nothing was saved.';
+        logReservationEvent('RESERVE_UNIVERSAL_FAILED', {
+          correlationId,
+          actorUserId: actor.userId,
+          idempotencyKey: idemKey,
+          outcome: `ERROR_${status}`,
+          errorCode: code,
+          durationMs: Date.now() - startedAt,
+        });
+        return fail(res, message, status, undefined, code);
+      }
+
+      const customerId = allocatedCu.referenceNo;
+      const referenceNo = deriveCustomerReferenceNo(customerId);
+      const alreadyCommitted =
+        erp.customers.some((c) => c.customerId === customerId) ||
+        customerReservationIdempotencyMap.get(idemKey)?.status === 'COMMITTED';
+      const finalStatus: 'RESERVED' | 'COMMITTED' = alreadyCommitted ? 'COMMITTED' : 'RESERVED';
+
+      if (useFirestoreResv && firestoreForResv) {
+        const nowIso = new Date().toISOString();
+        await assertRequiredAdminFirestoreWrite(
+          'customers/reserve-id',
+          async () => {
+            const batch = firestoreForResv!.batch();
+            batch.set(
+              firestoreForResv!.collection(CUSTOMER_RESERVATIONS_COLLECTION).doc(customerId),
+              {
+                customerId,
+                referenceNo,
+                idempotencyDocId: idempDocId || null,
+                payloadHash,
+                actorUserId: actor.userId,
+                status: finalStatus,
+                committedCustomerId: finalStatus === 'COMMITTED' ? customerId : null,
+                correlationId,
+                createdAt: nowIso,
+                updatedAt: nowIso,
+              },
+              { merge: true }
+            );
+            if (idempDocId) {
+              batch.set(
+                firestoreForResv!.collection(CUSTOMER_RESERVATION_IDEMP_COLLECTION).doc(idempDocId),
+                {
+                  idempotencyDocId: idempDocId,
+                  customerId,
+                  referenceNo,
+                  payloadHash,
+                  actorUserId: actor.userId,
+                  status: finalStatus,
+                  committedCustomerId: finalStatus === 'COMMITTED' ? customerId : null,
+                  correlationId,
+                  createdAt: nowIso,
+                  updatedAt: nowIso,
+                },
+                { merge: true }
+              );
+            }
+            await batch.commit();
+          },
+          { timeoutMs: 25000, maxRetries: 1 }
+        );
+      }
+
+      if (finalStatus === 'RESERVED') {
+        reservedCustomerIds.add(customerId);
+      } else {
+        reservedCustomerIds.delete(customerId);
+      }
+      if (idemKey) {
+        customerReservationIdempotencyMap.set(idemKey, {
+          customerId,
+          referenceNo,
+          payloadHash,
+          actorUserId: actor.userId,
+          status: finalStatus,
+          committedCustomerId: finalStatus === 'COMMITTED' ? customerId : null,
+          correlationId,
+          createdAt: Date.now(),
+        });
+      }
+      logReservationEvent(allocatedCu.idempotentReplay ? 'RESERVE_IDEMPOTENT_REPLAY' : 'RESERVE_ALLOCATED_UNIVERSAL', {
+        correlationId,
+        actorUserId: actor.userId,
+        idempotencyKey: idemKey,
+        customerId,
+        status: finalStatus,
+        outcome: 'OK_200',
+        replayed: allocatedCu.idempotentReplay,
+        durationMs: Date.now() - startedAt,
+      });
+      return ok(
+        res,
+        {
+          customerId,
+          referenceNo,
+          status: finalStatus,
+          correlationId,
+          ...(allocatedCu.idempotentReplay ? { replayed: true } : {}),
+        },
+        allocatedCu.idempotentReplay
+          ? `Replayed reserved Customer ID ${customerId}.`
+          : `Reserved Customer ID ${customerId}.`
+      );
+    }
+
     const useFirestore = isFirestoreReservationActive();
     if (useFirestore) {
       const firestore = await requireAdminFirestore('customers/reserve-id');
@@ -2261,7 +2449,9 @@ export function registerErpRoutes(
           let customerId: string;
           if (requestedReservedId) {
             const seqMatch = /^MCC-(\d{4}-\d{2})-(\d{6})$/.exec(requestedReservedId);
-            if (!seqMatch) {
+            const parsedCu = parseUniversalRef(requestedReservedId);
+            const isValidCu = Boolean(parsedCu && parsedCu.prefix === 'CU');
+            if (!seqMatch && !isValidCu) {
               throw new HttpValidationError('Invalid reservedCustomerId format.', 422, 'INVALID_RESERVED_ID');
             }
             if (erp.customers.some((c) => c.customerId === requestedReservedId)) {
@@ -2327,7 +2517,18 @@ export function registerErpRoutes(
               allocatedReserved = true;
             }
             customerId = requestedReservedId;
-            p3.docSequence.seed('CUSTOMER', 'MCC', seqMatch[1], Number(seqMatch[2]));
+            if (seqMatch) {
+              p3.docSequence.seed('CUSTOMER', 'MCC', seqMatch[1], Number(seqMatch[2]));
+            } else if (parsedCu && parsedCu.prefix === 'CU') {
+              p3.docSequence.universal.seedCounter('CU', parsedCu.serialNumber);
+            }
+          } else if (p3.docSequence.universal.isNewReferenceEnabled('CU')) {
+            const cuIdemKey = extractReservationIdempotencyKey(req) || undefined;
+            const allocatedCu = await p3.docSequence.universal.allocate('CU', {
+              idempotencyKey: cuIdemKey,
+              actorUserId: actor.userId,
+            });
+            customerId = allocatedCu.referenceNo;
           } else {
             customerId = await p3.docSequence.allocateNext('CUSTOMER', 'MCC');
           }
@@ -4461,7 +4662,17 @@ export function registerErpRoutes(
             });
 
             if (commit === true && rowErrors.length === 0) {
-              const customerId = await p3.docSequence.allocateNext('CUSTOMER', 'MCC');
+              let customerId: string;
+              if (p3.docSequence.universal.isNewReferenceEnabled('CU')) {
+                const bulkIdemKey = extractReservationIdempotencyKey(req);
+                const allocatedCu = await p3.docSequence.universal.allocate('CU', {
+                  idempotencyKey: bulkIdemKey ? `${bulkIdemKey}:row:${i + 1}` : undefined,
+                  actorUserId: actor.userId,
+                });
+                customerId = allocatedCu.referenceNo;
+              } else {
+                customerId = await p3.docSequence.allocateNext('CUSTOMER', 'MCC');
+              }
               const referenceNo = deriveCustomerReferenceNo(customerId);
               const now = new Date().toISOString();
               const bulkCustomer: ErpCustomer = {
@@ -6883,8 +7094,18 @@ export function registerErpRoutes(
             }
           }
 
-          // Atomic Server-side Sequence Allocation (MCA-2026-27-NNNNNN)
-          const applicationNo = await p3.docSequence.allocateNext('APPLICATION', p3.globalConfig.prefixes.APPLICATION);
+          // Atomic Server-side Sequence Allocation (MC-AP-NNNNNNNNN)
+          let applicationNo: string;
+          if (p3.docSequence.universal.isNewReferenceEnabled('AP')) {
+            const appIdemKey = extractReservationIdempotencyKey(req) || undefined;
+            const allocatedApp = await p3.docSequence.universal.allocate('AP', {
+              idempotencyKey: appIdemKey,
+              actorUserId: actor.userId,
+            });
+            applicationNo = allocatedApp.referenceNo;
+          } else {
+            applicationNo = await p3.docSequence.allocateNext('APPLICATION', p3.globalConfig.prefixes.APPLICATION);
+          }
           createdAppNo = applicationNo;
           const fy = p3.docSequence.getCurrentFinancialYear();
           const now = new Date().toISOString();
@@ -7185,15 +7406,20 @@ export function registerErpRoutes(
           if (mode === 'Submitted' && validatedInitialPayAmtPaise > 0) {
             const amt = fromPaise(validatedInitialPayAmtPaise);
             const method = validatedInitialPayMethod;
-            const receiptNo = await p3.docSequence.allocateNext('RECEIPT', p3.globalConfig.prefixes.RECEIPT);
+            const intakeIdemKey = extractReservationIdempotencyKey(req) || undefined;
             const invoiceNo =
               validatedInitialPayAmtPaise >= finalNetPayablePaise
                 ? await p3.docSequence.allocateNext('INVOICE', p3.globalConfig.prefixes.INVOICE)
                 : undefined;
-            const initialPaymentRecord = {
-              id: erp.nextNumericId('payment'),
-              transactionId: await p3.docSequence.allocateAtomicTransactionId(),
-              receiptNo,
+            const txId = await p3.docSequence.allocateAtomicTransactionId(new Date(), {
+              idempotencyKey: intakeIdemKey ? `${intakeIdemKey}:pay` : undefined,
+              actorUserId: actor.userId,
+            });
+            const paymentNumId = erp.nextNumericId('payment');
+            const buildInitialPayment = (receiptNoVal: string) => ({
+              id: paymentNumId,
+              transactionId: txId,
+              receiptNo: receiptNoVal,
               invoiceNo,
               applicationNo,
               customerId: customer.customerId,
@@ -7218,8 +7444,43 @@ export function registerErpRoutes(
               verifiedAt: method === 'UPI' ? null : now,
               recordedAt: now,
               notes: sanitizeText(String(b.initialPayment?.notes ?? 'Initial intake payment')),
-            };
-            erp.payments.unshift(initialPaymentRecord);
+            });
+            let initialPaymentRecord: ReturnType<typeof buildInitialPayment>;
+            if (p3.docSequence.universal.isNewReferenceEnabled('RC')) {
+              const refDb = p3.docSequence.universal.getFirestore() as {
+                collection: (name: string) => { doc: (id: string) => unknown };
+              } | null;
+              const rcCreated = await p3.docSequence.createRecordWithTransaction(
+                'RC',
+                { transactionId: txId, applicationNo, amount: amt },
+                (tx, payload) => {
+                  const candidate = buildInitialPayment(payload.referenceNo);
+                  const txWriter = tx as { set?: (ref: unknown, data: Record<string, unknown>) => void } | null;
+                  if (refDb && txWriter && typeof txWriter.set === 'function') {
+                    txWriter.set(refDb.collection('payments').doc(txId), stripUndefinedForFirestore(candidate));
+                  }
+                  return candidate;
+                },
+                {
+                  idempotencyKey: intakeIdemKey ? `${intakeIdemKey}:rc` : undefined,
+                  actorUserId: actor.userId,
+                  onReplay: (_tx, existingRef) => {
+                    const existingPay = erp.payments.find(
+                      (p) => p.receiptNo === existingRef.referenceNo || p.transactionId === txId
+                    );
+                    return (existingPay ?? buildInitialPayment(existingRef.referenceNo)) as ReturnType<typeof buildInitialPayment>;
+                  },
+                }
+              );
+              initialPaymentRecord = rcCreated.record;
+            } else {
+              const receiptNo = await p3.docSequence.allocateNext('RECEIPT', p3.globalConfig.prefixes.RECEIPT);
+              initialPaymentRecord = buildInitialPayment(receiptNo);
+            }
+            if (!erp.payments.some((p) => p.transactionId === initialPaymentRecord.transactionId)) {
+              erp.payments.unshift(initialPaymentRecord);
+            }
+            const receiptNo = initialPaymentRecord.receiptNo;
             createdPaymentRecord = initialPaymentRecord;
             createdPaymentTxnId = initialPaymentRecord.transactionId;
             initialPaymentTxnId = initialPaymentRecord.transactionId;
@@ -7466,8 +7727,18 @@ export function registerErpRoutes(
                   )
                 : 0;
 
+            let allocatedPvcOrderId: string | undefined;
+            if (p3.docSequence.universal.isNewReferenceEnabled('PO')) {
+              const intakeIdemKey = extractReservationIdempotencyKey(req) || undefined;
+              const allocatedPvc = await p3.docSequence.universal.allocate('PO', {
+                idempotencyKey: intakeIdemKey ? `${intakeIdemKey}:pvc` : undefined,
+                actorUserId: actor.userId,
+              });
+              allocatedPvcOrderId = allocatedPvc.referenceNo;
+            }
             createdPvcOrder = cscStore.createPvcOrder(
               {
+                ...(allocatedPvcOrderId ? { orderId: allocatedPvcOrderId } : {}),
                 orderMode: pvcQuote.mode,
                 customerId: customer.customerId,
                 customerName: customer.fullName,
@@ -8048,16 +8319,20 @@ export function registerErpRoutes(
 
             if (draftSubmitPayPaise > 0) {
               const amt = fromPaise(draftSubmitPayPaise);
-              const receiptNo = await p3.docSequence.allocateNext('RECEIPT', p3.globalConfig.prefixes.RECEIPT);
+              const draftIdemKey = extractReservationIdempotencyKey(req) || undefined;
               const becomesFull = draftSubmitPayPaise >= dueBeforePaise;
               const invoiceNo = becomesFull
                 ? await p3.docSequence.allocateNext('INVOICE', p3.globalConfig.prefixes.INVOICE)
                 : undefined;
-
-              createdPaymentRecord = {
-                id: erp.nextNumericId('payment'),
-                transactionId: await p3.docSequence.allocateAtomicTransactionId(),
-                receiptNo,
+              const txId = await p3.docSequence.allocateAtomicTransactionId(new Date(), {
+                idempotencyKey: draftIdemKey ? `${draftIdemKey}:draftpay` : undefined,
+                actorUserId: actor.userId,
+              });
+              const draftPayNumId = erp.nextNumericId('payment');
+              const buildDraftPayment = (receiptNoVal: string) => ({
+                id: draftPayNumId,
+                transactionId: txId,
+                receiptNo: receiptNoVal,
                 invoiceNo,
                 applicationNo: application.applicationNo,
                 customerId: application.customerId,
@@ -8071,7 +8346,7 @@ export function registerErpRoutes(
                 upiReference: draftSubmitUpiRef || undefined,
                 amount: amt,
                 signedAmount: amt,
-                entryKind: 'PAYMENT',
+                entryKind: 'PAYMENT' as const,
                 verificationStatus: (draftSubmitPayMethod === 'UPI' ? 'Pending Verification' : 'Confirmed') as
                   | 'Pending Verification'
                   | 'Confirmed',
@@ -8079,8 +8354,42 @@ export function registerErpRoutes(
                 verifiedAt: draftSubmitPayMethod === 'UPI' ? null : now,
                 recordedAt: now,
                 notes: sanitizeText(String(b.initialPayment?.notes ?? 'Initial payment collected on Draft submit')),
-              };
-              erp.payments.unshift(createdPaymentRecord);
+              });
+              if (p3.docSequence.universal.isNewReferenceEnabled('RC')) {
+                const refDb = p3.docSequence.universal.getFirestore() as {
+                  collection: (name: string) => { doc: (id: string) => unknown };
+                } | null;
+                const rcCreated = await p3.docSequence.createRecordWithTransaction(
+                  'RC',
+                  { transactionId: txId, applicationNo: application.applicationNo, amount: amt },
+                  (tx, payload) => {
+                    const candidate = buildDraftPayment(payload.referenceNo);
+                    const txWriter = tx as { set?: (ref: unknown, data: Record<string, unknown>) => void } | null;
+                    if (refDb && txWriter && typeof txWriter.set === 'function') {
+                      txWriter.set(refDb.collection('payments').doc(txId), stripUndefinedForFirestore(candidate));
+                    }
+                    return candidate;
+                  },
+                  {
+                    idempotencyKey: draftIdemKey ? `${draftIdemKey}:draftpay:rc` : undefined,
+                    actorUserId: actor.userId,
+                    onReplay: (_tx, existingRef) => {
+                      const existingPay = erp.payments.find(
+                        (p) => p.receiptNo === existingRef.referenceNo || p.transactionId === txId
+                      );
+                      return (existingPay ?? buildDraftPayment(existingRef.referenceNo)) as ReturnType<typeof buildDraftPayment>;
+                    },
+                  }
+                );
+                createdPaymentRecord = rcCreated.record;
+              } else {
+                const receiptNo = await p3.docSequence.allocateNext('RECEIPT', p3.globalConfig.prefixes.RECEIPT);
+                createdPaymentRecord = buildDraftPayment(receiptNo);
+              }
+              const receiptNo = createdPaymentRecord.receiptNo;
+              if (!erp.payments.some((p) => p.transactionId === createdPaymentRecord!.transactionId)) {
+                erp.payments.unshift(createdPaymentRecord);
+              }
 
               atomicEntries.push({
                 collection: 'payments',
@@ -8978,7 +9287,7 @@ export function registerErpRoutes(
     return ok(res, list);
   });
 
-  app.post('/api/erp/applications/:appNo/reassignment-requests', requireAuth, (req: AuthedRequest, res) => {
+  app.post('/api/erp/applications/:appNo/reassignment-requests', requireAuth, safeAsyncHandler(async (req: AuthedRequest, res) => {
     const actor = checkPerm(req, res, 'applications', 'EDIT');
     if (!actor) return;
 
@@ -8993,9 +9302,41 @@ export function registerErpRoutes(
       return fail(res, 'Reason for reassignment request is required.', 422);
     }
 
+    const idemKey = extractReservationIdempotencyKey(req) || undefined;
+    let requestCode: string;
+    if (p3.docSequence.universal.isNewReferenceEnabled('RA')) {
+      try {
+        const allocated = await p3.docSequence.universal.allocate('RA', {
+          idempotencyKey: idemKey,
+          actorUserId: actor.userId,
+        });
+        if (allocated.idempotentReplay) {
+          const existing = erp.reassignmentRequests.find((r) => r.requestCode === allocated.referenceNo);
+          if (existing) {
+            return ok(res, existing, 'Reassignment request already submitted (idempotent replay).', 200);
+          }
+        }
+        requestCode = allocated.referenceNo;
+      } catch (err) {
+        const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
+        const code = err instanceof FirestorePersistenceError ? err.code : 'REFERENCE_STORE_UNAVAILABLE';
+        return fail(
+          res,
+          err instanceof Error
+            ? err.message
+            : 'Central reference generator is unavailable for Reassignment Request (RA). Nothing was saved.',
+          status,
+          undefined,
+          code
+        );
+      }
+    } else {
+      requestCode = `REASS-${String(erp.reassignmentRequests.length + 1).padStart(4, '0')}`;
+    }
+
     const reqItem = {
       id: erp.nextNumericId('reassignReq'),
-      requestCode: `REASS-${String(erp.reassignmentRequests.length + 1).padStart(4, '0')}`,
+      requestCode,
       applicationNo: application.applicationNo,
       requestedBy: actor.userId,
       currentStaffId: application.assignedStaffId,
@@ -9021,7 +9362,7 @@ export function registerErpRoutes(
     });
 
     return ok(res, reqItem, 'Reassignment request submitted for Manager/Admin review.', 201);
-  });
+  }));
 
   app.post('/api/erp/reassignment-requests/:requestCode/review', requireAuth, (req: AuthedRequest, res) => {
     const actor = req.authUser!;
@@ -9718,7 +10059,7 @@ export function registerErpRoutes(
   }));
 
   // Cancellation Request & Approval
-  app.post('/api/erp/applications/:appNo/cancellation-requests', requireAuth, (req: AuthedRequest, res) => {
+  app.post('/api/erp/applications/:appNo/cancellation-requests', requireAuth, safeAsyncHandler(async (req: AuthedRequest, res) => {
     const actor = checkPerm(req, res, 'applications', 'EDIT');
     if (!actor) return;
 
@@ -9731,9 +10072,41 @@ export function registerErpRoutes(
       return fail(res, 'Cancellation reason is mandatory.', 422);
     }
 
+    const idemKey = extractReservationIdempotencyKey(req) || undefined;
+    let requestCode: string;
+    if (p3.docSequence.universal.isNewReferenceEnabled('CN')) {
+      try {
+        const allocated = await p3.docSequence.universal.allocate('CN', {
+          idempotencyKey: idemKey,
+          actorUserId: actor.userId,
+        });
+        if (allocated.idempotentReplay) {
+          const existing = erp.cancellationRequests.find((c) => c.requestCode === allocated.referenceNo);
+          if (existing) {
+            return ok(res, existing, 'Cancellation request already submitted (idempotent replay).', 200);
+          }
+        }
+        requestCode = allocated.referenceNo;
+      } catch (err) {
+        const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
+        const code = err instanceof FirestorePersistenceError ? err.code : 'REFERENCE_STORE_UNAVAILABLE';
+        return fail(
+          res,
+          err instanceof Error
+            ? err.message
+            : 'Central reference generator is unavailable for Cancellation Request (CN). Nothing was saved.',
+          status,
+          undefined,
+          code
+        );
+      }
+    } else {
+      requestCode = `CANC-${String(erp.cancellationRequests.length + 1).padStart(4, '0')}`;
+    }
+
     const reqItem = {
       id: erp.nextNumericId('cancelReq'),
-      requestCode: `CANC-${String(erp.cancellationRequests.length + 1).padStart(4, '0')}`,
+      requestCode,
       applicationNo: application.applicationNo,
       reason: sanitizeText(String(reason)),
       requestedBy: actor.userId,
@@ -9745,7 +10118,7 @@ export function registerErpRoutes(
     };
     erp.cancellationRequests.unshift(reqItem);
     return ok(res, reqItem, 'Cancellation request submitted for Manager/Admin review.', 201);
-  });
+  }));
 
   app.post('/api/erp/cancellation-requests/:requestCode/review', requireAuth, safeAsyncHandler(async (req: AuthedRequest, res) => {
     const actor = req.authUser!;
@@ -10146,7 +10519,11 @@ export function registerErpRoutes(
               reminderIds: removedReminders.map((r) => r.reminderId),
               paymentAuditIds: removedPaymentAudits.map((l) => l.auditId),
               incomeNos: linkedIncome.map((v) => v.incomeNo),
-              feedbackDocIds: removedFeedbacks.map((f) => `FB-${String(f.id)}`),
+              feedbackDocIds: removedFeedbacks.flatMap((f) => {
+                const rawId = String(f.id);
+                const canonicalDocId = getFeedbackFirestoreDocId(rawId);
+                return canonicalDocId === rawId ? [rawId] : [canonicalDocId, rawId];
+              }),
               notificationDocIds: removedNotifications.map((n) => `NOTIF-${String(n.id)}`),
               pvcOrderIds: Array.from(pvcOrderIdSet),
               voucherNos: removedVoucherNos,
@@ -10566,7 +10943,7 @@ export function registerErpRoutes(
           }
 
           const now = new Date().toISOString();
-          const receiptNo = await p3.docSequence.allocateNext('RECEIPT', p3.globalConfig.prefixes.RECEIPT);
+          const payIdemKey = extractReservationIdempotencyKey(req) || undefined;
           const becomesFull = amt >= maxPayable;
           const invoiceNo = becomesFull
             ? await p3.docSequence.allocateNext('INVOICE', p3.globalConfig.prefixes.INVOICE)
@@ -10574,10 +10951,31 @@ export function registerErpRoutes(
 
           const customer = erp.customers.find((c) => c.customerId === application.customerId);
           const paymentNumId = erp.nextNumericId('payment');
-          const payment = {
+          const txId = await p3.docSequence.allocateAtomicTransactionId(new Date(), {
+            idempotencyKey: payIdemKey,
+            actorUserId: actor.userId,
+          });
+          if (payIdemKey) {
+            const existingByTxn = erp.payments.find((p) => p.transactionId === txId);
+            if (existingByTxn) {
+              return {
+                payment: existingByTxn,
+                application: {
+                  ...application,
+                  financialSummary: computeApplicationPaymentState({
+                    application,
+                    payments: erp.payments,
+                    refunds: erp.refunds,
+                    corrections: erp.paymentCorrections,
+                  }),
+                },
+              };
+            }
+          }
+          const buildCounterPayment = (receiptNoVal: string) => ({
             id: paymentNumId,
-            transactionId: await p3.docSequence.allocateAtomicTransactionId(),
-            receiptNo,
+            transactionId: txId,
+            receiptNo: receiptNoVal,
             invoiceNo,
             applicationNo: application.applicationNo,
             customerId: application.customerId,
@@ -10602,10 +11000,59 @@ export function registerErpRoutes(
             verifiedAt: method === 'UPI' ? null : now,
             recordedAt: now,
             notes: sanitizeText(String(notes ?? '')),
-          };
+          });
+          let payment: ReturnType<typeof buildCounterPayment>;
+          if (p3.docSequence.universal.isNewReferenceEnabled('RC')) {
+            const refDb = p3.docSequence.universal.getFirestore() as {
+              collection: (name: string) => { doc: (id: string) => unknown };
+            } | null;
+            const rcCreated = await p3.docSequence.createRecordWithTransaction(
+              'RC',
+              { transactionId: txId, applicationNo: application.applicationNo, amount: amt },
+              (tx, payload) => {
+                const candidate = buildCounterPayment(payload.referenceNo);
+                const txWriter = tx as { set?: (ref: unknown, data: Record<string, unknown>) => void } | null;
+                if (refDb && txWriter && typeof txWriter.set === 'function') {
+                  txWriter.set(refDb.collection('payments').doc(txId), stripUndefinedForFirestore(candidate));
+                }
+                return candidate;
+              },
+              {
+                idempotencyKey: payIdemKey ? `${payIdemKey}:rc` : undefined,
+                actorUserId: actor.userId,
+                onReplay: (_tx, existingRef) => {
+                  const existingPay = erp.payments.find(
+                    (p) => p.receiptNo === existingRef.referenceNo || p.transactionId === txId
+                  );
+                  return (existingPay ?? buildCounterPayment(existingRef.referenceNo)) as ReturnType<typeof buildCounterPayment>;
+                },
+              }
+            );
+            if (rcCreated.ref.idempotentReplay && erp.payments.some((p) => p.receiptNo === rcCreated.ref.referenceNo)) {
+              return {
+                payment: rcCreated.record,
+                application: {
+                  ...application,
+                  financialSummary: computeApplicationPaymentState({
+                    application,
+                    payments: erp.payments,
+                    refunds: erp.refunds,
+                    corrections: erp.paymentCorrections,
+                  }),
+                },
+              };
+            }
+            payment = rcCreated.record;
+          } else {
+            const receiptNo = await p3.docSequence.allocateNext('RECEIPT', p3.globalConfig.prefixes.RECEIPT);
+            payment = buildCounterPayment(receiptNo);
+          }
 
+          const receiptNo = payment.receiptNo;
           createdTxnId = payment.transactionId;
-          erp.payments.unshift(payment);
+          if (!erp.payments.some((p) => p.transactionId === payment.transactionId)) {
+            erp.payments.unshift(payment);
+          }
 
           let createdGlVoucher: ReturnType<FinanceStore['syncErpPaymentToGl']> = null;
           if (financeStore && payment.verificationStatus === 'Confirmed') {
@@ -11388,16 +11835,15 @@ export function registerErpRoutes(
             );
           }
 
-          const refundId = await p3.docSequence.allocateNext('REFUND', 'MCRF');
-          createdRefundId = refundId;
+          const refundIdemKey = extractReservationIdempotencyKey(req) || undefined;
           const now = new Date().toISOString();
           const isAdminDirect =
             securityStore.isMasterAdminUser(actor) ||
             securityStore.hasPermission(actor, 'transactions', 'FINANCIAL');
-
-          const refundRecord = {
-            id: erp.nextNumericId('refund'),
-            refundId,
+          const refundNumId = erp.nextNumericId('refund');
+          const buildRefundRecord = (refIdVal: string) => ({
+            id: refundNumId,
+            refundId: refIdVal,
             applicationNo: application.applicationNo,
             customerId: application.customerId,
             originalTransactionId: payment.transactionId,
@@ -11415,14 +11861,56 @@ export function registerErpRoutes(
             requestedBy: actor.userId,
             approvedBy: isAdminDirect ? actor.userId : null,
             processedBy: isAdminDirect ? actor.userId : null,
-            transactionRef: `RF-REF-${Date.now().toString().slice(-6)}`,
+            transactionRef: refIdVal,
             ...(cleanExtRef ? { clientTxnRef: cleanExtRef } : {}),
             remarks: isAdminDirect ? 'Processed directly by Admin' : 'Awaiting Admin/Manager approval',
             createdAt: now,
             processedAt: isAdminDirect ? now : null,
-          };
+          });
+          let refundId = '';
+          let refundRecord: ReturnType<typeof buildRefundRecord>;
+          if (p3.docSequence.universal.isNewReferenceEnabled('RF')) {
+            const refDb = p3.docSequence.universal.getFirestore() as {
+              collection: (name: string) => { doc: (id: string) => unknown };
+            } | null;
+            const rfCreated = await p3.docSequence.createRecordWithTransaction(
+              'RF',
+              {
+                applicationNo: application.applicationNo,
+                originalTransactionId: payment.transactionId,
+                refundAmount: amt,
+              },
+              (tx, payload) => {
+                const candidate = buildRefundRecord(payload.referenceNo);
+                const txWriter = tx as { set?: (ref: unknown, data: Record<string, unknown>) => void } | null;
+                if (refDb && txWriter && typeof txWriter.set === 'function') {
+                  txWriter.set(refDb.collection('refunds').doc(payload.referenceNo), stripUndefinedForFirestore(candidate));
+                }
+                return candidate;
+              },
+              {
+                idempotencyKey: refundIdemKey,
+                actorUserId: actor.userId,
+                onReplay: (_tx, existingRef) => {
+                  const existingRefund = erp.refunds.find((r) => r.refundId === existingRef.referenceNo);
+                  return (existingRefund ?? buildRefundRecord(existingRef.referenceNo)) as ReturnType<typeof buildRefundRecord>;
+                },
+              }
+            );
+            if (rfCreated.ref.idempotentReplay && erp.refunds.some((r) => r.refundId === rfCreated.ref.referenceNo)) {
+              return { refundRecord: rfCreated.record, refundId: rfCreated.ref.referenceNo, isAdminDirect };
+            }
+            refundId = rfCreated.ref.referenceNo;
+            refundRecord = rfCreated.record;
+          } else {
+            refundId = await p3.docSequence.allocateNext('REFUND', 'MCRF');
+            refundRecord = buildRefundRecord(refundId);
+          }
+          createdRefundId = refundId;
 
-          erp.refunds.unshift(refundRecord);
+          if (!erp.refunds.some((r) => r.refundId === refundRecord.refundId)) {
+            erp.refunds.unshift(refundRecord);
+          }
           if (financeStore && refundRecord.status === 'Processed') {
             try {
               financeStore.syncErpRefundToGl(refundRecord.refundId, actor.userId);
@@ -11768,7 +12256,29 @@ export function registerErpRoutes(
           }
 
           const now = new Date().toISOString();
-          const correctionId = await p3.docSequence.allocateNext('PAYMENT_CORRECTION', 'MCPC');
+          const corrIdemKey = extractReservationIdempotencyKey(req) || undefined;
+          let correctionId: string;
+          if (p3.docSequence.universal.isNewReferenceEnabled('PC')) {
+            const allocatedCorr = await p3.docSequence.universal.allocate('PC', {
+              idempotencyKey: corrIdemKey,
+              actorUserId: actor.userId,
+            });
+            if (allocatedCorr.idempotentReplay) {
+              const existingCorr = erp.paymentCorrections.find(
+                (c) => c.correctionId === allocatedCorr.referenceNo
+              );
+              if (existingCorr) {
+                return {
+                  correction: existingCorr,
+                  payment,
+                  application: enrichApplication(application, true),
+                };
+              }
+            }
+            correctionId = allocatedCorr.referenceNo;
+          } else {
+            correctionId = await p3.docSequence.allocateNext('PAYMENT_CORRECTION', 'MCPC');
+          }
           createdCorrectionId = correctionId;
 
           const refundMethod = (
@@ -12945,7 +13455,7 @@ export function registerErpRoutes(
     return ok(res, filtered);
   });
 
-  app.post('/api/erp/feedback', requireAuth, (req: AuthedRequest, res) => {
+  app.post('/api/erp/feedback', requireAuth, safeAsyncHandler(async (req: AuthedRequest, res) => {
     const actor = req.authUser!;
     const b = req.body ?? {};
     const linkedCustomer =
@@ -13161,8 +13671,40 @@ export function registerErpRoutes(
       : appRef?.actualCompletionDate || appRef?.updatedAt || now.slice(0, 10);
 
     const waDigits = String(b.whatsapp || '').replace(/\D/g, '').slice(-10);
-    const fbId = erp.nextNumericId('feedback');
-    const feedbackNo = `FB-${now.slice(0, 4)}-${String(fbId).padStart(5, '0')}`;
+    let feedbackNo: string;
+    if (p3.docSequence.universal.isNewReferenceEnabled('FD')) {
+      try {
+        const fbIdemKey = extractReservationIdempotencyKey(req) || undefined;
+        const allocatedFd = await p3.docSequence.universal.allocate('FD', {
+          idempotencyKey: fbIdemKey,
+          actorUserId: actor.userId,
+        });
+        feedbackNo = allocatedFd.referenceNo;
+        if (allocatedFd.idempotentReplay) {
+          const existingFb = erp.feedbacks.find(
+            (f) => f.feedbackNo === feedbackNo || f.id === feedbackNo
+          );
+          if (existingFb) {
+            return ok(res, existingFb, `Feedback ${feedbackNo} already saved (idempotent replay).`, 200);
+          }
+        }
+      } catch (err) {
+        const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
+        const code = err instanceof FirestorePersistenceError ? err.code : 'REFERENCE_STORE_UNAVAILABLE';
+        return fail(
+          res,
+          err instanceof Error
+            ? err.message
+            : 'Unable to allocate Feedback ID from central reference generator. Nothing was saved.',
+          status,
+          undefined,
+          code
+        );
+      }
+    } else {
+      const fbId = erp.nextNumericId('feedback');
+      feedbackNo = `FB-${now.slice(0, 4)}-${String(fbId).padStart(5, '0')}`;
+    }
     const record = {
       id: feedbackNo,
       feedbackNo,
@@ -13201,7 +13743,7 @@ export function registerErpRoutes(
       ipAddress: getIp(req),
     });
     return ok(res, record, `Feedback ${feedbackNo} saved.`, 201);
-  });
+  }));
 
   // Staff/Admin: Create Single-Use SHA-256 Feedback Request Token (72h TTL)
   app.post('/api/erp/feedback/tokens', requireAuth, (req: AuthedRequest, res) => {
@@ -13466,12 +14008,39 @@ export function registerErpRoutes(
       }
     }
 
-    // Claim token atomically before async card issuance
+    let feedbackNo: string;
+    if (p3.docSequence.universal.isNewReferenceEnabled('FD')) {
+      try {
+        const fbIdemKey =
+          extractReservationIdempotencyKey(req) ||
+          (doc.tokenId ? `feedback-token:${doc.tokenId}` : undefined);
+        const allocatedFd = await p3.docSequence.universal.allocate('FD', {
+          idempotencyKey: fbIdemKey,
+          actorUserId: 'PUBLIC_TOKEN',
+        });
+        feedbackNo = allocatedFd.referenceNo;
+      } catch (err) {
+        const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
+        const code = err instanceof FirestorePersistenceError ? err.code : 'REFERENCE_STORE_UNAVAILABLE';
+        return fail(
+          res,
+          err instanceof Error
+            ? err.message
+            : 'Unable to allocate Feedback ID from central reference generator. Nothing was saved.',
+          status,
+          undefined,
+          code
+        );
+      }
+    } else {
+      const fbId = erp.nextNumericId('feedback');
+      feedbackNo = `FB-${now.slice(0, 4)}-${String(fbId).padStart(5, '0')}`;
+    }
+
+    // Claim token atomically only after reference allocation succeeds
     doc.claimed = true;
     doc.claimedAt = now;
 
-    const fbId = erp.nextNumericId('feedback');
-    const feedbackNo = `FB-${now.slice(0, 4)}-${String(fbId).padStart(5, '0')}`;
     const record = {
       id: feedbackNo,
       feedbackNo,
@@ -13572,9 +14141,7 @@ export function registerErpRoutes(
 
   app.patch('/api/erp/feedback/:id', requireAuth, (req: AuthedRequest, res) => {
     const actor = req.authUser!;
-    const target = erp.feedbacks.find(
-      (f) => f.id === req.params.id || f.feedbackNo === req.params.id
-    );
+    const target = erp.feedbacks.find((f) => matchesFeedbackIdentifier(f, req.params.id));
     if (!target) return fail(res, 'Feedback record not found.', 404);
 
     const canModerateFeedback =
@@ -13697,9 +14264,7 @@ export function registerErpRoutes(
     ) {
       return fail(res, 'Forbidden: Missing permission to update feedback review status.', 403);
     }
-    const target = erp.feedbacks.find(
-      (f) => f.id === req.params.id || f.feedbackNo === req.params.id
-    );
+    const target = erp.feedbacks.find((f) => matchesFeedbackIdentifier(f, req.params.id));
     if (!target) return fail(res, 'Feedback record not found.', 404);
     const nextReviewed =
       typeof req.body?.reviewed === 'boolean' ? req.body.reviewed : !target.reviewed;
@@ -14079,7 +14644,7 @@ export function registerErpRoutes(
 
     if (rootFolder === 'applications') {
       const candidateAppNo =
-        segments[2] && ownerSeg && /^MCC-/i.test(ownerSeg) ? segments[2] : ownerSeg;
+        segments[2] && ownerSeg && isAnyCustomerId(ownerSeg) ? segments[2] : ownerSeg;
       const linkedApp = candidateAppNo
         ? erp.applications.find(
             (a) =>
@@ -14096,7 +14661,7 @@ export function registerErpRoutes(
           message: 'Application not found for storage upload.',
         };
       }
-      if (linkedApp && segments[2] && ownerSeg && /^MCC-/i.test(ownerSeg) && linkedApp.customerId !== ownerSeg) {
+      if (linkedApp && segments[2] && ownerSeg && isAnyCustomerId(ownerSeg) && linkedApp.customerId !== ownerSeg) {
         return {
           ok: false,
           status: 403,

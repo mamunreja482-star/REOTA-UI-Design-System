@@ -711,6 +711,7 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
   });
   const [createSlotFilter, setCreateSlotFilter] = useState<'ALL' | 'Morning' | 'Afternoon' | 'Evening'>('ALL');
   const [creating, setCreating] = useState(false);
+  const createAptIdemRef = useRef<{ signature: string; key: string } | null>(null);
 
   // Edit Appointment Modal
   const [editTarget, setEditTarget] = useState<AppointmentRecord | null>(null);
@@ -1485,9 +1486,10 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
         return;
       }
     }
+    if (creating) return;
     setCreating(true);
     try {
-      const res = await appointmentApi.createAdminAppointment({
+      const aptPayload = {
         serviceIds: createForm.serviceIds,
         serviceId: createForm.serviceIds[0],
         customerName: createForm.customerName.trim(),
@@ -1503,7 +1505,15 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
         capacityOverride: useCapOverride,
         pastSlotOverride: usePastOverride,
         overrideReason: useCapOverride || usePastOverride ? createForm.overrideReason.trim() : undefined,
+      };
+      const sig = JSON.stringify(aptPayload);
+      if (!createAptIdemRef.current || createAptIdemRef.current.signature !== sig) {
+        createAptIdemRef.current = { signature: sig, key: `at-adm-${crypto.randomUUID()}` };
+      }
+      const res = await appointmentApi.createAdminAppointment(aptPayload, {
+        idempotencyKey: createAptIdemRef.current.key,
       });
+      createAptIdemRef.current = null;
       await saveAppointmentToFirestore(res.data.appointment);
       onShowToast(
         'success',

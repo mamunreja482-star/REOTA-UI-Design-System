@@ -2857,7 +2857,30 @@ export function registerAppointmentRoutes(
 
       const prevDocSeq = structuredClone(p3.docSequence.exportState());
       const prefix = p3.globalConfig.prefixes.APPOINTMENT || 'MAP';
-      const formattedAppointmentId = await p3.docSequence.allocateNext('APPOINTMENT', prefix);
+      let formattedAppointmentId: string;
+      if (p3.docSequence.universal.isNewReferenceEnabled('AT')) {
+        const bodyIdem = typeof req.body?.idempotencyKey === 'string' ? req.body.idempotencyKey.trim() : '';
+        const headerIdem =
+          (typeof req.headers['idempotency-key'] === 'string' && req.headers['idempotency-key'].trim()) ||
+          (typeof req.headers['x-idempotency-key'] === 'string' && req.headers['x-idempotency-key'].trim()) ||
+          '';
+        try {
+          const allocatedAt = await p3.docSequence.universal.allocate('AT', {
+            idempotencyKey: bodyIdem || headerIdem || undefined,
+            actorUserId: 'PUBLIC_PORTAL',
+          });
+          formattedAppointmentId = allocatedAt.referenceNo;
+        } catch (err) {
+          const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
+          const msg =
+            err instanceof Error
+              ? err.message
+              : 'Unable to allocate Appointment ID from central reference generator. Nothing was saved.';
+          return { errorStatus: status, errorMessage: msg };
+        }
+      } else {
+        formattedAppointmentId = await p3.docSequence.allocateNext('APPOINTMENT', prefix);
+      }
       const financialYear = p3.docSequence.getCurrentFinancialYear();
       const tokenAlloc = erp.allocateNextDailyToken(appointmentDate);
       const trackingToken = generateToken(18);
@@ -5054,7 +5077,30 @@ export function registerAppointmentRoutes(
 
       const prefix = p3.globalConfig.prefixes.APPOINTMENT || 'MAP';
       const prevDocSeq = structuredClone(p3.docSequence.exportState());
-      const formattedAppointmentId = await p3.docSequence.allocateNext('APPOINTMENT', prefix);
+      let formattedAppointmentId: string;
+      if (p3.docSequence.universal.isNewReferenceEnabled('AT')) {
+        const bodyIdem = typeof req.body?.idempotencyKey === 'string' ? req.body.idempotencyKey.trim() : '';
+        const headerIdem =
+          (typeof req.headers['idempotency-key'] === 'string' && req.headers['idempotency-key'].trim()) ||
+          (typeof req.headers['x-idempotency-key'] === 'string' && req.headers['x-idempotency-key'].trim()) ||
+          '';
+        try {
+          const allocatedAt = await p3.docSequence.universal.allocate('AT', {
+            idempotencyKey: bodyIdem || headerIdem || undefined,
+            actorUserId: actor.userId,
+          });
+          formattedAppointmentId = allocatedAt.referenceNo;
+        } catch (err) {
+          const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
+          const msg =
+            err instanceof Error
+              ? err.message
+              : 'Unable to allocate Appointment ID from central reference generator. Nothing was saved.';
+          return { errorStatus: status, errorMessage: msg };
+        }
+      } else {
+        formattedAppointmentId = await p3.docSequence.allocateNext('APPOINTMENT', prefix);
+      }
       const financialYear = p3.docSequence.getCurrentFinancialYear();
       const tokenAlloc = erp.allocateNextDailyToken(appointmentDate);
       const trackingToken = generateToken(18);
@@ -6964,7 +7010,30 @@ export function registerAppointmentRoutes(
 
       const prefix = p3.globalConfig.prefixes.APPOINTMENT || 'MAP';
       const prevDocSeq = structuredClone(p3.docSequence.exportState());
-      const formattedAppointmentId = await p3.docSequence.allocateNext('APPOINTMENT', prefix);
+      let formattedAppointmentId: string;
+      if (p3.docSequence.universal.isNewReferenceEnabled('AT')) {
+        const bodyIdem = typeof req.body?.idempotencyKey === 'string' ? req.body.idempotencyKey.trim() : '';
+        const headerIdem =
+          (typeof req.headers['idempotency-key'] === 'string' && req.headers['idempotency-key'].trim()) ||
+          (typeof req.headers['x-idempotency-key'] === 'string' && req.headers['x-idempotency-key'].trim()) ||
+          '';
+        try {
+          const allocatedAt = await p3.docSequence.universal.allocate('AT', {
+            idempotencyKey: bodyIdem || headerIdem || undefined,
+            actorUserId: actor.userId,
+          });
+          formattedAppointmentId = allocatedAt.referenceNo;
+        } catch (err) {
+          const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
+          const msg =
+            err instanceof Error
+              ? err.message
+              : 'Unable to allocate Appointment ID from central reference generator. Nothing was saved.';
+          return { errorStatus: status, errorMessage: msg };
+        }
+      } else {
+        formattedAppointmentId = await p3.docSequence.allocateNext('APPOINTMENT', prefix);
+      }
       const financialYear = p3.docSequence.getCurrentFinancialYear();
       const tokenAlloc = erp.allocateNextDailyToken(appointmentDate);
       const trackingToken = generateToken(18);

@@ -586,6 +586,7 @@ export const ApplicationCreateWizard: React.FC<ApplicationCreateWizardProps> = (
   const [inlineCustOpen, setInlineCustOpen] = useState(false);
   const [inlineCust, setInlineCust] = useState({ fullName: '', mobile: '', village: '', country: 'India' });
   const [inlineCreating, setInlineCreating] = useState(false);
+  const inlineCustIdemRef = useRef<{ signature: string; key: string } | null>(null);
 
   // Dynamic form values
   const [formData, setFormData] = useState<Record<string, unknown>>(() =>
@@ -1404,7 +1405,7 @@ export const ApplicationCreateWizard: React.FC<ApplicationCreateWizardProps> = (
     if (inlineCreating) return;
     setInlineCreating(true);
     try {
-      const res = await erpApi.createCustomer({
+      const inlineCustPayload = {
         fullName: inlineCust.fullName,
         mobile: inlineCust.mobile,
         village: inlineCust.village,
@@ -1419,7 +1420,16 @@ export const ApplicationCreateWizard: React.FC<ApplicationCreateWizardProps> = (
           { category: 'PROMOTIONAL_CONSENT', granted: true },
           { category: 'DATA_PRIVACY_CONSENT', granted: true },
         ],
-      });
+      };
+      const sig = JSON.stringify(inlineCustPayload);
+      if (!inlineCustIdemRef.current || inlineCustIdemRef.current.signature !== sig) {
+        inlineCustIdemRef.current = { signature: sig, key: `cu-wiz-${crypto.randomUUID()}` };
+      }
+      const res = await erpApi.createCustomer(
+        { ...inlineCustPayload, idempotencyKey: inlineCustIdemRef.current.key },
+        { idempotencyKey: inlineCustIdemRef.current.key }
+      );
+      inlineCustIdemRef.current = null;
       const firestoreCustomer = await saveNewCustomerToFirestore(res.data);
       const savedCustomer = upsertCachedCustomer(firestoreCustomer, { allowUntombstone: true });
       if (typeof window !== 'undefined') {

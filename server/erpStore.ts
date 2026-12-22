@@ -1,4 +1,4 @@
-import { deriveCustomerReferenceNo, deriveCustomerReferralCode } from '../shared/referenceRegistry.js';
+import { deriveCustomerReferenceNo, deriveCustomerReferralCode, parseUniversalRef } from '../shared/referenceRegistry.js';
 import crypto from 'node:crypto';
 import {
   buildPrivateStorageFileUrl,
@@ -539,9 +539,15 @@ export class ErpStore {
 
   public seedCustomerSequenceFromId(customerId?: string | null): void {
     if (!customerId) return;
-    const match = /^MCC-(\d{4}-\d{2})-(\d{6})$/.exec(String(customerId).trim());
+    const clean = String(customerId).trim();
+    const match = /^MCC-(\d{4}-\d{2})-(\d{6})$/.exec(clean);
     if (match) {
       this.phase03Store.docSequence.seed('CUSTOMER', 'MCC', match[1], Number(match[2]));
+      return;
+    }
+    const parsedCu = parseUniversalRef(clean);
+    if (parsedCu && parsedCu.prefix === 'CU') {
+      this.phase03Store.docSequence.universal.seedCounter('CU', parsedCu.serialNumber);
     }
   }
 

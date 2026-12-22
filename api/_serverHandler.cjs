@@ -115,7 +115,7 @@ var require_main = __commonJS({
     var fs10 = require("fs");
     var path10 = require("path");
     var os2 = require("os");
-    var crypto21 = require("crypto");
+    var crypto22 = require("crypto");
     var packageJson = require_package();
     var version = packageJson.version;
     var TIPS = [
@@ -369,7 +369,7 @@ var require_main = __commonJS({
       const authTag = ciphertext.subarray(-16);
       ciphertext = ciphertext.subarray(12, -16);
       try {
-        const aesgcm = crypto21.createDecipheriv("aes-256-gcm", key, nonce);
+        const aesgcm = crypto22.createDecipheriv("aes-256-gcm", key, nonce);
         aesgcm.setAuthTag(authTag);
         return `${aesgcm.update(ciphertext)}${aesgcm.final()}`;
       } catch (error) {
@@ -21330,14 +21330,14 @@ var require_etag = __commonJS({
   "node_modules/etag/index.js"(exports2, module2) {
     "use strict";
     module2.exports = etag;
-    var crypto21 = require("crypto");
+    var crypto22 = require("crypto");
     var Stats = require("fs").Stats;
     var toString = Object.prototype.toString;
     function entitytag(entity) {
       if (entity.length === 0) {
         return '"0-2jmj7l5rSw0yVb/vlWAYkK/YBwk"';
       }
-      var hash2 = crypto21.createHash("sha1").update(entity, "utf8").digest("base64").substring(0, 27);
+      var hash2 = crypto22.createHash("sha1").update(entity, "utf8").digest("base64").substring(0, 27);
       var len = typeof entity === "string" ? Buffer.byteLength(entity, "utf8") : entity.length;
       return '"' + len.toString(16) + "-" + hash2 + '"';
     }
@@ -24255,11 +24255,11 @@ var require_request = __commonJS({
 // node_modules/cookie-signature/index.js
 var require_cookie_signature = __commonJS({
   "node_modules/cookie-signature/index.js"(exports2) {
-    var crypto21 = require("crypto");
+    var crypto22 = require("crypto");
     exports2.sign = function(val, secret) {
       if ("string" !== typeof val) throw new TypeError("Cookie value must be provided as a string.");
       if (null == secret) throw new TypeError("Secret key must be provided.");
-      return val + "." + crypto21.createHmac("sha256", secret).update(val).digest("base64").replace(/\=+$/, "");
+      return val + "." + crypto22.createHmac("sha256", secret).update(val).digest("base64").replace(/\=+$/, "");
     };
     exports2.unsign = function(val, secret) {
       if ("string" !== typeof val) throw new TypeError("Signed cookie string must be provided.");
@@ -24268,7 +24268,7 @@ var require_cookie_signature = __commonJS({
       return sha1(mac) == sha1(val) ? str : false;
     };
     function sha1(str) {
-      return crypto21.createHash("sha1").update(str).digest("hex");
+      return crypto22.createHash("sha1").update(str).digest("hex");
     }
   }
 });
@@ -32694,7 +32694,7 @@ module.exports = __toCommonJS(vercelHandler_exports);
 })();
 
 // server/app.ts
-var import_node_crypto19 = __toESM(require("node:crypto"), 1);
+var import_node_crypto20 = __toESM(require("node:crypto"), 1);
 var import_node_fs9 = __toESM(require("node:fs"), 1);
 var import_node_path9 = __toESM(require("node:path"), 1);
 var import_express3 = __toESM(require_express2(), 1);
@@ -35336,6 +35336,39 @@ function isAnyCustomerId(value) {
   const parsed = parseUniversalRef(s2);
   return Boolean(parsed && parsed.prefix === "CU");
 }
+function getFeedbackFirestoreDocId(id) {
+  const raw = String(id ?? "").trim();
+  if (!raw) return "";
+  const parsed = parseUniversalRef(raw);
+  if (parsed && parsed.prefix === "FD") {
+    return parsed.raw;
+  }
+  if (/^FB-FB-/i.test(raw)) {
+    return raw;
+  }
+  return `FB-${raw}`;
+}
+function matchesFeedbackIdentifier(feedback, queryId) {
+  const q = String(queryId ?? "").trim();
+  if (!q) return false;
+  const qUpper = q.toUpperCase();
+  const candidates = /* @__PURE__ */ new Set();
+  const addCandidate = (v) => {
+    const s2 = String(v ?? "").trim();
+    if (!s2) return;
+    candidates.add(s2.toUpperCase());
+    const parsed = parseUniversalRef(s2);
+    if (!parsed || parsed.prefix !== "FD") {
+      candidates.add(getFeedbackFirestoreDocId(s2).toUpperCase());
+      if (/^FB-FB-/i.test(s2)) {
+        candidates.add(s2.slice(3).toUpperCase());
+      }
+    }
+  };
+  addCandidate(feedback.id);
+  addCandidate(feedback.feedbackNo);
+  return candidates.has(qUpper);
+}
 var REF_PREFIX_REGISTRY = [
   // Core business records
   {
@@ -35346,7 +35379,7 @@ var REF_PREFIX_REGISTRY = [
     module: "erp",
     generatorType: "universal_sequence",
     status: "active",
-    useNewReference: false,
+    useNewReference: true,
     gapless: false,
     cutoverDate: null,
     legacyPrefix: "MCC",
@@ -35360,7 +35393,7 @@ var REF_PREFIX_REGISTRY = [
     module: "erp",
     generatorType: "universal_sequence",
     status: "active",
-    useNewReference: false,
+    useNewReference: true,
     gapless: false,
     cutoverDate: null,
     legacyPrefix: "MCA",
@@ -35442,7 +35475,7 @@ var REF_PREFIX_REGISTRY = [
     module: "erp",
     generatorType: "universal_sequence",
     status: "active",
-    useNewReference: false,
+    useNewReference: true,
     gapless: false,
     cutoverDate: null,
     legacyPrefix: "MCPC",
@@ -35456,7 +35489,7 @@ var REF_PREFIX_REGISTRY = [
     module: "erp",
     generatorType: "universal_sequence",
     status: "active",
-    useNewReference: false,
+    useNewReference: true,
     gapless: false,
     cutoverDate: null,
     legacyPrefix: "TXN",
@@ -35470,7 +35503,7 @@ var REF_PREFIX_REGISTRY = [
     module: "appointments",
     generatorType: "universal_sequence",
     status: "active",
-    useNewReference: false,
+    useNewReference: true,
     gapless: false,
     cutoverDate: null,
     legacyPrefix: "MAP",
@@ -35484,7 +35517,7 @@ var REF_PREFIX_REGISTRY = [
     module: "csc",
     generatorType: "universal_sequence",
     status: "active",
-    useNewReference: false,
+    useNewReference: true,
     gapless: false,
     cutoverDate: null,
     legacyPrefix: "GRV",
@@ -35498,7 +35531,7 @@ var REF_PREFIX_REGISTRY = [
     module: "erp",
     generatorType: "universal_sequence",
     status: "active",
-    useNewReference: false,
+    useNewReference: true,
     gapless: false,
     cutoverDate: null,
     legacyPrefix: "FB",
@@ -35512,7 +35545,7 @@ var REF_PREFIX_REGISTRY = [
     module: "erp",
     generatorType: "universal_sequence",
     status: "active",
-    useNewReference: false,
+    useNewReference: true,
     gapless: false,
     cutoverDate: null,
     notes: "Staff/application reassignment workflow requests."
@@ -35525,7 +35558,7 @@ var REF_PREFIX_REGISTRY = [
     module: "erp",
     generatorType: "universal_sequence",
     status: "active",
-    useNewReference: false,
+    useNewReference: true,
     gapless: false,
     cutoverDate: null,
     notes: "Application cancellation workflow requests."
@@ -35538,7 +35571,7 @@ var REF_PREFIX_REGISTRY = [
     module: "annapurna",
     generatorType: "universal_sequence",
     status: "active",
-    useNewReference: false,
+    useNewReference: true,
     gapless: false,
     cutoverDate: null,
     legacyPrefix: "ANN",
@@ -35552,7 +35585,7 @@ var REF_PREFIX_REGISTRY = [
     module: "csc",
     generatorType: "universal_sequence",
     status: "active",
-    useNewReference: false,
+    useNewReference: true,
     gapless: false,
     cutoverDate: null,
     legacyPrefix: "CSC",
@@ -35566,7 +35599,7 @@ var REF_PREFIX_REGISTRY = [
     module: "csc",
     generatorType: "universal_sequence",
     status: "active",
-    useNewReference: false,
+    useNewReference: true,
     gapless: false,
     cutoverDate: null,
     legacyPrefix: "PVC",
@@ -40792,9 +40825,15 @@ var ErpStore = class {
   }
   seedCustomerSequenceFromId(customerId) {
     if (!customerId) return;
-    const match = /^MCC-(\d{4}-\d{2})-(\d{6})$/.exec(String(customerId).trim());
+    const clean = String(customerId).trim();
+    const match = /^MCC-(\d{4}-\d{2})-(\d{6})$/.exec(clean);
     if (match) {
       this.phase03Store.docSequence.seed("CUSTOMER", "MCC", match[1], Number(match[2]));
+      return;
+    }
+    const parsedCu = parseUniversalRef(clean);
+    if (parsedCu && parsedCu.prefix === "CU") {
+      this.phase03Store.docSequence.universal.seedCounter("CU", parsedCu.serialNumber);
     }
   }
   seedAppointmentTokenSequence(appointmentDate, seq) {
@@ -42500,9 +42539,24 @@ function readValidAppletConfig() {
     storageBucket: (parsed.storageBucket || "").replace(/^gs:\/\//i, "").trim() || void 0
   };
 }
+function isCloudFunctionsRuntime() {
+  if (isAiStudioPreviewHostEnv()) {
+    return false;
+  }
+  const hasFunctionTarget = Boolean(
+    (process.env.FUNCTION_TARGET || "").trim() || (process.env.FUNCTIONS_TARGET || "").trim() || (process.env.FUNCTION_SIGNATURE_TYPE || "").trim()
+  );
+  const kService = (process.env.K_SERVICE || "").trim().toLowerCase();
+  return hasFunctionTarget || Boolean(kService) && !kService.startsWith("ais-");
+}
 function resolveDefaultProjectId() {
+  const cloudProjectId = (process.env.GOOGLE_CLOUD_PROJECT || "").trim() || (process.env.GCLOUD_PROJECT || "").trim() || (process.env.GCP_PROJECT || "").trim();
+  const explicitFirebaseProjectId = (process.env.FIREBASE_PROJECT_ID || "").trim() || (process.env.VITE_FIREBASE_PROJECT_ID || "").trim();
+  if (isCloudFunctionsRuntime()) {
+    return explicitFirebaseProjectId || cloudProjectId || PRODUCTION_FIREBASE_PROJECT_ID;
+  }
   const appletCfg = readValidAppletConfig();
-  return (process.env.FIREBASE_PROJECT_ID || "").trim() || (process.env.VITE_FIREBASE_PROJECT_ID || "").trim() || appletCfg.projectId || (process.env.GOOGLE_CLOUD_PROJECT || "").trim() || (process.env.GCP_PROJECT || "").trim() || "appmuncomputerorg";
+  return explicitFirebaseProjectId || appletCfg.projectId || cloudProjectId || PRODUCTION_FIREBASE_PROJECT_ID;
 }
 function resolveFirestoreDatabaseId(serviceProjectId) {
   const envDb = (process.env.FIREBASE_DATABASE_ID || process.env.VITE_FIREBASE_DATABASE_ID || "").trim();
@@ -42718,7 +42772,7 @@ function shouldUseApplicationDefaultCredentials() {
     return (process.env.FIREBASE_USE_ADC || "").trim().toLowerCase() === "true";
   }
   return Boolean(
-    (process.env.GOOGLE_APPLICATION_CREDENTIALS || "").trim() || (process.env.FIREBASE_USE_ADC || "").trim().toLowerCase() === "true" || process.env.FIRESTORE_EMULATOR_HOST
+    (process.env.GOOGLE_APPLICATION_CREDENTIALS || "").trim() || (process.env.FIREBASE_USE_ADC || "").trim().toLowerCase() === "true" || process.env.FIRESTORE_EMULATOR_HOST || isCloudFunctionsRuntime()
   );
 }
 function ensureFirebaseAdminInitialized() {
@@ -42747,7 +42801,7 @@ function ensureFirebaseAdminInitialized() {
   cachedServiceAccount = serviceAccount;
   const useAdc = !serviceAccount && shouldUseApplicationDefaultCredentials();
   const saProjectId = serviceAccount?.project_id || serviceAccount?.projectId || "";
-  const expectedConfiguredProjectId = (process.env.FIREBASE_PROJECT_ID || "").trim() || (process.env.VITE_FIREBASE_PROJECT_ID || "").trim() || saProjectId || readValidAppletConfig().projectId || "";
+  const expectedConfiguredProjectId = (process.env.FIREBASE_PROJECT_ID || "").trim() || (process.env.VITE_FIREBASE_PROJECT_ID || "").trim() || saProjectId || (isCloudFunctionsRuntime() ? resolveDefaultProjectId() : readValidAppletConfig().projectId) || "";
   const alignmentCheck = validateAdminTargetProjectAlignment(
     saProjectId,
     expectedConfiguredProjectId
@@ -52040,7 +52094,7 @@ function buildDomainOps(domain, stores) {
       collectArrayDocs(ops, "refunds", erp.refunds, (r) => String(r.refundId || r.id));
       collectArrayDocs(ops, "expenses", erp.expenses, (e) => String(e.voucherNo || e.id));
       collectArrayDocs(ops, "income", erp.incomeVouchers, (v) => String(v.incomeNo || v.id));
-      collectArrayDocs(ops, "feedbacks", erp.feedbacks, (f) => `FB-${String(f.id)}`);
+      collectArrayDocs(ops, "feedbacks", erp.feedbacks, (f) => getFeedbackFirestoreDocId(String(f.id)));
       collectArrayDocs(
         ops,
         "notifications",
@@ -57007,7 +57061,7 @@ function registerAuthRoutes(deps) {
           verifiedAt: null
         });
         const freshCaptcha = issueSvgCaptcha(store);
-        return res.status(502).json({
+        return res.status(424).json({
           success: false,
           message: smsResult.detail || "Failed to send Fast2SMS OTP.",
           data: {
@@ -59305,6 +59359,9 @@ var UniversalReferenceEngine = class {
   setFirestoreAdapter(adapter) {
     this.firestoreAdapter = adapter;
   }
+  hasFirestoreAdapter() {
+    return this.firestoreAdapter !== null;
+  }
   getRegistry() {
     return REF_PREFIX_REGISTRY;
   }
@@ -59377,6 +59434,11 @@ var UniversalReferenceEngine = class {
     return false;
   }
   allocateSync(prefixOrType, opts = {}) {
+    if (this.firestoreAdapter && !opts.insideTransaction) {
+      throw new Error(
+        "Reference engine: Firestore adapter is attached; synchronous in-memory allocation is forbidden. Use async allocate() or createRecordWithTransaction()."
+      );
+    }
     const entry = resolveAllocatablePrefix(prefixOrType);
     const cleanKey = typeof opts.idempotencyKey === "string" ? opts.idempotencyKey.trim() : "";
     if (cleanKey) {
@@ -59422,9 +59484,14 @@ var UniversalReferenceEngine = class {
     const entry = resolveAllocatablePrefix(prefixOrType);
     return this.withLock(async () => {
       if (this.firestoreAdapter) {
+        const memFloor = this.counters.get(entry.prefix) ?? 0n;
+        const reqFloor = opts.minSerial && opts.minSerial > 0n ? opts.minSerial : 0n;
+        const effectiveMinSerial = reqFloor > memFloor ? reqFloor : memFloor;
         const res = await this.firestoreAdapter.allocateInTransaction(entry, {
           date: opts.date ?? /* @__PURE__ */ new Date(),
-          ...opts.idempotencyKey ? { idempotencyKey: opts.idempotencyKey } : {}
+          ...opts.idempotencyKey ? { idempotencyKey: opts.idempotencyKey } : {},
+          ...opts.actorUserId ? { actorUserId: opts.actorUserId } : {},
+          ...effectiveMinSerial > 0n ? { minSerial: effectiveMinSerial } : {}
         });
         const parsed = parseUniversalRef(res.referenceNo);
         if (!parsed) {
@@ -59435,7 +59502,7 @@ var UniversalReferenceEngine = class {
           this.counters.set(entry.prefix, parsed.serialNumber);
         }
         this.issued.add(res.referenceNo);
-        if (opts.idempotencyKey) {
+        if (opts.idempotencyKey && opts.idempotencyKey.trim()) {
           this.idempotency.set(`${entry.prefix}::${opts.idempotencyKey.trim()}`, res);
         }
         return res;
@@ -59457,7 +59524,11 @@ var UniversalReferenceEngine = class {
     this.issued.add(candidate);
     return candidate;
   }
-  async allocateAtomicTransactionId(date = /* @__PURE__ */ new Date()) {
+  async allocateAtomicTransactionId(date = /* @__PURE__ */ new Date(), opts = {}) {
+    if (this.isNewReferenceEnabled("TX")) {
+      const allocated = await this.allocate("TX", { ...opts, date });
+      return allocated.referenceNo;
+    }
     return this.withLock(async () => this.allocateAtomicTransactionIdSync(date));
   }
   /**
@@ -59468,11 +59539,102 @@ var UniversalReferenceEngine = class {
    * 4. If persistFn throws, rolls back counter, issued set, and idempotency entry -> ZERO gaps.
    */
   async createRecord(prefixOrType, data, persistFn, opts = {}) {
+    const entry = resolveAllocatablePrefix(prefixOrType);
+    if (this.firestoreAdapter) {
+      if (entry.gapless) {
+        throw new Error(
+          `Reference engine: gapless prefix "${entry.prefix}" requires createRecordWithTransaction() when Firestore adapter is active so counter reservation and record save share one transaction.`
+        );
+      }
+      const ref = await this.allocate(entry.prefix, opts);
+      const record = await persistFn(
+        {
+          ...data,
+          referenceNo: ref.referenceNo,
+          refFy: ref.fy,
+          refCreatedAtIst: ref.createdAtIst
+        },
+        ref
+      );
+      return { ref, record };
+    }
     return this.withLock(async () => {
       const snapshot = this.exportState();
-      const ref = this.allocateSync(prefixOrType, { ...opts, insideTransaction: true });
+      const ref = this.allocateSync(entry.prefix, { ...opts, insideTransaction: true });
       try {
         const record = await persistFn(
+          {
+            ...data,
+            referenceNo: ref.referenceNo,
+            refFy: ref.fy,
+            refCreatedAtIst: ref.createdAtIst
+          },
+          ref
+        );
+        return { ref, record };
+      } catch (err) {
+        this.restoreState(snapshot);
+        throw err;
+      }
+    });
+  }
+  /**
+   * Canonical transaction-bound creator for gapless financial documents (and any record needing
+   * atomic number reservation + document save in the SAME Firestore transaction).
+   * - When a Firestore adapter is attached, MUST execute through createRecordInTransaction()
+   *   and NEVER fall back to in-memory or Date.now() numbering.
+   * - On idempotencyKey replay, returns the existing reference without incrementing the counter
+   *   or re-writing the target record.
+   * - If persistInTx throws, the entire Firestore transaction rolls back (zero gaps).
+   */
+  async createRecordWithTransaction(prefixOrType, data, persistInTx, opts = {}) {
+    const entry = resolveAllocatablePrefix(prefixOrType);
+    if (this.firestoreAdapter) {
+      if (typeof this.firestoreAdapter.createRecordInTransaction !== "function") {
+        throw new Error(
+          `Reference engine: attached Firestore adapter does not implement createRecordInTransaction() required for "${entry.prefix}".`
+        );
+      }
+      const res = await this.firestoreAdapter.createRecordInTransaction(
+        entry,
+        data,
+        persistInTx,
+        {
+          date: opts.date ?? /* @__PURE__ */ new Date(),
+          ...opts.idempotencyKey ? { idempotencyKey: opts.idempotencyKey } : {},
+          ...opts.actorUserId ? { actorUserId: opts.actorUserId } : {},
+          ...opts.onReplay ? { onReplay: opts.onReplay } : {}
+        }
+      );
+      const parsed = parseUniversalRef(res.ref.referenceNo);
+      if (!parsed) {
+        throw new Error(`Reference engine: Firestore adapter returned invalid ref "${res.ref.referenceNo}".`);
+      }
+      const prev = this.counters.get(entry.prefix) ?? 0n;
+      if (parsed.serialNumber > prev) {
+        this.counters.set(entry.prefix, parsed.serialNumber);
+      }
+      this.issued.add(res.ref.referenceNo);
+      if (opts.idempotencyKey && opts.idempotencyKey.trim()) {
+        this.idempotency.set(`${entry.prefix}::${opts.idempotencyKey.trim()}`, res.ref);
+      }
+      return res;
+    }
+    return this.withLock(async () => {
+      const cleanKey = typeof opts.idempotencyKey === "string" ? opts.idempotencyKey.trim() : "";
+      if (cleanKey) {
+        const existing = this.idempotency.get(`${entry.prefix}::${cleanKey}`);
+        if (existing) {
+          const replayRef = { ...existing, idempotentReplay: true };
+          const replayRecord = opts.onReplay ? await opts.onReplay(null, replayRef) : void 0;
+          return { ref: replayRef, record: replayRecord };
+        }
+      }
+      const snapshot = this.exportState();
+      const ref = this.allocateSync(entry.prefix, { ...opts, insideTransaction: true });
+      try {
+        const record = await persistInTx(
+          null,
           {
             ...data,
             referenceNo: ref.referenceNo,
@@ -59623,7 +59785,7 @@ var DocumentSequenceGenerator = class {
     this.issued.add(code);
     return code;
   }
-  async allocateNext(docType, prefix, date = /* @__PURE__ */ new Date()) {
+  async allocateNext(docType, prefix, date = /* @__PURE__ */ new Date(), opts = {}) {
     let release;
     const wait = this.lock;
     this.lock = new Promise((r) => {
@@ -59631,6 +59793,11 @@ var DocumentSequenceGenerator = class {
     });
     await wait;
     try {
+      if (this.universal.isNewReferenceEnabled(docType)) {
+        const ref = await this.universal.allocate(docType, { ...opts, date });
+        this.issued.add(ref.referenceNo);
+        return ref.referenceNo;
+      }
       return this.allocateNextSync(docType, prefix, date);
     } finally {
       release();
@@ -59656,7 +59823,7 @@ var DocumentSequenceGenerator = class {
     this.issued.add(txnId);
     return txnId;
   }
-  async allocateAtomicTransactionId(date = /* @__PURE__ */ new Date()) {
+  async allocateAtomicTransactionId(date = /* @__PURE__ */ new Date(), opts = {}) {
     let release;
     const wait = this.lock;
     this.lock = new Promise((r) => {
@@ -59664,7 +59831,9 @@ var DocumentSequenceGenerator = class {
     });
     await wait;
     try {
-      return this.allocateAtomicTransactionIdSync(date);
+      const txnId = await this.universal.allocateAtomicTransactionId(date, opts);
+      this.issued.add(txnId);
+      return txnId;
     } finally {
       release();
     }
@@ -61812,7 +61981,27 @@ function registerPhase03Routes(app, securityStore, p3, requireAuth, persistSecur
       return apiFail(res, "Invalid document type.", 422);
     }
     const prefix = p3.globalConfig.prefixes[docType] || (docType === "APPOINTMENT" ? "MAP" : "DOC");
-    const generatedNumber = await p3.docSequence.allocateNext(docType, prefix);
+    let generatedNumber;
+    if (p3.docSequence.universal.isNewReferenceEnabled(docType)) {
+      const bodyIdem = typeof req.body?.idempotencyKey === "string" ? req.body.idempotencyKey.trim() : "";
+      const headerIdem = typeof req.headers["idempotency-key"] === "string" && req.headers["idempotency-key"].trim() || typeof req.headers["x-idempotency-key"] === "string" && req.headers["x-idempotency-key"].trim() || "";
+      try {
+        const allocated = await p3.docSequence.universal.allocate(docType, {
+          idempotencyKey: bodyIdem || headerIdem || void 0,
+          actorUserId: actor.userId
+        });
+        generatedNumber = allocated.referenceNo;
+      } catch (err) {
+        const status = err instanceof Error && "statusCode" in err && typeof err.statusCode === "number" ? err.statusCode : 503;
+        return apiFail(
+          res,
+          err instanceof Error ? err.message : "Unable to allocate universal reference number from Firestore.",
+          status
+        );
+      }
+    } else {
+      generatedNumber = await p3.docSequence.allocateNext(docType, prefix);
+    }
     return apiOk(res, {
       docType,
       generatedNumber,
@@ -68604,6 +68793,161 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
         return fail(res, "Forbidden: only Admin can override customer sequence floor.", 403, void 0, "FORBIDDEN_MIN_SEQUENCE");
       }
     }
+    if (p3.docSequence.universal.isNewReferenceEnabled("CU")) {
+      if (idemKey) {
+        const existingMem = customerReservationIdempotencyMap.get(idemKey);
+        if (existingMem) {
+          if (existingMem.actorUserId && existingMem.actorUserId !== actor.userId) {
+            return fail(res, "Idempotency key cannot be reused by a different operator.", 409, void 0, "IDEMPOTENCY_KEY_ACTOR_MISMATCH");
+          }
+          if (existingMem.payloadHash && existingMem.payloadHash !== payloadHash) {
+            return fail(res, "Idempotency key was already used with different customer registration details.", 409, void 0, "IDEMPOTENCY_KEY_PAYLOAD_MISMATCH");
+          }
+        }
+      }
+      const useFirestoreResv = isFirestoreReservationActive();
+      const idempDocId = idemKey ? buildReservationIdempDocId(idemKey) : "";
+      let firestoreForResv = null;
+      if (useFirestoreResv) {
+        firestoreForResv = await requireAdminFirestore("customers/reserve-id");
+        if (idempDocId) {
+          const existingSnap = await firestoreForResv.collection(CUSTOMER_RESERVATION_IDEMP_COLLECTION).doc(idempDocId).get();
+          if (existingSnap.exists) {
+            const existing = existingSnap.data();
+            if (existing.actorUserId && existing.actorUserId !== actor.userId) {
+              return fail(res, "Idempotency key cannot be reused by a different operator.", 409, void 0, "IDEMPOTENCY_KEY_ACTOR_MISMATCH");
+            }
+            if (existing.payloadHash && existing.payloadHash !== payloadHash) {
+              return fail(res, "Idempotency key was already used with different customer registration details.", 409, void 0, "IDEMPOTENCY_KEY_PAYLOAD_MISMATCH");
+            }
+            const existingCid = String(existing.customerId || "").trim();
+            if (existingCid) {
+              const existingRefNo = deriveCustomerReferenceNo(existingCid, String(existing.referenceNo || ""));
+              const alreadyCommitted2 = existing.status === "COMMITTED" || Boolean(existing.committedCustomerId) || erp.customers.some((c) => c.customerId === existingCid);
+              return ok(
+                res,
+                {
+                  customerId: existingCid,
+                  referenceNo: existingRefNo,
+                  status: alreadyCommitted2 ? "COMMITTED" : "RESERVED",
+                  correlationId,
+                  replayed: true
+                },
+                `Replayed reserved Customer ID ${existingCid}.`
+              );
+            }
+          }
+        }
+      }
+      let allocatedCu;
+      try {
+        allocatedCu = await p3.docSequence.universal.allocate("CU", {
+          idempotencyKey: idemKey || void 0,
+          actorUserId: actor.userId,
+          ...minSeqNormalized && minSeqNormalized > 0 ? { minSerial: BigInt(minSeqNormalized) } : {}
+        });
+      } catch (err) {
+        const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
+        const code = err instanceof FirestorePersistenceError ? err.code : "REFERENCE_STORE_UNAVAILABLE";
+        const message2 = err instanceof Error ? err.message : "Unable to allocate Customer ID from central reference generator. Nothing was saved.";
+        logReservationEvent("RESERVE_UNIVERSAL_FAILED", {
+          correlationId,
+          actorUserId: actor.userId,
+          idempotencyKey: idemKey,
+          outcome: `ERROR_${status}`,
+          errorCode: code,
+          durationMs: Date.now() - startedAt
+        });
+        return fail(res, message2, status, void 0, code);
+      }
+      const customerId2 = allocatedCu.referenceNo;
+      const referenceNo2 = deriveCustomerReferenceNo(customerId2);
+      const alreadyCommitted = erp.customers.some((c) => c.customerId === customerId2) || customerReservationIdempotencyMap.get(idemKey)?.status === "COMMITTED";
+      const finalStatus = alreadyCommitted ? "COMMITTED" : "RESERVED";
+      if (useFirestoreResv && firestoreForResv) {
+        const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+        await assertRequiredAdminFirestoreWrite(
+          "customers/reserve-id",
+          async () => {
+            const batch = firestoreForResv.batch();
+            batch.set(
+              firestoreForResv.collection(CUSTOMER_RESERVATIONS_COLLECTION).doc(customerId2),
+              {
+                customerId: customerId2,
+                referenceNo: referenceNo2,
+                idempotencyDocId: idempDocId || null,
+                payloadHash,
+                actorUserId: actor.userId,
+                status: finalStatus,
+                committedCustomerId: finalStatus === "COMMITTED" ? customerId2 : null,
+                correlationId,
+                createdAt: nowIso,
+                updatedAt: nowIso
+              },
+              { merge: true }
+            );
+            if (idempDocId) {
+              batch.set(
+                firestoreForResv.collection(CUSTOMER_RESERVATION_IDEMP_COLLECTION).doc(idempDocId),
+                {
+                  idempotencyDocId: idempDocId,
+                  customerId: customerId2,
+                  referenceNo: referenceNo2,
+                  payloadHash,
+                  actorUserId: actor.userId,
+                  status: finalStatus,
+                  committedCustomerId: finalStatus === "COMMITTED" ? customerId2 : null,
+                  correlationId,
+                  createdAt: nowIso,
+                  updatedAt: nowIso
+                },
+                { merge: true }
+              );
+            }
+            await batch.commit();
+          },
+          { timeoutMs: 25e3, maxRetries: 1 }
+        );
+      }
+      if (finalStatus === "RESERVED") {
+        reservedCustomerIds.add(customerId2);
+      } else {
+        reservedCustomerIds.delete(customerId2);
+      }
+      if (idemKey) {
+        customerReservationIdempotencyMap.set(idemKey, {
+          customerId: customerId2,
+          referenceNo: referenceNo2,
+          payloadHash,
+          actorUserId: actor.userId,
+          status: finalStatus,
+          committedCustomerId: finalStatus === "COMMITTED" ? customerId2 : null,
+          correlationId,
+          createdAt: Date.now()
+        });
+      }
+      logReservationEvent(allocatedCu.idempotentReplay ? "RESERVE_IDEMPOTENT_REPLAY" : "RESERVE_ALLOCATED_UNIVERSAL", {
+        correlationId,
+        actorUserId: actor.userId,
+        idempotencyKey: idemKey,
+        customerId: customerId2,
+        status: finalStatus,
+        outcome: "OK_200",
+        replayed: allocatedCu.idempotentReplay,
+        durationMs: Date.now() - startedAt
+      });
+      return ok(
+        res,
+        {
+          customerId: customerId2,
+          referenceNo: referenceNo2,
+          status: finalStatus,
+          correlationId,
+          ...allocatedCu.idempotentReplay ? { replayed: true } : {}
+        },
+        allocatedCu.idempotentReplay ? `Replayed reserved Customer ID ${customerId2}.` : `Reserved Customer ID ${customerId2}.`
+      );
+    }
     const useFirestore = isFirestoreReservationActive();
     if (useFirestore) {
       const firestore = await requireAdminFirestore("customers/reserve-id");
@@ -69220,7 +69564,9 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
           let customerId;
           if (requestedReservedId) {
             const seqMatch = /^MCC-(\d{4}-\d{2})-(\d{6})$/.exec(requestedReservedId);
-            if (!seqMatch) {
+            const parsedCu = parseUniversalRef(requestedReservedId);
+            const isValidCu = Boolean(parsedCu && parsedCu.prefix === "CU");
+            if (!seqMatch && !isValidCu) {
               throw new HttpValidationError("Invalid reservedCustomerId format.", 422, "INVALID_RESERVED_ID");
             }
             if (erp.customers.some((c) => c.customerId === requestedReservedId)) {
@@ -69274,7 +69620,18 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
               allocatedReserved = true;
             }
             customerId = requestedReservedId;
-            p3.docSequence.seed("CUSTOMER", "MCC", seqMatch[1], Number(seqMatch[2]));
+            if (seqMatch) {
+              p3.docSequence.seed("CUSTOMER", "MCC", seqMatch[1], Number(seqMatch[2]));
+            } else if (parsedCu && parsedCu.prefix === "CU") {
+              p3.docSequence.universal.seedCounter("CU", parsedCu.serialNumber);
+            }
+          } else if (p3.docSequence.universal.isNewReferenceEnabled("CU")) {
+            const cuIdemKey = extractReservationIdempotencyKey(req) || void 0;
+            const allocatedCu = await p3.docSequence.universal.allocate("CU", {
+              idempotencyKey: cuIdemKey,
+              actorUserId: actor.userId
+            });
+            customerId = allocatedCu.referenceNo;
           } else {
             customerId = await p3.docSequence.allocateNext("CUSTOMER", "MCC");
           }
@@ -71043,7 +71400,17 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
               errors: rowErrors
             });
             if (commit === true && rowErrors.length === 0) {
-              const customerId = await p3.docSequence.allocateNext("CUSTOMER", "MCC");
+              let customerId;
+              if (p3.docSequence.universal.isNewReferenceEnabled("CU")) {
+                const bulkIdemKey = extractReservationIdempotencyKey(req);
+                const allocatedCu = await p3.docSequence.universal.allocate("CU", {
+                  idempotencyKey: bulkIdemKey ? `${bulkIdemKey}:row:${i + 1}` : void 0,
+                  actorUserId: actor.userId
+                });
+                customerId = allocatedCu.referenceNo;
+              } else {
+                customerId = await p3.docSequence.allocateNext("CUSTOMER", "MCC");
+              }
               const referenceNo = deriveCustomerReferenceNo(customerId);
               const now = (/* @__PURE__ */ new Date()).toISOString();
               const bulkCustomer = {
@@ -72975,7 +73342,17 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
               );
             }
           }
-          const applicationNo = await p3.docSequence.allocateNext("APPLICATION", p3.globalConfig.prefixes.APPLICATION);
+          let applicationNo;
+          if (p3.docSequence.universal.isNewReferenceEnabled("AP")) {
+            const appIdemKey = extractReservationIdempotencyKey(req) || void 0;
+            const allocatedApp = await p3.docSequence.universal.allocate("AP", {
+              idempotencyKey: appIdemKey,
+              actorUserId: actor.userId
+            });
+            applicationNo = allocatedApp.referenceNo;
+          } else {
+            applicationNo = await p3.docSequence.allocateNext("APPLICATION", p3.globalConfig.prefixes.APPLICATION);
+          }
           createdAppNo = applicationNo;
           const fy = p3.docSequence.getCurrentFinancialYear();
           const now = (/* @__PURE__ */ new Date()).toISOString();
@@ -73231,7 +73608,10 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
             const invoiceNo = validatedInitialPayAmtPaise >= finalNetPayablePaise ? await p3.docSequence.allocateNext("INVOICE", p3.globalConfig.prefixes.INVOICE) : void 0;
             const initialPaymentRecord = {
               id: erp.nextNumericId("payment"),
-              transactionId: await p3.docSequence.allocateAtomicTransactionId(),
+              transactionId: await p3.docSequence.allocateAtomicTransactionId(/* @__PURE__ */ new Date(), {
+                idempotencyKey: extractReservationIdempotencyKey(req) ? `${extractReservationIdempotencyKey(req)}:pay` : void 0,
+                actorUserId: actor.userId
+              }),
               receiptNo,
               invoiceNo,
               applicationNo,
@@ -73464,8 +73844,18 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
                 pvcShareRatio === 1 ? createdPaymentRecord.amount : round23(createdPaymentRecord.amount * pvcShareRatio)
               )
             ) : 0;
+            let allocatedPvcOrderId;
+            if (p3.docSequence.universal.isNewReferenceEnabled("PO")) {
+              const intakeIdemKey = extractReservationIdempotencyKey(req) || void 0;
+              const allocatedPvc = await p3.docSequence.universal.allocate("PO", {
+                idempotencyKey: intakeIdemKey ? `${intakeIdemKey}:pvc` : void 0,
+                actorUserId: actor.userId
+              });
+              allocatedPvcOrderId = allocatedPvc.referenceNo;
+            }
             createdPvcOrder = cscStore.createPvcOrder(
               {
+                ...allocatedPvcOrderId ? { orderId: allocatedPvcOrderId } : {},
                 orderMode: pvcQuote.mode,
                 customerId: customer.customerId,
                 customerName: customer.fullName,
@@ -73953,7 +74343,10 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
               const invoiceNo = becomesFull ? await p3.docSequence.allocateNext("INVOICE", p3.globalConfig.prefixes.INVOICE) : void 0;
               createdPaymentRecord = {
                 id: erp.nextNumericId("payment"),
-                transactionId: await p3.docSequence.allocateAtomicTransactionId(),
+                transactionId: await p3.docSequence.allocateAtomicTransactionId(/* @__PURE__ */ new Date(), {
+                  idempotencyKey: extractReservationIdempotencyKey(req) ? `${extractReservationIdempotencyKey(req)}:draftpay` : void 0,
+                  actorUserId: actor.userId
+                }),
                 receiptNo,
                 invoiceNo,
                 applicationNo: application.applicationNo,
@@ -74759,7 +75152,7 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
     const list = canSeeAllReassign ? erp.reassignmentRequests : erp.reassignmentRequests.filter((r) => r.requestedBy === actor.userId);
     return ok(res, list);
   });
-  app.post("/api/erp/applications/:appNo/reassignment-requests", requireAuth, (req, res) => {
+  app.post("/api/erp/applications/:appNo/reassignment-requests", requireAuth, safeAsyncHandler(async (req, res) => {
     const actor = checkPerm(req, res, "applications", "EDIT");
     if (!actor) return;
     const application = erp.applications.find((a) => a.applicationNo === req.params.appNo);
@@ -74771,9 +75164,38 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
     if (!reason || String(reason).trim().length < 3) {
       return fail(res, "Reason for reassignment request is required.", 422);
     }
+    const idemKey = extractReservationIdempotencyKey(req) || void 0;
+    let requestCode;
+    if (p3.docSequence.universal.isNewReferenceEnabled("RA")) {
+      try {
+        const allocated = await p3.docSequence.universal.allocate("RA", {
+          idempotencyKey: idemKey,
+          actorUserId: actor.userId
+        });
+        if (allocated.idempotentReplay) {
+          const existing = erp.reassignmentRequests.find((r) => r.requestCode === allocated.referenceNo);
+          if (existing) {
+            return ok(res, existing, "Reassignment request already submitted (idempotent replay).", 200);
+          }
+        }
+        requestCode = allocated.referenceNo;
+      } catch (err) {
+        const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
+        const code = err instanceof FirestorePersistenceError ? err.code : "REFERENCE_STORE_UNAVAILABLE";
+        return fail(
+          res,
+          err instanceof Error ? err.message : "Central reference generator is unavailable for Reassignment Request (RA). Nothing was saved.",
+          status,
+          void 0,
+          code
+        );
+      }
+    } else {
+      requestCode = `REASS-${String(erp.reassignmentRequests.length + 1).padStart(4, "0")}`;
+    }
     const reqItem = {
       id: erp.nextNumericId("reassignReq"),
-      requestCode: `REASS-${String(erp.reassignmentRequests.length + 1).padStart(4, "0")}`,
+      requestCode,
       applicationNo: application.applicationNo,
       requestedBy: actor.userId,
       currentStaffId: application.assignedStaffId,
@@ -74797,7 +75219,7 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
       ipAddress: getClientIp(req)
     });
     return ok(res, reqItem, "Reassignment request submitted for Manager/Admin review.", 201);
-  });
+  }));
   app.post("/api/erp/reassignment-requests/:requestCode/review", requireAuth, (req, res) => {
     const actor = req.authUser;
     if (!securityStore.hasPermission(actor, "applications", "APPROVE")) {
@@ -75395,7 +75817,7 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
       throw err;
     }
   }));
-  app.post("/api/erp/applications/:appNo/cancellation-requests", requireAuth, (req, res) => {
+  app.post("/api/erp/applications/:appNo/cancellation-requests", requireAuth, safeAsyncHandler(async (req, res) => {
     const actor = checkPerm(req, res, "applications", "EDIT");
     if (!actor) return;
     const application = erp.applications.find((a) => a.applicationNo === req.params.appNo);
@@ -75405,9 +75827,38 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
     if (!reason || String(reason).trim().length < 4) {
       return fail(res, "Cancellation reason is mandatory.", 422);
     }
+    const idemKey = extractReservationIdempotencyKey(req) || void 0;
+    let requestCode;
+    if (p3.docSequence.universal.isNewReferenceEnabled("CN")) {
+      try {
+        const allocated = await p3.docSequence.universal.allocate("CN", {
+          idempotencyKey: idemKey,
+          actorUserId: actor.userId
+        });
+        if (allocated.idempotentReplay) {
+          const existing = erp.cancellationRequests.find((c) => c.requestCode === allocated.referenceNo);
+          if (existing) {
+            return ok(res, existing, "Cancellation request already submitted (idempotent replay).", 200);
+          }
+        }
+        requestCode = allocated.referenceNo;
+      } catch (err) {
+        const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
+        const code = err instanceof FirestorePersistenceError ? err.code : "REFERENCE_STORE_UNAVAILABLE";
+        return fail(
+          res,
+          err instanceof Error ? err.message : "Central reference generator is unavailable for Cancellation Request (CN). Nothing was saved.",
+          status,
+          void 0,
+          code
+        );
+      }
+    } else {
+      requestCode = `CANC-${String(erp.cancellationRequests.length + 1).padStart(4, "0")}`;
+    }
     const reqItem = {
       id: erp.nextNumericId("cancelReq"),
-      requestCode: `CANC-${String(erp.cancellationRequests.length + 1).padStart(4, "0")}`,
+      requestCode,
       applicationNo: application.applicationNo,
       reason: sanitizeText(String(reason)),
       requestedBy: actor.userId,
@@ -75419,7 +75870,7 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
     };
     erp.cancellationRequests.unshift(reqItem);
     return ok(res, reqItem, "Cancellation request submitted for Manager/Admin review.", 201);
-  });
+  }));
   app.post("/api/erp/cancellation-requests/:requestCode/review", requireAuth, safeAsyncHandler(async (req, res) => {
     const actor = req.authUser;
     if (!securityStore.hasPermission(actor, "applications", "APPROVE")) {
@@ -75757,7 +76208,11 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
             reminderIds: removedReminders.map((r) => r.reminderId),
             paymentAuditIds: removedPaymentAudits.map((l) => l.auditId),
             incomeNos: linkedIncome.map((v) => v.incomeNo),
-            feedbackDocIds: removedFeedbacks.map((f) => `FB-${String(f.id)}`),
+            feedbackDocIds: removedFeedbacks.flatMap((f) => {
+              const rawId = String(f.id);
+              const canonicalDocId = getFeedbackFirestoreDocId(rawId);
+              return canonicalDocId === rawId ? [rawId] : [canonicalDocId, rawId];
+            }),
             notificationDocIds: removedNotifications.map((n) => `NOTIF-${String(n.id)}`),
             pvcOrderIds: Array.from(pvcOrderIdSet),
             voucherNos: removedVoucherNos
@@ -76110,7 +76565,10 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
           const paymentNumId = erp.nextNumericId("payment");
           const payment = {
             id: paymentNumId,
-            transactionId: await p3.docSequence.allocateAtomicTransactionId(),
+            transactionId: await p3.docSequence.allocateAtomicTransactionId(/* @__PURE__ */ new Date(), {
+              idempotencyKey: extractReservationIdempotencyKey(req) || void 0,
+              actorUserId: actor.userId
+            }),
             receiptNo,
             invoiceNo,
             applicationNo: application.applicationNo,
@@ -77103,7 +77561,29 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
             }
           }
           const now = (/* @__PURE__ */ new Date()).toISOString();
-          const correctionId = await p3.docSequence.allocateNext("PAYMENT_CORRECTION", "MCPC");
+          const corrIdemKey = extractReservationIdempotencyKey(req) || void 0;
+          let correctionId;
+          if (p3.docSequence.universal.isNewReferenceEnabled("PC")) {
+            const allocatedCorr = await p3.docSequence.universal.allocate("PC", {
+              idempotencyKey: corrIdemKey,
+              actorUserId: actor.userId
+            });
+            if (allocatedCorr.idempotentReplay) {
+              const existingCorr = erp.paymentCorrections.find(
+                (c) => c.correctionId === allocatedCorr.referenceNo
+              );
+              if (existingCorr) {
+                return {
+                  correction: existingCorr,
+                  payment,
+                  application: enrichApplication(application, true)
+                };
+              }
+            }
+            correctionId = allocatedCorr.referenceNo;
+          } else {
+            correctionId = await p3.docSequence.allocateNext("PAYMENT_CORRECTION", "MCPC");
+          }
           createdCorrectionId = correctionId;
           const refundMethod = ["Cash", "UPI", "Bank Transfer", "Original Mode"].includes(refundMethodRaw) ? refundMethodRaw : "Original Mode";
           const status = canApproveDirectly ? "Approved" : "Pending";
@@ -78154,7 +78634,7 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
     });
     return ok(res, filtered);
   });
-  app.post("/api/erp/feedback", requireAuth, (req, res) => {
+  app.post("/api/erp/feedback", requireAuth, safeAsyncHandler(async (req, res) => {
     const actor = req.authUser;
     const b = req.body ?? {};
     const linkedCustomer = actor.role === "CUSTOMER" ? resolveLinkedErpCustomerForActor(erp, actor) : b.customerId ? erp.customers.find((c) => c.customerId === String(b.customerId).trim() && !c.deletedAt) : erp.customers.find(
@@ -78320,8 +78800,38 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
     }
     const serviceCompletionDate = b.serviceCompletionDate ? sanitizeText(String(b.serviceCompletionDate)).slice(0, 24) : appRef?.actualCompletionDate || appRef?.updatedAt || now.slice(0, 10);
     const waDigits = String(b.whatsapp || "").replace(/\D/g, "").slice(-10);
-    const fbId = erp.nextNumericId("feedback");
-    const feedbackNo = `FB-${now.slice(0, 4)}-${String(fbId).padStart(5, "0")}`;
+    let feedbackNo;
+    if (p3.docSequence.universal.isNewReferenceEnabled("FD")) {
+      try {
+        const fbIdemKey = extractReservationIdempotencyKey(req) || void 0;
+        const allocatedFd = await p3.docSequence.universal.allocate("FD", {
+          idempotencyKey: fbIdemKey,
+          actorUserId: actor.userId
+        });
+        feedbackNo = allocatedFd.referenceNo;
+        if (allocatedFd.idempotentReplay) {
+          const existingFb = erp.feedbacks.find(
+            (f) => f.feedbackNo === feedbackNo || f.id === feedbackNo
+          );
+          if (existingFb) {
+            return ok(res, existingFb, `Feedback ${feedbackNo} already saved (idempotent replay).`, 200);
+          }
+        }
+      } catch (err) {
+        const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
+        const code = err instanceof FirestorePersistenceError ? err.code : "REFERENCE_STORE_UNAVAILABLE";
+        return fail(
+          res,
+          err instanceof Error ? err.message : "Unable to allocate Feedback ID from central reference generator. Nothing was saved.",
+          status,
+          void 0,
+          code
+        );
+      }
+    } else {
+      const fbId = erp.nextNumericId("feedback");
+      feedbackNo = `FB-${now.slice(0, 4)}-${String(fbId).padStart(5, "0")}`;
+    }
     const record = {
       id: feedbackNo,
       feedbackNo,
@@ -78360,7 +78870,7 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
       ipAddress: getClientIp(req)
     });
     return ok(res, record, `Feedback ${feedbackNo} saved.`, 201);
-  });
+  }));
   app.post("/api/erp/feedback/tokens", requireAuth, (req, res) => {
     const actor = req.authUser;
     if (actor.role === "CUSTOMER" || !securityStore.hasPermission(actor, "applications", "VIEW") && !securityStore.hasPermission(actor, "customers", "VIEW")) {
@@ -78564,10 +79074,32 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
         if (Number.isFinite(v) && v >= 1 && v <= 5) ratingBreakdown[k] = Math.round(v);
       }
     }
+    let feedbackNo;
+    if (p3.docSequence.universal.isNewReferenceEnabled("FD")) {
+      try {
+        const fbIdemKey = extractReservationIdempotencyKey(req) || (doc.tokenId ? `feedback-token:${doc.tokenId}` : void 0);
+        const allocatedFd = await p3.docSequence.universal.allocate("FD", {
+          idempotencyKey: fbIdemKey,
+          actorUserId: "PUBLIC_TOKEN"
+        });
+        feedbackNo = allocatedFd.referenceNo;
+      } catch (err) {
+        const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
+        const code = err instanceof FirestorePersistenceError ? err.code : "REFERENCE_STORE_UNAVAILABLE";
+        return fail(
+          res,
+          err instanceof Error ? err.message : "Unable to allocate Feedback ID from central reference generator. Nothing was saved.",
+          status,
+          void 0,
+          code
+        );
+      }
+    } else {
+      const fbId = erp.nextNumericId("feedback");
+      feedbackNo = `FB-${now.slice(0, 4)}-${String(fbId).padStart(5, "0")}`;
+    }
     doc.claimed = true;
     doc.claimedAt = now;
-    const fbId = erp.nextNumericId("feedback");
-    const feedbackNo = `FB-${now.slice(0, 4)}-${String(fbId).padStart(5, "0")}`;
     const record = {
       id: feedbackNo,
       feedbackNo,
@@ -78655,9 +79187,7 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
   });
   app.patch("/api/erp/feedback/:id", requireAuth, (req, res) => {
     const actor = req.authUser;
-    const target = erp.feedbacks.find(
-      (f) => f.id === req.params.id || f.feedbackNo === req.params.id
-    );
+    const target = erp.feedbacks.find((f) => matchesFeedbackIdentifier(f, req.params.id));
     if (!target) return fail(res, "Feedback record not found.", 404);
     const canModerateFeedback = actor.role !== "CUSTOMER" && securityStore.hasFeedbackRewardsPermission(actor, "feedback_rewards.moderate");
     if (actor.role === "CUSTOMER") {
@@ -78763,9 +79293,7 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
     if (actor.role === "CUSTOMER" || !securityStore.hasFeedbackRewardsPermission(actor, "feedback_rewards.moderate")) {
       return fail(res, "Forbidden: Missing permission to update feedback review status.", 403);
     }
-    const target = erp.feedbacks.find(
-      (f) => f.id === req.params.id || f.feedbackNo === req.params.id
-    );
+    const target = erp.feedbacks.find((f) => matchesFeedbackIdentifier(f, req.params.id));
     if (!target) return fail(res, "Feedback record not found.", 404);
     const nextReviewed = typeof req.body?.reviewed === "boolean" ? req.body.reviewed : !target.reviewed;
     target.reviewed = nextReviewed;
@@ -79064,7 +79592,7 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
       return { ok: true, rootFolder, ownerSeg };
     }
     if (rootFolder === "applications") {
-      const candidateAppNo = segments[2] && ownerSeg && /^MCC-/i.test(ownerSeg) ? segments[2] : ownerSeg;
+      const candidateAppNo = segments[2] && ownerSeg && isAnyCustomerId(ownerSeg) ? segments[2] : ownerSeg;
       const linkedApp = candidateAppNo ? erp.applications.find(
         (a) => a.applicationNo === candidateAppNo && !a.archivedAt && !a.deletedAt && !erp.deletedApplicationNos.has(a.applicationNo)
       ) : void 0;
@@ -79075,7 +79603,7 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
           message: "Application not found for storage upload."
         };
       }
-      if (linkedApp && segments[2] && ownerSeg && /^MCC-/i.test(ownerSeg) && linkedApp.customerId !== ownerSeg) {
+      if (linkedApp && segments[2] && ownerSeg && isAnyCustomerId(ownerSeg) && linkedApp.customerId !== ownerSeg) {
         return {
           ok: false,
           status: 403,
@@ -79674,7 +80202,7 @@ function registerWbsedclRoutes(app, erpStore, requireAuth) {
       data: disabledSlab
     });
   });
-  app.post("/api/wbsedcl/pay", requireAuth, (req, res) => {
+  app.post("/api/wbsedcl/pay", requireAuth, async (req, res) => {
     erpStore.ensureWbsedclSlabsSeeded();
     const {
       customerId,
@@ -79732,9 +80260,36 @@ function registerWbsedclRoutes(app, erpStore, requireAuth) {
     const pricing = computeWbsedclPricing(erpStore.phase03Store.wbsedclSlabConfig, bill);
     const now = (/* @__PURE__ */ new Date()).toISOString();
     const p3Seq = erpStore.phase03Store.docSequence;
-    const transactionId = p3Seq.allocateAtomicTransactionIdSync();
-    const receiptNo = p3Seq.allocateNextSync("RECEIPT", erpStore.phase03Store.globalConfig.prefixes.RECEIPT);
     const actor = req.authUser?.userId || "SYSTEM";
+    const headerIdemKey = String(req.headers?.["idempotency-key"] || "").trim();
+    const effectiveIdemKey = cleanKey || headerIdemKey || void 0;
+    let transactionId;
+    try {
+      transactionId = await p3Seq.allocateAtomicTransactionId(/* @__PURE__ */ new Date(), {
+        idempotencyKey: effectiveIdemKey,
+        actorUserId: actor
+      });
+    } catch (err) {
+      const status = err && typeof err === "object" && "statusCode" in err && typeof err.statusCode === "number" ? err.statusCode : 503;
+      const message2 = err instanceof Error ? err.message : "Central reference generator is unavailable for transaction allocation. Nothing was saved.";
+      return res.status(status).json({
+        success: false,
+        message: message2,
+        data: null,
+        code: "REFERENCE_STORE_UNAVAILABLE"
+      });
+    }
+    if (effectiveIdemKey) {
+      const replay = erpStore.wbsedclTransactions.find((t) => t.transactionId === transactionId);
+      if (replay) {
+        return res.json({
+          success: true,
+          message: "Idempotent replay: transaction already processed.",
+          data: replay
+        });
+      }
+    }
+    const receiptNo = p3Seq.allocateNextSync("RECEIPT", erpStore.phase03Store.globalConfig.prefixes.RECEIPT);
     const txRecord = {
       transactionId,
       receiptNo,
@@ -80387,7 +80942,29 @@ function registerPaymentRecoveryRoutes(app, securityStore, erp, requireAuth) {
         const delta = roundMoney(correctedPaid - prevState.cumulativePaid);
         const now = (/* @__PURE__ */ new Date()).toISOString();
         const todayKolkata = getKolkataDateStr(now);
-        const correctionId = makeShortId("PCOR");
+        let correctionId;
+        if (erp.phase03Store.docSequence.universal.isNewReferenceEnabled("PC")) {
+          const allocatedPc = await erp.phase03Store.docSequence.universal.allocate("PC", {
+            idempotencyKey: idempotencyKey || void 0,
+            actorUserId: actor.userId
+          });
+          if (allocatedPc.idempotentReplay) {
+            const existingPc = erp.paymentCorrections.find(
+              (c) => c.correctionId === allocatedPc.referenceNo
+            );
+            if (existingPc) {
+              return {
+                correction: existingPc,
+                financialState: prevState,
+                row: buildRowForApp(application, todayKolkata),
+                replayed: true
+              };
+            }
+          }
+          correctionId = allocatedPc.referenceNo;
+        } else {
+          correctionId = makeShortId("PCOR");
+        }
         const linkedTransactionIds = [];
         let correctionType = "STATUS_RECONCILED";
         const paymentMethod = VALID_PAYMENT_METHODS.includes(String(b.paymentMethod)) ? String(b.paymentMethod) : "Cash";
@@ -80404,8 +80981,17 @@ function registerPaymentRecoveryRoutes(app, securityStore, erp, requireAuth) {
           );
           if (correctedPaid <= 9e-3) {
             correctionType = "FULL_REVERSAL";
+            const allocatedRevIds = [];
             for (const orig of activePayments) {
-              const revId = `REV-${Date.now()}-${erp.nextNumericId("payment")}`;
+              const revId = await erp.phase03Store.docSequence.allocateAtomicTransactionId(/* @__PURE__ */ new Date(), {
+                idempotencyKey: idempotencyKey ? `${idempotencyKey}:rev:${orig.transactionId}` : void 0,
+                actorUserId: actor.userId
+              });
+              allocatedRevIds.push(revId);
+            }
+            for (let idx = 0; idx < activePayments.length; idx += 1) {
+              const orig = activePayments[idx];
+              const revId = allocatedRevIds[idx];
               orig.isReversed = true;
               orig.reversedAt = now;
               orig.reversedBy = actor.userId;
@@ -80459,7 +81045,10 @@ function registerPaymentRecoveryRoutes(app, securityStore, erp, requireAuth) {
             }
           } else {
             correctionType = "PARTIAL_REVERSAL";
-            const revId = `ADJ-${Date.now()}-${erp.nextNumericId("payment")}`;
+            const revId = await erp.phase03Store.docSequence.allocateAtomicTransactionId(/* @__PURE__ */ new Date(), {
+              idempotencyKey: idempotencyKey ? `${idempotencyKey}:rev` : void 0,
+              actorUserId: actor.userId
+            });
             linkedTransactionIds.push(revId);
             if (activePayments[0]) {
               linkedTransactionIds.push(activePayments[0].transactionId);
@@ -80494,7 +81083,10 @@ function registerPaymentRecoveryRoutes(app, securityStore, erp, requireAuth) {
           }
         } else if (delta > 9e-3) {
           correctionType = "ADJUSTMENT_UP";
-          const payId = `TXN-COR-${Date.now()}-${erp.nextNumericId("payment")}`;
+          const payId = await erp.phase03Store.docSequence.allocateAtomicTransactionId(/* @__PURE__ */ new Date(), {
+            idempotencyKey: idempotencyKey ? `${idempotencyKey}:pay` : void 0,
+            actorUserId: actor.userId
+          });
           linkedTransactionIds.push(payId);
           const corPay = {
             id: erp.nextNumericId("payment"),
@@ -80732,8 +81324,14 @@ function registerPaymentRecoveryRoutes(app, securityStore, erp, requireAuth) {
           row: buildRowForApp(application, todayKolkata)
         };
       });
+      if (result.replayed) {
+        return ok2(res, result, "Payment correction already saved (idempotent replay).", 200);
+      }
       return ok2(res, result, "Payment correction saved with full audit trail.");
     } catch (err) {
+      if (err instanceof FirestorePersistenceError) {
+        return fail2(res, err.message, err.statusCode, err.code);
+      }
       const e = err;
       return fail2(res, e.message || "Payment correction failed.", e.status || 400, e.code);
     }
@@ -80793,7 +81391,21 @@ function registerPaymentRecoveryRoutes(app, securityStore, erp, requireAuth) {
         }
         const now = (/* @__PURE__ */ new Date()).toISOString();
         const todayKolkata = getKolkataDateStr(now);
-        const txnId = `TXN-REC-${Date.now()}-${erp.nextNumericId("payment")}`;
+        const txnId = await erp.phase03Store.docSequence.allocateAtomicTransactionId(/* @__PURE__ */ new Date(), {
+          idempotencyKey: idempotencyKey || void 0,
+          actorUserId: actor.userId
+        });
+        if (idempotencyKey) {
+          const replayPayment = erp.payments.find((p) => p.transactionId === txnId);
+          if (replayPayment) {
+            return {
+              payment: replayPayment,
+              financialState: prevState,
+              row: buildRowForApp(application, todayKolkata),
+              replayed: true
+            };
+          }
+        }
         const customer = erp.customers.find((c) => c.customerId === application.customerId);
         const paySeq = erp.nextNumericId("payment");
         const receiptNo = await erp.phase03Store.docSequence.allocateNext(
@@ -83277,7 +83889,8 @@ var CscStore = class _CscStore {
       throw new Error("Advance payment cannot exceed Grand Total.");
     }
     const now = (/* @__PURE__ */ new Date()).toISOString();
-    const orderId = this.nextPvcOrderId(input.orderMode);
+    const suppliedOrderId = typeof input.orderId === "string" ? input.orderId.trim() : "";
+    const orderId = suppliedOrderId || this.nextPvcOrderId(input.orderMode);
     const invoiceNo = `INV-${orderId}`;
     const orderDate = input.orderDate ? sanitizeText(input.orderDate) : now.slice(0, 10);
     const cappedAdvance = round2(Math.min(grandTotal, advancePayment));
@@ -83906,7 +84519,8 @@ var CscStore = class _CscStore {
       throw new Error(`Advance payment \u20B9${advancePayment} cannot exceed order Net Payable \u20B9${totalAmount}.`);
     }
     const now = (/* @__PURE__ */ new Date()).toISOString();
-    const orderId = this.nextOrderId();
+    const suppliedOrderId = typeof input.orderId === "string" ? input.orderId.trim() : "";
+    const orderId = suppliedOrderId || this.nextOrderId();
     const orderDate = input.orderDate ? sanitizeText(input.orderDate) : now.slice(0, 10);
     const remainingDue = round2(Math.max(0, totalAmount - advancePayment));
     const sanitizedDetails = {};
@@ -84257,7 +84871,8 @@ var CscStore = class _CscStore {
       throw new Error("Paid amount cannot exceed Total Grievance Fee.");
     }
     const now = (/* @__PURE__ */ new Date()).toISOString();
-    const trackingId = this.nextGrievanceId();
+    const providedTrackingId = String(input.trackingId ?? "").trim();
+    const trackingId = providedTrackingId || this.nextGrievanceId();
     const resolvedAreaType = input.areaType ?? linkedCust?.areaType;
     const resolvedBlockId = input.blockMunicipalityId ?? linkedCust?.blockMunicipalityId;
     const resolvedBlockName = sanitizeText(
@@ -91352,7 +91967,24 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
       }
       const prevDocSeq = structuredClone(p3.docSequence.exportState());
       const prefix = p3.globalConfig.prefixes.APPOINTMENT || "MAP";
-      const formattedAppointmentId = await p3.docSequence.allocateNext("APPOINTMENT", prefix);
+      let formattedAppointmentId;
+      if (p3.docSequence.universal.isNewReferenceEnabled("AT")) {
+        const bodyIdem = typeof req.body?.idempotencyKey === "string" ? req.body.idempotencyKey.trim() : "";
+        const headerIdem = typeof req.headers["idempotency-key"] === "string" && req.headers["idempotency-key"].trim() || typeof req.headers["x-idempotency-key"] === "string" && req.headers["x-idempotency-key"].trim() || "";
+        try {
+          const allocatedAt = await p3.docSequence.universal.allocate("AT", {
+            idempotencyKey: bodyIdem || headerIdem || void 0,
+            actorUserId: "PUBLIC_PORTAL"
+          });
+          formattedAppointmentId = allocatedAt.referenceNo;
+        } catch (err) {
+          const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
+          const msg = err instanceof Error ? err.message : "Unable to allocate Appointment ID from central reference generator. Nothing was saved.";
+          return { errorStatus: status, errorMessage: msg };
+        }
+      } else {
+        formattedAppointmentId = await p3.docSequence.allocateNext("APPOINTMENT", prefix);
+      }
       const financialYear = p3.docSequence.getCurrentFinancialYear();
       const tokenAlloc = erp.allocateNextDailyToken(appointmentDate);
       const trackingToken2 = generateToken(18);
@@ -93124,7 +93756,24 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
       }
       const prefix = p3.globalConfig.prefixes.APPOINTMENT || "MAP";
       const prevDocSeq = structuredClone(p3.docSequence.exportState());
-      const formattedAppointmentId = await p3.docSequence.allocateNext("APPOINTMENT", prefix);
+      let formattedAppointmentId;
+      if (p3.docSequence.universal.isNewReferenceEnabled("AT")) {
+        const bodyIdem = typeof req.body?.idempotencyKey === "string" ? req.body.idempotencyKey.trim() : "";
+        const headerIdem = typeof req.headers["idempotency-key"] === "string" && req.headers["idempotency-key"].trim() || typeof req.headers["x-idempotency-key"] === "string" && req.headers["x-idempotency-key"].trim() || "";
+        try {
+          const allocatedAt = await p3.docSequence.universal.allocate("AT", {
+            idempotencyKey: bodyIdem || headerIdem || void 0,
+            actorUserId: actor.userId
+          });
+          formattedAppointmentId = allocatedAt.referenceNo;
+        } catch (err) {
+          const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
+          const msg = err instanceof Error ? err.message : "Unable to allocate Appointment ID from central reference generator. Nothing was saved.";
+          return { errorStatus: status, errorMessage: msg };
+        }
+      } else {
+        formattedAppointmentId = await p3.docSequence.allocateNext("APPOINTMENT", prefix);
+      }
       const financialYear = p3.docSequence.getCurrentFinancialYear();
       const tokenAlloc = erp.allocateNextDailyToken(appointmentDate);
       const trackingToken2 = generateToken(18);
@@ -94776,7 +95425,24 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
       }
       const prefix = p3.globalConfig.prefixes.APPOINTMENT || "MAP";
       const prevDocSeq = structuredClone(p3.docSequence.exportState());
-      const formattedAppointmentId = await p3.docSequence.allocateNext("APPOINTMENT", prefix);
+      let formattedAppointmentId;
+      if (p3.docSequence.universal.isNewReferenceEnabled("AT")) {
+        const bodyIdem = typeof req.body?.idempotencyKey === "string" ? req.body.idempotencyKey.trim() : "";
+        const headerIdem = typeof req.headers["idempotency-key"] === "string" && req.headers["idempotency-key"].trim() || typeof req.headers["x-idempotency-key"] === "string" && req.headers["x-idempotency-key"].trim() || "";
+        try {
+          const allocatedAt = await p3.docSequence.universal.allocate("AT", {
+            idempotencyKey: bodyIdem || headerIdem || void 0,
+            actorUserId: actor.userId
+          });
+          formattedAppointmentId = allocatedAt.referenceNo;
+        } catch (err) {
+          const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
+          const msg = err instanceof Error ? err.message : "Unable to allocate Appointment ID from central reference generator. Nothing was saved.";
+          return { errorStatus: status, errorMessage: msg };
+        }
+      } else {
+        formattedAppointmentId = await p3.docSequence.allocateNext("APPOINTMENT", prefix);
+      }
       const financialYear = p3.docSequence.getCurrentFinancialYear();
       const tokenAlloc = erp.allocateNextDailyToken(appointmentDate);
       const trackingToken2 = generateToken(18);
@@ -113005,16 +113671,47 @@ function registerCscRoutes(app, securityStore, cscStore, requireAuth, persistSec
         actorUserId: actor.userId,
         lockKey: "csc:pvc:orders:create",
         run: async () => {
+          const pvcIdemKey = String(req.headers["idempotency-key"] || body.idempotencyKey || "").trim() || void 0;
+          const pvcInput = {
+            ...body,
+            customerId: requestedCustomerId,
+            customerName: resolvedCustomerName,
+            mobile: resolvedMobile,
+            address: resolvedAddress,
+            parentApplicationId: resolvedParentAppId,
+            parentApplicationNo: resolvedParentAppNo || resolvedParentAppId,
+            maxDiscountPercent: phase03Store?.globalConfig?.maxDiscountPercent
+          };
+          if (!Array.isArray(pvcInput.items) || pvcInput.items.length === 0) {
+            throw new Error("At least one PVC card item is required.");
+          }
+          let allocatedPvcOrderId;
+          if (!phase03Store) {
+            throw new FirestorePersistenceError(
+              "Central reference generator is unavailable for PVC Order (PO) allocation. Nothing was saved.",
+              503,
+              "REFERENCE_STORE_UNAVAILABLE"
+            );
+          }
+          if (phase03Store.docSequence.universal.isNewReferenceEnabled("PO")) {
+            const allocated = await phase03Store.docSequence.universal.allocate("PO", {
+              idempotencyKey: pvcIdemKey,
+              actorUserId: actor.userId
+            });
+            allocatedPvcOrderId = allocated.referenceNo;
+            if (allocated.idempotentReplay) {
+              const existing = cscStore.pvcOrders.find(
+                (o) => o.orderId === allocated.referenceNo || o.id === allocated.referenceNo
+              );
+              if (existing) {
+                return existing;
+              }
+            }
+          }
           const created = cscStore.createPvcOrder(
             {
-              ...body,
-              customerId: requestedCustomerId,
-              customerName: resolvedCustomerName,
-              mobile: resolvedMobile,
-              address: resolvedAddress,
-              parentApplicationId: resolvedParentAppId,
-              parentApplicationNo: resolvedParentAppNo || resolvedParentAppId,
-              maxDiscountPercent: phase03Store?.globalConfig?.maxDiscountPercent
+              ...pvcInput,
+              ...allocatedPvcOrderId ? { orderId: allocatedPvcOrderId } : {}
             },
             actor
           );
@@ -113441,10 +114138,38 @@ function registerCscRoutes(app, securityStore, cscStore, requireAuth, persistSec
           } else if (reqArea) {
             resolvedOrderBlockPatch = { areaType: reqArea };
           }
+          const cscOrderIdemKey = String(req.headers["idempotency-key"] || b.idempotencyKey || "").trim() || void 0;
+          if (!Array.isArray(b.items) || b.items.length === 0) {
+            throw new Error("At least one service must be selected for an order.");
+          }
+          if (!phase03Store) {
+            throw new FirestorePersistenceError(
+              "Central reference generator is unavailable for CSC Order (CO) allocation. Nothing was saved.",
+              503,
+              "REFERENCE_STORE_UNAVAILABLE"
+            );
+          }
+          let allocatedCscOrderId;
+          if (phase03Store.docSequence.universal.isNewReferenceEnabled("CO")) {
+            const allocated = await phase03Store.docSequence.universal.allocate("CO", {
+              idempotencyKey: cscOrderIdemKey,
+              actorUserId: actor.userId
+            });
+            allocatedCscOrderId = allocated.referenceNo;
+            if (allocated.idempotentReplay) {
+              const existing = cscStore.orders.find(
+                (o) => o.orderId === allocated.referenceNo || o.id === allocated.referenceNo
+              );
+              if (existing) {
+                return existing;
+              }
+            }
+          }
           const createdOrder = cscStore.createCscOrder(
             {
               ...b,
               ...resolvedOrderBlockPatch,
+              ...allocatedCscOrderId ? { orderId: allocatedCscOrderId } : {},
               maxDiscountPercent: phase03Store?.globalConfig?.maxDiscountPercent,
               rewardPreview
             },
@@ -113804,8 +114529,54 @@ function registerCscRoutes(app, securityStore, cscStore, requireAuth, persistSec
     }
     return ok8(res, cscStore.grievances);
   });
-  app.post("/api/csc/grievances", requireAuth, (req, res) => {
+  app.post("/api/csc/grievances", requireAuth, async (req, res) => {
     const actor = req.authUser;
+    const extractGrievanceIdemKey = () => {
+      const b = req.body && typeof req.body === "object" ? req.body : {};
+      const bodyIdem = typeof b.idempotencyKey === "string" ? b.idempotencyKey.trim() : "";
+      if (bodyIdem) return bodyIdem;
+      const hIdem = typeof req.headers["idempotency-key"] === "string" && req.headers["idempotency-key"].trim() || typeof req.headers["x-idempotency-key"] === "string" && req.headers["x-idempotency-key"].trim() || "";
+      return hIdem || void 0;
+    };
+    const allocateGrievanceTrackingId = async () => {
+      if (!phase03Store) {
+        throw new FirestorePersistenceError(
+          "Central reference generator is unavailable for Grievance (GR) allocation. Nothing was saved.",
+          503,
+          "REFERENCE_STORE_UNAVAILABLE"
+        );
+      }
+      if (!phase03Store.docSequence.universal.isNewReferenceEnabled("GR")) {
+        return { trackingId: void 0, idempotentReplay: false };
+      }
+      const allocated = await phase03Store.docSequence.universal.allocate("GR", {
+        idempotencyKey: extractGrievanceIdemKey(),
+        actorUserId: actor.userId
+      });
+      return {
+        trackingId: allocated.referenceNo,
+        idempotentReplay: allocated.idempotentReplay
+      };
+    };
+    const validateGrievanceDraft = (input) => {
+      const serviceType = String(input.serviceType ?? "").trim();
+      const linkedCust = input.customerId ? cscStore.customers.find((c) => c.customerId === input.customerId) : void 0;
+      const name = String(input.customerName || linkedCust?.fullName || "").trim();
+      const mob = String(input.mobile || linkedCust?.mobile || "").trim();
+      const subj = String(input.complaintSubject || "").trim();
+      if (name.length < 2 || mob.length < 8 || subj.length < 3) {
+        throw new Error("Customer name, mobile, and complaint subject are required.");
+      }
+      if (!GRIEVANCE_SERVICE_TYPES.includes(serviceType)) {
+        throw new Error("Invalid Grievance / RTI Service Type selected.");
+      }
+      const serviceCharge = Math.max(0, Number(input.serviceCharge ?? 0));
+      const govtFee = Math.max(0, Number(input.govtFee ?? 0));
+      const paidAmount = Math.max(0, Number(input.paidAmount ?? 0));
+      if (paidAmount > serviceCharge + govtFee) {
+        throw new Error("Paid amount cannot exceed Total Grievance Fee.");
+      }
+    };
     const resolveGrievanceBlockPatch = (raw) => {
       const reqArea = normalizeBlockAreaType(raw.areaType);
       const reqBlockId = String(raw.blockMunicipalityId ?? "").trim();
@@ -113849,18 +114620,27 @@ function registerCscRoutes(app, securityStore, cscStore, requireAuth, persistSec
         const cust = resolveCustomerForPortal(actor);
         const body = req.body ?? {};
         const blockPatch = resolveGrievanceBlockPatch(body);
-        const created = cscStore.createGrievance(
-          {
-            ...req.body ?? {},
-            ...blockPatch,
-            customerId: cust?.customerId,
-            customerName: cust?.fullName || actor.fullName,
-            mobile: cust?.mobile || actor.mobile
-          },
-          actor
-        );
+        const payload = {
+          ...req.body ?? {},
+          ...blockPatch,
+          customerId: cust?.customerId,
+          customerName: cust?.fullName || actor.fullName,
+          mobile: cust?.mobile || actor.mobile
+        };
+        validateGrievanceDraft(payload);
+        const { trackingId, idempotentReplay } = await allocateGrievanceTrackingId();
+        if (idempotentReplay && trackingId) {
+          const existing = cscStore.grievances.find((g) => g.internalTrackingId === trackingId);
+          if (existing) {
+            return ok8(res, existing, "Grievance / RTI dossier already registered (idempotent replay).", 200);
+          }
+        }
+        const created = cscStore.createGrievance({ ...payload, trackingId }, actor);
         return ok8(res, created, "Grievance / RTI dossier registered.", 201);
       } catch (err) {
+        if (err instanceof FirestorePersistenceError) {
+          return fail8(res, err.message, err.statusCode);
+        }
         return fail8(res, err instanceof Error ? err.message : "Unable to create grievance.", 422);
       }
     }
@@ -113870,9 +114650,21 @@ function registerCscRoutes(app, securityStore, cscStore, requireAuth, persistSec
     try {
       const body = req.body ?? {};
       const blockPatch = resolveGrievanceBlockPatch(body);
-      const created = cscStore.createGrievance({ ...req.body ?? {}, ...blockPatch }, actor);
+      const payload = { ...req.body ?? {}, ...blockPatch };
+      validateGrievanceDraft(payload);
+      const { trackingId, idempotentReplay } = await allocateGrievanceTrackingId();
+      if (idempotentReplay && trackingId) {
+        const existing = cscStore.grievances.find((g) => g.internalTrackingId === trackingId);
+        if (existing) {
+          return ok8(res, existing, "Grievance / RTI dossier already exists (idempotent replay).", 200);
+        }
+      }
+      const created = cscStore.createGrievance({ ...payload, trackingId }, actor);
       return ok8(res, created, "Grievance / RTI dossier created.", 201);
     } catch (err) {
+      if (err instanceof FirestorePersistenceError) {
+        return fail8(res, err.message, err.statusCode);
+      }
       return fail8(res, err instanceof Error ? err.message : "Unable to create grievance.", 422);
     }
   });
@@ -114851,7 +115643,8 @@ var AnnapurnaStore = class {
     if (Array.isArray(snap.cases)) {
       this.cases = JSON.parse(JSON.stringify(snap.cases));
       for (const c of this.cases) {
-        const m = /^ANN-(\d{4}-\d{2})-(\d+)$/.exec(String(c.caseId || ""));
+        const rawCaseId = String(c.caseId || "").trim();
+        const m = /^ANN-(\d{4}-\d{2})-(\d+)$/.exec(rawCaseId);
         if (m) this.seedFyCounter(m[1], Number(m[2]));
       }
     }
@@ -116341,8 +117134,51 @@ function registerAnnapurnaRoutes(app, securityStore, annapurnaStore, requireAuth
               updatedAt: now
             };
           };
+          const anIdemKey = String(req.headers["idempotency-key"] || body.idempotencyKey || "").trim() || void 0;
+          const allocateUniversalCaseId = async () => {
+            if (!phase03Store) {
+              throw new FirestorePersistenceError(
+                "Central reference generator is unavailable for Annapurna Case (AN) allocation. Nothing was saved.",
+                503,
+                "REFERENCE_STORE_UNAVAILABLE"
+              );
+            }
+            if (!phase03Store.docSequence.universal.isNewReferenceEnabled("AN")) {
+              return null;
+            }
+            const allocated = await phase03Store.docSequence.universal.allocate("AN", {
+              idempotencyKey: anIdemKey,
+              actorUserId: actor.userId
+            });
+            if (allocated.idempotentReplay) {
+              const existing = annapurnaStore.cases.find((c) => c.caseId === allocated.referenceNo) || null;
+              if (existing) {
+                return { allocatedId: allocated.referenceNo, replayedCase: existing };
+              }
+            }
+            return { allocatedId: allocated.referenceNo, replayedCase: null };
+          };
           const persistCaseOnly = async (decorateCase) => {
             let savedCase;
+            const universalAlloc = await allocateUniversalCaseId();
+            if (universalAlloc?.replayedCase) {
+              return universalAlloc.replayedCase;
+            }
+            if (universalAlloc) {
+              const allocatedId = universalAlloc.allocatedId;
+              caseId = allocatedId;
+              savedCase = buildRecordWithCaseId(allocatedId);
+              decorateCase?.(savedCase);
+              await commitRecordRevision({
+                req,
+                collection: "annapurnaCases",
+                docId: savedCase.caseId,
+                record: savedCase,
+                actorUserId: actor.userId,
+                requireExpectedIfExisting: false
+              });
+              return savedCase;
+            }
             if (firestore && typeof firestore.runTransaction === "function") {
               await runCoordinatorProtectedDirectWrite({
                 collection: "annapurnaCases",
@@ -116570,28 +117406,45 @@ function registerAnnapurnaRoutes(app, securityStore, annapurnaStore, requireAuth
                   });
                   return prep;
                 };
+                const universalAlloc = await allocateUniversalCaseId();
+                if (universalAlloc?.replayedCase) {
+                  record = universalAlloc.replayedCase;
+                  return;
+                }
                 if (firestore && typeof firestore.runTransaction === "function") {
                   let bookedPrep = null;
                   await runCoordinatorProtectedDirectWrite({
                     collection: "annapurnaCases",
-                    docId: `fy-${fy}`,
+                    docId: universalAlloc ? universalAlloc.allocatedId : `fy-${fy}`,
                     label: "annapurnaCases/create-with-appointment-tx",
                     rawBody: req.body,
                     writeFn: () => firestore.runTransaction(async (tx) => {
-                      const seqRef = firestore.collection("sequences").doc("annapurnaSequences");
                       const capRef = firestore.collection("sequences").doc(`annapurnaSlotCap_${effectiveDate}`);
-                      const [seqSnap, capSnap] = await Promise.all([tx.get(seqRef), tx.get(capRef)]);
-                      const seqData = seqSnap.exists ? seqSnap.data() : {};
-                      const fyCounters = { ...seqData.fyCounters || {} };
-                      const memSeq = annapurnaStore.getFyCounter(fy);
-                      const fsSeq = Number(seqData.fyCounters?.[fy] || 0);
-                      const nextSeq = Math.max(memSeq, fsSeq) + 1;
-                      const nextCaseCounter = Math.max(Number(seqData.caseCounter || 0) + 1, nextSeq);
-                      const allocatedId = `ANN-${fy}-${String(nextSeq).padStart(6, "0")}`;
-                      fyCounters[fy] = nextSeq;
-                      caseId = allocatedId;
-                      annapurnaStore.seedFyCounter(fy, nextSeq);
-                      annapurnaStore.syncCaseCounter(nextCaseCounter);
+                      let allocatedId;
+                      let seqRef = null;
+                      let nextCaseCounter = 0;
+                      let fyCounters = {};
+                      let capSnap;
+                      if (universalAlloc) {
+                        allocatedId = universalAlloc.allocatedId;
+                        caseId = allocatedId;
+                        capSnap = await tx.get(capRef);
+                      } else {
+                        seqRef = firestore.collection("sequences").doc("annapurnaSequences");
+                        const [seqSnap, loadedCapSnap] = await Promise.all([tx.get(seqRef), tx.get(capRef)]);
+                        capSnap = loadedCapSnap;
+                        const seqData = seqSnap.exists ? seqSnap.data() : {};
+                        fyCounters = { ...seqData.fyCounters || {} };
+                        const memSeq = annapurnaStore.getFyCounter(fy);
+                        const fsSeq = Number(seqData.fyCounters?.[fy] || 0);
+                        const nextSeq = Math.max(memSeq, fsSeq) + 1;
+                        nextCaseCounter = Math.max(Number(seqData.caseCounter || 0) + 1, nextSeq);
+                        allocatedId = `ANN-${fy}-${String(nextSeq).padStart(6, "0")}`;
+                        fyCounters[fy] = nextSeq;
+                        caseId = allocatedId;
+                        annapurnaStore.seedFyCounter(fy, nextSeq);
+                        annapurnaStore.syncCaseCounter(nextCaseCounter);
+                      }
                       const capData = capSnap.exists ? capSnap.data() : {};
                       const txSlots = { ...capData.slots || {} };
                       const liveDayCount = Math.max(Number(capData.dayBooked || 0), slotsInfo.bookedCount);
@@ -116618,11 +117471,13 @@ function registerAnnapurnaRoutes(app, securityStore, annapurnaStore, requireAuth
                       bookedPrep = prep;
                       record = candidateCase;
                       txSlots[chosenSlot.slotStartTime] = liveSlotCount + 1;
-                      tx.set(seqRef, {
-                        caseCounter: nextCaseCounter,
-                        fyCounters,
-                        updatedAt: now
-                      });
+                      if (seqRef) {
+                        tx.set(seqRef, {
+                          caseCounter: nextCaseCounter,
+                          fyCounters,
+                          updatedAt: now
+                        });
+                      }
                       tx.set(capRef, { dayBooked: liveDayCount + 1, slots: txSlots, updatedAt: now });
                       tx.set(
                         firestore.collection("appointments").doc(prep.apptRecord.appointmentId),
@@ -116636,7 +117491,7 @@ function registerAnnapurnaRoutes(app, securityStore, annapurnaStore, requireAuth
                   });
                   createdApptRecord = bookedPrep.apptRecord;
                 } else {
-                  caseId = annapurnaStore.nextCaseId();
+                  caseId = universalAlloc ? universalAlloc.allocatedId : annapurnaStore.nextCaseId();
                   const candidateCase = buildRecordWithCaseId(caseId);
                   const prep = await applyBookingOnCaseAndPrepareAppt(caseId, candidateCase);
                   await commitRecordRevisionsAtomic({
@@ -116701,7 +117556,11 @@ function registerAnnapurnaRoutes(app, securityStore, annapurnaStore, requireAuth
           if (createdApptRecord && erpStore) {
             erpStore.appointments.unshift(createdApptRecord);
           }
-          annapurnaStore.cases.unshift(record);
+          if (!annapurnaStore.cases.some((c) => c.caseId === record.caseId)) {
+            annapurnaStore.cases.unshift(record);
+          } else {
+            return record;
+          }
           for (const entry of record.auditTrail) {
             annapurnaStore.appendAuditLog(entry);
           }
@@ -120952,7 +121811,7 @@ var UnifiedServicesStore = class {
         status: isActive ? "Active" : "Inactive",
         availability: byCsc.availability || (isActive ? "Available" : "Unavailable"),
         description: byCsc.description || "",
-        requiredDocuments: (byCsc.requiredDocs || []).map((doc, idx) => ({
+        requiredDocuments: (byCsc.requiredDocuments || []).map((doc, idx) => ({
           id: `doc-${idx + 1}`,
           name: doc,
           mandatory: true
@@ -121412,6 +122271,201 @@ function registerUnifiedServicesRoutes(app, unifiedStore, erp, resolveOptionalUs
   });
 }
 
+// server/referenceFirestoreAdapter.ts
+var import_node_crypto19 = __toESM(require("node:crypto"), 1);
+var REF_COUNTERS_COLLECTION = "ref_counters";
+var REF_IDEMPOTENCY_COLLECTION = "ref_idempotency_keys";
+function buildRefIdempotencyDocId(prefix, idempotencyKey) {
+  const cleanPrefix = String(prefix || "").trim().toUpperCase();
+  const cleanKey = String(idempotencyKey || "").trim();
+  return import_node_crypto19.default.createHash("sha256").update(`${cleanPrefix}::${cleanKey}`, "utf8").digest("hex");
+}
+function parseCounterSerialFailClosed(prefix, raw) {
+  if (raw === void 0 || raw === null) {
+    return 0n;
+  }
+  const str = typeof raw === "bigint" ? raw.toString() : String(raw).trim();
+  if (!/^\d+$/.test(str)) {
+    throw new FirestorePersistenceError(
+      `Corrupt universal reference counter for prefix "${prefix}". Allocation aborted (fail-closed; counter will NOT reset).`,
+      500,
+      "REFERENCE_COUNTER_CORRUPT"
+    );
+  }
+  return BigInt(str);
+}
+function requireTransactionalFirestore(getDb, prefix) {
+  const db = getDb();
+  if (!db || typeof db.runTransaction !== "function") {
+    throw new FirestorePersistenceError(
+      `Authoritative Firestore transaction store is unavailable for universal reference prefix "${prefix}". In-memory and Date.now() fallbacks are disabled.`,
+      503,
+      "REFERENCE_STORE_UNAVAILABLE"
+    );
+  }
+  return db;
+}
+function parseReplayDoc(entry, docId, data) {
+  const refNo = typeof data?.referenceNo === "string" ? data.referenceNo.trim() : "";
+  const parsed = parseUniversalRef(refNo);
+  if (!parsed || parsed.prefix !== entry.prefix) {
+    throw new FirestorePersistenceError(
+      `Corrupt universal reference idempotency record "${docId}" for prefix "${entry.prefix}".`,
+      500,
+      "REFERENCE_IDEMPOTENCY_CORRUPT"
+    );
+  }
+  return {
+    referenceNo: parsed.raw,
+    prefix: entry.prefix,
+    recordType: entry.recordType,
+    serial: parsed.serial,
+    fy: typeof data?.fy === "string" && data.fy ? data.fy : getAsiaKolkataTimestampParts().fy,
+    createdAtIst: typeof data?.createdAtIst === "string" && data.createdAtIst ? data.createdAtIst : getAsiaKolkataTimestampParts().isoIst,
+    gapless: entry.gapless,
+    idempotentReplay: true
+  };
+}
+function buildNextAllocation(entry, currentSerial, date, idempotencyKey, actorUserId) {
+  const nextSerial = currentSerial + 1n;
+  const referenceNo = formatUniversalRef(entry.prefix, nextSerial);
+  const parsed = parseUniversalRef(referenceNo);
+  if (!parsed || parsed.prefix !== entry.prefix) {
+    throw new FirestorePersistenceError(
+      `Generated invalid universal reference "${referenceNo}" for prefix "${entry.prefix}".`,
+      500,
+      "REFERENCE_GENERATION_INVALID"
+    );
+  }
+  const parts = getAsiaKolkataTimestampParts(date);
+  const nowUtc = date.toISOString();
+  const cleanKey = typeof idempotencyKey === "string" ? idempotencyKey.trim() : "";
+  const actor = typeof actorUserId === "string" && actorUserId.trim() ? actorUserId.trim() : void 0;
+  const ref = {
+    referenceNo: parsed.raw,
+    prefix: entry.prefix,
+    recordType: entry.recordType,
+    serial: parsed.serial,
+    fy: parts.fy,
+    createdAtIst: parts.isoIst,
+    gapless: entry.gapless,
+    ...cleanKey ? { idempotencyKey: cleanKey } : {},
+    idempotentReplay: false
+  };
+  const counterDoc = {
+    prefix: entry.prefix,
+    recordType: entry.recordType,
+    lastSerial: nextSerial.toString(),
+    lastReferenceNo: parsed.raw,
+    gapless: entry.gapless,
+    updatedAtIst: parts.isoIst,
+    updatedAt: nowUtc,
+    ...actor ? { actorUserId: actor } : {}
+  };
+  const idempDoc = cleanKey ? {
+    prefix: entry.prefix,
+    recordType: entry.recordType,
+    keyHash: buildRefIdempotencyDocId(entry.prefix, cleanKey),
+    referenceNo: parsed.raw,
+    serial: parsed.serial,
+    fy: parts.fy,
+    createdAtIst: parts.isoIst,
+    gapless: entry.gapless,
+    ...actor ? { actorUserId: actor } : {},
+    createdAt: nowUtc
+  } : null;
+  return { ref, counterDoc, idempDoc };
+}
+function createFirestoreReferenceAdapter(getDb = () => getFirebaseAdminFirestore()) {
+  return {
+    async allocateInTransaction(entry, opts) {
+      const db = requireTransactionalFirestore(getDb, entry.prefix);
+      const cleanKey = typeof opts.idempotencyKey === "string" ? opts.idempotencyKey.trim() : "";
+      const counterRef = db.collection(REF_COUNTERS_COLLECTION).doc(entry.prefix);
+      const idempRef = cleanKey ? db.collection(REF_IDEMPOTENCY_COLLECTION).doc(buildRefIdempotencyDocId(entry.prefix, cleanKey)) : null;
+      return db.runTransaction(async (tx) => {
+        const [idempSnap, counterSnap] = await Promise.all([
+          idempRef ? tx.get(idempRef) : Promise.resolve(null),
+          tx.get(counterRef)
+        ]);
+        if (idempSnap?.exists) {
+          const replay = parseReplayDoc(
+            entry,
+            idempRef.id,
+            idempSnap.data()
+          );
+          return cleanKey ? { ...replay, idempotencyKey: cleanKey } : replay;
+        }
+        const currentSerial = counterSnap.exists ? parseCounterSerialFailClosed(
+          entry.prefix,
+          counterSnap.data()?.lastSerial
+        ) : 0n;
+        const baseSerial = opts.minSerial && opts.minSerial > currentSerial ? opts.minSerial : currentSerial;
+        const { ref, counterDoc, idempDoc } = buildNextAllocation(
+          entry,
+          baseSerial,
+          opts.date,
+          cleanKey || void 0,
+          opts.actorUserId
+        );
+        tx.set(counterRef, counterDoc);
+        if (idempRef && idempDoc) {
+          tx.set(idempRef, idempDoc);
+        }
+        return ref;
+      });
+    },
+    async createRecordInTransaction(entry, data, persistInTx, opts) {
+      const db = requireTransactionalFirestore(getDb, entry.prefix);
+      const cleanKey = typeof opts.idempotencyKey === "string" ? opts.idempotencyKey.trim() : "";
+      const counterRef = db.collection(REF_COUNTERS_COLLECTION).doc(entry.prefix);
+      const idempRef = cleanKey ? db.collection(REF_IDEMPOTENCY_COLLECTION).doc(buildRefIdempotencyDocId(entry.prefix, cleanKey)) : null;
+      return db.runTransaction(async (tx) => {
+        const [idempSnap, counterSnap] = await Promise.all([
+          idempRef ? tx.get(idempRef) : Promise.resolve(null),
+          tx.get(counterRef)
+        ]);
+        if (idempSnap?.exists) {
+          const replayBase = parseReplayDoc(
+            entry,
+            idempRef.id,
+            idempSnap.data()
+          );
+          const replayRef = cleanKey ? { ...replayBase, idempotencyKey: cleanKey } : replayBase;
+          const record2 = opts.onReplay ? await opts.onReplay(tx, replayRef) : void 0;
+          return { ref: replayRef, record: record2 };
+        }
+        const currentSerial = counterSnap.exists ? parseCounterSerialFailClosed(
+          entry.prefix,
+          counterSnap.data()?.lastSerial
+        ) : 0n;
+        const { ref, counterDoc, idempDoc } = buildNextAllocation(
+          entry,
+          currentSerial,
+          opts.date,
+          cleanKey || void 0,
+          opts.actorUserId
+        );
+        const record = await persistInTx(
+          tx,
+          {
+            ...data,
+            referenceNo: ref.referenceNo,
+            refFy: ref.fy,
+            refCreatedAtIst: ref.createdAtIst
+          },
+          ref
+        );
+        tx.set(counterRef, counterDoc);
+        if (idempRef && idempDoc) {
+          tx.set(idempRef, idempDoc);
+        }
+        return { ref, record };
+      });
+    }
+  };
+}
+
 // server/persistence.ts
 function isDiskPersistenceEnabled() {
   return false;
@@ -121617,6 +122671,11 @@ function createApp(store = new SecurityStore(), options = {}) {
   const phase03Store = options.phase03Store ?? new Phase03Store();
   if (!options.phase03Store) {
     hydratePhase03IntegrationsFromDisk(phase03Store, persistedSecurity);
+  }
+  if (!phase03Store.docSequence.universal.hasFirestoreAdapter()) {
+    phase03Store.docSequence.universal.setFirestoreAdapter(
+      createFirestoreReferenceAdapter()
+    );
   }
   const erpStore = options.erpStore ?? new ErpStore(store, phase03Store);
   const financeStore = options.financeStore ?? new FinanceStore(store, phase03Store, erpStore);
@@ -123362,7 +124421,7 @@ data: ${serialized}
       if (typeof res.flushHeaders === "function") {
         res.flushHeaders();
       }
-      const clientId = import_node_crypto19.default.randomUUID();
+      const clientId = import_node_crypto20.default.randomUUID();
       sseClients.set(clientId, { res, userId: actor.userId, role: actor.role });
       res.write(
         `event: connected
@@ -123515,9 +124574,9 @@ data: ${JSON.stringify({ userId: actor.userId, role: actor.role, timestamp: (/* 
     if (!provided) {
       return apiError(res, "Missing CRON_SECRET credential.", 401);
     }
-    const expectedHash = import_node_crypto19.default.createHash("sha256").update(expectedSecret, "utf8").digest();
-    const providedHash = import_node_crypto19.default.createHash("sha256").update(provided, "utf8").digest();
-    if (!import_node_crypto19.default.timingSafeEqual(expectedHash, providedHash)) {
+    const expectedHash = import_node_crypto20.default.createHash("sha256").update(expectedSecret, "utf8").digest();
+    const providedHash = import_node_crypto20.default.createHash("sha256").update(provided, "utf8").digest();
+    if (!import_node_crypto20.default.timingSafeEqual(expectedHash, providedHash)) {
       return apiError(res, "Forbidden: Invalid CRON_SECRET.", 403);
     }
     try {

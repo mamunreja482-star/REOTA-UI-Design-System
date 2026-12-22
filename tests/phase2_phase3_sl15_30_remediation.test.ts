@@ -14,6 +14,7 @@ import { ErpStore } from '../server/erpStore.js';
 import { FinanceStore } from '../server/finance/financeStore.js';
 import { ReportStore } from '../server/reports/reportStore.js';
 import { Phase08Store } from '../server/phase08/phase08Store.js';
+import { attachMockReferenceAdapter } from './mockReferenceFirestore.js';
 import {
   runGlobalDeviceQuotaTransaction,
   setFirestoreTestAdapter,
@@ -146,6 +147,7 @@ async function startHarness(): Promise<Harness> {
   }
 
   const phase03Store = new Phase03Store();
+  attachMockReferenceAdapter(phase03Store);
   const erpStore = new ErpStore(store, phase03Store);
   const financeStore = new FinanceStore(store, phase03Store, erpStore);
   const reportStore = new ReportStore();

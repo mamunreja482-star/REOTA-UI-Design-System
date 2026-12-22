@@ -503,6 +503,8 @@ export const ServicesCatalogPage: React.FC<ServicesCatalogPageProps> = ({
   const [applyVillage, setApplyVillage] = useState('');
   const [applyFormData, setApplyFormData] = useState<Record<string, string>>({});
   const [submittingApp, setSubmittingApp] = useState(false);
+  const applyCustIdemRef = useRef<{ signature: string; key: string } | null>(null);
+  const applyAppIdemRef = useRef<{ signature: string; key: string } | null>(null);
 
   // Category & Subcategory Forms
   const [catForm, setCatForm] = useState({ name: '', description: '' });
@@ -1954,14 +1956,24 @@ export const ServicesCatalogPage: React.FC<ServicesCatalogPageProps> = ({
       return;
     }
 
+    if (submittingApp) return;
     setSubmittingApp(true);
     try {
-      const custRes = await erpApi.createCustomer({
+      const custPayload = {
         fullName: applyCustName.trim(),
         mobile: applyCustMobile.trim(),
         village: applyVillage.trim() || 'Local Area',
         district: 'Murshidabad',
-      });
+      };
+      const custSig = JSON.stringify(custPayload);
+      if (!applyCustIdemRef.current || applyCustIdemRef.current.signature !== custSig) {
+        applyCustIdemRef.current = { signature: custSig, key: `cu-cat-${crypto.randomUUID()}` };
+      }
+      const custRes = await erpApi.createCustomer(
+        { ...custPayload, idempotencyKey: applyCustIdemRef.current.key },
+        { idempotencyKey: applyCustIdemRef.current.key }
+      );
+      applyCustIdemRef.current = null;
       const firestoreCustomer = await saveNewCustomerToFirestore(custRes.data);
       const savedCustomer = upsertCachedCustomer(firestoreCustomer, { allowUntombstone: true });
       if (typeof window !== 'undefined') {
@@ -1969,12 +1981,20 @@ export const ServicesCatalogPage: React.FC<ServicesCatalogPageProps> = ({
       }
       const customerId = savedCustomer.customerId;
 
-      const appRes = await erpApi.createApplication({
+      const appPayload = {
         customerId: custRes.data.customerId,
         serviceId: applyingService.serviceId,
         formData: applyFormData,
         adminRemarks: `Applied via centralized Services Catalog workflow for ${applyingService.name}`,
+      };
+      const appSig = JSON.stringify(appPayload);
+      if (!applyAppIdemRef.current || applyAppIdemRef.current.signature !== appSig) {
+        applyAppIdemRef.current = { signature: appSig, key: `ap-cat-${crypto.randomUUID()}` };
+      }
+      const appRes = await erpApi.createApplication(appPayload, {
+        idempotencyKey: applyAppIdemRef.current.key,
       });
+      applyAppIdemRef.current = null;
 
       const savedApp = await saveApplicationToFirestore(
         { ...appRes.data, customerId },

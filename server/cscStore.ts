@@ -1151,6 +1151,7 @@ export class CscStore {
 
   public createPvcOrder(
     input: {
+      orderId?: string;
       orderMode: 'INDIVIDUAL' | 'WHOLESALE';
       customerId?: string;
       customerName?: string;
@@ -1256,7 +1257,8 @@ export class CscStore {
     }
 
     const now = new Date().toISOString();
-    const orderId = this.nextPvcOrderId(input.orderMode);
+    const suppliedOrderId = typeof input.orderId === 'string' ? input.orderId.trim() : '';
+    const orderId = suppliedOrderId || this.nextPvcOrderId(input.orderMode);
     const invoiceNo = `INV-${orderId}`;
     const orderDate = input.orderDate ? sanitizeText(input.orderDate) : now.slice(0, 10);
     const cappedAdvance = round2(Math.min(grandTotal, advancePayment));
@@ -1761,7 +1763,13 @@ export class CscStore {
 
   public collectPvcPayment(
     orderId: string,
-    input: { amount: number; paymentMethod?: string; paymentReference?: string; remarks?: string },
+    input: {
+      amount: number;
+      paymentMethod?: string;
+      paymentReference?: string;
+      remarks?: string;
+      receiptNumber?: string;
+    },
     actor: { userId: string; fullName: string }
   ): { order: PvcOrder; receipt: CscPaymentEntry } {
     assertNoForbiddenSensitiveFields(input);
@@ -1782,7 +1790,7 @@ export class CscStore {
 
     const now = new Date().toISOString();
     const receipt: CscPaymentEntry = {
-      receiptNumber: this.nextReceiptNo(),
+      receiptNumber: sanitizeText(input.receiptNumber || '') || this.nextReceiptNo(),
       orderId: order.orderId,
       orderType: 'PVC_ORDER',
       customerId: order.customerId,
@@ -1928,6 +1936,7 @@ export class CscStore {
   // ==========================================================================
   public createCscOrder(
     input: {
+      orderId?: string;
       customerId?: string;
       customerName?: string;
       mobile?: string;
@@ -1946,6 +1955,7 @@ export class CscStore {
       advancePayment?: number;
       paymentMethod?: string;
       paymentReference?: string;
+      initialReceiptNumber?: string;
       adminRemarks?: string;
       ekycMethod?: CscOrderRecord['ekycMethod'];
       ekycStatus?: CscOrderRecord['ekycStatus'];
@@ -2070,7 +2080,8 @@ export class CscStore {
     }
 
     const now = new Date().toISOString();
-    const orderId = this.nextOrderId();
+    const suppliedOrderId = typeof input.orderId === 'string' ? input.orderId.trim() : '';
+    const orderId = suppliedOrderId || this.nextOrderId();
     const orderDate = input.orderDate ? sanitizeText(input.orderDate) : now.slice(0, 10);
     const remainingDue = round2(Math.max(0, totalAmount - advancePayment));
 
@@ -2096,7 +2107,7 @@ export class CscStore {
     const payments: CscPaymentEntry[] = [];
     if (advancePayment > 0) {
       payments.push({
-        receiptNumber: this.nextReceiptNo(),
+        receiptNumber: sanitizeText(input.initialReceiptNumber || '') || this.nextReceiptNo(),
         orderId,
         orderType: 'CSC_ORDER',
         customerId: customer.customerId,
@@ -2262,6 +2273,7 @@ export class CscStore {
       paymentReference?: string;
       remarks?: string;
       isRefund?: boolean;
+      receiptNumber?: string;
     },
     actor: { userId: string; fullName: string }
   ): { order: CscOrderRecord; receipt: CscPaymentEntry } {
@@ -2282,7 +2294,7 @@ export class CscStore {
         throw new Error(`Refund ₹${amount} exceeds net paid ₹${netPaid}.`);
       }
       const receipt: CscPaymentEntry = {
-        receiptNumber: this.nextReceiptNo(),
+        receiptNumber: sanitizeText(input.receiptNumber || '') || this.nextReceiptNo(),
         orderId: order.orderId,
         orderType: 'CSC_ORDER',
         customerId: order.customerId,
@@ -2317,7 +2329,7 @@ export class CscStore {
     }
 
     const receipt: CscPaymentEntry = {
-      receiptNumber: this.nextReceiptNo(),
+      receiptNumber: sanitizeText(input.receiptNumber || '') || this.nextReceiptNo(),
       orderId: order.orderId,
       orderType: 'CSC_ORDER',
       customerId: order.customerId,
@@ -2516,6 +2528,7 @@ export class CscStore {
       pioName?: string;
       faaName?: string;
       adminRemarks?: string;
+      trackingId?: string;
     },
     actor: { userId: string; fullName: string }
   ): GrievanceRecord {
@@ -2542,7 +2555,8 @@ export class CscStore {
     }
 
     const now = new Date().toISOString();
-    const trackingId = this.nextGrievanceId();
+    const providedTrackingId = String(input.trackingId ?? '').trim();
+    const trackingId = providedTrackingId || this.nextGrievanceId();
     const resolvedAreaType = input.areaType ?? linkedCust?.areaType;
     const resolvedBlockId = input.blockMunicipalityId ?? linkedCust?.blockMunicipalityId;
     const resolvedBlockName = sanitizeText(

@@ -457,6 +457,8 @@ export const PvcPrintingPage: React.FC<PvcPrintingPageProps> = ({
   const [paymentReference, setPaymentReference] = useState(() => pvcDraft?.paymentReference || '');
   const [orderRemarks, setOrderRemarks] = useState(() => pvcDraft?.orderRemarks || '');
   const [submittingOrder, setSubmittingOrder] = useState(false);
+  const pvcOrderIdemRef = useRef<{ signature: string; key: string } | null>(null);
+  const pvcPayIdemRef = useRef<{ signature: string; key: string } | null>(null);
 
   // Order List Filter
   const [ordersFilterMode, setOrdersFilterMode] = useState<'ALL' | 'INDIVIDUAL' | 'WHOLESALE'>('ALL');
@@ -526,6 +528,7 @@ export const PvcPrintingPage: React.FC<PvcPrintingPageProps> = ({
   const onShowToastRef = useRef(onShowToast);
   onShowToastRef.current = onShowToast;
   const hasLoadedRef = useRef(false);
+  const pvcInlineCustIdemRef = useRef<{ signature: string; key: string } | null>(null);
 
   useEffect(() => {
     const hasDraft = Boolean(
@@ -1156,7 +1159,7 @@ export const PvcPrintingPage: React.FC<PvcPrintingPageProps> = ({
         if (existingMatch) {
           resolvedCustomerId = existingMatch.customerId;
         } else if (custName.trim().length >= 2 && normalized10.length === 10) {
-          const createdCustRes = await erpApi.createCustomer({
+          const pvcCustPayload = {
             fullName: custName.trim(),
             mobile: normalized10,
             whatsapp: normalized10,
@@ -1165,7 +1168,16 @@ export const PvcPrintingPage: React.FC<PvcPrintingPageProps> = ({
             country: effectiveCountry || 'India',
             pinCode: effectivePin || undefined,
             segment: 'Individual',
-          });
+          };
+          const sig = JSON.stringify(pvcCustPayload);
+          if (!pvcInlineCustIdemRef.current || pvcInlineCustIdemRef.current.signature !== sig) {
+            pvcInlineCustIdemRef.current = { signature: sig, key: `cu-pvc-${crypto.randomUUID()}` };
+          }
+          const createdCustRes = await erpApi.createCustomer(
+            { ...pvcCustPayload, idempotencyKey: pvcInlineCustIdemRef.current.key },
+            { idempotencyKey: pvcInlineCustIdemRef.current.key }
+          );
+          pvcInlineCustIdemRef.current = null;
           const savedCust = await saveNewCustomerToFirestore(createdCustRes.data);
           upsertCachedCustomer(savedCust, { allowUntombstone: true });
           setMainCustomers((prev) => [
@@ -1178,7 +1190,7 @@ export const PvcPrintingPage: React.FC<PvcPrintingPageProps> = ({
 
       const computedDiscAmount = localQuoteForBilling?.discountAmount ?? quoteDiscount;
 
-      const res = await cscApi.createPvcOrder({
+      const pvcOrderPayload = {
         orderMode,
         customerId: orderMode === 'INDIVIDUAL' ? resolvedCustomerId : undefined,
         customerName: orderMode === 'INDIVIDUAL' ? custName : undefined,
@@ -1196,7 +1208,16 @@ export const PvcPrintingPage: React.FC<PvcPrintingPageProps> = ({
         paymentMethod,
         paymentReference,
         remarks: orderRemarks,
-      });
+      };
+      const pvcOrderSig = JSON.stringify(pvcOrderPayload);
+      if (!pvcOrderIdemRef.current || pvcOrderIdemRef.current.signature !== pvcOrderSig) {
+        pvcOrderIdemRef.current = { signature: pvcOrderSig, key: `po-${crypto.randomUUID()}` };
+      }
+      const res = await cscApi.createPvcOrder(
+        { ...pvcOrderPayload, idempotencyKey: pvcOrderIdemRef.current.key },
+        { idempotencyKey: pvcOrderIdemRef.current.key }
+      );
+      pvcOrderIdemRef.current = null;
       const createdOrder: PvcOrder = res.data;
 
       const savedOrder = await savePvcOrderToFirestore(createdOrder);
@@ -1609,55 +1630,25 @@ export const PvcPrintingPage: React.FC<PvcPrintingPageProps> = ({
     }
     setSavingPayment(true);
     try {
-      let updatedOrder: PvcOrder;
-      let receiptNo = '';
-      try {
-        const res = await cscApi.collectPvcPayment(payOrder.orderId, {
+      const paySig = `${payOrder.orderId}|${amt}|${payMethod}|${payRef.trim()}`;
+      if (!pvcPayIdemRef.current || pvcPayIdemRef.current.signature !== paySig) {
+        pvcPayIdemRef.current = { signature: paySig, key: `cr-po-${crypto.randomUUID()}` };
+      }
+      const res = await cscApi.collectPvcPayment(
+        payOrder.orderId,
+        {
           amount: amt,
           paymentMethod: payMethod,
           paymentReference: payRef.trim(),
-        });
-        updatedOrder = res.data.order;
-        receiptNo = res.data.receipt.receiptNumber;
-      } catch (apiErr) {
-        const apiMsg = apiErr instanceof Error ? apiErr.message.toLowerCase() : '';
-        if (!apiMsg.includes('not found') && !apiMsg.includes('404')) throw apiErr;
-        const nowIso = new Date().toISOString();
-        receiptNo = `PVCR-${Date.now().toString(36).toUpperCase()}`;
-        const nextPaid = payOrder.totalPaid + amt;
-        const nextDue = Math.max(0, payOrder.grandTotal - nextPaid);
-        updatedOrder = {
-          ...payOrder,
-          additionalPayments: payOrder.additionalPayments + amt,
-          totalPaid: nextPaid,
-          remainingDue: nextDue,
-          paymentStatus: nextDue <= 0 ? 'Paid' : 'Partial',
-          payments: [
-            ...(payOrder.payments || []),
-            {
-              receiptNumber: receiptNo,
-              orderId: payOrder.orderId,
-              orderType: 'PVC_ORDER',
-              customerId: payOrder.shopId || payOrder.customerId || 'WALKIN',
-              customerName: payOrder.shopName || payOrder.customerName,
-              mobile: payOrder.mobile,
-              amount: amt,
-              paymentType: 'Due Collection',
-              paymentMethod: payMethod,
-              paymentReference: payRef.trim(),
-              paymentDate: nowIso.slice(0, 10),
-              operatorId: currentUser.userId,
-              operatorName: currentUser.fullName,
-              remarks: '',
-              reprintCount: 0,
-              createdAt: nowIso,
-            },
-          ],
-          updatedAt: nowIso,
-        };
-      }
+          idempotencyKey: pvcPayIdemRef.current.key,
+        },
+        { idempotencyKey: pvcPayIdemRef.current.key }
+      );
+      const updatedOrder: PvcOrder = res.data.order;
+      const receiptNo = res.data.receipt.receiptNumber;
 
       const savedOrder = await savePvcOrderToFirestore(updatedOrder);
+      pvcPayIdemRef.current = null;
       setCloudOrders((prev) => [savedOrder, ...prev.filter((o) => o.orderId !== savedOrder.orderId)]);
       onShowToast('success', 'Payment Collected & Synced', `Receipt ${receiptNo}`);
       setPayOrder(null);
@@ -1813,7 +1804,7 @@ export const PvcPrintingPage: React.FC<PvcPrintingPageProps> = ({
               with automatic combined-quantity slab and approved wholesale pricing. Direct standalone order creation here is disabled; manage delivery status, mirrored receipts, and A4 invoices below.
             </div>
             <span className="font-mono text-[11px] text-[#0D2A6C] dark:text-blue-300">
-              Sequential IDs: PVC-&lt;YYYY&gt;-&lt;6-digit&gt;
+              Universal IDs: MC-PO-&lt;9-digit&gt; (legacy PVC-&lt;YYYY&gt;-&lt;6-digit&gt; supported)
             </span>
           </div>
 

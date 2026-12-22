@@ -25,6 +25,7 @@ import {
   validateAppointmentSlotSelection,
 } from '../shared/appointmentHelpers';
 import { performFourLayerLogin, createTestUser, seedLegacyTestUser } from './testAuthHelper';
+import { attachMockReferenceAdapter } from './mockReferenceFirestore';
 
 interface HttpResult {
   status: number;
@@ -82,6 +83,7 @@ async function apiReq(
 function startTestServer() {
   const securityStore = new SecurityStore();
   const phase03Store = new Phase03Store();
+  attachMockReferenceAdapter(phase03Store);
   const erpStore = new ErpStore(securityStore, phase03Store);
   seedTestFixtures({ phase03Store, erpStore });
   const app = createApp(securityStore, {
@@ -318,7 +320,7 @@ test('Appointments: Fail-closed OTP gateway, real OTP verify, atomic confirm, QR
     assert.equal(bookRes.status, 201);
     const bookedApt = bookRes.body.data.appointment;
     const trackingToken = bookRes.body.data.trackingToken as string;
-    assert.match(bookedApt.appointmentId, /^MAP-\d{4}-\d{2}-\d{6}$/);
+    assert.match(bookedApt.appointmentId, /^MC-AT-\d{9}$/);
     assert.equal(bookedApt.tokenNumber, 'T-001');
     assert.equal(bookedApt.status, 'Confirmed');
     assert.equal(bookedApt.bookingSource, 'Public Online Booking');
@@ -835,7 +837,7 @@ test('Appointments: Complete Section 4 (Edit, Customer REF NO linking, Daily Tok
     assert.equal(createRes.status, 201);
     const apt1 = createRes.body.data.appointment;
     const slip1 = createRes.body.data.slip;
-    assert.match(apt1.appointmentId, /^MAP-\d{4}-\d{2}-\d{6}$/);
+    assert.match(apt1.appointmentId, /^MC-AT-\d{9}$/);
     assert.equal(apt1.tokenNumber, 'T-001');
     assert.equal(apt1.existingCustomerId, seededCust.customerId);
     assert.equal(apt1.referenceNumber, expectedRefNo);
@@ -1074,6 +1076,7 @@ test('Phase 2: 14-day public cap, unrestricted staff dates, Morning/Afternoon/Ev
     // Hydrate record (simulating Firestore cold-start load) into a brand-new server instance
     const sec2 = new SecurityStore();
     const p32 = new Phase03Store();
+    attachMockReferenceAdapter(p32);
     const erp2 = new ErpStore(sec2, p32);
     seedTestFixtures({ phase03Store: p32, erpStore: erp2 });
     erp2.appointments.push(structuredClone(erpStore.appointments[0]));
@@ -1108,6 +1111,7 @@ test('Phase 2: 14-day public cap, unrestricted staff dates, Morning/Afternoon/Ev
     // 6. Rate limits trigger 429 on public book & track routes when enabled
     const sec3 = new SecurityStore();
     const p33 = new Phase03Store();
+    attachMockReferenceAdapter(p33);
     const erp3 = new ErpStore(sec3, p33);
     seedTestFixtures({ phase03Store: p33, erpStore: erp3 });
     const app3 = createApp(sec3, { enableRateLimit: true, phase03Store: p33, erpStore: erp3 });

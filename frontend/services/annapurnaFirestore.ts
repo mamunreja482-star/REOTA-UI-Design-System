@@ -406,11 +406,15 @@ export const annapurnaApi = {
       body: JSON.stringify(payload),
     }),
 
-  createCase: (payload: Record<string, unknown>) =>
-    securityRequest<AnnapurnaCaseRecord>('/api/annapurna/cases', {
+  createCase: (payload: Record<string, unknown>, opts?: { idempotencyKey?: string }) => {
+    const bodyKey = typeof payload.idempotencyKey === 'string' ? payload.idempotencyKey.trim() : '';
+    const idemKey = opts?.idempotencyKey?.trim() || bodyKey;
+    return securityRequest<AnnapurnaCaseRecord>('/api/annapurna/cases', {
       method: 'POST',
+      headers: idemKey ? { 'Idempotency-Key': idemKey } : undefined,
       body: JSON.stringify(payload),
-    }),
+    });
+  },
 
   syncCustomerSnapshot: (caseId: string) =>
     securityRequest<AnnapurnaCaseRecord>(

@@ -86,6 +86,8 @@ export const CustomerPortalPage: React.FC<CustomerPortalPageProps> = ({
   const [bookSlotStart, setBookSlotStart] = useState('');
   const [bookRemarks, setBookRemarks] = useState('');
   const [bookSubmitting, setBookSubmitting] = useState(false);
+  const portalBookIdemRef = useRef<{ signature: string; key: string } | null>(null);
+  const portalGrvIdemRef = useRef<{ signature: string; key: string } | null>(null);
 
   // Self-service Reschedule Modal
   const [reschedTarget, setReschedTarget] = useState<AppointmentRecord | null>(null);
@@ -301,16 +303,24 @@ export const CustomerPortalPage: React.FC<CustomerPortalPageProps> = ({
 
   const handleSubmitPortalBook = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (bookServiceIds.length === 0 || !bookDate || !bookSlotStart) return;
+    if (bookSubmitting || bookServiceIds.length === 0 || !bookDate || !bookSlotStart) return;
     setBookSubmitting(true);
     try {
-      const res = await appointmentApi.bookMyAppointment({
+      const bookPayload = {
         serviceIds: bookServiceIds,
         serviceId: bookServiceIds[0],
         appointmentDate: bookDate,
         slotStartTime: bookSlotStart,
         remarks: bookRemarks.trim() || undefined,
+      };
+      const sig = JSON.stringify(bookPayload);
+      if (!portalBookIdemRef.current || portalBookIdemRef.current.signature !== sig) {
+        portalBookIdemRef.current = { signature: sig, key: `at-portal-${crypto.randomUUID()}` };
+      }
+      const res = await appointmentApi.bookMyAppointment(bookPayload, {
+        idempotencyKey: portalBookIdemRef.current.key,
       });
+      portalBookIdemRef.current = null;
       onShowToast(
         'success',
         'Appointment Booked',
@@ -824,16 +834,24 @@ export const CustomerPortalPage: React.FC<CustomerPortalPageProps> = ({
             onSubmit={async (e) => {
               e.preventDefault();
               try {
-                await cscApi.createGrievance({
+                const grvPayload = {
                   customerId: portal?.customer.customerId,
                   customerName: portal?.customer.fullName || currentUser.fullName,
                   mobile: portal?.customer.mobile || currentUser.mobile,
                   complaintCategory: 'Portal Citizen Support',
-                  serviceType: 'Complaint Status Tracking',
+                  serviceType: 'Complaint Status Tracking' as const,
                   department: grvDept,
                   complaintSubject: grvSubject,
                   complaintDetails: grvDetails,
+                };
+                const sig = JSON.stringify(grvPayload);
+                if (!portalGrvIdemRef.current || portalGrvIdemRef.current.signature !== sig) {
+                  portalGrvIdemRef.current = { signature: sig, key: `gr-portal-${crypto.randomUUID()}` };
+                }
+                await cscApi.createGrievance(grvPayload, {
+                  idempotencyKey: portalGrvIdemRef.current.key,
                 });
+                portalGrvIdemRef.current = null;
                 onShowToast('success', 'Grievance / Support Ticket Submitted');
                 setGrvSubject('');
                 setGrvDetails('');

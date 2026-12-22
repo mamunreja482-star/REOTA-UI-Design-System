@@ -601,6 +601,7 @@ export function MunComputerApp() {
   const activePageRef = useRef<PageKey>(activePage);
   const lastSessionCheckAtRef = useRef<number>(0);
   const loadedWorkspaceKeyRef = useRef<string | null>(null);
+  const appCreateCustIdemRef = useRef<{ signature: string; key: string } | null>(null);
   currentUserRef.current = currentUser;
   activePageRef.current = activePage;
 
@@ -2239,29 +2240,50 @@ export function MunComputerApp() {
     try {
       await waitForFirebaseAuthReady();
 
-      const reserved = await erpApi.reserveCustomerId({
+      const custSig = JSON.stringify({
         fullName: payload.fullName,
-        mobile: payload.phone,
-        village: 'Mamudpur',
+        phone: payload.phone,
+        email: payload.email,
+        segment: payload.segment,
       });
+      if (!appCreateCustIdemRef.current || appCreateCustIdemRef.current.signature !== custSig) {
+        appCreateCustIdemRef.current = { signature: custSig, key: `cu-app-${crypto.randomUUID()}` };
+      }
+      const cuIdemKey = appCreateCustIdemRef.current.key;
+
+      const reserved = await erpApi.reserveCustomerId(
+        {
+          fullName: payload.fullName,
+          mobile: payload.phone,
+          village: 'Mamudpur',
+          idempotencyKey: cuIdemKey,
+        },
+        { idempotencyKey: cuIdemKey }
+      );
       const allocated = await ensureFirestoreUniqueCustomerAllocation({
         candidateId: reserved.data.customerId,
         referenceNo: reserved.data.referenceNo,
         mobile: payload.phone,
+        idempotencyKey: cuIdemKey,
       });
 
-      const res = await erpApi.createCustomer({
-        reservedCustomerId: allocated.customerId,
-        referenceNo: allocated.referenceNo,
-        fullName: payload.fullName,
-        mobile: payload.phone,
-        whatsapp: payload.phone,
-        email: payload.email,
-        segment: payload.segment,
-        village: 'Mamudpur',
-        district: 'Murshidabad',
-        country: 'India',
-      });
+      const res = await erpApi.createCustomer(
+        {
+          reservedCustomerId: allocated.customerId,
+          referenceNo: allocated.referenceNo,
+          fullName: payload.fullName,
+          mobile: payload.phone,
+          whatsapp: payload.phone,
+          email: payload.email,
+          segment: payload.segment,
+          village: 'Mamudpur',
+          district: 'Murshidabad',
+          country: 'India',
+          idempotencyKey: cuIdemKey,
+        },
+        { idempotencyKey: cuIdemKey }
+      );
+      appCreateCustIdemRef.current = null;
       createdApiCustomerId = res.data.customerId;
       const savedCustomer = upsertCachedCustomer(await saveNewCustomerToFirestore(res.data), {
         allowUntombstone: true,

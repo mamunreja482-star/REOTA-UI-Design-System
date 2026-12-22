@@ -465,27 +465,33 @@ export const cscApi = {
     return apiRequest<PvcOrder[]>('/api/csc/pvc/orders');
   },
 
-  createPvcOrder(payload: {
-    orderMode: 'INDIVIDUAL' | 'WHOLESALE';
-    customerId?: string;
-    customerName?: string;
-    mobile?: string;
-    shopId?: string;
-    address?: string;
-    country?: string;
-    pinCode?: string;
-    items: Array<{ cardTypeId: string; quantity: number }>;
-    discountType?: 'FLAT' | 'PERCENT';
-    discountValue?: number;
-    discountAmount?: number;
-    discountReason?: string;
-    advancePayment?: number;
-    paymentMethod?: string;
-    paymentReference?: string;
-    remarks?: string;
-  }) {
+  createPvcOrder(
+    payload: {
+      orderMode: 'INDIVIDUAL' | 'WHOLESALE';
+      customerId?: string;
+      customerName?: string;
+      mobile?: string;
+      shopId?: string;
+      address?: string;
+      country?: string;
+      pinCode?: string;
+      items: Array<{ cardTypeId: string; quantity: number }>;
+      discountType?: 'FLAT' | 'PERCENT';
+      discountValue?: number;
+      discountAmount?: number;
+      discountReason?: string;
+      advancePayment?: number;
+      paymentMethod?: string;
+      paymentReference?: string;
+      remarks?: string;
+      idempotencyKey?: string;
+    },
+    opts?: { idempotencyKey?: string }
+  ) {
+    const idemKey = opts?.idempotencyKey?.trim() || payload.idempotencyKey?.trim() || '';
     return apiRequest<PvcOrder>('/api/csc/pvc/orders', {
       method: 'POST',
+      headers: idemKey ? { 'Idempotency-Key': idemKey } : undefined,
       body: JSON.stringify(payload),
     });
   },
@@ -496,12 +502,21 @@ export const cscApi = {
 
   collectPvcPayment(
     orderId: string,
-    payload: { amount: number; paymentMethod: string; paymentReference?: string; remarks?: string }
+    payload: {
+      amount: number;
+      paymentMethod: string;
+      paymentReference?: string;
+      remarks?: string;
+      idempotencyKey?: string;
+    },
+    opts?: { idempotencyKey?: string }
   ) {
+    const idemKey = opts?.idempotencyKey?.trim() || payload.idempotencyKey?.trim() || '';
     return apiRequest<{ order: PvcOrder; receipt: CscPaymentEntry }>(
       `/api/csc/pvc/orders/${encodeURIComponent(orderId)}/payments`,
       {
         method: 'POST',
+        headers: idemKey ? { 'Idempotency-Key': idemKey } : undefined,
         body: JSON.stringify(payload),
       }
     );
@@ -534,35 +549,41 @@ export const cscApi = {
     return apiRequest<CscOrderRecord[]>(`/api/csc/orders${qs ? `?${qs}` : ''}`);
   },
 
-  createCscOrder(payload: {
-    customerId?: string;
-    customerName: string;
-    mobile: string;
-    address?: string;
-    district?: string;
-    areaType?: 'Rural' | 'Urban';
-    blockMunicipalityId?: string;
-    blockOrMunicipality?: string;
-    items: Array<{ serviceId: string; quantity: number }>;
-    discountType?: 'FLAT' | 'PERCENT';
-    discountValue?: number;
-    discountAmount?: number;
-    discountReason?: string;
-    applicationDetails?: Record<string, string>;
-    advancePayment?: number;
-    paymentMethod?: string;
-    paymentReference?: string;
-    adminRemarks?: string;
-    ekycMethod?: CscOrderRecord['ekycMethod'];
-    ekycStatus?: CscOrderRecord['ekycStatus'];
-    externalAckNo?: string;
-    pmjayDetails?: CscOrderRecord['pmjayDetails'];
-    mmsbyDetails?: CscOrderRecord['mmsbyDetails'];
-    npciDetails?: CscOrderRecord['npciDetails'];
-    cyberCrimeDetails?: CscOrderRecord['cyberCrimeDetails'];
-  }) {
+  createCscOrder(
+    payload: {
+      customerId?: string;
+      customerName: string;
+      mobile: string;
+      address?: string;
+      district?: string;
+      areaType?: 'Rural' | 'Urban';
+      blockMunicipalityId?: string;
+      blockOrMunicipality?: string;
+      items: Array<{ serviceId: string; quantity: number }>;
+      discountType?: 'FLAT' | 'PERCENT';
+      discountValue?: number;
+      discountAmount?: number;
+      discountReason?: string;
+      applicationDetails?: Record<string, string>;
+      advancePayment?: number;
+      paymentMethod?: string;
+      paymentReference?: string;
+      adminRemarks?: string;
+      ekycMethod?: CscOrderRecord['ekycMethod'];
+      ekycStatus?: CscOrderRecord['ekycStatus'];
+      externalAckNo?: string;
+      pmjayDetails?: CscOrderRecord['pmjayDetails'];
+      mmsbyDetails?: CscOrderRecord['mmsbyDetails'];
+      npciDetails?: CscOrderRecord['npciDetails'];
+      cyberCrimeDetails?: CscOrderRecord['cyberCrimeDetails'];
+      idempotencyKey?: string;
+    },
+    opts?: { idempotencyKey?: string }
+  ) {
+    const idemKey = opts?.idempotencyKey?.trim() || payload.idempotencyKey?.trim() || '';
     return apiRequest<CscOrderRecord>('/api/csc/orders', {
       method: 'POST',
+      headers: idemKey ? { 'Idempotency-Key': idemKey } : undefined,
       body: JSON.stringify(payload),
     });
   },
@@ -590,12 +611,16 @@ export const cscApi = {
       paymentType?: CscPaymentEntry['paymentType'];
       paymentReference?: string;
       remarks?: string;
-    }
+      idempotencyKey?: string;
+    },
+    opts?: { idempotencyKey?: string }
   ) {
+    const idemKey = opts?.idempotencyKey?.trim() || payload.idempotencyKey?.trim() || '';
     return apiRequest<{ order: CscOrderRecord; receipt: CscPaymentEntry }>(
       `/api/csc/orders/${encodeURIComponent(orderId)}/payments`,
       {
         method: 'POST',
+        headers: idemKey ? { 'Idempotency-Key': idemKey } : undefined,
         body: JSON.stringify(payload),
       }
     );
@@ -669,9 +694,12 @@ export const cscApi = {
     pioName?: string;
     faaName?: string;
     adminRemarks?: string;
-  }) {
+    idempotencyKey?: string;
+  }, opts?: { idempotencyKey?: string }) {
+    const idemKey = opts?.idempotencyKey || payload.idempotencyKey;
     return apiRequest<GrievanceRecord>('/api/csc/grievances', {
       method: 'POST',
+      headers: idemKey ? { 'Idempotency-Key': idemKey } : undefined,
       body: JSON.stringify(payload),
     });
   },

@@ -1,0 +1,199 @@
+{
+  "distributors": [],
+  "connections": [],
+  "bookings": [],
+  "bookingEvents": [],
+  "reminderRules": [
+    {
+      "ruleId": "RULE-0001",
+      "version": 1,
+      "basis": "Delivery Date",
+      "intervalDays": 25,
+      "advanceDays": 3,
+      "scope": "All Domestic",
+      "effectiveDate": "2026-12-22",
+      "reason": "Baseline default reminder rule (Delivery Date + 25 days, 3 days advance).",
+      "active": true,
+      "updatedBy": "SYSTEM_DEFAULT",
+      "updatedAt": "2026-12-22T10:51:54.409Z"
+    }
+  ],
+  "followUps": [],
+  "deliveries": [],
+  "services": [],
+  "products": [],
+  "productHistory": [],
+  "collections": [],
+  "paymentTransactions": [
+    {
+      "paymentId": "LPGPAY-000005",
+      "erpReceiptNo": "MCR-2026-27-L00005",
+      "customerId": "LPGC-TEST-1",
+      "customerName": "LPG Test User",
+      "bookingId": null,
+      "category": "Refill",
+      "amount": 950,
+      "mode": "Cash",
+      "date": "2026-12-22",
+      "remarks": "",
+      "recordedBy": "ADMIN",
+      "createdAt": "2026-12-22T10:55:14.471Z"
+    },
+    {
+      "paymentId": "LPGPAY-000004",
+      "erpReceiptNo": "MCR-2026-27-L00004",
+      "customerId": "LPGC-TEST-1",
+      "customerName": "LPG Test User",
+      "bookingId": null,
+      "category": "Refill",
+      "amount": 950,
+      "mode": "Cash",
+      "date": "2026-12-22",
+      "remarks": "",
+      "recordedBy": "ADMIN",
+      "createdAt": "2026-12-22T10:54:54.340Z"
+    },
+    {
+      "paymentId": "LPGPAY-000003",
+      "erpReceiptNo": "MCR-2026-27-L00003",
+      "customerId": "LPGC-TEST-1",
+      "customerName": "LPG Test User",
+      "bookingId": null,
+      "category": "Refill",
+      "amount": 950,
+      "mode": "Cash",
+      "date": "2026-12-22",
+      "remarks": "",
+      "recordedBy": "ADMIN",
+      "createdAt": "2026-12-22T10:53:59.515Z"
+    },
+    {
+      "paymentId": "LPGPAY-000002",
+      "erpReceiptNo": "MCR-2026-27-L00002",
+      "customerId": "LPGC-TEST-1",
+      "customerName": "LPG Test User",
+      "bookingId": null,
+      "category": "Refill",
+      "amount": 950,
+      "mode": "Cash",
+      "date": "2026-12-22",
+      "remarks": "",
+      "recordedBy": "ADMIN",
+      "createdAt": "2026-12-22T10:52:21.469Z"
+    },
+    {
+      "paymentId": "LPGPAY-000001",
+      "erpReceiptNo": "MCR-2026-27-L00001",
+      "customerId": "LPGC-TEST-1",
+      "customerName": "LPG Test User",
+      "bookingId": null,
+      "category": "Refill",
+      "amount": 950,
+      "mode": "Cash",
+      "date": "2026-12-22",
+      "remarks": "",
+      "recordedBy": "ADMIN",
+      "createdAt": "2026-12-22T10:51:54.410Z"
+    }
+  ],
+  "cashRegisters": [
+    {
+      "date": "2026-12-22",
+      "openingBalance": 0,
+      "cashReceived": 4750,
+      "otherReceipts": 0,
+      "expenses": 0,
+      "refunds": 0,
+      "bankDeposits": 0,
+      "expectedClosingCash": 4750,
+      "notes": "",
+      "updatedBy": "ADMIN",
+      "updatedAt": "2026-12-22T10:55:14.472Z"
+    }
+  ],
+  "cashClosings": [],
+  "expenses": [],
+  "notifications": [],
+  "complaints": [],
+  "aiAuditLogs": [],
+  "auditLogs": [
+    {
+      "auditId": "LPGAUD-000005",
+      "timestamp": "2026-12-22T10:55:14.472Z",
+      "actor": "ADMIN",
+      "role": "ADMIN",
+      "action": "PAYMENT_RECORDED",
+      "entity": "MCR-2026-27-L00005",
+      "summary": "Refill ₹950 via Cash",
+      "immutableLock": true
+    },
+    {
+      "auditId": "LPGAUD-000004",
+      "timestamp": "2026-12-22T10:54:54.340Z",
+      "actor": "ADMIN",
+      "role": "ADMIN",
+      "action": "PAYMENT_RECORDED",
+      "entity": "MCR-2026-27-L00004",
+      "summary": "Refill ₹950 via Cash",
+      "immutableLock": true
+    },
+    {
+      "auditId": "LPGAUD-000003",
+      "timestamp": "2026-12-22T10:53:59.516Z",
+      "actor": "ADMIN",
+      "role": "ADMIN",
+      "action": "PAYMENT_RECORDED",
+      "entity": "MCR-2026-27-L00003",
+      "summary": "Refill ₹950 via Cash",
+      "immutableLock": true
+    },
+    {
+      "auditId": "LPGAUD-000002",
+      "timestamp": "2026-12-22T10:52:21.469Z",
+      "actor": "ADMIN",
+      "role": "ADMIN",
+      "action": "PAYMENT_RECORDED",
+      "entity": "MCR-2026-27-L00002",
+      "summary": "Refill ₹950 via Cash",
+      "immutableLock": true
+    },
+    {
+      "auditId": "LPGAUD-000001",
+      "timestamp": "2026-12-22T10:51:54.410Z",
+      "actor": "ADMIN",
+      "role": "ADMIN",
+      "action": "PAYMENT_RECORDED",
+      "entity": "MCR-2026-27-L00001",
+      "summary": "Refill ₹950 via Cash",
+      "immutableLock": true
+    }
+  ],
+  "settings": {
+    "moduleEnabled": true,
+    "officialChargeDisclaimer": "Local shop assistance fees are configurable and separate from official IndianOil cylinder charges.",
+    "smsProviderConfigured": false,
+    "whatsappProviderConfigured": false,
+    "requireRefVerificationBeforeDelivery": true,
+    "updatedBy": "SYSTEM_DEFAULT",
+    "updatedAt": "2026-12-22T10:51:54.409Z"
+  },
+  "sequences": {
+    "connection": 0,
+    "booking": 0,
+    "event": 0,
+    "followUp": 0,
+    "delivery": 0,
+    "service": 0,
+    "product": 0,
+    "history": 0,
+    "collection": 0,
+    "payment": 5,
+    "closing": 0,
+    "expense": 0,
+    "notification": 0,
+    "complaint": 0,
+    "aiLog": 0,
+    "audit": 5,
+    "distributor": 0
+  }
+}

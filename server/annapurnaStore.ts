@@ -264,7 +264,8 @@ export class AnnapurnaStore {
     if (Array.isArray(snap.cases)) {
       this.cases = JSON.parse(JSON.stringify(snap.cases)) as AnnapurnaCaseRecord[];
       for (const c of this.cases) {
-        const m = /^ANN-(\d{4}-\d{2})-(\d+)$/.exec(String(c.caseId || ''));
+        const rawCaseId = String(c.caseId || '').trim();
+        const m = /^ANN-(\d{4}-\d{2})-(\d+)$/.exec(rawCaseId);
         if (m) this.seedFyCounter(m[1], Number(m[2]));
       }
     }

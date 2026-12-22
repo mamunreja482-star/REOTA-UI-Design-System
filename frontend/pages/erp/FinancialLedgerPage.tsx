@@ -249,6 +249,8 @@ export const FinancialLedgerPage: React.FC<FinancialLedgerPageProps> = ({
     };
   }, [loadFinance]);
 
+  const corrIdemRef = useRef<{ signature: string; key: string } | null>(null);
+
   useEffect(() => {
     if (!activeSessionUid) return;
     const accessOpts = {
@@ -1913,7 +1915,7 @@ export const FinancialLedgerPage: React.FC<FinancialLedgerPageProps> = ({
                 }
                 setSavingCorr(true);
                 try {
-                  const res = await erpApi.createPaymentCorrection({
+                  const corrPayload = {
                     linkedTransactionId: correctingPayment.transactionId,
                     correctionType: corrForm.correctionType,
                     adjustmentDirection:
@@ -1924,7 +1926,16 @@ export const FinancialLedgerPage: React.FC<FinancialLedgerPageProps> = ({
                     refundMethod:
                       corrForm.correctionType === 'REFUND' ? corrForm.refundMethod : undefined,
                     reason: corrForm.reason.trim(),
-                  });
+                  };
+                  const corrSig = JSON.stringify(corrPayload);
+                  if (!corrIdemRef.current || corrIdemRef.current.signature !== corrSig) {
+                    corrIdemRef.current = { signature: corrSig, key: `pc-${crypto.randomUUID()}` };
+                  }
+                  const res = await erpApi.createPaymentCorrection(
+                    { ...corrPayload, idempotencyKey: corrIdemRef.current.key },
+                    { idempotencyKey: corrIdemRef.current.key }
+                  );
+                  corrIdemRef.current = null;
                   if (res.data.payment) {
                     await savePaymentToFirestore(
                       res.data.payment,

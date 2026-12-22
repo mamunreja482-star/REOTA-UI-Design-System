@@ -116,7 +116,8 @@ export class DocumentSequenceGenerator {
   public async allocateNext(
     docType: DocumentType,
     prefix: string,
-    date = new Date()
+    date = new Date(),
+    opts: Omit<UniversalRefAllocationOptions, 'date'> = {}
   ): Promise<string> {
     let release!: () => void;
     const wait = this.lock;
@@ -126,6 +127,11 @@ export class DocumentSequenceGenerator {
     await wait;
 
     try {
+      if (this.universal.isNewReferenceEnabled(docType)) {
+        const ref = await this.universal.allocate(docType, { ...opts, date });
+        this.issued.add(ref.referenceNo);
+        return ref.referenceNo;
+      }
       return this.allocateNextSync(docType, prefix, date);
     } finally {
       release();
@@ -151,13 +157,37 @@ export class DocumentSequenceGenerator {
     }
   }
 
+  public async createRecordWithTransaction<TData extends Record<string, unknown>, TResult>(
+    prefixOrType: string,
+    data: TData,
+    persistInTx: (
+      tx: unknown,
+      payload: TData & {
+        referenceNo: string;
+        refFy: string;
+        refCreatedAtIst: string;
+      },
+      ref: AllocatedUniversalRef
+    ) => Promise<TResult> | TResult,
+    opts: UniversalRefAllocationOptions & {
+      readonly onReplay?: (tx: unknown, existingRef: AllocatedUniversalRef) => Promise<TResult> | TResult;
+    } = {}
+  ): Promise<{ ref: AllocatedUniversalRef; record: TResult }> {
+    const res = await this.universal.createRecordWithTransaction(prefixOrType, data, persistInTx, opts);
+    this.issued.add(res.ref.referenceNo);
+    return res;
+  }
+
   public allocateAtomicTransactionIdSync(date = new Date()): string {
     const txnId = this.universal.allocateAtomicTransactionIdSync(date);
     this.issued.add(txnId);
     return txnId;
   }
 
-  public async allocateAtomicTransactionId(date = new Date()): Promise<string> {
+  public async allocateAtomicTransactionId(
+    date = new Date(),
+    opts: Omit<UniversalRefAllocationOptions, 'date'> = {}
+  ): Promise<string> {
     let release!: () => void;
     const wait = this.lock;
     this.lock = new Promise((r) => {
@@ -165,7 +195,9 @@ export class DocumentSequenceGenerator {
     });
     await wait;
     try {
-      return this.allocateAtomicTransactionIdSync(date);
+      const txnId = await this.universal.allocateAtomicTransactionId(date, opts);
+      this.issued.add(txnId);
+      return txnId;
     } finally {
       release();
     }

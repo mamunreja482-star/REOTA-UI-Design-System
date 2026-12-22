@@ -16,6 +16,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { attachMockReferenceAdapter } from './mockReferenceFirestore';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -124,6 +125,7 @@ test('Public booking Step 1 OTP: sends with NO services, rejects invalid mobiles
   await withMockedFast2Sms(async ({ capturedOtps, originalFetch }) => {
     const securityStore = new SecurityStore();
     const phase03Store = new Phase03Store();
+    attachMockReferenceAdapter(phase03Store);
     const erpStore = new ErpStore(securityStore, phase03Store);
     seedTestFixtures({ phase03Store, erpStore });
     configureMockSms(phase03Store);

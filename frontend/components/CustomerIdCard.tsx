@@ -1,4 +1,4 @@
-import { deriveCustomerReferenceNo } from '../../shared/referenceRegistry';
+import { deriveCustomerReferenceNo, parseUniversalRef } from '../../shared/referenceRegistry';
 import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import QRCode from 'qrcode';
@@ -238,14 +238,18 @@ export function getCustomerIdCardFilename(customerId: string): string {
   const safeId = String(customerId || 'CUSTOMER')
     .trim()
     .replace(/[^a-zA-Z0-9_-]/g, '-');
-  return `MCC-Card-${safeId || 'CUSTOMER'}.png`;
+  const parsed = parseUniversalRef(safeId);
+  const label = parsed?.prefix === 'CU' ? 'MC-Card' : 'MCC-Card';
+  return `${label}-${safeId || 'CUSTOMER'}.png`;
 }
 
 export function getCustomerIdCardPdfFilename(customerId: string): string {
   const safeId = String(customerId || 'CUSTOMER')
     .trim()
     .replace(/[^a-zA-Z0-9_-]/g, '-');
-  return `MCC-Card-${safeId || 'CUSTOMER'}.pdf`;
+  const parsed = parseUniversalRef(safeId);
+  const label = parsed?.prefix === 'CU' ? 'MC-Card' : 'MCC-Card';
+  return `${label}-${safeId || 'CUSTOMER'}.pdf`;
 }
 
 export function buildCustomerVerificationUrl(

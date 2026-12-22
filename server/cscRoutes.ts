@@ -2,7 +2,7 @@ import { Express, Request, RequestHandler, Response } from 'express';
 import { hashPassword, sanitizeText } from './crypto.js';
 import { CscStore, assertNoForbiddenSensitiveFields, maskAadhaarString } from './cscStore.js';
 import { SecurityStore } from './securityStore.js';
-import { OperatorPermissionKey } from '../shared/cscTypes.js';
+import { GRIEVANCE_SERVICE_TYPES, OperatorPermissionKey } from '../shared/cscTypes.js';
 import { ServerSession, ServerUser } from './types.js';
 import type { Phase03Store } from './phase03Store.js';
 import type { ErpStore } from './erpStore.js';
@@ -49,6 +49,7 @@ import {
   withOperationLock,
 } from './firestoreRepo.js';
 import { getClientIp } from './clientIp.js';
+import { stripUndefinedForFirestore } from './referenceFirestoreAdapter.js';
 
 interface AuthedRequest extends Request {
   authUser?: ServerUser;
@@ -947,19 +948,101 @@ export function registerCscRoutes(
         actorUserId: actor.userId,
         lockKey: 'csc:pvc:orders:create',
         run: async () => {
-          const created = cscStore.createPvcOrder(
-            {
-              ...(body as Parameters<CscStore['createPvcOrder']>[0]),
-              customerId: requestedCustomerId,
-              customerName: resolvedCustomerName,
-              mobile: resolvedMobile,
-              address: resolvedAddress,
-              parentApplicationId: resolvedParentAppId,
-              parentApplicationNo: resolvedParentAppNo || resolvedParentAppId,
-              maxDiscountPercent: phase03Store?.globalConfig?.maxDiscountPercent,
-            },
-            actor
-          );
+          const pvcIdemKey =
+            String(req.headers['idempotency-key'] || (body as { idempotencyKey?: string }).idempotencyKey || '').trim() ||
+            undefined;
+          const pvcInput = {
+            ...(body as Parameters<CscStore['createPvcOrder']>[0]),
+            customerId: requestedCustomerId,
+            customerName: resolvedCustomerName,
+            mobile: resolvedMobile,
+            address: resolvedAddress,
+            parentApplicationId: resolvedParentAppId,
+            parentApplicationNo: resolvedParentAppNo || resolvedParentAppId,
+            maxDiscountPercent: phase03Store?.globalConfig?.maxDiscountPercent,
+          };
+          if (!Array.isArray(pvcInput.items) || pvcInput.items.length === 0) {
+            throw new Error('At least one PVC card item is required.');
+          }
+          let allocatedPvcOrderId: string | undefined;
+          if (!phase03Store) {
+            throw new FirestorePersistenceError(
+              'Central reference generator is unavailable for PVC Order (PO) allocation. Nothing was saved.',
+              503,
+              'REFERENCE_STORE_UNAVAILABLE'
+            );
+          }
+          if (phase03Store.docSequence.universal.isNewReferenceEnabled('PO')) {
+            const allocated = await phase03Store.docSequence.universal.allocate('PO', {
+              idempotencyKey: pvcIdemKey,
+              actorUserId: actor.userId,
+            });
+            allocatedPvcOrderId = allocated.referenceNo;
+            if (allocated.idempotentReplay) {
+              const existing = cscStore.pvcOrders.find(
+                (o) => o.orderId === allocated.referenceNo || o.id === allocated.referenceNo
+              );
+              if (existing) {
+                return existing;
+              }
+            }
+          }
+          const requestedAdvance = Math.max(0, Number(pvcInput.advancePayment ?? 0));
+          const crEnabled =
+            Boolean(phase03Store?.docSequence.universal.isNewReferenceEnabled('CR')) &&
+            requestedAdvance > 0 &&
+            !pvcInput.initialReceiptNumber;
+          let created: ReturnType<CscStore['createPvcOrder']>;
+          if (crEnabled && phase03Store) {
+            const refDb = phase03Store.docSequence.universal.getFirestore() as {
+              collection: (name: string) => { doc: (id: string) => unknown };
+            } | null;
+            const crRes = await phase03Store.docSequence.createRecordWithTransaction(
+              'CR',
+              { orderId: allocatedPvcOrderId || '', orderType: 'PVC_ORDER', amount: requestedAdvance },
+              (tx, payload) => {
+                const candidate = cscStore.createPvcOrder(
+                  {
+                    ...pvcInput,
+                    ...(allocatedPvcOrderId ? { orderId: allocatedPvcOrderId } : {}),
+                    initialReceiptNumber: payload.referenceNo,
+                  },
+                  actor
+                );
+                const txWriter = tx as { set?: (ref: unknown, data: Record<string, unknown>) => void } | null;
+                if (refDb && txWriter && typeof txWriter.set === 'function') {
+                  const receiptEntry = candidate.payments.find((p) => p.receiptNumber === payload.referenceNo);
+                  if (receiptEntry) {
+                    txWriter.set(refDb.collection('csc_receipts').doc(payload.referenceNo), stripUndefinedForFirestore(receiptEntry) as unknown as Record<string, unknown>);
+                  }
+                  txWriter.set(refDb.collection('pvcOrders').doc(candidate.orderId || String(candidate.id)), stripUndefinedForFirestore(candidate) as unknown as Record<string, unknown>);
+                }
+                return candidate;
+              },
+              {
+                idempotencyKey: pvcIdemKey ? `${pvcIdemKey}:cr` : undefined,
+                actorUserId: actor.userId,
+                onReplay: (_tx, existingRef) => {
+                  const found = cscStore.pvcOrders.find((o) =>
+                    o.payments.some((p) => p.receiptNumber === existingRef.referenceNo)
+                  );
+                  return found as ReturnType<CscStore['createPvcOrder']>;
+                },
+              }
+            );
+            if (crRes.ref.idempotentReplay && crRes.record) {
+              return crRes.record;
+            }
+            created = crRes.record;
+          } else {
+            created = cscStore.createPvcOrder(
+              {
+                ...pvcInput,
+                ...(allocatedPvcOrderId ? { orderId: allocatedPvcOrderId } : {}),
+              },
+              actor
+            );
+          }
           await commitRecordRevision({
             req,
             collection: 'pvcOrders',
@@ -1027,7 +1110,51 @@ export function registerCscRoutes(
         actorUserId: actor.userId,
         lockKey: `csc:pvc:orders:payment:${req.params.id}`,
         run: async () => {
-          const collected = cscStore.collectPvcPayment(req.params.id, req.body ?? {}, actor);
+          const payIdemKey =
+            String(req.headers['idempotency-key'] || (req.body as { idempotencyKey?: string } | undefined)?.idempotencyKey || '').trim() ||
+            undefined;
+          let collected: ReturnType<CscStore['collectPvcPayment']>;
+          if (phase03Store?.docSequence.universal.isNewReferenceEnabled('CR')) {
+            const refDb = phase03Store.docSequence.universal.getFirestore() as {
+              collection: (name: string) => { doc: (id: string) => unknown };
+            } | null;
+            const crRes = await phase03Store.docSequence.createRecordWithTransaction(
+              'CR',
+              { orderId: req.params.id, orderType: 'PVC_ORDER', amount: Number((req.body ?? {}).amount || 0) },
+              (tx, payload) => {
+                const candidate = cscStore.collectPvcPayment(
+                  req.params.id,
+                  { ...(req.body ?? {}), receiptNumber: payload.referenceNo },
+                  actor
+                );
+                const txWriter = tx as { set?: (ref: unknown, data: Record<string, unknown>) => void } | null;
+                if (refDb && txWriter && typeof txWriter.set === 'function') {
+                  txWriter.set(refDb.collection('csc_receipts').doc(payload.referenceNo), stripUndefinedForFirestore(candidate.receipt) as unknown as Record<string, unknown>);
+                  txWriter.set(refDb.collection('pvcOrders').doc(candidate.order.orderId || String(candidate.order.id)), stripUndefinedForFirestore(candidate.order) as unknown as Record<string, unknown>);
+                }
+                return candidate;
+              },
+              {
+                idempotencyKey: payIdemKey ? `${payIdemKey}:cr` : undefined,
+                actorUserId: actor.userId,
+                onReplay: (_tx, existingRef) => {
+                  const existingOrd = cscStore.pvcOrders.find((o) =>
+                    o.payments.some((p) => p.receiptNumber === existingRef.referenceNo)
+                  );
+                  const existingReceipt = existingOrd?.payments.find((p) => p.receiptNumber === existingRef.referenceNo);
+                  return existingOrd && existingReceipt
+                    ? { order: existingOrd, receipt: existingReceipt }
+                    : (undefined as unknown as ReturnType<CscStore['collectPvcPayment']>);
+                },
+              }
+            );
+            if (crRes.ref.idempotentReplay && crRes.record) {
+              return crRes.record;
+            }
+            collected = crRes.record;
+          } else {
+            collected = cscStore.collectPvcPayment(req.params.id, req.body ?? {}, actor);
+          }
           const glVoucher = financeStore
             ? financeStore.syncPvcPaymentToGl(
                 collected.order.orderId,
@@ -1450,15 +1577,97 @@ export function registerCscRoutes(
             resolvedOrderBlockPatch = { areaType: reqArea };
           }
 
-          const createdOrder = cscStore.createCscOrder(
-            {
-              ...b,
-              ...resolvedOrderBlockPatch,
-              maxDiscountPercent: phase03Store?.globalConfig?.maxDiscountPercent,
-              rewardPreview,
-            },
-            actor
-          );
+          const cscOrderIdemKey =
+            String(req.headers['idempotency-key'] || b.idempotencyKey || '').trim() || undefined;
+          if (!Array.isArray(b.items) || b.items.length === 0) {
+            throw new Error('At least one service must be selected for an order.');
+          }
+          if (!phase03Store) {
+            throw new FirestorePersistenceError(
+              'Central reference generator is unavailable for CSC Order (CO) allocation. Nothing was saved.',
+              503,
+              'REFERENCE_STORE_UNAVAILABLE'
+            );
+          }
+          let allocatedCscOrderId: string | undefined;
+          if (phase03Store.docSequence.universal.isNewReferenceEnabled('CO')) {
+            const allocated = await phase03Store.docSequence.universal.allocate('CO', {
+              idempotencyKey: cscOrderIdemKey,
+              actorUserId: actor.userId,
+            });
+            allocatedCscOrderId = allocated.referenceNo;
+            if (allocated.idempotentReplay) {
+              const existing = cscStore.orders.find(
+                (o) => o.orderId === allocated.referenceNo || o.id === allocated.referenceNo
+              );
+              if (existing) {
+                return existing;
+              }
+            }
+          }
+
+          const requestedCscAdvance = Math.max(0, Number(b.advancePayment ?? 0));
+          const cscCrEnabled =
+            Boolean(phase03Store?.docSequence.universal.isNewReferenceEnabled('CR')) &&
+            requestedCscAdvance > 0 &&
+            !(b as { initialReceiptNumber?: string }).initialReceiptNumber;
+          let createdOrder: ReturnType<CscStore['createCscOrder']>;
+          if (cscCrEnabled && phase03Store) {
+            const refDb = phase03Store.docSequence.universal.getFirestore() as {
+              collection: (name: string) => { doc: (id: string) => unknown };
+            } | null;
+            const crRes = await phase03Store.docSequence.createRecordWithTransaction(
+              'CR',
+              { orderId: allocatedCscOrderId || '', orderType: 'CSC_ORDER', amount: requestedCscAdvance },
+              (tx, payload) => {
+                const candidate = cscStore.createCscOrder(
+                  {
+                    ...b,
+                    ...resolvedOrderBlockPatch,
+                    ...(allocatedCscOrderId ? { orderId: allocatedCscOrderId } : {}),
+                    initialReceiptNumber: payload.referenceNo,
+                    maxDiscountPercent: phase03Store?.globalConfig?.maxDiscountPercent,
+                    rewardPreview,
+                  },
+                  actor
+                );
+                const txWriter = tx as { set?: (ref: unknown, data: Record<string, unknown>) => void } | null;
+                if (refDb && txWriter && typeof txWriter.set === 'function') {
+                  const receiptEntry = candidate.payments.find((p) => p.receiptNumber === payload.referenceNo);
+                  if (receiptEntry) {
+                    txWriter.set(refDb.collection('csc_receipts').doc(payload.referenceNo), stripUndefinedForFirestore(receiptEntry) as unknown as Record<string, unknown>);
+                  }
+                  txWriter.set(refDb.collection('cscOrders').doc(candidate.orderId), stripUndefinedForFirestore(candidate) as unknown as Record<string, unknown>);
+                }
+                return candidate;
+              },
+              {
+                idempotencyKey: cscOrderIdemKey ? `${cscOrderIdemKey}:cr` : undefined,
+                actorUserId: actor.userId,
+                onReplay: (_tx, existingRef) => {
+                  const found = cscStore.orders.find((o) =>
+                    o.payments.some((p) => p.receiptNumber === existingRef.referenceNo)
+                  );
+                  return found as ReturnType<CscStore['createCscOrder']>;
+                },
+              }
+            );
+            if (crRes.ref.idempotentReplay && crRes.record) {
+              return crRes.record;
+            }
+            createdOrder = crRes.record;
+          } else {
+            createdOrder = cscStore.createCscOrder(
+              {
+                ...b,
+                ...resolvedOrderBlockPatch,
+                ...(allocatedCscOrderId ? { orderId: allocatedCscOrderId } : {}),
+                maxDiscountPercent: phase03Store?.globalConfig?.maxDiscountPercent,
+                rewardPreview,
+              },
+              actor
+            );
+          }
 
           await commitRecordRevision({
             req,
@@ -1598,7 +1807,51 @@ export function registerCscRoutes(
         actorUserId: actor.userId,
         lockKey: `csc:orders:payment:${req.params.orderId}`,
         run: async () => {
-          const collected = cscStore.collectOrderPayment(req.params.orderId, req.body ?? {}, actor);
+          const ordPayIdemKey =
+            String(req.headers['idempotency-key'] || (req.body as { idempotencyKey?: string } | undefined)?.idempotencyKey || '').trim() ||
+            undefined;
+          let collected: ReturnType<CscStore['collectOrderPayment']>;
+          if (phase03Store?.docSequence.universal.isNewReferenceEnabled('CR')) {
+            const refDb = phase03Store.docSequence.universal.getFirestore() as {
+              collection: (name: string) => { doc: (id: string) => unknown };
+            } | null;
+            const crRes = await phase03Store.docSequence.createRecordWithTransaction(
+              'CR',
+              { orderId: req.params.orderId, orderType: 'CSC_ORDER', amount: Number((req.body ?? {}).amount || 0) },
+              (tx, payload) => {
+                const candidate = cscStore.collectOrderPayment(
+                  req.params.orderId,
+                  { ...(req.body ?? {}), receiptNumber: payload.referenceNo },
+                  actor
+                );
+                const txWriter = tx as { set?: (ref: unknown, data: Record<string, unknown>) => void } | null;
+                if (refDb && txWriter && typeof txWriter.set === 'function') {
+                  txWriter.set(refDb.collection('csc_receipts').doc(payload.referenceNo), stripUndefinedForFirestore(candidate.receipt) as unknown as Record<string, unknown>);
+                  txWriter.set(refDb.collection('cscOrders').doc(candidate.order.orderId), stripUndefinedForFirestore(candidate.order) as unknown as Record<string, unknown>);
+                }
+                return candidate;
+              },
+              {
+                idempotencyKey: ordPayIdemKey ? `${ordPayIdemKey}:cr` : undefined,
+                actorUserId: actor.userId,
+                onReplay: (_tx, existingRef) => {
+                  const existingOrd = cscStore.orders.find((o) =>
+                    o.payments.some((p) => p.receiptNumber === existingRef.referenceNo)
+                  );
+                  const existingReceipt = existingOrd?.payments.find((p) => p.receiptNumber === existingRef.referenceNo);
+                  return existingOrd && existingReceipt
+                    ? { order: existingOrd, receipt: existingReceipt }
+                    : (undefined as unknown as ReturnType<CscStore['collectOrderPayment']>);
+                },
+              }
+            );
+            if (crRes.ref.idempotentReplay && crRes.record) {
+              return crRes.record;
+            }
+            collected = crRes.record;
+          } else {
+            collected = cscStore.collectOrderPayment(req.params.orderId, req.body ?? {}, actor);
+          }
           await commitRecordRevision({
             req,
             collection: 'cscOrders',
@@ -1861,8 +2114,67 @@ export function registerCscRoutes(
     return ok(res, cscStore.grievances);
   });
 
-  app.post('/api/csc/grievances', requireAuth, (req: AuthedRequest, res) => {
+  app.post('/api/csc/grievances', requireAuth, async (req: AuthedRequest, res) => {
     const actor = req.authUser!;
+    const extractGrievanceIdemKey = (): string | undefined => {
+      const b = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+      const bodyIdem = typeof b.idempotencyKey === 'string' ? b.idempotencyKey.trim() : '';
+      if (bodyIdem) return bodyIdem;
+      const hIdem =
+        (typeof req.headers['idempotency-key'] === 'string' && req.headers['idempotency-key'].trim()) ||
+        (typeof req.headers['x-idempotency-key'] === 'string' && req.headers['x-idempotency-key'].trim()) ||
+        '';
+      return hIdem || undefined;
+    };
+
+    const allocateGrievanceTrackingId = async (): Promise<{
+      trackingId?: string;
+      idempotentReplay: boolean;
+    }> => {
+      if (!phase03Store) {
+        throw new FirestorePersistenceError(
+          'Central reference generator is unavailable for Grievance (GR) allocation. Nothing was saved.',
+          503,
+          'REFERENCE_STORE_UNAVAILABLE'
+        );
+      }
+      if (!phase03Store.docSequence.universal.isNewReferenceEnabled('GR')) {
+        return { trackingId: undefined, idempotentReplay: false };
+      }
+      const allocated = await phase03Store.docSequence.universal.allocate('GR', {
+        idempotencyKey: extractGrievanceIdemKey(),
+        actorUserId: actor.userId,
+      });
+      return {
+        trackingId: allocated.referenceNo,
+        idempotentReplay: allocated.idempotentReplay,
+      };
+    };
+
+    const validateGrievanceDraft = (input: Record<string, unknown>) => {
+      const serviceType = String(input.serviceType ?? '').trim();
+      // Only enforce lightweight presence check here so cscStore still owns exact validation errors
+      const linkedCust = input.customerId
+        ? cscStore.customers.find((c) => c.customerId === input.customerId)
+        : undefined;
+      const name = String(input.customerName || linkedCust?.fullName || '').trim();
+      const mob = String(input.mobile || linkedCust?.mobile || '').trim();
+      const subj = String(input.complaintSubject || '').trim();
+      if (name.length < 2 || mob.length < 8 || subj.length < 3) {
+        throw new Error('Customer name, mobile, and complaint subject are required.');
+      }
+      if (!GRIEVANCE_SERVICE_TYPES.includes(serviceType as (typeof GRIEVANCE_SERVICE_TYPES)[number])) {
+        throw new Error('Invalid Grievance / RTI Service Type selected.');
+      }
+      // Validate total/paid sanity before reserving a universal GR serial
+      const serviceCharge = Math.max(0, Number(input.serviceCharge ?? 0));
+      const govtFee = Math.max(0, Number(input.govtFee ?? 0));
+      const paidAmount = Math.max(0, Number(input.paidAmount ?? 0));
+      if (paidAmount > serviceCharge + govtFee) {
+        throw new Error('Paid amount cannot exceed Total Grievance Fee.');
+      }
+    };
+
     const resolveGrievanceBlockPatch = (raw: Record<string, unknown>) => {
       const reqArea = normalizeBlockAreaType(raw.areaType);
       const reqBlockId = String(raw.blockMunicipalityId ?? '').trim();
@@ -1907,18 +2219,27 @@ export function registerCscRoutes(
         const cust = resolveCustomerForPortal(actor);
         const body = (req.body ?? {}) as Record<string, unknown>;
         const blockPatch = resolveGrievanceBlockPatch(body);
-        const created = cscStore.createGrievance(
-          {
-            ...(req.body ?? {}),
-            ...blockPatch,
-            customerId: cust?.customerId,
-            customerName: cust?.fullName || actor.fullName,
-            mobile: cust?.mobile || actor.mobile,
-          },
-          actor
-        );
+        const payload = {
+          ...(req.body ?? {}),
+          ...blockPatch,
+          customerId: cust?.customerId,
+          customerName: cust?.fullName || actor.fullName,
+          mobile: cust?.mobile || actor.mobile,
+        };
+        validateGrievanceDraft(payload);
+        const { trackingId, idempotentReplay } = await allocateGrievanceTrackingId();
+        if (idempotentReplay && trackingId) {
+          const existing = cscStore.grievances.find((g) => g.internalTrackingId === trackingId);
+          if (existing) {
+            return ok(res, existing, 'Grievance / RTI dossier already registered (idempotent replay).', 200);
+          }
+        }
+        const created = cscStore.createGrievance({ ...payload, trackingId }, actor);
         return ok(res, created, 'Grievance / RTI dossier registered.', 201);
       } catch (err) {
+        if (err instanceof FirestorePersistenceError) {
+          return fail(res, err.message, err.statusCode);
+        }
         return fail(res, err instanceof Error ? err.message : 'Unable to create grievance.', 422);
       }
     }
@@ -1928,9 +2249,21 @@ export function registerCscRoutes(
     try {
       const body = (req.body ?? {}) as Record<string, unknown>;
       const blockPatch = resolveGrievanceBlockPatch(body);
-      const created = cscStore.createGrievance({ ...(req.body ?? {}), ...blockPatch }, actor);
+      const payload = { ...(req.body ?? {}), ...blockPatch };
+      validateGrievanceDraft(payload);
+      const { trackingId, idempotentReplay } = await allocateGrievanceTrackingId();
+      if (idempotentReplay && trackingId) {
+        const existing = cscStore.grievances.find((g) => g.internalTrackingId === trackingId);
+        if (existing) {
+          return ok(res, existing, 'Grievance / RTI dossier already exists (idempotent replay).', 200);
+        }
+      }
+      const created = cscStore.createGrievance({ ...payload, trackingId }, actor);
       return ok(res, created, 'Grievance / RTI dossier created.', 201);
     } catch (err) {
+      if (err instanceof FirestorePersistenceError) {
+        return fail(res, err.message, err.statusCode);
+      }
       return fail(res, err instanceof Error ? err.message : 'Unable to create grievance.', 422);
     }
   });

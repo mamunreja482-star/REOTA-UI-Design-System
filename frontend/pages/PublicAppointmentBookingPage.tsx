@@ -193,6 +193,7 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
 
   // Step 5: Submission & Confirmed Slip
   const bookingInFlightRef = useRef(false);
+  const bookingIdemRef = useRef<{ signature: string; key: string } | null>(null);
   const slotRequestRef = useRef(0);
   const [bookingSubmitting, setBookingSubmitting] = useState(false);
   const [bookingError, setBookingError] = useState<string | null>(null);
@@ -925,7 +926,7 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
     bookingInFlightRef.current = true;
     setBookingSubmitting(true);
     try {
-      const res = await appointmentApi.bookPublicAppointment({
+      const bookPayload = {
         serviceIds: selectedServiceIds,
         serviceId: selectedServiceIds[0],
         customerName: customerName.trim(),
@@ -938,7 +939,15 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
         slotStartTime: effectiveSlotStart,
         bookingSessionId,
         bookingToken: otpProof?.bookingToken || undefined,
+      };
+      const sig = JSON.stringify(bookPayload);
+      if (!bookingIdemRef.current || bookingIdemRef.current.signature !== sig) {
+        bookingIdemRef.current = { signature: sig, key: `at-pub-${crypto.randomUUID()}` };
+      }
+      const res = await appointmentApi.bookPublicAppointment(bookPayload, {
+        idempotencyKey: bookingIdemRef.current.key,
       });
+      bookingIdemRef.current = null;
       setConfirmedSlip(res.slip);
       setConfirmedTrackingToken(res.trackingToken);
       setTrackingTokenCopied(false);

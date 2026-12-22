@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FileText, MessageSquarePlus, Plus, RefreshCw } from 'lucide-react';
 import {
   ALL_GRIEVANCE_STATUSES,
@@ -54,6 +54,7 @@ export const GrievanceRtiPage: React.FC<GrievanceRtiPageProps> = ({ currentUser,
   // Create Modal
   const [createOpen, setCreateOpen] = useState(false);
   const [savingCreate, setSavingCreate] = useState(false);
+  const grievanceIdemRef = useRef<{ signature: string; key: string } | null>(null);
   const [savingUpdate, setSavingUpdate] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
   const [custName, setCustName] = useState('');
@@ -155,9 +156,10 @@ export const GrievanceRtiPage: React.FC<GrievanceRtiPageProps> = ({ currentUser,
       onShowToast('error', 'Validation Failed', msg);
       return;
     }
+    if (savingCreate) return;
     setSavingCreate(true);
     try {
-      const res = await cscApi.createGrievance({
+      const grvPayload = {
         customerName: custName.trim(),
         mobile: custMobile.trim(),
         district: district.trim(),
@@ -178,7 +180,15 @@ export const GrievanceRtiPage: React.FC<GrievanceRtiPageProps> = ({ currentUser,
         govtFee: Number(govtFee || 0),
         paidAmount: Number(paidAmount || 0),
         followUpDate,
+      };
+      const sig = JSON.stringify(grvPayload);
+      if (!grievanceIdemRef.current || grievanceIdemRef.current.signature !== sig) {
+        grievanceIdemRef.current = { signature: sig, key: `gr-${crypto.randomUUID()}` };
+      }
+      const res = await cscApi.createGrievance(grvPayload, {
+        idempotencyKey: grievanceIdemRef.current.key,
       });
+      grievanceIdemRef.current = null;
       const saved = await saveCscGrievanceToFirestore(res.data);
       setCloudGrievances((prev) => [
         saved,

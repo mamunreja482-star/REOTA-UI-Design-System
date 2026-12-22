@@ -5141,7 +5141,7 @@ export async function hydrateAnnapurnaCasesFromFirebase(target: {
         fyCounters[fy] = Math.max(fyCounters[fy] || 0, seq);
         maxCounter = Math.max(maxCounter, seq);
         target.seedFyCounter?.(fy, seq);
-      } else {
+      } else if (!/^MC-AN-\d{9,}$/i.test(String(data.caseId).trim())) {
         const match = /-(\d+)$/.exec(data.caseId);
         if (match) {
           maxCounter = Math.max(maxCounter, Number(match[1]) || 0);

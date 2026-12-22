@@ -14,6 +14,7 @@ import {
   seedLegacyTestUser,
   grantStaffServiceAccess,
 } from './testAuthHelper';
+import { attachMockReferenceAdapter } from './mockReferenceFirestore';
 import {
   auditLegacyPaymentLedgers,
   computeApplicationPaymentState,
@@ -60,6 +61,7 @@ async function requestApi(
 function startTestServer() {
   const securityStore = new SecurityStore();
   const phase03Store = new Phase03Store();
+  attachMockReferenceAdapter(phase03Store);
   const erpStore = new ErpStore(securityStore, phase03Store);
   const financeStore = new FinanceStore(securityStore, phase03Store, erpStore);
   seedTestFixtures({ phase03Store, erpStore, financeStore });
@@ -265,7 +267,7 @@ test('D1.2: Partial payments, VOID correction (preserved receipt, GL contra, rew
     );
     assert.equal(voidRes.status, 201, JSON.stringify(voidRes.body));
     const correction = voidRes.body.data.correction;
-    assert.match(correction.correctionId, /^MCPC-\d{4}-\d{2}-\d{6}$/);
+    assert.match(correction.correctionId, /^MC-PC-\d{9}$/);
     assert.equal(correction.status, 'Approved');
 
     // Receipt must still exist in store (not deleted), flagged isVoided: true

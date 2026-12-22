@@ -659,7 +659,32 @@ export function registerPhase03Routes(
     const prefix =
       p3.globalConfig.prefixes[docType as 'RECEIPT' | 'INVOICE' | 'APPLICATION' | 'APPOINTMENT'] ||
       (docType === 'APPOINTMENT' ? 'MAP' : 'DOC');
-    const generatedNumber = await p3.docSequence.allocateNext(docType, prefix);
+    let generatedNumber: string;
+    if (p3.docSequence.universal.isNewReferenceEnabled(docType)) {
+      const bodyIdem = typeof req.body?.idempotencyKey === 'string' ? req.body.idempotencyKey.trim() : '';
+      const headerIdem =
+        (typeof req.headers['idempotency-key'] === 'string' && req.headers['idempotency-key'].trim()) ||
+        (typeof req.headers['x-idempotency-key'] === 'string' && req.headers['x-idempotency-key'].trim()) ||
+        '';
+      try {
+        const allocated = await p3.docSequence.universal.allocate(docType, {
+          idempotencyKey: bodyIdem || headerIdem || undefined,
+          actorUserId: actor.userId,
+        });
+        generatedNumber = allocated.referenceNo;
+      } catch (err) {
+        const status = err instanceof Error && 'statusCode' in err && typeof (err as { statusCode?: number }).statusCode === 'number'
+          ? (err as { statusCode: number }).statusCode
+          : 503;
+        return apiFail(
+          res,
+          err instanceof Error ? err.message : 'Unable to allocate universal reference number from Firestore.',
+          status
+        );
+      }
+    } else {
+      generatedNumber = await p3.docSequence.allocateNext(docType, prefix);
+    }
     return apiOk(res, {
       docType,
       generatedNumber,

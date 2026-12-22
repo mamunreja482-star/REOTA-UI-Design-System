@@ -12,6 +12,7 @@ import {
 } from '../frontend/services/customerCrmHelpers';
 import { CscStore } from '../server/cscStore';
 import { ErpCustomerItem } from '../frontend/services/erpApi';
+import { attachMockReferenceAdapter } from './mockReferenceFirestore';
 
 function makeCustomer(overrides: Partial<ErpCustomerItem> = {}): ErpCustomerItem {
   return {
@@ -314,6 +315,7 @@ test('Customer Photo Capture & Storage: file size, MIME formats, and HTTPS downl
 test('Customer CRM Server API: strict validation, photo reference retention, and reservation workflow', async () => {
   const securityStore = new SecurityStore();
   const phase03Store = new Phase03Store();
+  attachMockReferenceAdapter(phase03Store);
   const erpStore = new ErpStore(securityStore, phase03Store);
   seedTestFixtures({ phase03Store, erpStore });
   const app = createApp(securityStore, {
@@ -410,8 +412,8 @@ test('Customer CRM Server API: strict validation, photo reference retention, and
       authHeaders
     );
     assert.equal(resReserve.status, 200);
-    assert.match(resReserve.body.data.customerId, /^MCC-\d{4}-\d{2}-\d{6}$/);
-    assert.match(resReserve.body.data.referenceNo, /^MCR-\d{4}-\d{2}-\d{6}$/);
+    assert.match(resReserve.body.data.customerId, /^MC-CU-\d{9}$/);
+    assert.match(resReserve.body.data.referenceNo, /^MC-CU-\d{9}$/);
     const allocatedId = resReserve.body.data.customerId;
     const allocatedRef = resReserve.body.data.referenceNo;
 
@@ -477,8 +479,8 @@ test('Customer CRM Server API: strict validation, photo reference retention, and
     );
     assert.equal(resMinSeq.status, 200);
     assert.ok(
-      resMinSeq.body.data.customerId.endsWith('-000026'),
-      `Expected -000026 after minSequence=25, got ${resMinSeq.body.data.customerId}`
+      resMinSeq.body.data.customerId.endsWith('-000000026'),
+      `Expected -000000026 after minSequence=25, got ${resMinSeq.body.data.customerId}`
     );
 
     // 9. POST /api/erp/customers accepts a well-formed Firestore-synchronized ID across serverless cold starts
@@ -503,8 +505,9 @@ test('Customer CRM Server API: strict validation, photo reference retention, and
     assert.equal(resColdStartCreate.body.data.customerId, coldStartSyncedId);
     assert.equal(resColdStartCreate.body.data.referenceNo, coldStartSyncedRef);
 
-    // Subsequent reservation advances past 000031
-    const resAfterSeed = await postJson(
+    // Legacy MCC counter advances independently without touching universal CU counter (next CU is 000000027)
+    assert.equal(phase03Store.docSequence.exportState().counters[`CUSTOMER:${fySuffix}`], 31);
+    const resAfterLegacySeed = await postJson(
       baseUrl,
       '/api/erp/customers/reserve-id',
       {
@@ -514,11 +517,37 @@ test('Customer CRM Server API: strict validation, photo reference retention, and
       },
       authHeaders
     );
-    assert.equal(resAfterSeed.status, 200);
-    assert.ok(
-      resAfterSeed.body.data.customerId.endsWith('-000032'),
-      `Expected -000032 after seeded -000031, got ${resAfterSeed.body.data.customerId}`
+    assert.equal(resAfterLegacySeed.status, 200);
+    assert.equal(resAfterLegacySeed.body.data.customerId, 'MC-CU-000000027');
+
+    // Syncing a universal MC-CU-000000031 advances the universal CU counter so next reservation is MC-CU-000000032
+    const resUniversalSeed = await postJson(
+      baseUrl,
+      '/api/erp/customers',
+      {
+        reservedCustomerId: 'MC-CU-000000031',
+        referenceNo: 'MC-CU-000000031',
+        fullName: 'Rina Khatun',
+        mobile: '9832665533',
+        village: 'Juginda',
+        district: 'Murshidabad',
+        pinCode: '742406',
+      },
+      authHeaders
     );
+    assert.equal(resUniversalSeed.status, 201);
+    const resAfterUniversalSeed = await postJson(
+      baseUrl,
+      '/api/erp/customers/reserve-id',
+      {
+        fullName: 'Sajid Alam',
+        mobile: '9832665522',
+        village: 'Domkal',
+      },
+      authHeaders
+    );
+    assert.equal(resAfterUniversalSeed.status, 200);
+    assert.equal(resAfterUniversalSeed.body.data.customerId, 'MC-CU-000000032');
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
@@ -617,6 +646,7 @@ test('Customer Cold-Start Rehydration API: /api/erp/customers/sync restores cust
   // Server 1: Operator registers a new customer and sees Ref No + 360 Profile
   const sec1 = new SecurityStore();
   const p3_1 = new Phase03Store();
+  attachMockReferenceAdapter(p3_1);
   const erp1 = new ErpStore(sec1, p3_1);
   seedTestFixtures({ phase03Store: p3_1, erpStore: erp1 });
   const app1 = createApp(sec1, { enableRateLimit: false, phase03Store: p3_1, erpStore: erp1 });
@@ -650,8 +680,8 @@ test('Customer Cold-Start Rehydration API: /api/erp/customers/sync restores cust
     );
     assert.equal(resCreate.status, 201);
     createdCustomer = resCreate.body.data;
-    assert.ok(createdCustomer.customerId.startsWith('MCC-'));
-    assert.ok(createdCustomer.referenceNo?.startsWith('MCR-'));
+    assert.match(createdCustomer.customerId, /^MC-CU-\d{9}$/);
+    assert.match(createdCustomer.referenceNo || '', /^MC-CU-\d{9}$/);
     assert.equal(createdCustomer.aadhaarMasked, 'XXXX-XXXX-9012');
   } finally {
     await new Promise<void>((resolve) => srv1.close(() => resolve()));
@@ -660,6 +690,7 @@ test('Customer Cold-Start Rehydration API: /api/erp/customers/sync restores cust
   // Server 2: Simulates a fresh cold-started serverless instance with empty customer RAM
   const sec2 = new SecurityStore();
   const p3_2 = new Phase03Store();
+  attachMockReferenceAdapter(p3_2);
   const erp2 = new ErpStore(sec2, p3_2);
   seedTestFixtures({ phase03Store: p3_2, erpStore: erp2 });
   const app2 = createApp(sec2, { enableRateLimit: false, phase03Store: p3_2, erpStore: erp2 });
@@ -744,7 +775,7 @@ test('Customer Cold-Start Rehydration API: /api/erp/customers/sync restores cust
     );
     assert.equal(bulkProfileRes.status, 200);
     const bulkProfileJson = (await bulkProfileRes.json()) as { data: { customer: ErpCustomerItem } };
-    assert.ok(bulkProfileJson.data.customer.referenceNo?.startsWith('MCR-'));
+    assert.match(bulkProfileJson.data.customer.referenceNo || '', /^MC-CU-\d{9}$/);
 
     // Permanent delete creates a server tombstone; subsequent /sync MUST NOT resurrect deleted record
     const delRes = await fetch(
@@ -865,6 +896,7 @@ test('OTP Verification Monotonic Permanent Lock: auto-completes all 7 consents a
   // Cold-start /api/erp/customers/sync restores locked record, promotes unverified server records, and blocks unverified downgrade
   const sec = new SecurityStore();
   const p3 = new Phase03Store();
+  attachMockReferenceAdapter(p3);
   const erp = new ErpStore(sec, p3);
   seedTestFixtures({ phase03Store: p3, erpStore: erp });
   const app = createApp(sec, { enableRateLimit: false, phase03Store: p3, erpStore: erp });
@@ -1011,6 +1043,7 @@ test('CRM All Customers (Active & Inactive), Duplicate Detection, Photo NIC Veri
   // 2. Backend Multi-Record Merge + CSC/ERP relink + Inactive non-archived preservation + Application Discount endpoint
   const sec = new SecurityStore();
   const p3 = new Phase03Store();
+  attachMockReferenceAdapter(p3);
   const erp = new ErpStore(sec, p3);
   const csc = new CscStore();
   seedTestFixtures({ phase03Store: p3, erpStore: erp });

@@ -2044,10 +2044,58 @@ export function registerAnnapurnaRoutes(
               };
             };
 
+            const anIdemKey =
+              String(req.headers['idempotency-key'] || body.idempotencyKey || '').trim() || undefined;
+            const allocateUniversalCaseId = async (): Promise<{
+              allocatedId: string;
+              replayedCase: AnnapurnaCaseRecord | null;
+            } | null> => {
+              if (!phase03Store) {
+                throw new FirestorePersistenceError(
+                  'Central reference generator is unavailable for Annapurna Case (AN) allocation. Nothing was saved.',
+                  503,
+                  'REFERENCE_STORE_UNAVAILABLE'
+                );
+              }
+              if (!phase03Store.docSequence.universal.isNewReferenceEnabled('AN')) {
+                return null;
+              }
+              const allocated = await phase03Store.docSequence.universal.allocate('AN', {
+                idempotencyKey: anIdemKey,
+                actorUserId: actor.userId,
+              });
+              if (allocated.idempotentReplay) {
+                const existing = annapurnaStore.cases.find((c) => c.caseId === allocated.referenceNo) || null;
+                if (existing) {
+                  return { allocatedId: allocated.referenceNo, replayedCase: existing };
+                }
+              }
+              return { allocatedId: allocated.referenceNo, replayedCase: null };
+            };
+
             const persistCaseOnly = async (
               decorateCase?: (c: AnnapurnaCaseRecord) => void
             ): Promise<AnnapurnaCaseRecord> => {
               let savedCase!: AnnapurnaCaseRecord;
+              const universalAlloc = await allocateUniversalCaseId();
+              if (universalAlloc?.replayedCase) {
+                return universalAlloc.replayedCase;
+              }
+              if (universalAlloc) {
+                const allocatedId = universalAlloc.allocatedId;
+                caseId = allocatedId;
+                savedCase = buildRecordWithCaseId(allocatedId);
+                decorateCase?.(savedCase);
+                await commitRecordRevision({
+                  req,
+                  collection: 'annapurnaCases',
+                  docId: savedCase.caseId,
+                  record: savedCase as unknown as Record<string, unknown>,
+                  actorUserId: actor.userId,
+                  requireExpectedIfExisting: false,
+                });
+                return savedCase;
+              }
               if (firestore && typeof firestore.runTransaction === 'function') {
                 await runCoordinatorProtectedDirectWrite({
                   collection: 'annapurnaCases',
@@ -2317,33 +2365,50 @@ export function registerAnnapurnaRoutes(
                     return prep;
                   };
 
+                  const universalAlloc = await allocateUniversalCaseId();
+                  if (universalAlloc?.replayedCase) {
+                    record = universalAlloc.replayedCase;
+                    return;
+                  }
                   if (firestore && typeof firestore.runTransaction === 'function') {
                     let bookedPrep: PreparedCaseAppointmentBooking | null = null;
                     await runCoordinatorProtectedDirectWrite({
                       collection: 'annapurnaCases',
-                      docId: `fy-${fy}`,
+                      docId: universalAlloc ? universalAlloc.allocatedId : `fy-${fy}`,
                       label: 'annapurnaCases/create-with-appointment-tx',
                       rawBody: req.body,
                       writeFn: () =>
                         firestore.runTransaction(async (tx) => {
-                          const seqRef = firestore.collection('sequences').doc('annapurnaSequences');
                           const capRef = firestore.collection('sequences').doc(`annapurnaSlotCap_${effectiveDate}`);
-                          const [seqSnap, capSnap] = await Promise.all([tx.get(seqRef), tx.get(capRef)]);
+                          let allocatedId: string;
+                          let seqRef: ReturnType<ReturnType<typeof firestore.collection>['doc']> | null = null;
+                          let nextCaseCounter = 0;
+                          let fyCounters: Record<string, number> = {};
+                          let capSnap: Awaited<ReturnType<typeof capRef.get>>;
 
-                          const seqData = (seqSnap.exists ? seqSnap.data() : {}) as {
-                            caseCounter?: number;
-                            fyCounters?: Record<string, number>;
-                          };
-                          const fyCounters = { ...(seqData.fyCounters || {}) };
-                          const memSeq = annapurnaStore.getFyCounter(fy);
-                          const fsSeq = Number(seqData.fyCounters?.[fy] || 0);
-                          const nextSeq = Math.max(memSeq, fsSeq) + 1;
-                          const nextCaseCounter = Math.max(Number(seqData.caseCounter || 0) + 1, nextSeq);
-                          const allocatedId = `ANN-${fy}-${String(nextSeq).padStart(6, '0')}`;
-                          fyCounters[fy] = nextSeq;
-                          caseId = allocatedId;
-                          annapurnaStore.seedFyCounter(fy, nextSeq);
-                          annapurnaStore.syncCaseCounter(nextCaseCounter);
+                          if (universalAlloc) {
+                            allocatedId = universalAlloc.allocatedId;
+                            caseId = allocatedId;
+                            capSnap = await tx.get(capRef);
+                          } else {
+                            seqRef = firestore.collection('sequences').doc('annapurnaSequences');
+                            const [seqSnap, loadedCapSnap] = await Promise.all([tx.get(seqRef), tx.get(capRef)]);
+                            capSnap = loadedCapSnap;
+                            const seqData = (seqSnap.exists ? seqSnap.data() : {}) as {
+                              caseCounter?: number;
+                              fyCounters?: Record<string, number>;
+                            };
+                            fyCounters = { ...(seqData.fyCounters || {}) };
+                            const memSeq = annapurnaStore.getFyCounter(fy);
+                            const fsSeq = Number(seqData.fyCounters?.[fy] || 0);
+                            const nextSeq = Math.max(memSeq, fsSeq) + 1;
+                            nextCaseCounter = Math.max(Number(seqData.caseCounter || 0) + 1, nextSeq);
+                            allocatedId = `ANN-${fy}-${String(nextSeq).padStart(6, '0')}`;
+                            fyCounters[fy] = nextSeq;
+                            caseId = allocatedId;
+                            annapurnaStore.seedFyCounter(fy, nextSeq);
+                            annapurnaStore.syncCaseCounter(nextCaseCounter);
+                          }
 
                           const capData = (capSnap.exists ? capSnap.data() : {}) as {
                             dayBooked?: number;
@@ -2376,11 +2441,13 @@ export function registerAnnapurnaRoutes(
                           record = candidateCase;
 
                           txSlots[chosenSlot!.slotStartTime] = liveSlotCount + 1;
-                          tx.set(seqRef, {
-                            caseCounter: nextCaseCounter,
-                            fyCounters,
-                            updatedAt: now,
-                          });
+                          if (seqRef) {
+                            tx.set(seqRef, {
+                              caseCounter: nextCaseCounter,
+                              fyCounters,
+                              updatedAt: now,
+                            });
+                          }
                           tx.set(capRef, { dayBooked: liveDayCount + 1, slots: txSlots, updatedAt: now });
                           tx.set(
                             firestore.collection('appointments').doc(prep.apptRecord.appointmentId),
@@ -2394,7 +2461,7 @@ export function registerAnnapurnaRoutes(
                     });
                     createdApptRecord = bookedPrep!.apptRecord;
                   } else {
-                    caseId = annapurnaStore.nextCaseId();
+                    caseId = universalAlloc ? universalAlloc.allocatedId : annapurnaStore.nextCaseId();
                     const candidateCase = buildRecordWithCaseId(caseId);
                     const prep = await applyBookingOnCaseAndPrepareAppt(caseId, candidateCase);
                     await commitRecordRevisionsAtomic({
@@ -2462,7 +2529,11 @@ export function registerAnnapurnaRoutes(
             if (createdApptRecord && erpStore) {
               erpStore.appointments.unshift(createdApptRecord);
             }
-            annapurnaStore.cases.unshift(record!);
+            if (!annapurnaStore.cases.some((c) => c.caseId === record!.caseId)) {
+              annapurnaStore.cases.unshift(record!);
+            } else {
+              return record!;
+            }
 
             // Append immutable module audit logs
             for (const entry of record!.auditTrail) {

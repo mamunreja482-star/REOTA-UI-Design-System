@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Calendar,
@@ -83,6 +83,8 @@ export const PaymentCorrectionModal: React.FC<PaymentCorrectionModalProps> = ({
   const [payMethod, setPayMethod] = useState('Cash');
   const [payUpiRef, setPayUpiRef] = useState('');
   const [payNotes, setPayNotes] = useState('');
+  const corrIdemRef = useRef<{ signature: string; key: string } | null>(null);
+  const payIdemRef = useRef<{ signature: string; key: string } | null>(null);
 
   // Follow-up state
   const [fuStatus, setFuStatus] = useState<FollowUpStatus>('Contacted');
@@ -153,14 +155,13 @@ export const PaymentCorrectionModal: React.FC<PaymentCorrectionModalProps> = ({
     }
     setSubmitting(true);
     try {
-      await paymentRecoveryApi.correctPayment(applicationNo, {
+      const corrPayload = {
         newPaymentStatus: newStatus,
         correctedPaidAmount: roundMoney(Number(correctedPaid) || 0),
         expectedPaidAmount: dossier.financialState.cumulativePaid,
         paymentMethod,
         reason: correctionReason.trim(),
-        confirmed: true,
-        idempotencyKey: makeClientIdemKey('cor'),
+        confirmed: true as const,
         ...(newStatus !== 'Fully Paid'
           ? {
               quickDays: quickDays ?? undefined,
@@ -171,7 +172,16 @@ export const PaymentCorrectionModal: React.FC<PaymentCorrectionModalProps> = ({
               assignedUserId,
             }
           : {}),
+      };
+      const corrSig = `${applicationNo}:${JSON.stringify(corrPayload)}`;
+      if (!corrIdemRef.current || corrIdemRef.current.signature !== corrSig) {
+        corrIdemRef.current = { signature: corrSig, key: makeClientIdemKey('cor') };
+      }
+      await paymentRecoveryApi.correctPayment(applicationNo, {
+        ...corrPayload,
+        idempotencyKey: corrIdemRef.current.key,
       });
+      corrIdemRef.current = null;
       onShowToast('success', 'Payment correction saved', `${applicationNo} updated to ${newStatus}.`);
       setConfirmed(false);
       setCorrectionReason('');
@@ -194,14 +204,22 @@ export const PaymentCorrectionModal: React.FC<PaymentCorrectionModalProps> = ({
     }
     setSubmitting(true);
     try {
-      await paymentRecoveryApi.recordPayment(applicationNo, {
+      const payPayload = {
         amount: amt,
         paymentMethod: payMethod,
         upiReference: payMethod === 'UPI' ? payUpiRef.trim() : undefined,
         notes: payNotes.trim() || 'Recorded via Payment Recovery',
         nextFollowUpDate: amt < dossier.financialState.remainingDue ? nextFollowUpDate : undefined,
-        idempotencyKey: makeClientIdemKey('pay'),
+      };
+      const paySig = `${applicationNo}:${JSON.stringify(payPayload)}`;
+      if (!payIdemRef.current || payIdemRef.current.signature !== paySig) {
+        payIdemRef.current = { signature: paySig, key: makeClientIdemKey('pay') };
+      }
+      await paymentRecoveryApi.recordPayment(applicationNo, {
+        ...payPayload,
+        idempotencyKey: payIdemRef.current.key,
       });
+      payIdemRef.current = null;
       onShowToast('success', 'Payment recorded & reconciled', `Collected ${formatCurrency(amt)}.`);
       setPayNotes('');
       setPayUpiRef('');

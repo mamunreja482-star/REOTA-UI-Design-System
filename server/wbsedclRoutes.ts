@@ -11,6 +11,8 @@ import {
   type WbsedclChargeSlab,
 } from '../shared/wbsedclConfig.js';
 
+import { stripUndefinedForFirestore } from './referenceFirestoreAdapter.js';
+
 const round2 = (n: number): number => fromPaise(toPaise(n));
 
 export function registerWbsedclRoutes(
@@ -402,7 +404,7 @@ export function registerWbsedclRoutes(
     });
   });
 
-  app.post('/api/wbsedcl/pay', requireAuth, (req: any, res: Response) => {
+  app.post('/api/wbsedcl/pay', requireAuth, async (req: any, res: Response) => {
     erpStore.ensureWbsedclSlabsSeeded();
     const {
       customerId,
@@ -472,65 +474,211 @@ export function registerWbsedclRoutes(
     const pricing = computeWbsedclPricing(erpStore.phase03Store.wbsedclSlabConfig, bill);
     const now = new Date().toISOString();
     const p3Seq = erpStore.phase03Store.docSequence;
-    const transactionId = p3Seq.allocateAtomicTransactionIdSync();
-    const receiptNo = p3Seq.allocateNextSync('RECEIPT', erpStore.phase03Store.globalConfig.prefixes.RECEIPT);
     const actor = req.authUser?.userId || 'SYSTEM';
+    const headerIdemKey = String(req.headers?.['idempotency-key'] || '').trim();
+    const effectiveIdemKey = cleanKey || headerIdemKey || undefined;
+    let transactionId: string;
+    try {
+      transactionId = await p3Seq.allocateAtomicTransactionId(new Date(), {
+        idempotencyKey: effectiveIdemKey,
+        actorUserId: actor,
+      });
+    } catch (err) {
+      const status =
+        err && typeof err === 'object' && 'statusCode' in err && typeof (err as { statusCode?: unknown }).statusCode === 'number'
+          ? (err as { statusCode: number }).statusCode
+          : 503;
+      const message =
+        err instanceof Error
+          ? err.message
+          : 'Central reference generator is unavailable for transaction allocation. Nothing was saved.';
+      return res.status(status).json({
+        success: false,
+        message,
+        data: null,
+        code: 'REFERENCE_STORE_UNAVAILABLE',
+      });
+    }
+    if (effectiveIdemKey) {
+      const replay = erpStore.wbsedclTransactions.find((t) => t.transactionId === transactionId);
+      if (replay) {
+        return res.json({
+          success: true,
+          message: 'Idempotent replay: transaction already processed.',
+          data: replay,
+        });
+      }
+    }
+    const resolvedPaymentMethod =
+      paymentMethod === 'UPI' || paymentMethod === 'Card' || paymentMethod === 'Bank Transfer'
+        ? paymentMethod
+        : 'Cash';
+    const wbsNotes = `WBSEDCL Bill Payment · Customer ID: ${cleanCustId}${cleanConsumerId ? ` · Consumer: ${cleanConsumerId}` : ''}${cleanInstallationNo ? ` · InstNo: ${cleanInstallationNo}` : ''}${cleanBillDate ? ` · Bill Date: ${cleanBillDate}` : ''} · Installment ID: ${cleanInstId} · Bill: ₹${pricing.billAmount} + Svc: ₹${pricing.serviceCharge} + Rcpt: ₹${pricing.receiptCharge} (Slab v${pricing.slabConfigVersion})`;
 
-    const txRecord = {
-      transactionId,
-      receiptNo,
-      customerId: cleanCustId,
-      ...(cleanConsumerId ? { consumerId: cleanConsumerId } : {}),
-      ...(cleanInstallationNo ? { installationNo: cleanInstallationNo } : {}),
-      ...(cleanBillDate ? { billDate: cleanBillDate } : {}),
-      installmentId: cleanInstId,
-      billAmount: pricing.billAmount,
-      serviceCharge: pricing.serviceCharge,
-      receiptCharge: pricing.receiptCharge,
-      amount: pricing.netPayable,
-      slabId: pricing.slabId,
-      slabVersion: pricing.slabVersion,
-      slabConfigVersion: pricing.slabConfigVersion,
-      effectiveDate: pricing.effectiveDate,
-      overflowApplied: pricing.overflowApplied,
-      overflowSteps: pricing.overflowSteps,
-      overflowAmount: pricing.overflowAmount,
-      paymentMethod:
-        paymentMethod === 'UPI' || paymentMethod === 'Card' || paymentMethod === 'Bank Transfer'
-          ? paymentMethod
-          : 'Cash',
-      verificationStatus: 'Confirmed',
-      serviceId: WBSEDCL_SERVICE_ID,
-      serviceName: WBSEDCL_SERVICE_NAME,
-      customerName: `Customer ${cleanCustId}`,
-      recordedBy: actor,
-      createdAt: now,
-      idempotencyKey: cleanKey || undefined,
-    };
+    let txRecord: Record<string, unknown>;
+    let paymentRecord: Record<string, unknown>;
+    let receiptNo = '';
+    try {
+      if (p3Seq.universal.isNewReferenceEnabled('RC')) {
+        const refDb = p3Seq.universal.getFirestore() as {
+          collection: (name: string) => { doc: (id: string) => unknown };
+        } | null;
+        const created = await p3Seq.createRecordWithTransaction(
+          'RC',
+          { transactionId, customerId: cleanCustId, installmentId: cleanInstId, amount: pricing.netPayable },
+          async (tx, payload) => {
+            const candidateTx = {
+              transactionId,
+              receiptNo: payload.referenceNo,
+              customerId: cleanCustId,
+              ...(cleanConsumerId ? { consumerId: cleanConsumerId } : {}),
+              ...(cleanInstallationNo ? { installationNo: cleanInstallationNo } : {}),
+              ...(cleanBillDate ? { billDate: cleanBillDate } : {}),
+              installmentId: cleanInstId,
+              billAmount: pricing.billAmount,
+              serviceCharge: pricing.serviceCharge,
+              receiptCharge: pricing.receiptCharge,
+              amount: pricing.netPayable,
+              slabId: pricing.slabId,
+              slabVersion: pricing.slabVersion,
+              slabConfigVersion: pricing.slabConfigVersion,
+              effectiveDate: pricing.effectiveDate,
+              overflowApplied: pricing.overflowApplied,
+              overflowSteps: pricing.overflowSteps,
+              overflowAmount: pricing.overflowAmount,
+              paymentMethod: resolvedPaymentMethod,
+              verificationStatus: 'Confirmed',
+              serviceId: WBSEDCL_SERVICE_ID,
+              serviceName: WBSEDCL_SERVICE_NAME,
+              customerName: `Customer ${cleanCustId}`,
+              recordedBy: actor,
+              createdAt: now,
+              idempotencyKey: cleanKey || undefined,
+            };
+            const candidatePayment = {
+              id: erpStore.payments.length + 1,
+              transactionId,
+              receiptNo: payload.referenceNo,
+              applicationNo: `WBSEDCL-${cleanInstId}`,
+              customerId: cleanCustId,
+              customerName: `Customer ${cleanCustId}`,
+              serviceId: WBSEDCL_SERVICE_ID,
+              serviceName: WBSEDCL_SERVICE_NAME,
+              counterCode: 'COUNTER-1',
+              collectedBy: actor,
+              paymentType: 'Full' as const,
+              paymentMethod: resolvedPaymentMethod as any,
+              amount: pricing.netPayable,
+              verificationStatus: 'Confirmed' as const,
+              verifiedBy: actor,
+              verifiedAt: now,
+              recordedAt: now,
+              notes: wbsNotes,
+            };
+            const txWriter = tx as { set?: (ref: unknown, data: Record<string, unknown>) => void } | null;
+            if (refDb && txWriter && typeof txWriter.set === 'function') {
+              txWriter.set(refDb.collection('wbsedclTransactions').doc(transactionId), stripUndefinedForFirestore(candidateTx));
+              txWriter.set(refDb.collection('payments').doc(transactionId), stripUndefinedForFirestore(candidatePayment));
+            }
+            return { txRecord: candidateTx, paymentRecord: candidatePayment };
+          },
+          {
+            idempotencyKey: effectiveIdemKey ? `${effectiveIdemKey}:rc` : undefined,
+            actorUserId: actor,
+            onReplay: (_tx, existingRef) => {
+              const foundTx = erpStore.wbsedclTransactions.find(
+                (t) => t.receiptNo === existingRef.referenceNo || t.transactionId === transactionId
+              );
+              const foundPay = erpStore.payments.find(
+                (p) => p.receiptNo === existingRef.referenceNo || p.transactionId === transactionId
+              );
+              return foundTx
+                ? { txRecord: foundTx as unknown as Record<string, unknown>, paymentRecord: (foundPay ?? {}) as unknown as Record<string, unknown> }
+                : (undefined as unknown as { txRecord: Record<string, unknown>; paymentRecord: Record<string, unknown> });
+            },
+          }
+        );
+        if (created.ref.idempotentReplay && created.record?.txRecord) {
+          return res.json({
+            success: true,
+            message: 'Idempotent replay: transaction already processed.',
+            data: created.record.txRecord,
+          });
+        }
+        receiptNo = created.ref.referenceNo;
+        txRecord = created.record.txRecord;
+        paymentRecord = created.record.paymentRecord;
+      } else {
+        receiptNo = p3Seq.allocateNextSync('RECEIPT', erpStore.phase03Store.globalConfig.prefixes.RECEIPT);
+        txRecord = {
+          transactionId,
+          receiptNo,
+          customerId: cleanCustId,
+          ...(cleanConsumerId ? { consumerId: cleanConsumerId } : {}),
+          ...(cleanInstallationNo ? { installationNo: cleanInstallationNo } : {}),
+          ...(cleanBillDate ? { billDate: cleanBillDate } : {}),
+          installmentId: cleanInstId,
+          billAmount: pricing.billAmount,
+          serviceCharge: pricing.serviceCharge,
+          receiptCharge: pricing.receiptCharge,
+          amount: pricing.netPayable,
+          slabId: pricing.slabId,
+          slabVersion: pricing.slabVersion,
+          slabConfigVersion: pricing.slabConfigVersion,
+          effectiveDate: pricing.effectiveDate,
+          overflowApplied: pricing.overflowApplied,
+          overflowSteps: pricing.overflowSteps,
+          overflowAmount: pricing.overflowAmount,
+          paymentMethod: resolvedPaymentMethod,
+          verificationStatus: 'Confirmed',
+          serviceId: WBSEDCL_SERVICE_ID,
+          serviceName: WBSEDCL_SERVICE_NAME,
+          customerName: `Customer ${cleanCustId}`,
+          recordedBy: actor,
+          createdAt: now,
+          idempotencyKey: cleanKey || undefined,
+        };
+        paymentRecord = {
+          id: erpStore.payments.length + 1,
+          transactionId,
+          receiptNo,
+          applicationNo: `WBSEDCL-${cleanInstId}`,
+          customerId: cleanCustId,
+          customerName: `Customer ${cleanCustId}`,
+          serviceId: WBSEDCL_SERVICE_ID,
+          serviceName: WBSEDCL_SERVICE_NAME,
+          counterCode: 'COUNTER-1',
+          collectedBy: actor,
+          paymentType: 'Full' as const,
+          paymentMethod: resolvedPaymentMethod as any,
+          amount: pricing.netPayable,
+          verificationStatus: 'Confirmed' as const,
+          verifiedBy: actor,
+          verifiedAt: now,
+          recordedAt: now,
+          notes: wbsNotes,
+        };
+      }
+    } catch (err) {
+      const status =
+        err && typeof err === 'object' && 'statusCode' in err && typeof (err as { statusCode?: unknown }).statusCode === 'number'
+          ? (err as { statusCode: number }).statusCode
+          : 503;
+      const message =
+        err instanceof Error
+          ? err.message
+          : 'Central reference generator is unavailable for receipt allocation. Nothing was saved.';
+      return res.status(status).json({
+        success: false,
+        message,
+        data: null,
+        code: 'REFERENCE_STORE_UNAVAILABLE',
+      });
+    }
 
-    erpStore.wbsedclTransactions.unshift(txRecord);
+    erpStore.wbsedclTransactions.unshift(txRecord as unknown as (typeof erpStore.wbsedclTransactions)[number]);
 
-    const paymentRecord = {
-      id: erpStore.payments.length + 1,
-      transactionId,
-      receiptNo,
-      applicationNo: `WBSEDCL-${cleanInstId}`,
-      customerId: cleanCustId,
-      customerName: `Customer ${cleanCustId}`,
-      serviceId: WBSEDCL_SERVICE_ID,
-      serviceName: WBSEDCL_SERVICE_NAME,
-      counterCode: 'COUNTER-1',
-      collectedBy: actor,
-      paymentType: 'Full' as const,
-      paymentMethod: txRecord.paymentMethod as any,
-      amount: pricing.netPayable,
-      verificationStatus: 'Confirmed' as const,
-      verifiedBy: actor,
-      verifiedAt: now,
-      recordedAt: now,
-      notes: `WBSEDCL Bill Payment · Customer ID: ${cleanCustId}${cleanConsumerId ? ` · Consumer: ${cleanConsumerId}` : ''}${cleanInstallationNo ? ` · InstNo: ${cleanInstallationNo}` : ''}${cleanBillDate ? ` · Bill Date: ${cleanBillDate}` : ''} · Installment ID: ${cleanInstId} · Bill: ₹${pricing.billAmount} + Svc: ₹${pricing.serviceCharge} + Rcpt: ₹${pricing.receiptCharge} (Slab v${pricing.slabConfigVersion})`,
-    };
-    erpStore.payments.unshift(paymentRecord);
+    erpStore.payments.unshift(paymentRecord as unknown as (typeof erpStore.payments)[number]);
 
     erpStore.activities.unshift({
       id: erpStore.nextNumericId('activity'),

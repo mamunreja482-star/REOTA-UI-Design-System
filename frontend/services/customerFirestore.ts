@@ -1,4 +1,4 @@
-import { deriveCustomerReferenceNo } from '../../shared/referenceRegistry';
+import { deriveCustomerReferenceNo, parseUniversalRef } from '../../shared/referenceRegistry';
 import { CustomerSegment } from '../modules/types';
 import { erpApi, ErpCustomerItem } from './erpApi';
 import {
@@ -230,6 +230,14 @@ export async function getMaxFirestoreCustomerSequence(): Promise<number> {
         const suffix = id.slice(fyPrefix.length);
         if (/^\d+$/.test(suffix)) {
           maxSeq = Math.max(maxSeq, Number(suffix));
+        }
+        continue;
+      }
+      const parsedCu = parseUniversalRef(id);
+      if (parsedCu && parsedCu.prefix === 'CU') {
+        const serialNum = Number(parsedCu.serialNumber);
+        if (Number.isFinite(serialNum)) {
+          maxSeq = Math.max(maxSeq, serialNum);
         }
       }
     }

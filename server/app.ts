@@ -163,6 +163,7 @@ import { LpgStore } from './lpgStore.js';
 import { registerLpgRoutes } from './lpgRoutes.js';
 import { UnifiedServicesStore } from './servicesStore.js';
 import { registerUnifiedServicesRoutes } from './servicesRoutes.js';
+import { createFirestoreReferenceAdapter } from './referenceFirestoreAdapter.js';
 import {
   applyRuntimeSnapshotToStores,
   exportRuntimeStoresSnapshot,
@@ -357,6 +358,11 @@ export function createApp(
   const phase03Store = options.phase03Store ?? new Phase03Store();
   if (!options.phase03Store) {
     hydratePhase03IntegrationsFromDisk(phase03Store, persistedSecurity);
+  }
+  if (!phase03Store.docSequence.universal.hasFirestoreAdapter()) {
+    phase03Store.docSequence.universal.setFirestoreAdapter(
+      createFirestoreReferenceAdapter()
+    );
   }
   const erpStore = options.erpStore ?? new ErpStore(store, phase03Store);
   const financeStore = options.financeStore ?? new FinanceStore(store, phase03Store, erpStore);

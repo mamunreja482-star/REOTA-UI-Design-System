@@ -36,7 +36,9 @@ import { sanitizeText } from './crypto.js';
 import type { ErpStore } from './erpStore.js';
 import type { ErpApplication, ErpPaymentRecord } from './erpTypes.js';
 import { isFast2SmsConfigured, sendFast2SmsTemplateMessage } from './fast2smsService.js';
+import { FirestorePersistenceError } from './firebaseAdminDb.js';
 import { commitRecordRevisionsAtomic } from './firestoreRepo.js';
+import { stripUndefinedForFirestore } from './referenceFirestoreAdapter.js';
 import type { SecurityStore } from './securityStore.js';
 import type { ServerUser } from './types.js';
 
@@ -815,7 +817,29 @@ export function registerPaymentRecoveryRoutes(
         const delta = roundMoney(correctedPaid - prevState.cumulativePaid);
         const now = new Date().toISOString();
         const todayKolkata = getKolkataDateStr(now);
-        const correctionId = makeShortId('PCOR');
+        let correctionId: string;
+        if (erp.phase03Store.docSequence.universal.isNewReferenceEnabled('PC')) {
+          const allocatedPc = await erp.phase03Store.docSequence.universal.allocate('PC', {
+            idempotencyKey: idempotencyKey || undefined,
+            actorUserId: actor.userId,
+          });
+          if (allocatedPc.idempotentReplay) {
+            const existingPc = erp.paymentCorrections.find(
+              (c) => c.correctionId === allocatedPc.referenceNo
+            );
+            if (existingPc) {
+              return {
+                correction: existingPc,
+                financialState: prevState,
+                row: buildRowForApp(application, todayKolkata),
+                replayed: true,
+              };
+            }
+          }
+          correctionId = allocatedPc.referenceNo;
+        } else {
+          correctionId = makeShortId('PCOR');
+        }
         const linkedTransactionIds: string[] = [];
         let correctionType: PaymentCorrectionRecord['correctionType'] = 'STATUS_RECONCILED';
 
@@ -841,9 +865,72 @@ export function registerPaymentRecoveryRoutes(
 
           if (correctedPaid <= 0.009) {
             correctionType = 'FULL_REVERSAL';
-            // Mark original valid payments as reversed (preserving full history!)
+            // Pre-allocate all TX IDs and gapless RC docs BEFORE mutating original payments so failures leave state untouched
+            const refDb = erp.phase03Store.docSequence.universal.getFirestore() as {
+              collection: (name: string) => { doc: (id: string) => unknown };
+            } | null;
+            const rcEnabled = erp.phase03Store.docSequence.universal.isNewReferenceEnabled('RC');
+            const stagedReversals: Array<{ orig: ErpPaymentRecord; revPay: ErpPaymentRecord; revId: string }> = [];
             for (const orig of activePayments) {
-              const revId = `REV-${Date.now()}-${erp.nextNumericId('payment')}`;
+              const revId = await erp.phase03Store.docSequence.allocateAtomicTransactionId(new Date(), {
+                idempotencyKey: idempotencyKey ? `${idempotencyKey}:rev:${orig.transactionId}` : undefined,
+                actorUserId: actor.userId,
+              });
+              const buildRevPay = (receiptNo: string): ErpPaymentRecord => ({
+                id: erp.nextNumericId('payment'),
+                transactionId: revId,
+                receiptNo,
+                applicationNo: appNo,
+                customerId: application.customerId,
+                customerName,
+                serviceId: application.serviceSnapshot.serviceId,
+                serviceName: application.serviceSnapshot.name,
+                counterCode: orig.counterCode || application.assignedCounterCode || 'C1',
+                collectedBy: actor.userId,
+                paymentType: 'Full',
+                paymentMethod: orig.paymentMethod || paymentMethod,
+                amount: orig.amount,
+                signedAmount: 0, // original already flipped to Reversed so net stays 0
+                entryKind: 'REVERSAL',
+                linkedTransactionId: orig.transactionId,
+                correctionId,
+                verificationStatus: 'Adjustment',
+                verifiedBy: actor.userId,
+                verifiedAt: now,
+                recordedAt: now,
+                notes: `[REVERSAL of ${orig.transactionId}] ${reason}`,
+                idempotencyKey: idempotencyKey ? `${idempotencyKey}:${revId}` : undefined,
+              });
+              let revPay: ErpPaymentRecord;
+              if (rcEnabled) {
+                const rcCreated = await erp.phase03Store.docSequence.createRecordWithTransaction(
+                  'RC',
+                  { transactionId: revId, correctionId, applicationNo: appNo, entryKind: 'REVERSAL' },
+                  (tx, payload) => {
+                    const candidate = buildRevPay(payload.referenceNo);
+                    const txWriter = tx as { set?: (ref: unknown, data: Record<string, unknown>) => void } | null;
+                    if (refDb && txWriter && typeof txWriter.set === 'function') {
+                      txWriter.set(refDb.collection('payments').doc(revId), stripUndefinedForFirestore(candidate) as unknown as Record<string, unknown>);
+                    }
+                    return candidate;
+                  },
+                  {
+                    idempotencyKey: idempotencyKey ? `${idempotencyKey}:rc:rev:${orig.transactionId}` : undefined,
+                    actorUserId: actor.userId,
+                    onReplay: (_tx, existingRef) => {
+                      const existingPay = erp.payments.find((p) => p.receiptNo === existingRef.referenceNo);
+                      return existingPay ?? buildRevPay(existingRef.referenceNo);
+                    },
+                  }
+                );
+                revPay = rcCreated.record;
+              } else {
+                revPay = buildRevPay(`MCR-REV-${correctionId.slice(-6)}`);
+              }
+              stagedReversals.push({ orig, revPay, revId });
+            }
+            // Mark original valid payments as reversed (preserving full history!)
+            for (const { orig, revPay, revId } of stagedReversals) {
               orig.isReversed = true;
               orig.reversedAt = now;
               orig.reversedBy = actor.userId;
@@ -866,46 +953,21 @@ export function registerPaymentRecoveryRoutes(
               ];
               linkedTransactionIds.push(orig.transactionId, revId);
               touchedPayments.push(orig);
-
-              const revPay: ErpPaymentRecord = {
-                id: erp.nextNumericId('payment'),
-                transactionId: revId,
-                receiptNo: `MCR-REV-${correctionId.slice(-6)}`,
-                applicationNo: appNo,
-                customerId: application.customerId,
-                customerName,
-                serviceId: application.serviceSnapshot.serviceId,
-                serviceName: application.serviceSnapshot.name,
-                counterCode: orig.counterCode || application.assignedCounterCode || 'C1',
-                collectedBy: actor.userId,
-                paymentType: 'Full',
-                paymentMethod: orig.paymentMethod || paymentMethod,
-                amount: orig.amount,
-                signedAmount: 0, // original already flipped to Reversed so net stays 0
-                entryKind: 'REVERSAL',
-                linkedTransactionId: orig.transactionId,
-                correctionId,
-                verificationStatus: 'Adjustment',
-                verifiedBy: actor.userId,
-                verifiedAt: now,
-                recordedAt: now,
-                notes: `[REVERSAL of ${orig.transactionId}] ${reason}`,
-                idempotencyKey: idempotencyKey ? `${idempotencyKey}:${revId}` : undefined,
-              };
-              erp.payments.unshift(revPay);
+              if (!erp.payments.some((p) => p.transactionId === revPay.transactionId)) {
+                erp.payments.unshift(revPay);
+              }
               touchedPayments.push(revPay);
             }
           } else {
             correctionType = 'PARTIAL_REVERSAL';
-            const revId = `ADJ-${Date.now()}-${erp.nextNumericId('payment')}`;
-            linkedTransactionIds.push(revId);
-            if (activePayments[0]) {
-              linkedTransactionIds.push(activePayments[0].transactionId);
-            }
-            const adjPay: ErpPaymentRecord = {
+            const revId = await erp.phase03Store.docSequence.allocateAtomicTransactionId(new Date(), {
+              idempotencyKey: idempotencyKey ? `${idempotencyKey}:rev` : undefined,
+              actorUserId: actor.userId,
+            });
+            const buildAdjPay = (receiptNo: string): ErpPaymentRecord => ({
               id: erp.nextNumericId('payment'),
               transactionId: revId,
-              receiptNo: `MCR-ADJ-${correctionId.slice(-6)}`,
+              receiptNo,
               applicationNo: appNo,
               customerId: application.customerId,
               customerName,
@@ -926,18 +988,55 @@ export function registerPaymentRecoveryRoutes(
               recordedAt: now,
               notes: `[PARTIAL REVERSAL / ADJUSTMENT] ${reason}`,
               idempotencyKey: idempotencyKey ? `${idempotencyKey}:rev` : undefined,
-            };
-            erp.payments.unshift(adjPay);
+            });
+            let adjPay: ErpPaymentRecord;
+            if (erp.phase03Store.docSequence.universal.isNewReferenceEnabled('RC')) {
+              const refDb = erp.phase03Store.docSequence.universal.getFirestore() as {
+                collection: (name: string) => { doc: (id: string) => unknown };
+              } | null;
+              const rcCreated = await erp.phase03Store.docSequence.createRecordWithTransaction(
+                'RC',
+                { transactionId: revId, correctionId, applicationNo: appNo, entryKind: 'REVERSAL' },
+                (tx, payload) => {
+                  const candidate = buildAdjPay(payload.referenceNo);
+                  const txWriter = tx as { set?: (ref: unknown, data: Record<string, unknown>) => void } | null;
+                  if (refDb && txWriter && typeof txWriter.set === 'function') {
+                    txWriter.set(refDb.collection('payments').doc(revId), stripUndefinedForFirestore(candidate) as unknown as Record<string, unknown>);
+                  }
+                  return candidate;
+                },
+                {
+                  idempotencyKey: idempotencyKey ? `${idempotencyKey}:rc:rev` : undefined,
+                  actorUserId: actor.userId,
+                  onReplay: (_tx, existingRef) => {
+                    const existingPay = erp.payments.find((p) => p.receiptNo === existingRef.referenceNo);
+                    return existingPay ?? buildAdjPay(existingRef.referenceNo);
+                  },
+                }
+              );
+              adjPay = rcCreated.record;
+            } else {
+              adjPay = buildAdjPay(`MCR-ADJ-${correctionId.slice(-6)}`);
+            }
+            linkedTransactionIds.push(revId);
+            if (activePayments[0]) {
+              linkedTransactionIds.push(activePayments[0].transactionId);
+            }
+            if (!erp.payments.some((p) => p.transactionId === adjPay.transactionId)) {
+              erp.payments.unshift(adjPay);
+            }
             touchedPayments.push(adjPay);
           }
         } else if (delta > 0.009) {
           correctionType = 'ADJUSTMENT_UP';
-          const payId = `TXN-COR-${Date.now()}-${erp.nextNumericId('payment')}`;
-          linkedTransactionIds.push(payId);
-          const corPay: ErpPaymentRecord = {
+          const payId = await erp.phase03Store.docSequence.allocateAtomicTransactionId(new Date(), {
+            idempotencyKey: idempotencyKey ? `${idempotencyKey}:pay` : undefined,
+            actorUserId: actor.userId,
+          });
+          const buildCorPay = (receiptNo: string): ErpPaymentRecord => ({
             id: erp.nextNumericId('payment'),
             transactionId: payId,
-            receiptNo: `MCR-COR-${correctionId.slice(-6)}`,
+            receiptNo,
             applicationNo: appNo,
             customerId: application.customerId,
             customerName,
@@ -957,8 +1056,40 @@ export function registerPaymentRecoveryRoutes(
             recordedAt: now,
             notes: `[ADMIN CORRECTION PAYMENT] ${reason}`,
             idempotencyKey: idempotencyKey ? `${idempotencyKey}:pay` : undefined,
-          };
-          erp.payments.unshift(corPay);
+          });
+          let corPay: ErpPaymentRecord;
+          if (erp.phase03Store.docSequence.universal.isNewReferenceEnabled('RC')) {
+            const refDb = erp.phase03Store.docSequence.universal.getFirestore() as {
+              collection: (name: string) => { doc: (id: string) => unknown };
+            } | null;
+            const rcCreated = await erp.phase03Store.docSequence.createRecordWithTransaction(
+              'RC',
+              { transactionId: payId, correctionId, applicationNo: appNo, entryKind: 'PAYMENT' },
+              (tx, payload) => {
+                const candidate = buildCorPay(payload.referenceNo);
+                const txWriter = tx as { set?: (ref: unknown, data: Record<string, unknown>) => void } | null;
+                if (refDb && txWriter && typeof txWriter.set === 'function') {
+                  txWriter.set(refDb.collection('payments').doc(payId), stripUndefinedForFirestore(candidate) as unknown as Record<string, unknown>);
+                }
+                return candidate;
+              },
+              {
+                idempotencyKey: idempotencyKey ? `${idempotencyKey}:rc:pay` : undefined,
+                actorUserId: actor.userId,
+                onReplay: (_tx, existingRef) => {
+                  const existingPay = erp.payments.find((p) => p.receiptNo === existingRef.referenceNo);
+                  return existingPay ?? buildCorPay(existingRef.referenceNo);
+                },
+              }
+            );
+            corPay = rcCreated.record;
+          } else {
+            corPay = buildCorPay(`MCR-COR-${correctionId.slice(-6)}`);
+          }
+          linkedTransactionIds.push(payId);
+          if (!erp.payments.some((p) => p.transactionId === corPay.transactionId)) {
+            erp.payments.unshift(corPay);
+          }
           touchedPayments.push(corPay);
         }
 
@@ -1183,8 +1314,14 @@ export function registerPaymentRecoveryRoutes(
         };
       });
 
+      if ((result as { replayed?: boolean }).replayed) {
+        return ok(res, result, 'Payment correction already saved (idempotent replay).', 200);
+      }
       return ok(res, result, 'Payment correction saved with full audit trail.');
     } catch (err) {
+      if (err instanceof FirestorePersistenceError) {
+        return fail(res, err.message, err.statusCode, err.code);
+      }
       const e = err as Error & { status?: number; code?: string };
       return fail(res, e.message || 'Payment correction failed.', e.status || 400, e.code);
     }
@@ -1267,17 +1404,39 @@ export function registerPaymentRecoveryRoutes(
 
         const now = new Date().toISOString();
         const todayKolkata = getKolkataDateStr(now);
-        const txnId = `TXN-REC-${Date.now()}-${erp.nextNumericId('payment')}`;
+        const txnId = await erp.phase03Store.docSequence.allocateAtomicTransactionId(new Date(), {
+          idempotencyKey: idempotencyKey || undefined,
+          actorUserId: actor.userId,
+        });
+        if (idempotencyKey) {
+          const replayPayment = erp.payments.find((p) => p.transactionId === txnId);
+          if (replayPayment) {
+            return {
+              payment: replayPayment,
+              financialState: prevState,
+              row: buildRowForApp(application, todayKolkata),
+              replayed: true,
+            };
+          }
+        }
+        // Pre-validate follow-up role BEFORE reserving any gapless RC receipt number
+        if (
+          remainingDuePaise - amountPaise > 0 &&
+          isValidIsoDateStr(b.nextFollowUpDate) &&
+          actor.role !== 'ADMIN' &&
+          actor.role !== 'MANAGER'
+        ) {
+          throw Object.assign(
+            new Error('Forbidden: only ADMIN or MANAGER can set follow-up dates.'),
+            { status: 403 }
+          );
+        }
         const customer = erp.customers.find((c) => c.customerId === application.customerId);
         const paySeq = erp.nextNumericId('payment');
-        const receiptNo = await erp.phase03Store.docSequence.allocateNext(
-          'RECEIPT',
-          erp.phase03Store.globalConfig.prefixes.RECEIPT || 'MCR'
-        );
-        const payment: ErpPaymentRecord = {
+        const buildRecoveryPayment = (receiptNoVal: string): ErpPaymentRecord => ({
           id: paySeq,
           transactionId: txnId,
-          receiptNo,
+          receiptNo: receiptNoVal,
           applicationNo: appNo,
           customerId: application.customerId,
           customerName: customer?.fullName || application.customerSnapshot?.fullName || '',
@@ -1297,7 +1456,52 @@ export function registerPaymentRecoveryRoutes(
           recordedAt: now,
           notes: sanitizeText(String(b.notes || 'Payment collected via Recovery module')),
           idempotencyKey: idempotencyKey || undefined,
-        };
+        });
+        let receiptNo = '';
+        let payment: ErpPaymentRecord;
+        if (erp.phase03Store.docSequence.universal.isNewReferenceEnabled('RC')) {
+          const refDb = erp.phase03Store.docSequence.universal.getFirestore() as {
+            collection: (name: string) => { doc: (id: string) => unknown };
+          } | null;
+          const rcCreated = await erp.phase03Store.docSequence.createRecordWithTransaction(
+            'RC',
+            { transactionId: txnId, applicationNo: appNo, amount },
+            (tx, payload) => {
+              const candidate = buildRecoveryPayment(payload.referenceNo);
+              const txWriter = tx as { set?: (ref: unknown, data: Record<string, unknown>) => void } | null;
+              if (refDb && txWriter && typeof txWriter.set === 'function') {
+                txWriter.set(refDb.collection('payments').doc(txnId), stripUndefinedForFirestore(candidate) as unknown as Record<string, unknown>);
+              }
+              return candidate;
+            },
+            {
+              idempotencyKey: idempotencyKey ? `${idempotencyKey}:rc` : undefined,
+              actorUserId: actor.userId,
+              onReplay: (_tx, existingRef) => {
+                const replayPay = erp.payments.find(
+                  (p) => p.receiptNo === existingRef.referenceNo || p.transactionId === txnId
+                );
+                return replayPay as ErpPaymentRecord;
+              },
+            }
+          );
+          if (rcCreated.ref.idempotentReplay && rcCreated.record) {
+            return {
+              payment: rcCreated.record,
+              financialState: prevState,
+              row: buildRowForApp(application, todayKolkata),
+              replayed: true,
+            };
+          }
+          receiptNo = rcCreated.ref.referenceNo;
+          payment = rcCreated.record;
+        } else {
+          receiptNo = await erp.phase03Store.docSequence.allocateNext(
+            'RECEIPT',
+            erp.phase03Store.globalConfig.prefixes.RECEIPT || 'MCR'
+          );
+          payment = buildRecoveryPayment(receiptNo);
+        }
         erp.payments.unshift(payment);
 
         const newState = reconcileApplicationState(application, actor, {

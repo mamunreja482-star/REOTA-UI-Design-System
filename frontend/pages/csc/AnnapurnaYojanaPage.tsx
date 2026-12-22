@@ -390,6 +390,8 @@ export const AnnapurnaYojanaPage: React.FC<AnnapurnaYojanaPageProps> = ({
     return () => clearTimeout(t);
   }, [createOpen, selectedCustomer, rationCardNumber, mobile]);
 
+  const annapurnaCreateIdemRef = useRef<{ signature: string; key: string } | null>(null);
+
   const handleSelectCustomer = (c: AnnapurnaCustomerSearchItem) => {
     setSelectedCustomer(c);
     setBeneficiaryName(c.fullName || '');
@@ -1393,7 +1395,7 @@ export const AnnapurnaYojanaPage: React.FC<AnnapurnaYojanaPageProps> = ({
 
     setSavingCreate(true);
     try {
-      const res = await annapurnaApi.createCase({
+      const anCasePayload = {
         caseFormMode: 'CASE_MANAGEMENT',
         customerId: selectedCustomer.customerId,
         customerDocId: selectedCustomer.customerDocId,
@@ -1455,7 +1457,16 @@ export const AnnapurnaYojanaPage: React.FC<AnnapurnaYojanaPageProps> = ({
         duplicateOverride,
         duplicateOverrideReason: duplicateOverride ? duplicateOverrideReason : undefined,
         documentsChecklist: DEFAULT_ANNAPURNA_CHECKLIST,
-      });
+      };
+      const anCaseSig = JSON.stringify(anCasePayload);
+      if (!annapurnaCreateIdemRef.current || annapurnaCreateIdemRef.current.signature !== anCaseSig) {
+        annapurnaCreateIdemRef.current = { signature: anCaseSig, key: `an-${crypto.randomUUID()}` };
+      }
+      const res = await annapurnaApi.createCase(
+        { ...anCasePayload, idempotencyKey: annapurnaCreateIdemRef.current.key },
+        { idempotencyKey: annapurnaCreateIdemRef.current.key }
+      );
+      annapurnaCreateIdemRef.current = null;
       await saveAnnapurnaCaseToFirestore(res.data);
       setBaseCases((prev) => [res.data, ...prev]);
       if (followUpIntervalDays !== null || nextFollowUpDate) {
@@ -2188,7 +2199,7 @@ export const AnnapurnaYojanaPage: React.FC<AnnapurnaYojanaPageProps> = ({
                 <label className="block font-medium mb-1">Temporary Application ID</label>
                 <input
                   readOnly
-                  value="Auto-generated FY Atomic ID (ANN-YYYY-YY-######)"
+                  value="Auto-generated Universal ID (MC-AN-#########)"
                   className="w-full h-9 px-2.5 font-mono text-[11px] bg-neutral-100 dark:bg-neutral-800 border border-slate-200 dark:border-neutral-700 rounded-md text-neutral-500"
                 />
               </div>

@@ -43,33 +43,35 @@ export async function allocateNextSequentialIdInFirestore(params: {
   maxScanPrefix?: string;
 }): Promise<{ id: string; seqNumber: number }> {
   const minFloor = Math.max(0, Math.floor(params.minFloor ?? 0));
+  if (params.targetCollection === 'customers') {
+    if (!hasActiveApiSession()) {
+      throw new Error('Customer IDs must be allocated by the central server generator. Sign in and retry.');
+    }
+    const reserved = await erpApi.reserveCustomerId();
+    const customerId = String(reserved.data?.customerId || '').trim();
+    if (!customerId) {
+      throw new Error('Server did not return a valid Customer ID.');
+    }
+    const suffixMatch = /(\d+)$/.exec(customerId);
+    const seqNumber = suffixMatch?.[1] ? Math.max(minFloor + 1, Number(suffixMatch[1])) : minFloor + 1;
+    return {
+      id: customerId,
+      seqNumber,
+    };
+  }
+
+  if (params.targetCollection === 'applications') {
+    throw new Error('Application numbers (AP) must be allocated by the central server generator.');
+  }
+
   if (!hasActiveApiSession()) {
     const seqNumber = minFloor + 1;
     return { id: params.formatId(seqNumber), seqNumber };
   }
 
-  if (params.targetCollection === 'customers') {
-    const reserved = await erpApi.reserveCustomerId();
-    const customerId = String(reserved.data?.customerId || '').trim();
-    const suffixMatch = /(\d+)$/.exec(customerId);
-    const seqNumber = suffixMatch?.[1] ? Math.max(minFloor + 1, Number(suffixMatch[1])) : minFloor + 1;
-    return {
-      id: customerId || params.formatId(seqNumber),
-      seqNumber,
-    };
-  }
-
   let observedMax = minFloor;
   try {
-    if (params.targetCollection === 'applications') {
-      const res = await erpApi.listApplications();
-      const ids = (res.data || []).map((a) => String(a.applicationNo || '').trim());
-      if (params.maxScanPrefix) {
-        observedMax = Math.max(observedMax, parseMaxSuffixFromCollectionIds(ids, params.maxScanPrefix));
-      } else {
-        observedMax = Math.max(observedMax, ids.length);
-      }
-    } else if (params.targetCollection === 'payments') {
+    if (params.targetCollection === 'payments') {
       const res = await erpApi.getFinanceLedger();
       const ids = (res.data?.payments || []).map((p) => String(p.transactionId || '').trim());
       if (params.maxScanPrefix) {

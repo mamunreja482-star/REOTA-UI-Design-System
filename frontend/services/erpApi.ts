@@ -661,10 +661,18 @@ export const erpApi = {
   listReassignmentRequests: () =>
     securityRequest<ErpApplicationItem['reassignments']>('/api/erp/reassignment-requests'),
 
-  requestReassignment: (appNo: string, payload: Record<string, unknown>) =>
+  requestReassignment: (
+    appNo: string,
+    payload: Record<string, unknown>,
+    opts?: { idempotencyKey?: string }
+  ) =>
     securityRequest<ErpApplicationItem['reassignments'][0]>(
       `/api/erp/applications/${encodeURIComponent(appNo)}/reassignment-requests`,
-      { method: 'POST', body: JSON.stringify(payload) }
+      {
+        method: 'POST',
+        headers: opts?.idempotencyKey ? { 'Idempotency-Key': opts.idempotencyKey } : undefined,
+        body: JSON.stringify(payload),
+      }
     ),
 
   reviewReassignment: (requestCode: string, decision: 'Approved' | 'Rejected', reviewNotes: string) =>
@@ -727,10 +735,25 @@ export const erpApi = {
       body: JSON.stringify(payload),
     }),
 
-  requestCancellation: (appNo: string, reason: string) =>
-    securityRequest(
+  requestCancellation: (
+    appNo: string,
+    reason: string,
+    opts?: { idempotencyKey?: string }
+  ) =>
+    securityRequest<{
+      requestCode: string;
+      reason: string;
+      requestedBy: string;
+      status: 'Pending' | 'Approved' | 'Rejected';
+      reviewedBy: string | null;
+      createdAt: string;
+    }>(
       `/api/erp/applications/${encodeURIComponent(appNo)}/cancellation-requests`,
-      { method: 'POST', body: JSON.stringify({ reason }) }
+      {
+        method: 'POST',
+        headers: opts?.idempotencyKey ? { 'Idempotency-Key': opts.idempotencyKey } : undefined,
+        body: JSON.stringify({ reason }),
+      }
     ),
 
   reviewCancellation: (requestCode: string, decision: 'Approved' | 'Rejected', reviewRemarks: string) =>
@@ -784,23 +807,30 @@ export const erpApi = {
     );
   },
 
-  createPaymentCorrection: (payload: {
-    linkedTransactionId: string;
-    correctionType: 'VOID' | 'REFUND' | 'ADJUSTMENT';
-    adjustmentDirection?: 'DECREASE' | 'INCREASE';
-    amount?: number;
-    refundMethod?: 'Cash' | 'UPI' | 'Bank Transfer' | 'Original Mode';
-    reason: string;
-    clientTxnRef?: string;
-  }) =>
-    securityRequest<{
+  createPaymentCorrection: (
+    payload: {
+      linkedTransactionId: string;
+      correctionType: 'VOID' | 'REFUND' | 'ADJUSTMENT';
+      adjustmentDirection?: 'DECREASE' | 'INCREASE';
+      amount?: number;
+      refundMethod?: 'Cash' | 'UPI' | 'Bank Transfer' | 'Original Mode';
+      reason: string;
+      clientTxnRef?: string;
+      idempotencyKey?: string;
+    },
+    opts?: { idempotencyKey?: string }
+  ) => {
+    const idemKey = opts?.idempotencyKey?.trim() || payload.idempotencyKey?.trim() || '';
+    return securityRequest<{
       correction: PaymentCorrectionItem;
       payment: ErpPaymentItem;
       application: ErpApplicationItem | null;
     }>('/api/erp/payments/corrections', {
       method: 'POST',
+      headers: idemKey ? { 'Idempotency-Key': idemKey } : undefined,
       body: JSON.stringify(payload),
-    }),
+    });
+  },
 
   reviewPaymentCorrection: (
     correctionId: string,
@@ -843,9 +873,10 @@ export const erpApi = {
       body: JSON.stringify(payload),
     }),
 
-  createRefund: (payload: Record<string, unknown>) =>
+  createRefund: (payload: Record<string, unknown>, opts?: { idempotencyKey?: string }) =>
     securityRequest<ErpRefundItem>('/api/erp/refunds', {
       method: 'POST',
+      headers: opts?.idempotencyKey ? { 'Idempotency-Key': opts.idempotencyKey } : undefined,
       body: JSON.stringify(payload),
     }),
 
@@ -1077,11 +1108,15 @@ export const erpApi = {
     }>(`/api/erp/feedback/analytics${qStr ? `?${qStr}` : ''}`);
   },
 
-  createFeedback: (payload: Record<string, unknown>) =>
-    securityRequest<FeedbackRecord>('/api/erp/feedback', {
+  createFeedback: (payload: Record<string, unknown>, opts?: { idempotencyKey?: string }) => {
+    const bodyKey = typeof payload.idempotencyKey === 'string' ? payload.idempotencyKey.trim() : '';
+    const idemKey = opts?.idempotencyKey?.trim() || bodyKey;
+    return securityRequest<FeedbackRecord>('/api/erp/feedback', {
       method: 'POST',
+      headers: idemKey ? { 'Idempotency-Key': idemKey } : undefined,
       body: JSON.stringify(payload),
-    }),
+    });
+  },
 
   updateFeedback: (id: string, payload: Record<string, unknown>) =>
     securityRequest<FeedbackRecord>(`/api/erp/feedback/${encodeURIComponent(id)}`, {

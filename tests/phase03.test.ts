@@ -7,6 +7,7 @@ import { SecurityStore } from '../server/securityStore';
 import { Phase03Store } from '../server/phase03Store';
 import { createTestUser, performFourLayerLogin } from './testAuthHelper';
 import { seedTestFixtures } from '../server/testFixtures';
+import { attachMockReferenceAdapter } from './mockReferenceFirestore';
 
 interface HttpResult {
   status: number;
@@ -91,6 +92,7 @@ async function withServer(
 ) {
   const securityStore = new SecurityStore();
   const p3Store = new Phase03Store();
+  attachMockReferenceAdapter(p3Store);
   seedTestFixtures({ phase03Store: p3Store });
   const app = createApp(securityStore, { enableRateLimit: false, phase03Store: p3Store });
   const server = http.createServer(app);
@@ -396,9 +398,9 @@ test('P3-5. Atomic Financial-Year Sequential Numbers (MCR/MCI/MCA) under Concurr
     assert.equal(new Set(invoiceNums).size, 3);
     assert.equal(new Set(appNums).size, 3);
 
-    receiptNums.forEach((n) => assert.match(n, /^MCR-\d{4}-\d{2}-\d{6}$/));
+    receiptNums.forEach((n) => assert.match(n, /^MC-RC-\d{9}$/));
     invoiceNums.forEach((n) => assert.match(n, /^MCI-\d{4}-\d{2}-\d{6}$/));
-    appNums.forEach((n) => assert.match(n, /^MCA-\d{4}-\d{2}-\d{6}$/));
+    appNums.forEach((n) => assert.match(n, /^MC-AP-\d{9}$/));
   });
 });
 

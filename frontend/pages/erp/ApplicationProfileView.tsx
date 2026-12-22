@@ -158,6 +158,7 @@ export const ApplicationProfileView: React.FC<ApplicationProfileViewProps> = ({
   const [draftSubmitNextFollowUpDate, setDraftSubmitNextFollowUpDate] = useState<string>('');
   const transitionKeyRef = useRef<string | null>(null);
   const paymentKeyRef = useRef<string | null>(null);
+  const refundIdemRef = useRef<{ signature: string; key: string } | null>(null);
   const [refundReason, setRefundReason] = useState('');
   const [refundAmount, setRefundAmount] = useState(0);
   const [refundTxnId, setRefundTxnId] = useState('');
@@ -214,6 +215,8 @@ export const ApplicationProfileView: React.FC<ApplicationProfileViewProps> = ({
   const editingFormRef = useRef(editingForm);
   editingFormRef.current = editingForm;
   const appliedInitialTabKeyRef = useRef<string | null>(null);
+  const reassignIdemRef = useRef<{ signature: string; key: string } | null>(null);
+  const cancelIdemRef = useRef<{ signature: string; key: string } | null>(null);
 
   const loadDetail = useCallback(async (): Promise<ErpApplicationItem | null> => {
     const isSameAppRefresh = loadedAppNoRef.current === applicationNo;
@@ -469,32 +472,26 @@ export const ApplicationProfileView: React.FC<ApplicationProfileViewProps> = ({
     try {
       const nowIso = new Date().toISOString();
       if (currentUser.role === 'STAFF') {
-        try {
-          await erpApi.requestReassignment(app.applicationNo, {
-            proposedStaffId: assignStaffId || null,
-            proposedCounterCode: assignCounterCode,
-            reason: reassignReason,
-          });
-        } catch (err) {
-          const msg = err instanceof Error ? err.message.toLowerCase() : '';
-          if (!(msg.includes('not found') || msg.includes('404'))) throw err;
+        const reassignPayload = {
+          proposedStaffId: assignStaffId || null,
+          proposedCounterCode: assignCounterCode,
+          reason: reassignReason,
+        };
+        const reassignSig = `${app.applicationNo}:${JSON.stringify(reassignPayload)}`;
+        if (!reassignIdemRef.current || reassignIdemRef.current.signature !== reassignSig) {
+          reassignIdemRef.current = { signature: reassignSig, key: `ra-${crypto.randomUUID()}` };
         }
+        const reassignRes = await erpApi.requestReassignment(
+          app.applicationNo,
+          reassignPayload,
+          { idempotencyKey: reassignIdemRef.current.key }
+        );
+        reassignIdemRef.current = null;
         await syncMutatedApp((prev) => ({
           ...prev,
           reassignments: [
-            {
-              requestCode: `REASGN_${Date.now()}`,
-              applicationNo: prev.applicationNo,
-              requestedBy: currentUser.userId,
-              currentStaffId: prev.assignedStaffId,
-              proposedStaffId: assignStaffId || null,
-              proposedCounterCode: assignCounterCode,
-              reason: reassignReason,
-              status: 'Pending',
-              reviewedBy: null,
-              createdAt: nowIso,
-            },
-            ...prev.reassignments,
+            reassignRes.data,
+            ...prev.reassignments.filter((r) => r.requestCode !== reassignRes.data.requestCode),
           ],
           updatedAt: nowIso,
         }));
@@ -2472,53 +2469,31 @@ export const ApplicationProfileView: React.FC<ApplicationProfileViewProps> = ({
                     const idempotencyKey = paymentKeyRef.current;
                     setBusyAction('payment');
                     try {
-                      let paymentItem: ErpPaymentItem | null = null;
-                      try {
-                        const res = await erpApi.recordPayment(
-                          {
-                            applicationNo: app.applicationNo,
-                            amount: payAmountValidation.rupees,
-                            paymentMethod: payMethod,
-                            upiReference: payUpiRef,
-                          },
-                          { idempotencyKey }
-                        );
-                        paymentItem = res.data;
-                      } catch (err) {
-                        const msg = err instanceof Error ? err.message.toLowerCase() : '';
-                        if (!(msg.includes('not found') || msg.includes('404'))) throw err;
-                        const nowIso = new Date().toISOString();
-                        const txnId = `TXN${Date.now()}`;
-                        paymentItem = {
-                          id: Date.now(),
-                          transactionId: txnId,
-                          receiptNo: `MCR${Date.now().toString().slice(-6)}`,
+                      const res = await erpApi.recordPayment(
+                        {
                           applicationNo: app.applicationNo,
-                          customerId: app.customerId,
-                          customerName: app.customerSnapshot.fullName,
-                          serviceId: app.serviceId,
-                          serviceName: app.serviceSnapshot.name,
-                          counterCode: app.assignedCounterCode || 'COUNTER-2',
-                          collectedBy: currentUser.userId,
-                          paymentType: payAmountValidation.paise >= toPaise(acknowledgementFinancials.balanceDue) ? 'Full' : 'Partial',
-                          paymentMethod: payMethod,
-                          upiReference: payMethod === 'UPI' ? payUpiRef : undefined,
                           amount: payAmountValidation.rupees,
-                          verificationStatus: payMethod === 'UPI' ? 'Pending Verification' : 'Confirmed',
-                          verifiedBy: payMethod === 'UPI' ? null : currentUser.userId,
-                          recordedAt: nowIso,
-                          notes: 'Counter collection',
-                        };
-                      }
+                          paymentMethod: payMethod,
+                          upiReference: payUpiRef,
+                        },
+                        { idempotencyKey }
+                      );
+                      const paymentItem: ErpPaymentItem = res.data;
                       const updatedApp = await syncMutatedApp((prev) => {
-                        const paid = fromPaise(toPaise(prev.financialSummary.totalPaid) + toPaise(paymentItem!.amount));
+                        const alreadyExists = prev.payments.some(
+                          (p) => p.transactionId === paymentItem.transactionId || p.receiptNo === paymentItem.receiptNo
+                        );
+                        const nextPayments = alreadyExists ? prev.payments : [paymentItem, ...prev.payments];
+                        const paid = alreadyExists
+                          ? prev.financialSummary.totalPaid
+                          : fromPaise(toPaise(prev.financialSummary.totalPaid) + toPaise(paymentItem.amount));
                         const net = fromPaise(toPaise(paid) - toPaise(prev.financialSummary.totalRefunded));
                         const targetNetPayable = acknowledgementFinancials.netPayable;
                         const bal = fromPaise(Math.max(0, toPaise(targetNetPayable) - toPaise(net)));
                         const statusText = bal <= 0 ? 'Fully Paid' : 'Partially Paid';
                         return {
                           ...prev,
-                          payments: [paymentItem!, ...prev.payments],
+                          payments: nextPayments,
                           financialSummary: {
                             ...prev.financialSummary,
                             serviceCharge: targetNetPayable,
@@ -2613,43 +2588,32 @@ export const ApplicationProfileView: React.FC<ApplicationProfileViewProps> = ({
                   onClick={async () => {
                     setBusyAction('refund');
                     try {
-                      let refundItem: ErpRefundItem | null = null;
-                      try {
-                        const res = await erpApi.createRefund({
+                      const refundSig = `${app.applicationNo}|${refundTxnId}|${refundAmount}|${refundReason.trim()}`;
+                      if (!refundIdemRef.current || refundIdemRef.current.signature !== refundSig) {
+                        refundIdemRef.current = { signature: refundSig, key: `rf-${crypto.randomUUID()}` };
+                      }
+                      const res = await erpApi.createRefund(
+                        {
                           applicationNo: app.applicationNo,
                           originalTransactionId: refundTxnId,
                           refundAmount,
                           refundMethod: 'Cash',
                           refundReason,
-                        });
-                        refundItem = res.data;
-                      } catch (err) {
-                        const msg = err instanceof Error ? err.message.toLowerCase() : '';
-                        if (!(msg.includes('not found') || msg.includes('404'))) throw err;
-                        refundItem = {
-                          id: Date.now(),
-                          refundId: `MCRF${Date.now().toString().slice(-6)}`,
-                          applicationNo: app.applicationNo,
-                          customerId: app.customerId,
-                          originalTransactionId: refundTxnId,
-                          refundType: refundAmount >= app.financialSummary.netCollected ? 'Full' : 'Partial',
-                          refundAmount: Number(refundAmount),
-                          refundMethod: 'Cash',
-                          refundReason: refundReason || 'Refund requested',
-                          status: 'Pending',
-                          requestedBy: currentUser.userId,
-                          approvedBy: null,
-                          processedBy: null,
-                          createdAt: new Date().toISOString(),
-                          processedAt: null,
+                          idempotencyKey: refundIdemRef.current.key,
+                        },
+                        { idempotencyKey: refundIdemRef.current.key }
+                      );
+                      const refundItem: ErpRefundItem = res.data;
+                      const updatedApp = await syncMutatedApp((prev) => {
+                        const alreadyExists = prev.refunds.some((r) => r.refundId === refundItem.refundId);
+                        return {
+                          ...prev,
+                          refunds: alreadyExists ? prev.refunds : [refundItem, ...prev.refunds],
+                          updatedAt: new Date().toISOString(),
                         };
-                      }
-                      const updatedApp = await syncMutatedApp((prev) => ({
-                        ...prev,
-                        refunds: [refundItem!, ...prev.refunds],
-                        updatedAt: new Date().toISOString(),
-                      }));
+                      });
                       await saveRefundToFirestore(refundItem, updatedApp);
+                      refundIdemRef.current = null;
                       onShowToast('success', 'Refund Logged & Saved', `${refundItem.refundId} (${refundItem.status})`);
                       onUpdated();
                     } catch (err) {
@@ -2815,25 +2779,22 @@ export const ApplicationProfileView: React.FC<ApplicationProfileViewProps> = ({
                 onClick={async () => {
                   setBusyAction('cancel-req');
                   try {
-                    try {
-                      await erpApi.requestCancellation(app.applicationNo, cancelReason);
-                    } catch (err) {
-                      const msg = err instanceof Error ? err.message.toLowerCase() : '';
-                      if (!(msg.includes('not found') || msg.includes('404'))) throw err;
+                    const cancelSig = `${app.applicationNo}:${cancelReason.trim()}`;
+                    if (!cancelIdemRef.current || cancelIdemRef.current.signature !== cancelSig) {
+                      cancelIdemRef.current = { signature: cancelSig, key: `cn-${crypto.randomUUID()}` };
                     }
+                    const cancelRes = await erpApi.requestCancellation(
+                      app.applicationNo,
+                      cancelReason,
+                      { idempotencyKey: cancelIdemRef.current.key }
+                    );
+                    cancelIdemRef.current = null;
                     const nowIso = new Date().toISOString();
                     await syncMutatedApp((prev) => ({
                       ...prev,
                       cancellations: [
-                        {
-                          requestCode: `CAN_${Date.now().toString().slice(-6)}`,
-                          reason: cancelReason,
-                          requestedBy: currentUser.userId,
-                          status: 'Pending',
-                          reviewedBy: null,
-                          createdAt: nowIso,
-                        },
-                        ...prev.cancellations,
+                        cancelRes.data,
+                        ...prev.cancellations.filter((c) => c.requestCode !== cancelRes.data.requestCode),
                       ],
                       updatedAt: nowIso,
                     }));

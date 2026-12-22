@@ -1011,7 +1011,7 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
           verifiedAt: null,
         });
         const freshCaptcha = issueSvgCaptcha(store);
-        return res.status(502).json({
+        return res.status(424).json({
           success: false,
           message: smsResult.detail || 'Failed to send Fast2SMS OTP.',
           data: {

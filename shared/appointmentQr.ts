@@ -1,3 +1,5 @@
+import { parseUniversalRef } from './referenceRegistry.js';
+
 export type AppointmentQrParseErrorReason =
   | 'EMPTY'
   | 'INVALID_APP_URL'
@@ -301,7 +303,10 @@ export function parseAndValidateAppointmentQrUrl(
         const maybeMob = normalizeMobile10OrNull(part);
         if (!mobile && maybeMob && /^\+?\d[\d\s-]{8,14}$/.test(part)) {
           mobile = maybeMob;
-        } else if (!appointmentId && /^MAP[-_]/i.test(part)) {
+        } else if (
+          !appointmentId &&
+          (/^MAP[-_]/i.test(part) || parseUniversalRef(part)?.prefix === 'AT')
+        ) {
           appointmentId = part.toUpperCase();
         } else if (!trackingToken) {
           trackingToken = part;

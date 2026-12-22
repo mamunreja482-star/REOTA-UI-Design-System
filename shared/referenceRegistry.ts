@@ -286,6 +286,126 @@ export function isAnyCustomerId(value: unknown): boolean {
 }
 
 /**
+ * Returns true if the given string is either a legacy ANN-YYYY-YY-NNNNNN case ID
+ * or a new universal MC-AN-NNNNNNNNN case ID.
+ */
+export function isAnyAnnapurnaCaseId(value: unknown): boolean {
+  if (typeof value !== 'string') return false;
+  const s = value.trim().toUpperCase();
+  if (/^ANN-\d{4}-\d{2}-\d+$/.test(s)) return true;
+  const parsed = parseUniversalRef(s);
+  return Boolean(parsed && parsed.prefix === 'AN');
+}
+
+/**
+ * Returns true if the given string is either a legacy PVC-YYYY-NNNNNN order ID
+ * or a new universal MC-PO-NNNNNNNNN order ID.
+ */
+export function isAnyPvcOrderId(value: unknown): boolean {
+  if (typeof value !== 'string') return false;
+  const s = value.trim().toUpperCase();
+  if (/^PVC-\d{4}-\d+$/.test(s)) return true;
+  const parsed = parseUniversalRef(s);
+  return Boolean(parsed && parsed.prefix === 'PO');
+}
+
+/**
+ * Returns true if the given string is either a legacy CSC-ORD-YYYY-NNNN order ID
+ * or a new universal MC-CO-NNNNNNNNN order ID.
+ */
+export function isAnyCscOrderId(value: unknown): boolean {
+  if (typeof value !== 'string') return false;
+  const s = value.trim().toUpperCase();
+  if (/^CSC-ORD-\d{4}-\d+$/.test(s)) return true;
+  const parsed = parseUniversalRef(s);
+  return Boolean(parsed && parsed.prefix === 'CO');
+}
+
+/**
+ * Returns true if the given string is either a legacy MCR- receipt number
+ * (MCR-YYYY-YY-NNNNNN, MCR-REV-*, MCR-ADJ-*, MCR-COR-*) or a new universal MC-RC-NNNNNNNNN receipt number.
+ */
+export function isAnyReceiptNo(value: unknown): boolean {
+  if (typeof value !== 'string') return false;
+  const s = value.trim().toUpperCase();
+  if (/^MCR-(\d{4}-\d{2}-\d+|REV-.+|ADJ-.+|COR-.+)$/.test(s)) return true;
+  const parsed = parseUniversalRef(s);
+  return Boolean(parsed && parsed.prefix === 'RC');
+}
+
+/**
+ * Returns true if the given string is either a legacy MCRF-YYYY-YY-NNNNNN refund ID
+ * or a new universal MC-RF-NNNNNNNNN refund ID.
+ */
+export function isAnyRefundId(value: unknown): boolean {
+  if (typeof value !== 'string') return false;
+  const s = value.trim().toUpperCase();
+  if (/^MCRF-\d{4}-\d{2}-\d+$/.test(s)) return true;
+  const parsed = parseUniversalRef(s);
+  return Boolean(parsed && parsed.prefix === 'RF');
+}
+
+/**
+ * Returns true if the given string is either a legacy CSCRCP-YYYY-NNNNN receipt number
+ * or a new universal MC-CR-NNNNNNNNN CSC receipt number.
+ */
+export function isAnyCscReceiptNo(value: unknown): boolean {
+  if (typeof value !== 'string') return false;
+  const s = value.trim().toUpperCase();
+  if (/^CSCRCP-\d{4}-\d+$/.test(s)) return true;
+  const parsed = parseUniversalRef(s);
+  return Boolean(parsed && parsed.prefix === 'CR');
+}
+
+/**
+ * Returns the Firestore document ID for a feedback record:
+ * - New universal FD references (`MC-FD-000000001`): doc ID equals the reference number.
+ * - Legacy double-prefixed doc IDs (`FB-FB-YYYY-NNNNN`): preserved verbatim.
+ * - Legacy feedback IDs (`FB-YYYY-NNNNN`): prefixed with `FB-` to match existing `FB-FB-...` documents without renaming/migrating them.
+ */
+export function getFeedbackFirestoreDocId(id: string | number | null | undefined): string {
+  const raw = String(id ?? '').trim();
+  if (!raw) return '';
+  const parsed = parseUniversalRef(raw);
+  if (parsed && parsed.prefix === 'FD') {
+    return parsed.raw;
+  }
+  if (/^FB-FB-/i.test(raw)) {
+    return raw;
+  }
+  return `FB-${raw}`;
+}
+
+/**
+ * Dual-format feedback matcher for read/edit/delete across new `MC-FD-...`,
+ * legacy `FB-...`, and legacy Firestore doc ID `FB-FB-...`.
+ */
+export function matchesFeedbackIdentifier(
+  feedback: { id?: string | number | null; feedbackNo?: string | null },
+  queryId: string | null | undefined
+): boolean {
+  const q = String(queryId ?? '').trim();
+  if (!q) return false;
+  const qUpper = q.toUpperCase();
+  const candidates = new Set<string>();
+  const addCandidate = (v: unknown) => {
+    const s = String(v ?? '').trim();
+    if (!s) return;
+    candidates.add(s.toUpperCase());
+    const parsed = parseUniversalRef(s);
+    if (!parsed || parsed.prefix !== 'FD') {
+      candidates.add(getFeedbackFirestoreDocId(s).toUpperCase());
+      if (/^FB-FB-/i.test(s)) {
+        candidates.add(s.slice(3).toUpperCase());
+      }
+    }
+  };
+  addCandidate(feedback.id);
+  addCandidate(feedback.feedbackNo);
+  return candidates.has(qUpper);
+}
+
+/**
  * Committed Universal Reference Prefix Registry (FINAL v2).
  * Prefix = RECORD TYPE, NEVER service. All 600+ services share AP; service_id stores the service.
  * Line items (tranches, order lines, installments) use parent reference + sequence, NOT a new prefix.
@@ -308,7 +428,7 @@ export const REF_PREFIX_REGISTRY: readonly RefPrefixEntry[] = [
     module: 'erp',
     generatorType: 'universal_sequence',
     status: 'active',
-    useNewReference: false,
+    useNewReference: true,
     gapless: false,
     cutoverDate: null,
     legacyPrefix: 'MCC',
@@ -322,7 +442,7 @@ export const REF_PREFIX_REGISTRY: readonly RefPrefixEntry[] = [
     module: 'erp',
     generatorType: 'universal_sequence',
     status: 'active',
-    useNewReference: false,
+    useNewReference: true,
     gapless: false,
     cutoverDate: null,
     legacyPrefix: 'MCA',
@@ -336,7 +456,7 @@ export const REF_PREFIX_REGISTRY: readonly RefPrefixEntry[] = [
     module: 'erp',
     generatorType: 'universal_sequence',
     status: 'active',
-    useNewReference: false,
+    useNewReference: true,
     gapless: true,
     cutoverDate: null,
     legacyPrefix: 'MCR',
@@ -390,7 +510,7 @@ export const REF_PREFIX_REGISTRY: readonly RefPrefixEntry[] = [
     module: 'erp',
     generatorType: 'universal_sequence',
     status: 'active',
-    useNewReference: false,
+    useNewReference: true,
     gapless: true,
     cutoverDate: null,
     legacyPrefix: 'MCRF',
@@ -404,7 +524,7 @@ export const REF_PREFIX_REGISTRY: readonly RefPrefixEntry[] = [
     module: 'erp',
     generatorType: 'universal_sequence',
     status: 'active',
-    useNewReference: false,
+    useNewReference: true,
     gapless: false,
     cutoverDate: null,
     legacyPrefix: 'MCPC',
@@ -418,7 +538,7 @@ export const REF_PREFIX_REGISTRY: readonly RefPrefixEntry[] = [
     module: 'erp',
     generatorType: 'universal_sequence',
     status: 'active',
-    useNewReference: false,
+    useNewReference: true,
     gapless: false,
     cutoverDate: null,
     legacyPrefix: 'TXN',
@@ -432,7 +552,7 @@ export const REF_PREFIX_REGISTRY: readonly RefPrefixEntry[] = [
     module: 'appointments',
     generatorType: 'universal_sequence',
     status: 'active',
-    useNewReference: false,
+    useNewReference: true,
     gapless: false,
     cutoverDate: null,
     legacyPrefix: 'MAP',
@@ -446,7 +566,7 @@ export const REF_PREFIX_REGISTRY: readonly RefPrefixEntry[] = [
     module: 'csc',
     generatorType: 'universal_sequence',
     status: 'active',
-    useNewReference: false,
+    useNewReference: true,
     gapless: false,
     cutoverDate: null,
     legacyPrefix: 'GRV',
@@ -460,7 +580,7 @@ export const REF_PREFIX_REGISTRY: readonly RefPrefixEntry[] = [
     module: 'erp',
     generatorType: 'universal_sequence',
     status: 'active',
-    useNewReference: false,
+    useNewReference: true,
     gapless: false,
     cutoverDate: null,
     legacyPrefix: 'FB',
@@ -474,7 +594,7 @@ export const REF_PREFIX_REGISTRY: readonly RefPrefixEntry[] = [
     module: 'erp',
     generatorType: 'universal_sequence',
     status: 'active',
-    useNewReference: false,
+    useNewReference: true,
     gapless: false,
     cutoverDate: null,
     notes: 'Staff/application reassignment workflow requests.',
@@ -487,7 +607,7 @@ export const REF_PREFIX_REGISTRY: readonly RefPrefixEntry[] = [
     module: 'erp',
     generatorType: 'universal_sequence',
     status: 'active',
-    useNewReference: false,
+    useNewReference: true,
     gapless: false,
     cutoverDate: null,
     notes: 'Application cancellation workflow requests.',
@@ -500,7 +620,7 @@ export const REF_PREFIX_REGISTRY: readonly RefPrefixEntry[] = [
     module: 'annapurna',
     generatorType: 'universal_sequence',
     status: 'active',
-    useNewReference: false,
+    useNewReference: true,
     gapless: false,
     cutoverDate: null,
     legacyPrefix: 'ANN',
@@ -514,7 +634,7 @@ export const REF_PREFIX_REGISTRY: readonly RefPrefixEntry[] = [
     module: 'csc',
     generatorType: 'universal_sequence',
     status: 'active',
-    useNewReference: false,
+    useNewReference: true,
     gapless: false,
     cutoverDate: null,
     legacyPrefix: 'CSC',
@@ -528,7 +648,7 @@ export const REF_PREFIX_REGISTRY: readonly RefPrefixEntry[] = [
     module: 'csc',
     generatorType: 'universal_sequence',
     status: 'active',
-    useNewReference: false,
+    useNewReference: true,
     gapless: false,
     cutoverDate: null,
     legacyPrefix: 'PVC',
@@ -542,7 +662,7 @@ export const REF_PREFIX_REGISTRY: readonly RefPrefixEntry[] = [
     module: 'csc',
     generatorType: 'universal_sequence',
     status: 'active',
-    useNewReference: false,
+    useNewReference: true,
     gapless: true,
     cutoverDate: null,
     legacyPrefix: 'CSCRCP',
@@ -821,6 +941,7 @@ export function matchesAnyReference(
     referralCode?: string | null;
     applicationNo?: string | null;
     receiptNo?: string | null;
+    receiptNumber?: string | null;
     invoiceNo?: string | null;
     voucherNo?: string | null;
     refundId?: string | null;
@@ -830,6 +951,8 @@ export function matchesAnyReference(
     caseId?: string | null;
     orderId?: string | null;
     trackingId?: string | null;
+    requestCode?: string | null;
+    feedbackNo?: string | null;
     id?: string | number | null;
   },
   query: string,
@@ -843,6 +966,7 @@ export function matchesAnyReference(
     record.referralCode,
     record.applicationNo,
     record.receiptNo,
+    record.receiptNumber,
     record.invoiceNo,
     record.voucherNo,
     record.refundId,
@@ -852,6 +976,8 @@ export function matchesAnyReference(
     record.caseId,
     record.orderId,
     record.trackingId,
+    record.requestCode,
+    record.feedbackNo,
     record.id !== undefined && record.id !== null ? String(record.id) : null,
   ];
   for (const raw of candidates) {

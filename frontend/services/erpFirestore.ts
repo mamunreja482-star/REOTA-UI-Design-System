@@ -1030,7 +1030,8 @@ export function mapFirestoreFeedbackDoc(
   docId: string,
   data: Record<string, unknown>
 ): FeedbackRecord {
-  const feedbackNo = String(data.feedbackNo || docId);
+  const normalizedDocId = /^FB-FB-/i.test(String(docId || '')) ? String(docId).slice(3) : String(docId || '');
+  const feedbackNo = String(data.feedbackNo || normalizedDocId);
   const reviewed = Boolean(data.reviewed);
   const rawStatus = String(data.status || (reviewed ? 'Reviewed' : 'Submitted'));
   return {
