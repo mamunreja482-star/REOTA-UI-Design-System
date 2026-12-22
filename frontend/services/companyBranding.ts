@@ -26,7 +26,7 @@ export const DEFAULT_COMPANY_PROFILE: CompanyProfileSettings = {
   whatsapp: '+91 8101352105',
   email: 'MUNCOMPUTER2019@GMAIL.COM',
   website: '',
-  gstNumber: '',
+  gstNumber: '19EGRPR1825R1Z8',
   panNumber: '',
   upiId: BRAND.defaultUpiId,
   bankDetails: '',

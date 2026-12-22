@@ -76,19 +76,16 @@ async function withServer(
   }
 }
 
-test('Step 5 — registry enables ONLY Step 3 + Step 4 + Step 5 (RC, RF, CR); all other 16 remain false', () => {
-  const enabled = REF_PREFIX_REGISTRY.filter((e) => e.useNewReference)
-    .map((e) => e.prefix)
-    .sort();
-  assert.deepEqual(enabled, [
-    'AN', 'AP', 'AT', 'CN', 'CO', 'CR', 'CU', 'FD', 'GR', 'PC', 'PO', 'RA', 'RC', 'RF', 'TX',
-  ]);
-  for (const gaplessPrefix of ['RC', 'RF', 'CR']) {
+test('Step 5 — registry enables all 32 active prefixes (incl. IN, CM, DN, RV..OP)', () => {
+  const enabled = REF_PREFIX_REGISTRY.filter((e) => e.useNewReference).map((e) => e.prefix);
+  assert.equal(enabled.length, 32);
+  for (const gaplessPrefix of ['RC', 'RF', 'CR', 'IN', 'CM', 'DN', 'RV', 'PV', 'JV', 'CV', 'SV', 'PU', 'EV', 'PR', 'DP', 'FX', 'CL', 'RX', 'OP']) {
     const entry = REF_PREFIX_REGISTRY.find((e) => e.prefix === gaplessPrefix);
     assert.equal(entry?.gapless, true, `${gaplessPrefix} must be gapless=true`);
+    assert.equal(entry?.useNewReference, true, `${gaplessPrefix} must be enabled`);
   }
-  const offPrefixes = REF_PREFIX_REGISTRY.filter((e) => !e.useNewReference).map((e) => e.prefix);
-  assert.equal(offPrefixes.length, 16);
+  const offPrefixes = REF_PREFIX_REGISTRY.filter((e) => !e.useNewReference).map((e) => e.prefix).sort();
+  assert.deepEqual(offPrefixes, []);
 });
 
 test('Step 5 — old MCR-, MCR-REV/ADJ/COR-, MCRF-, CSCRCP- and new MC-RC/RF/CR all work in search, helpers, CSC receipt lookup, and customerIntegrity', () => {
@@ -508,3 +505,178 @@ test('Step 5 — fail closed (503, zero saved records) for RC, RF, CR when Fires
     assert.equal(cscStore.orders.length, cscOrdersBefore + 1);
   });
 });
+
+test('Step 6 — full ERP payment atomically allocates MC-RC, MC-IN, and GL MC-RV in Firestore tx with zero duplicates on retry', async () => {
+  await withServer({}, async ({ baseUrl, authHeaders, erpStore, mockDb }) => {
+    const dueApp = erpStore.applications.find(
+      (a) =>
+        (a.serviceSnapshot?.customerChargeSnapshot ?? 0) >= 50 &&
+        !erpStore.payments.some((p) => p.applicationNo === a.applicationNo && !p.isVoided)
+    );
+    assert.ok(dueApp, 'Due fixture application required');
+    const fullAmt = Number(dueApp.netPayable ?? dueApp.serviceSnapshot?.customerChargeSnapshot ?? 0);
+    assert.ok(fullAmt > 0, 'Full amount must be positive');
+
+    const fullPayKey = 'step6-full-pay-atomic-1';
+    const fullBody = {
+      applicationNo: dueApp.applicationNo,
+      amount: fullAmt,
+      paymentMethod: 'Cash',
+      paymentType: 'Full',
+      notes: 'Step 6 atomic full payment test',
+    };
+    const res1 = await fetch(`${baseUrl}/api/erp/payments`, {
+      method: 'POST',
+      headers: { ...authHeaders, 'Idempotency-Key': fullPayKey },
+      body: JSON.stringify(fullBody),
+    });
+    const json1 = (await res1.json()) as {
+      data: { transactionId: string; receiptNo: string; invoiceNo: string };
+    };
+    assert.equal(res1.status, 201, JSON.stringify(json1));
+    assert.match(json1.data.receiptNo, /^MC-RC-\d{9}$/);
+    assert.match(json1.data.invoiceNo, /^MC-IN-\d{9}$/);
+
+    // Same Firestore mock DB holds payment with BOTH receiptNo and invoiceNo, plus GL receipt voucher MC-RV-...
+    const savedPay = mockDb.getDoc('payments', json1.data.transactionId);
+    assert.equal(savedPay?.receiptNo, json1.data.receiptNo);
+    assert.equal(savedPay?.invoiceNo, json1.data.invoiceNo);
+    const rvDocs = mockDb.getCollectionDocs('financeVouchers').filter((d) => /^MC-RV-\d{9}$/.test(String(d.data.voucherNo || d.id || '')));
+    assert.ok(rvDocs.length >= 1, 'Expected at least one MC-RV- GL voucher persisted atomically');
+
+    const rcCountBefore = mockDb.getDoc(REF_COUNTERS_COLLECTION, 'RC')?.lastSerial;
+    const inCountBefore = mockDb.getDoc(REF_COUNTERS_COLLECTION, 'IN')?.lastSerial;
+    const rvCountBefore = mockDb.getDoc(REF_COUNTERS_COLLECTION, 'RV')?.lastSerial;
+
+    // Retry with same Idempotency-Key returns identical RC & IN and increments ZERO counters
+    const res2 = await fetch(`${baseUrl}/api/erp/payments`, {
+      method: 'POST',
+      headers: { ...authHeaders, 'Idempotency-Key': fullPayKey },
+      body: JSON.stringify(fullBody),
+    });
+    const json2 = (await res2.json()) as {
+      data: { transactionId: string; receiptNo: string; invoiceNo: string };
+    };
+    assert.equal(res2.status, 200);
+    assert.equal(json2.data.receiptNo, json1.data.receiptNo);
+    assert.equal(json2.data.invoiceNo, json1.data.invoiceNo);
+    assert.equal(mockDb.getDoc(REF_COUNTERS_COLLECTION, 'RC')?.lastSerial, rcCountBefore);
+    assert.equal(mockDb.getDoc(REF_COUNTERS_COLLECTION, 'IN')?.lastSerial, inCountBefore);
+    assert.equal(mockDb.getDoc(REF_COUNTERS_COLLECTION, 'RV')?.lastSerial, rvCountBefore);
+  });
+});
+
+test('Step 6 completion — recovery full payment allocates companion IN atomically, standalone gapless seq is blocked (409), and counter previews use universal format', async () => {
+  await withServer({}, async ({ baseUrl, authHeaders, erpStore, mockDb }) => {
+    // 1. Universal counter snapshot previews
+    const snapshots = erpStore.phase03Store.docSequence.getCountersSnapshot(
+      erpStore.phase03Store.globalConfig.prefixes
+    );
+    const byType = new Map(snapshots.map((s) => [s.docType, s]));
+    assert.equal(byType.get('RECEIPT')?.prefix, 'RC');
+    assert.equal(byType.get('RECEIPT')?.gapless, true);
+    assert.match(byType.get('RECEIPT')?.nextPreview || '', /^MC-RC-\d{9}$/);
+    assert.equal(byType.get('INVOICE')?.prefix, 'IN');
+    assert.equal(byType.get('INVOICE')?.gapless, true);
+    assert.match(byType.get('INVOICE')?.nextPreview || '', /^MC-IN-\d{9}$/);
+    assert.equal(byType.get('APPLICATION')?.prefix, 'AP');
+    assert.equal(byType.get('APPLICATION')?.gapless, false);
+    assert.match(byType.get('APPLICATION')?.nextPreview || '', /^MC-AP-\d{9}$/);
+    assert.equal(byType.get('APPOINTMENT')?.prefix, 'AT');
+    assert.equal(byType.get('APPOINTMENT')?.gapless, false);
+    assert.match(byType.get('APPOINTMENT')?.nextPreview || '', /^MC-AT-\d{9}$/);
+
+    // 2. Standalone /api/document-sequences/next blocks gapless RC/IN with 409 when Firestore adapter is active
+    const rcSeqRes = await fetch(`${baseUrl}/api/document-sequences/next`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ docType: 'RECEIPT' }),
+    });
+    assert.equal(rcSeqRes.status, 409);
+
+    const inSeqRes = await fetch(`${baseUrl}/api/document-sequences/next`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ docType: 'INVOICE' }),
+    });
+    assert.equal(inSeqRes.status, 409);
+
+    const apSeqRes = await fetch(`${baseUrl}/api/document-sequences/next`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ docType: 'APPLICATION' }),
+    });
+    assert.equal(apSeqRes.status, 200);
+    const apSeqJson = (await apSeqRes.json()) as { data: { generatedNumber: string } };
+    assert.match(apSeqJson.data.generatedNumber, /^MC-AP-\d{9}$/);
+
+    // 3. Recovery full payment atomically allocates MC-RC + companion MC-IN in the same Firestore transaction
+    const dueApp = erpStore.applications.find(
+      (a) =>
+        (a.serviceSnapshot?.customerChargeSnapshot ?? 0) >= 50 &&
+        !erpStore.payments.some((p) => p.applicationNo === a.applicationNo && !p.isVoided)
+    );
+    assert.ok(dueApp, 'Due fixture application required');
+    const dossierRes = await fetch(
+      `${baseUrl}/api/erp/recovery/applications/${encodeURIComponent(dueApp.applicationNo)}`,
+      { headers: authHeaders }
+    );
+    const dossierJson = (await dossierRes.json()) as {
+      data: { financialState: { remainingDue: number } };
+    };
+    const remDue = dossierJson.data.financialState.remainingDue;
+    assert.ok(remDue > 0, 'Remaining due must be positive');
+
+    const recKey = 'step6-rec-full-atomic-1';
+    const recPayRes1 = await fetch(
+      `${baseUrl}/api/erp/recovery/applications/${encodeURIComponent(dueApp.applicationNo)}/payments`,
+      {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          amount: remDue,
+          paymentMethod: 'Cash',
+          notes: 'Full recovery settlement atomic IN test',
+          idempotencyKey: recKey,
+        }),
+      }
+    );
+    const recPayJson1 = (await recPayRes1.json()) as {
+      data: { payment: { transactionId: string; receiptNo: string; invoiceNo?: string } };
+    };
+    assert.equal(recPayRes1.status, 201, JSON.stringify(recPayJson1));
+    assert.match(recPayJson1.data.payment.transactionId, /^MC-TX-\d{9}$/);
+    assert.match(recPayJson1.data.payment.receiptNo, /^MC-RC-\d{9}$/);
+    assert.match(recPayJson1.data.payment.invoiceNo || '', /^MC-IN-\d{9}$/);
+
+    const savedPay = mockDb.getDoc('payments', recPayJson1.data.payment.transactionId);
+    assert.equal(savedPay?.receiptNo, recPayJson1.data.payment.receiptNo);
+    assert.equal(savedPay?.invoiceNo, recPayJson1.data.payment.invoiceNo);
+
+    const rcSerialBefore = mockDb.getDoc(REF_COUNTERS_COLLECTION, 'RC')?.lastSerial;
+    const inSerialBefore = mockDb.getDoc(REF_COUNTERS_COLLECTION, 'IN')?.lastSerial;
+
+    // Duplicate retry returns 409 DUPLICATE_PAYMENT and bumps ZERO counters
+    const recPayRes2 = await fetch(
+      `${baseUrl}/api/erp/recovery/applications/${encodeURIComponent(dueApp.applicationNo)}/payments`,
+      {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({
+          amount: remDue,
+          paymentMethod: 'Cash',
+          notes: 'Full recovery settlement atomic IN test',
+          idempotencyKey: recKey,
+        }),
+      }
+    );
+    assert.equal(recPayRes2.status, 409);
+    assert.equal(mockDb.getDoc(REF_COUNTERS_COLLECTION, 'RC')?.lastSerial, rcSerialBefore);
+    assert.equal(mockDb.getDoc(REF_COUNTERS_COLLECTION, 'IN')?.lastSerial, inSerialBefore);
+    assert.equal(
+      erpStore.payments.filter((p) => p.applicationNo === dueApp.applicationNo && !p.isVoided).length,
+      1
+    );
+  });
+});
+

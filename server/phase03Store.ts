@@ -54,6 +54,10 @@ import {
   UniversalReferenceEngine,
   UniversalRefSnapshot,
 } from './referenceEngine.js';
+import {
+  DOCUMENT_TYPE_TO_REF_PREFIX,
+  formatUniversalRef,
+} from '../shared/referenceRegistry.js';
 import { cleanFast2SmsApiKey } from './fast2smsService.js';
 import {
   cleanFast2SmsTemplateId,
@@ -167,14 +171,33 @@ export class DocumentSequenceGenerator {
         refFy: string;
         refCreatedAtIst: string;
       },
-      ref: AllocatedUniversalRef
+      ref: AllocatedUniversalRef,
+      companionRefs?: Record<string, AllocatedUniversalRef>
     ) => Promise<TResult> | TResult,
     opts: UniversalRefAllocationOptions & {
-      readonly onReplay?: (tx: unknown, existingRef: AllocatedUniversalRef) => Promise<TResult> | TResult;
+      readonly companionAllocations?: ReadonlyArray<{
+        readonly prefix: string;
+        readonly idempotencyKey?: string;
+        readonly metadata?: Record<string, unknown>;
+      }>;
+      readonly onReplay?: (
+        tx: unknown,
+        existingRef: AllocatedUniversalRef,
+        companionRefs?: Record<string, AllocatedUniversalRef>
+      ) => Promise<TResult> | TResult;
     } = {}
-  ): Promise<{ ref: AllocatedUniversalRef; record: TResult }> {
+  ): Promise<{
+    ref: AllocatedUniversalRef;
+    companionRefs?: Record<string, AllocatedUniversalRef>;
+    record: TResult;
+  }> {
     const res = await this.universal.createRecordWithTransaction(prefixOrType, data, persistInTx, opts);
     this.issued.add(res.ref.referenceNo);
+    if (res.companionRefs) {
+      for (const c of Object.values(res.companionRefs)) {
+        this.issued.add(c.referenceNo);
+      }
+    }
     return res;
   }
 
@@ -206,6 +229,19 @@ export class DocumentSequenceGenerator {
   public getCountersSnapshot(prefixes: GlobalConfiguration['prefixes']) {
     const fy = this.getCurrentFinancialYear();
     return (['RECEIPT', 'INVOICE', 'APPLICATION', 'APPOINTMENT'] as const).map((docType) => {
+      if (this.universal.isNewReferenceEnabled(docType)) {
+        const prefix = DOCUMENT_TYPE_TO_REF_PREFIX[docType] || docType.slice(0, 2);
+        const lastBig = this.universal.getLastSerial(docType);
+        const gapless = this.universal.isGapless(docType);
+        return {
+          docType,
+          prefix,
+          financialYear: fy,
+          lastSerial: Number(lastBig),
+          nextPreview: formatUniversalRef(prefix, lastBig + 1n),
+          gapless,
+        };
+      }
       const serial = this.counters.get(`${docType}:${fy}`) ?? 0;
       const prefix = prefixes[docType] || (docType === 'APPOINTMENT' ? 'MAP' : docType.slice(0, 3));
       return {
@@ -214,6 +250,7 @@ export class DocumentSequenceGenerator {
         financialYear: fy,
         lastSerial: serial,
         nextPreview: `${prefix}-${fy}-${String(serial + 1).padStart(6, '0')}`,
+        gapless: false,
       };
     });
   }
@@ -301,7 +338,7 @@ export class Phase03Store {
     whatsapp: '+91 8101352105',
     email: 'MUNCOMPUTER2019@GMAIL.COM',
     website: '',
-    gstNumber: '',
+    gstNumber: '19EGRPR1825R1Z8',
     panNumber: '',
     upiId: '8101352105-10@ybl',
     bankDetails: '',

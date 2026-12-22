@@ -282,48 +282,18 @@ export const ProductsInventoryPage: React.FC<ProductsInventoryPageProps> = ({
             e.preventDefault();
             setSaving(true);
             try {
-              const currentProduct = items.find((p) => p.sku === posForm.sku);
-              let voucherNo = `POS_${Date.now().toString().slice(-6)}`;
+              const res: any = await financeApi.posSale(posForm);
+              const voucherNo: string = res?.data?.voucher?.voucherNo || '';
+              if (!voucherNo) {
+                throw new Error('POS sale did not return a valid server voucher number.');
+              }
               let updatedDoc: ProductInventoryDoc | null = null;
-              try {
-                const res: any = await financeApi.posSale(posForm);
-                voucherNo = res.data.voucher?.voucherNo || voucherNo;
-                const prodRes = await financeApi.getProducts();
-                const found = prodRes.data.products.find((p: any) => p.sku === posForm.sku);
-                if (found) {
-                  updatedDoc = {
-                    ...found,
-                    movements: prodRes.data.movements.filter((m: any) => m.sku === posForm.sku),
-                  };
-                }
-              } catch (apiErr) {
-                const msg = apiErr instanceof Error ? apiErr.message.toLowerCase() : '';
-                if (!currentProduct || !(msg.includes('not found') || msg.includes('404'))) throw apiErr;
-                const qty = Math.max(1, Number(posForm.quantity));
-                if (qty > Number(currentProduct.qtyOnHand || 0)) {
-                  throw new Error(`Insufficient stock for ${currentProduct.sku}`);
-                }
-                const nextQty = Number(currentProduct.qtyOnHand) - qty;
-                const cogsTotal = qty * Number(currentProduct.avgUnitCost || 0);
-                const saleTotal = qty * Number(currentProduct.sellingPrice || 0);
-                const gstAmount = Math.round((saleTotal * Number(currentProduct.gstRatePct || 0)) / 100);
-                const newMovement = {
-                  movementId: `MOV_${Date.now()}`,
-                  movementType: 'POS_SALE',
-                  sku: currentProduct.sku,
-                  quantity: qty,
-                  voucherNo,
-                  saleTotal,
-                  gstAmount,
-                  cogsTotal,
-                  notes: `POS sale to ${posForm.customerName} (${posForm.paymentMethod})`,
-                };
+              const prodRes = await financeApi.getProducts();
+              const found = prodRes.data.products.find((p: any) => p.sku === posForm.sku);
+              if (found) {
                 updatedDoc = {
-                  ...(currentProduct as ProductInventoryDoc),
-                  qtyOnHand: nextQty,
-                  stockValue: nextQty * Number(currentProduct.avgUnitCost || 0),
-                  stockStatus: nextQty <= 0 ? 'out_of_stock' : nextQty <= 5 ? 'low_stock' : 'in_stock',
-                  movements: [newMovement, ...(currentProduct.movements || [])],
+                  ...found,
+                  movements: prodRes.data.movements.filter((m: any) => m.sku === posForm.sku),
                 };
               }
               if (updatedDoc) {
@@ -403,44 +373,14 @@ export const ProductsInventoryPage: React.FC<ProductsInventoryPageProps> = ({
             e.preventDefault();
             setSaving(true);
             try {
-              const currentProduct = items.find((p) => p.sku === purchaseForm.sku);
+              await financeApi.purchaseInventory(purchaseForm);
               let updatedDoc: ProductInventoryDoc | null = null;
-              try {
-                await financeApi.purchaseInventory(purchaseForm);
-                const prodRes = await financeApi.getProducts();
-                const found = prodRes.data.products.find((p: any) => p.sku === purchaseForm.sku);
-                if (found) {
-                  updatedDoc = {
-                    ...found,
-                    movements: prodRes.data.movements.filter((m: any) => m.sku === purchaseForm.sku),
-                  };
-                }
-              } catch (apiErr) {
-                const msg = apiErr instanceof Error ? apiErr.message.toLowerCase() : '';
-                if (!currentProduct || !(msg.includes('not found') || msg.includes('404'))) throw apiErr;
-                const addQty = Math.max(1, Number(purchaseForm.quantity));
-                const unitCost = Math.max(1, Number(purchaseForm.unitCost));
-                const nextQty = Number(currentProduct.qtyOnHand || 0) + addQty;
-                const nextValue = Number(currentProduct.stockValue || 0) + addQty * unitCost;
-                const nextAvg = nextQty > 0 ? Math.round((nextValue / nextQty) * 100) / 100 : unitCost;
-                const newMovement = {
-                  movementId: `MOV_${Date.now()}`,
-                  movementType: 'PURCHASE_IN',
-                  sku: currentProduct.sku,
-                  quantity: addQty,
-                  voucherNo: `PUR_${Date.now().toString().slice(-6)}`,
-                  saleTotal: 0,
-                  gstAmount: 0,
-                  cogsTotal: addQty * unitCost,
-                  notes: `Stock purchase @ ${formatCurrency(unitCost)}/unit`,
-                };
+              const prodRes = await financeApi.getProducts();
+              const found = prodRes.data.products.find((p: any) => p.sku === purchaseForm.sku);
+              if (found) {
                 updatedDoc = {
-                  ...(currentProduct as ProductInventoryDoc),
-                  qtyOnHand: nextQty,
-                  avgUnitCost: nextAvg,
-                  stockValue: nextValue,
-                  stockStatus: nextQty <= 5 ? 'low_stock' : 'in_stock',
-                  movements: [newMovement, ...(currentProduct.movements || [])],
+                  ...found,
+                  movements: prodRes.data.movements.filter((m: any) => m.sku === purchaseForm.sku),
                 };
               }
               if (updatedDoc) {

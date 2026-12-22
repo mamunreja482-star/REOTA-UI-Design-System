@@ -9,6 +9,9 @@ import { ErpStore } from '../server/erpStore';
 import { FinanceStore } from '../server/finance/financeStore';
 import { createTestUser, performFourLayerLogin } from './testAuthHelper';
 import { seedTestFixtures } from '../server/testFixtures';
+import { attachMockReferenceAdapter } from './mockReferenceFirestore';
+import { REF_COUNTERS_COLLECTION } from '../server/referenceFirestoreAdapter';
+import { REF_PREFIX_REGISTRY } from '../shared/referenceRegistry';
 
 interface HttpResult {
   status: number;
@@ -87,6 +90,16 @@ function startFinanceTestServer() {
   const erpStore = new ErpStore(securityStore, phase03Store);
   const financeStore = new FinanceStore(securityStore, phase03Store, erpStore);
   seedTestFixtures({ phase03Store, erpStore, financeStore });
+  const mockRefDb = attachMockReferenceAdapter(phase03Store);
+  for (const entry of REF_PREFIX_REGISTRY) {
+    const last = phase03Store.docSequence.universal.getLastSerial(entry.prefix);
+    if (last > 0n) {
+      mockRefDb.setDoc(REF_COUNTERS_COLLECTION, entry.prefix, {
+        prefix: entry.prefix,
+        lastSerial: last.toString(),
+      });
+    }
+  }
   const app = createApp(securityStore, {
     enableRateLimit: false,
     phase03Store,

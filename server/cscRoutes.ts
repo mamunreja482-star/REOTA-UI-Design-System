@@ -1156,7 +1156,7 @@ export function registerCscRoutes(
             collected = cscStore.collectPvcPayment(req.params.id, req.body ?? {}, actor);
           }
           const glVoucher = financeStore
-            ? financeStore.syncPvcPaymentToGl(
+            ? await financeStore.syncPvcPaymentToGlAtomic(
                 collected.order.orderId,
                 collected.receipt.receiptNumber,
                 actor.userId
@@ -1216,7 +1216,7 @@ export function registerCscRoutes(
       const updated = cscStore.updatePvcDeliveryStatus(req.params.id, req.body?.deliveryStatus);
       const reversedVouchers =
         updated.deliveryStatus === 'Cancelled' && financeStore
-          ? financeStore.reversePvcOrderGl(
+          ? await financeStore.reversePvcOrderGlAtomic(
               updated.orderId,
               sanitizeText(String(req.body?.reason || 'PVC Order Cancelled')),
               actor.userId

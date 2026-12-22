@@ -17,6 +17,7 @@ import { formatDateIST, formatIndianMobile } from '../../services/formatters';
 import { Button } from '../../components/Button';
 import { Pagination } from '../../components/Pagination';
 import { ApplicationProfileView } from './ApplicationProfileView';
+import { TaxNotesPanel } from '../../components/TaxNotesPanel';
 import {
   BillFilterKind,
   BillOrReceiptRow,
@@ -48,6 +49,7 @@ export const BillsReceiptsPage: React.FC<BillsReceiptsPageProps> = ({
   const [page, setPage] = useState(1);
   const [printAppNo, setPrintAppNo] = useState<string | null>(null);
   const [printInitialTab, setPrintInitialTab] = useState<'print' | 'overview'>('print');
+  const [sectionTab, setSectionTab] = useState<'bills' | 'tax-notes'>('bills');
 
   const activeSessionUid =
     cloudSync.sessionUserId || currentUser.firebaseUid || currentUser.userId || null;
@@ -212,16 +214,49 @@ export const BillsReceiptsPage: React.FC<BillsReceiptsPageProps> = ({
           Customer Bills &amp; Payment Receipts
         </h2>
 
-        <Button
-          size="sm"
-          variant="outline"
-          loading={loading}
-          onClick={() => void loadData()}
-          icon={<RefreshCw className="h-3.5 w-3.5" />}
-        >
-          Refresh Bills
-        </Button>
+        {sectionTab === 'bills' && (
+          <Button
+            size="sm"
+            variant="outline"
+            loading={loading}
+            onClick={() => void loadData()}
+            icon={<RefreshCw className="h-3.5 w-3.5" />}
+          >
+            Refresh Bills
+          </Button>
+        )}
       </div>
+
+      {/* Section Tabs: Bills & Receipts vs Credit & Debit Notes (CM / DN) */}
+      <div className="flex flex-wrap gap-2 border-b border-slate-200 dark:border-slate-800 pb-2 text-xs">
+        <button
+          type="button"
+          onClick={() => setSectionTab('bills')}
+          className={`px-3.5 py-1.5 rounded-md font-semibold cursor-pointer ${
+            sectionTab === 'bills'
+              ? 'bg-[#0B132B] text-white dark:bg-[#0D2A6C]'
+              : 'bg-white dark:bg-[#070D1F] border border-slate-200 dark:border-slate-800 text-neutral-700 dark:text-neutral-300'
+          }`}
+        >
+          Bills &amp; Receipts
+        </button>
+        <button
+          type="button"
+          onClick={() => setSectionTab('tax-notes')}
+          className={`px-3.5 py-1.5 rounded-md font-semibold cursor-pointer ${
+            sectionTab === 'tax-notes'
+              ? 'bg-[#0B132B] text-white dark:bg-[#0D2A6C]'
+              : 'bg-white dark:bg-[#070D1F] border border-slate-200 dark:border-slate-800 text-neutral-700 dark:text-neutral-300'
+          }`}
+        >
+          Credit &amp; Debit Notes (CM / DN)
+        </button>
+      </div>
+
+      {sectionTab === 'tax-notes' ? (
+        <TaxNotesPanel currentUser={currentUser} onShowToast={onShowToast} />
+      ) : (
+        <>
 
       {/* Quick KPI Summary */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
@@ -426,6 +461,8 @@ export const BillsReceiptsPage: React.FC<BillsReceiptsPageProps> = ({
           onUpdated={loadData}
           onShowToast={onShowToast}
         />
+      )}
+        </>
       )}
     </div>
   );

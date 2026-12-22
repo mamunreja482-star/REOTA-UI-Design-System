@@ -7407,8 +7407,11 @@ export function registerErpRoutes(
             const amt = fromPaise(validatedInitialPayAmtPaise);
             const method = validatedInitialPayMethod;
             const intakeIdemKey = extractReservationIdempotencyKey(req) || undefined;
-            const invoiceNo =
-              validatedInitialPayAmtPaise >= finalNetPayablePaise
+            const becomesFull = validatedInitialPayAmtPaise >= finalNetPayablePaise;
+            const useRcNew = p3.docSequence.universal.isNewReferenceEnabled('RC');
+            const useInNew = p3.docSequence.universal.isNewReferenceEnabled('IN');
+            const legacyInvoiceNo =
+              becomesFull && !(useRcNew && useInNew)
                 ? await p3.docSequence.allocateNext('INVOICE', p3.globalConfig.prefixes.INVOICE)
                 : undefined;
             const txId = await p3.docSequence.allocateAtomicTransactionId(new Date(), {
@@ -7416,11 +7419,11 @@ export function registerErpRoutes(
               actorUserId: actor.userId,
             });
             const paymentNumId = erp.nextNumericId('payment');
-            const buildInitialPayment = (receiptNoVal: string) => ({
+            const buildInitialPayment = (receiptNoVal: string, invoiceNoVal?: string) => ({
               id: paymentNumId,
               transactionId: txId,
               receiptNo: receiptNoVal,
-              invoiceNo,
+              invoiceNo: invoiceNoVal,
               applicationNo,
               customerId: customer.customerId,
               customerName: customer.fullName,
@@ -7428,7 +7431,7 @@ export function registerErpRoutes(
               serviceName: combinedServiceName,
               counterCode: assignedCounterCode,
               collectedBy: actor.userId,
-              paymentType: (validatedInitialPayAmtPaise >= finalNetPayablePaise ? 'Full' : 'Advance') as
+              paymentType: (becomesFull ? 'Full' : 'Advance') as
                 | 'Advance'
                 | 'Partial'
                 | 'Full',
@@ -7446,15 +7449,18 @@ export function registerErpRoutes(
               notes: sanitizeText(String(b.initialPayment?.notes ?? 'Initial intake payment')),
             });
             let initialPaymentRecord: ReturnType<typeof buildInitialPayment>;
-            if (p3.docSequence.universal.isNewReferenceEnabled('RC')) {
+            if (useRcNew) {
               const refDb = p3.docSequence.universal.getFirestore() as {
                 collection: (name: string) => { doc: (id: string) => unknown };
               } | null;
               const rcCreated = await p3.docSequence.createRecordWithTransaction(
                 'RC',
                 { transactionId: txId, applicationNo, amount: amt },
-                (tx, payload) => {
-                  const candidate = buildInitialPayment(payload.referenceNo);
+                (tx, payload, _ctx, companionRefs) => {
+                  const txInvoiceNo = becomesFull
+                    ? companionRefs?.IN?.referenceNo ?? legacyInvoiceNo
+                    : undefined;
+                  const candidate = buildInitialPayment(payload.referenceNo, txInvoiceNo);
                   const txWriter = tx as { set?: (ref: unknown, data: Record<string, unknown>) => void } | null;
                   if (refDb && txWriter && typeof txWriter.set === 'function') {
                     txWriter.set(refDb.collection('payments').doc(txId), stripUndefinedForFirestore(candidate));
@@ -7464,18 +7470,31 @@ export function registerErpRoutes(
                 {
                   idempotencyKey: intakeIdemKey ? `${intakeIdemKey}:rc` : undefined,
                   actorUserId: actor.userId,
-                  onReplay: (_tx, existingRef) => {
+                  companionAllocations:
+                    becomesFull && useInNew
+                      ? [
+                          {
+                            prefix: 'IN',
+                            idempotencyKey: intakeIdemKey ? `${intakeIdemKey}:in` : undefined,
+                            metadata: { transactionId: txId, applicationNo, amount: amt },
+                          },
+                        ]
+                      : undefined,
+                  onReplay: (_tx, existingRef, companionRefs) => {
                     const existingPay = erp.payments.find(
                       (p) => p.receiptNo === existingRef.referenceNo || p.transactionId === txId
                     );
-                    return (existingPay ?? buildInitialPayment(existingRef.referenceNo)) as ReturnType<typeof buildInitialPayment>;
+                    const replayInvNo = becomesFull
+                      ? companionRefs?.IN?.referenceNo ?? existingPay?.invoiceNo ?? legacyInvoiceNo
+                      : undefined;
+                    return (existingPay ?? buildInitialPayment(existingRef.referenceNo, replayInvNo)) as ReturnType<typeof buildInitialPayment>;
                   },
                 }
               );
               initialPaymentRecord = rcCreated.record;
             } else {
               const receiptNo = await p3.docSequence.allocateNext('RECEIPT', p3.globalConfig.prefixes.RECEIPT);
-              initialPaymentRecord = buildInitialPayment(receiptNo);
+              initialPaymentRecord = buildInitialPayment(receiptNo, legacyInvoiceNo);
             }
             if (!erp.payments.some((p) => p.transactionId === initialPaymentRecord.transactionId)) {
               erp.payments.unshift(initialPaymentRecord);
@@ -7484,7 +7503,7 @@ export function registerErpRoutes(
             createdPaymentRecord = initialPaymentRecord;
             createdPaymentTxnId = initialPaymentRecord.transactionId;
             initialPaymentTxnId = initialPaymentRecord.transactionId;
-            initialPaymentInvoiceNo = invoiceNo;
+            initialPaymentInvoiceNo = initialPaymentRecord.invoiceNo;
             initialPaymentConfirmed = initialPaymentRecord.verificationStatus === 'Confirmed';
 
             const payAudit: PaymentAuditLogRecord = {
@@ -7694,13 +7713,45 @@ export function registerErpRoutes(
             });
           }
 
-          const zeroInv =
+          let zeroInv = initialPaymentInvoiceNo;
+          if (
             (initialPaymentConfirmed ||
               (finalNetPayable === 0 && totalRewardDiscountAmount > 0 && mode === 'Submitted')) &&
             !initialPaymentInvoiceNo &&
             finalNetPayable === 0
-              ? await p3.docSequence.allocateNext('INVOICE', p3.globalConfig.prefixes.INVOICE)
-              : initialPaymentInvoiceNo;
+          ) {
+            if (p3.docSequence.universal.isNewReferenceEnabled('IN')) {
+              const zeroIdemKey = extractReservationIdempotencyKey(req) || undefined;
+              const refDb = p3.docSequence.universal.getFirestore() as {
+                collection: (name: string) => { doc: (id: string) => unknown };
+              } | null;
+              const inCreated = await p3.docSequence.createRecordWithTransaction(
+                'IN',
+                { applicationNo, amount: 0, reason: 'REWARD_SETTLED' },
+                (tx, payload) => {
+                  const txWriter = tx as { set?: (ref: unknown, data: Record<string, unknown>) => void } | null;
+                  if (refDb && txWriter && typeof txWriter.set === 'function') {
+                    txWriter.set(
+                      refDb.collection('applications').doc(applicationNo),
+                      stripUndefinedForFirestore({ ...newApp, invoiceNo: payload.referenceNo })
+                    );
+                  }
+                  return payload.referenceNo;
+                },
+                {
+                  idempotencyKey: zeroIdemKey ? `${zeroIdemKey}:zero-inv` : undefined,
+                  actorUserId: actor.userId,
+                  onReplay: (_tx, existingRef) => existingRef.referenceNo,
+                }
+              );
+              zeroInv = inCreated.record;
+              if (zeroInv) {
+                (newApp as unknown as { invoiceNo?: string }).invoiceNo = zeroInv;
+              }
+            } else {
+              zeroInv = await p3.docSequence.allocateNext('INVOICE', p3.globalConfig.prefixes.INVOICE);
+            }
+          }
 
           let createdPvcOrder: ReturnType<CscStore['createPvcOrder']> | null = null;
           if (hasPvcSelected && cscStore && pvcQuote?.hasPvcLines) {
@@ -7776,7 +7827,7 @@ export function registerErpRoutes(
 
           let createdGlVoucher: ReturnType<FinanceStore['syncErpPaymentToGl']> = null;
           if (financeStore && createdPaymentRecord && initialPaymentConfirmed) {
-            createdGlVoucher = financeStore.syncErpPaymentToGl(
+            createdGlVoucher = await financeStore.syncErpPaymentToGlAtomic(
               createdPaymentRecord.transactionId,
               actor.userId
             );
@@ -8321,19 +8372,22 @@ export function registerErpRoutes(
               const amt = fromPaise(draftSubmitPayPaise);
               const draftIdemKey = extractReservationIdempotencyKey(req) || undefined;
               const becomesFull = draftSubmitPayPaise >= dueBeforePaise;
-              const invoiceNo = becomesFull
-                ? await p3.docSequence.allocateNext('INVOICE', p3.globalConfig.prefixes.INVOICE)
-                : undefined;
+              const useRcNew = p3.docSequence.universal.isNewReferenceEnabled('RC');
+              const useInNew = p3.docSequence.universal.isNewReferenceEnabled('IN');
+              const legacyInvoiceNo =
+                becomesFull && !(useRcNew && useInNew)
+                  ? await p3.docSequence.allocateNext('INVOICE', p3.globalConfig.prefixes.INVOICE)
+                  : undefined;
               const txId = await p3.docSequence.allocateAtomicTransactionId(new Date(), {
                 idempotencyKey: draftIdemKey ? `${draftIdemKey}:draftpay` : undefined,
                 actorUserId: actor.userId,
               });
               const draftPayNumId = erp.nextNumericId('payment');
-              const buildDraftPayment = (receiptNoVal: string) => ({
+              const buildDraftPayment = (receiptNoVal: string, invoiceNoVal?: string) => ({
                 id: draftPayNumId,
                 transactionId: txId,
                 receiptNo: receiptNoVal,
-                invoiceNo,
+                invoiceNo: invoiceNoVal,
                 applicationNo: application.applicationNo,
                 customerId: application.customerId,
                 customerName: application.customerSnapshot.fullName,
@@ -8355,15 +8409,18 @@ export function registerErpRoutes(
                 recordedAt: now,
                 notes: sanitizeText(String(b.initialPayment?.notes ?? 'Initial payment collected on Draft submit')),
               });
-              if (p3.docSequence.universal.isNewReferenceEnabled('RC')) {
+              if (useRcNew) {
                 const refDb = p3.docSequence.universal.getFirestore() as {
                   collection: (name: string) => { doc: (id: string) => unknown };
                 } | null;
                 const rcCreated = await p3.docSequence.createRecordWithTransaction(
                   'RC',
                   { transactionId: txId, applicationNo: application.applicationNo, amount: amt },
-                  (tx, payload) => {
-                    const candidate = buildDraftPayment(payload.referenceNo);
+                  (tx, payload, _ctx, companionRefs) => {
+                    const txInvoiceNo = becomesFull
+                      ? companionRefs?.IN?.referenceNo ?? legacyInvoiceNo
+                      : undefined;
+                    const candidate = buildDraftPayment(payload.referenceNo, txInvoiceNo);
                     const txWriter = tx as { set?: (ref: unknown, data: Record<string, unknown>) => void } | null;
                     if (refDb && txWriter && typeof txWriter.set === 'function') {
                       txWriter.set(refDb.collection('payments').doc(txId), stripUndefinedForFirestore(candidate));
@@ -8373,18 +8430,31 @@ export function registerErpRoutes(
                   {
                     idempotencyKey: draftIdemKey ? `${draftIdemKey}:draftpay:rc` : undefined,
                     actorUserId: actor.userId,
-                    onReplay: (_tx, existingRef) => {
+                    companionAllocations:
+                      becomesFull && useInNew
+                        ? [
+                            {
+                              prefix: 'IN',
+                              idempotencyKey: draftIdemKey ? `${draftIdemKey}:draftpay:in` : undefined,
+                              metadata: { transactionId: txId, applicationNo: application.applicationNo, amount: amt },
+                            },
+                          ]
+                        : undefined,
+                    onReplay: (_tx, existingRef, companionRefs) => {
                       const existingPay = erp.payments.find(
                         (p) => p.receiptNo === existingRef.referenceNo || p.transactionId === txId
                       );
-                      return (existingPay ?? buildDraftPayment(existingRef.referenceNo)) as ReturnType<typeof buildDraftPayment>;
+                      const replayInvNo = becomesFull
+                        ? companionRefs?.IN?.referenceNo ?? existingPay?.invoiceNo ?? legacyInvoiceNo
+                        : undefined;
+                      return (existingPay ?? buildDraftPayment(existingRef.referenceNo, replayInvNo)) as ReturnType<typeof buildDraftPayment>;
                     },
                   }
                 );
                 createdPaymentRecord = rcCreated.record;
               } else {
                 const receiptNo = await p3.docSequence.allocateNext('RECEIPT', p3.globalConfig.prefixes.RECEIPT);
-                createdPaymentRecord = buildDraftPayment(receiptNo);
+                createdPaymentRecord = buildDraftPayment(receiptNo, legacyInvoiceNo);
               }
               const receiptNo = createdPaymentRecord.receiptNo;
               if (!erp.payments.some((p) => p.transactionId === createdPaymentRecord!.transactionId)) {
@@ -8424,7 +8494,7 @@ export function registerErpRoutes(
               });
 
               if (financeStore && createdPaymentRecord.verificationStatus === 'Confirmed') {
-                createdGlVoucher = financeStore.syncErpPaymentToGl(
+                createdGlVoucher = await financeStore.syncErpPaymentToGlAtomic(
                   createdPaymentRecord.transactionId,
                   actor.userId
                 );
@@ -10945,9 +11015,12 @@ export function registerErpRoutes(
           const now = new Date().toISOString();
           const payIdemKey = extractReservationIdempotencyKey(req) || undefined;
           const becomesFull = amt >= maxPayable;
-          const invoiceNo = becomesFull
-            ? await p3.docSequence.allocateNext('INVOICE', p3.globalConfig.prefixes.INVOICE)
-            : undefined;
+          const useRcNew = p3.docSequence.universal.isNewReferenceEnabled('RC');
+          const useInNew = p3.docSequence.universal.isNewReferenceEnabled('IN');
+          const legacyInvoiceNo =
+            becomesFull && !(useRcNew && useInNew)
+              ? await p3.docSequence.allocateNext('INVOICE', p3.globalConfig.prefixes.INVOICE)
+              : undefined;
 
           const customer = erp.customers.find((c) => c.customerId === application.customerId);
           const paymentNumId = erp.nextNumericId('payment');
@@ -10972,11 +11045,11 @@ export function registerErpRoutes(
               };
             }
           }
-          const buildCounterPayment = (receiptNoVal: string) => ({
+          const buildCounterPayment = (receiptNoVal: string, invoiceNoVal?: string) => ({
             id: paymentNumId,
             transactionId: txId,
             receiptNo: receiptNoVal,
-            invoiceNo,
+            invoiceNo: invoiceNoVal,
             applicationNo: application.applicationNo,
             customerId: application.customerId,
             customerName: application.customerSnapshot.fullName,
@@ -11002,15 +11075,18 @@ export function registerErpRoutes(
             notes: sanitizeText(String(notes ?? '')),
           });
           let payment: ReturnType<typeof buildCounterPayment>;
-          if (p3.docSequence.universal.isNewReferenceEnabled('RC')) {
+          if (useRcNew) {
             const refDb = p3.docSequence.universal.getFirestore() as {
               collection: (name: string) => { doc: (id: string) => unknown };
             } | null;
             const rcCreated = await p3.docSequence.createRecordWithTransaction(
               'RC',
               { transactionId: txId, applicationNo: application.applicationNo, amount: amt },
-              (tx, payload) => {
-                const candidate = buildCounterPayment(payload.referenceNo);
+              (tx, payload, _ctx, companionRefs) => {
+                const txInvoiceNo = becomesFull
+                  ? companionRefs?.IN?.referenceNo ?? legacyInvoiceNo
+                  : undefined;
+                const candidate = buildCounterPayment(payload.referenceNo, txInvoiceNo);
                 const txWriter = tx as { set?: (ref: unknown, data: Record<string, unknown>) => void } | null;
                 if (refDb && txWriter && typeof txWriter.set === 'function') {
                   txWriter.set(refDb.collection('payments').doc(txId), stripUndefinedForFirestore(candidate));
@@ -11020,11 +11096,24 @@ export function registerErpRoutes(
               {
                 idempotencyKey: payIdemKey ? `${payIdemKey}:rc` : undefined,
                 actorUserId: actor.userId,
-                onReplay: (_tx, existingRef) => {
+                companionAllocations:
+                  becomesFull && useInNew
+                    ? [
+                        {
+                          prefix: 'IN',
+                          idempotencyKey: payIdemKey ? `${payIdemKey}:in` : undefined,
+                          metadata: { transactionId: txId, applicationNo: application.applicationNo, amount: amt },
+                        },
+                      ]
+                    : undefined,
+                onReplay: (_tx, existingRef, companionRefs) => {
                   const existingPay = erp.payments.find(
                     (p) => p.receiptNo === existingRef.referenceNo || p.transactionId === txId
                   );
-                  return (existingPay ?? buildCounterPayment(existingRef.referenceNo)) as ReturnType<typeof buildCounterPayment>;
+                  const replayInvNo = becomesFull
+                    ? companionRefs?.IN?.referenceNo ?? existingPay?.invoiceNo ?? legacyInvoiceNo
+                    : undefined;
+                  return (existingPay ?? buildCounterPayment(existingRef.referenceNo, replayInvNo)) as ReturnType<typeof buildCounterPayment>;
                 },
               }
             );
@@ -11045,7 +11134,7 @@ export function registerErpRoutes(
             payment = rcCreated.record;
           } else {
             const receiptNo = await p3.docSequence.allocateNext('RECEIPT', p3.globalConfig.prefixes.RECEIPT);
-            payment = buildCounterPayment(receiptNo);
+            payment = buildCounterPayment(receiptNo, legacyInvoiceNo);
           }
 
           const receiptNo = payment.receiptNo;
@@ -11057,7 +11146,7 @@ export function registerErpRoutes(
           let createdGlVoucher: ReturnType<FinanceStore['syncErpPaymentToGl']> = null;
           if (financeStore && payment.verificationStatus === 'Confirmed') {
             try {
-              createdGlVoucher = financeStore.syncErpPaymentToGl(payment.transactionId, actor.userId);
+              createdGlVoucher = await financeStore.syncErpPaymentToGlAtomic(payment.transactionId, actor.userId);
             } catch (err) {
               throw new HttpValidationError(
                 err instanceof Error ? err.message : 'GL Period Lock blocked payment posting.',
@@ -11357,7 +11446,7 @@ export function registerErpRoutes(
           payment.verifiedBy = actor.userId;
           payment.verifiedAt = new Date().toISOString();
           const glVoucher = financeStore
-            ? financeStore.resyncErpPaymentToGl(payment.transactionId, actor.userId)
+            ? await financeStore.resyncErpPaymentToGlAtomic(payment.transactionId, actor.userId)
             : null;
           let updatedPvcOrder: ReturnType<CscStore['recomputePvcOrderFinancials']> | null = null;
           if (cscStore && application) {
@@ -11691,7 +11780,7 @@ export function registerErpRoutes(
 
           if (financeStore && payment.verificationStatus === 'Confirmed' && !payment.isVoided) {
             try {
-              financeStore.resyncErpPaymentToGl(payment.transactionId, actor.userId);
+              await financeStore.resyncErpPaymentToGlAtomic(payment.transactionId, actor.userId);
             } catch (err) {
               throw new HttpValidationError(
                 err instanceof Error ? err.message : 'GL Period Lock blocked metadata update.',
@@ -11913,7 +12002,7 @@ export function registerErpRoutes(
           }
           if (financeStore && refundRecord.status === 'Processed') {
             try {
-              financeStore.syncErpRefundToGl(refundRecord.refundId, actor.userId);
+              await financeStore.syncErpRefundToGlAtomic(refundRecord.refundId, actor.userId);
             } catch (err) {
               throw new HttpValidationError(
                 err instanceof Error ? err.message : 'GL Period Lock blocked refund posting.',
@@ -12043,7 +12132,7 @@ export function registerErpRoutes(
 
           if (financeStore && decision === 'Processed') {
             try {
-              financeStore.syncErpRefundToGl(refund.refundId, actor.userId);
+              await financeStore.syncErpRefundToGlAtomic(refund.refundId, actor.userId);
             } catch (err) {
               throw new HttpValidationError(
                 err instanceof Error ? err.message : 'GL Period Lock blocked refund posting.',
@@ -12338,7 +12427,7 @@ export function registerErpRoutes(
 
             if (financeStore) {
               try {
-                financeStore.syncErpPaymentCorrectionToGl(correction.correctionId, actor.userId);
+                await financeStore.syncErpPaymentCorrectionToGlAtomic(correction.correctionId, actor.userId);
               } catch (err) {
                 throw new HttpValidationError(
                   err instanceof Error ? err.message : 'GL Period Lock blocked payment correction posting.',
@@ -12610,7 +12699,7 @@ export function registerErpRoutes(
 
             if (financeStore) {
               try {
-                financeStore.syncErpPaymentCorrectionToGl(correction.correctionId, actor.userId);
+                await financeStore.syncErpPaymentCorrectionToGlAtomic(correction.correctionId, actor.userId);
               } catch (err) {
                 throw new HttpValidationError(
                   err instanceof Error ? err.message : 'GL Period Lock blocked correction approval.',
@@ -12845,7 +12934,7 @@ export function registerErpRoutes(
           erp.expenses.unshift(exp);
           if (financeStore && exp.status === 'Approved') {
             try {
-              financeStore.syncErpExpenseToGl(exp.voucherNo, actor.userId);
+              await financeStore.syncErpExpenseToGlAtomic(exp.voucherNo, actor.userId);
             } catch (err) {
               throw new HttpValidationError(
                 err instanceof Error ? err.message : 'GL Period Lock blocked expense posting.',
@@ -12945,7 +13034,7 @@ export function registerErpRoutes(
       let linkedRun: (NonNullable<typeof financeStore>['payrollRuns'])[number] | null = null;
       if (financeStore) {
         try {
-          financeStore.syncErpExpenseToGl(exp.voucherNo, actor.userId);
+          await financeStore.syncErpExpenseToGlAtomic(exp.voucherNo, actor.userId);
         } catch (err) {
           throw new HttpValidationError(
             err instanceof Error ? err.message : 'GL Period Lock blocked expense posting.',
@@ -13210,7 +13299,7 @@ export function registerErpRoutes(
       let reversalVoucherNo = '';
       if (financeStore) {
         try {
-          const rev = financeStore.reverseErpExpenseGl(exp.voucherNo, reason, actor.userId);
+          const rev = await financeStore.reverseErpExpenseGlAtomic(exp.voucherNo, reason, actor.userId);
           reversalVoucherNo = rev?.voucherNo || '';
         } catch (err) {
           throw new HttpValidationError(
@@ -13372,7 +13461,7 @@ export function registerErpRoutes(
           erp.incomeVouchers.unshift(record);
           if (financeStore) {
             try {
-              const glVoucher = financeStore.syncErpIncomeToGl(record.incomeNo, actor.userId);
+              const glVoucher = await financeStore.syncErpIncomeToGlAtomic(record.incomeNo, actor.userId);
               if (glVoucher) {
                 record.glVoucherNo = glVoucher.voucherNo;
               }

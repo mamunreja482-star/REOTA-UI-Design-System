@@ -195,18 +195,13 @@ test('Firestore ref adapter — strictly fails closed when Firestore is unavaila
   assert.equal(bigMock.getDoc(REF_COUNTERS_COLLECTION, 'CM')?.lastSerial, '1000000000');
 });
 
-test('Server wiring — createApp attaches Firestore adapter with ONLY Step 3 + Step 4 + Step 5 prefixes enabled and legacy counters untouched', async () => {
-  const enabledSet = new Set(['CU', 'AP', 'AT', 'GR', 'FD', 'RA', 'CN', 'AN', 'CO', 'PO', 'TX', 'PC', 'RC', 'RF', 'CR']);
+test('Server wiring — createApp attaches Firestore adapter with all 32 active prefixes enabled (incl. CM, DN)', async () => {
   for (const entry of REF_PREFIX_REGISTRY) {
     assert.equal(
       entry.useNewReference,
-      enabledSet.has(entry.prefix),
-      `Prefix ${entry.prefix} expected useNewReference=${enabledSet.has(entry.prefix)}`
+      true,
+      `Prefix ${entry.prefix} expected useNewReference=true`
     );
-  }
-  for (const keepOff of ['IN', 'CM', 'DN', 'RV', 'PV', 'JV', 'CV', 'SV', 'PU', 'EV', 'PR', 'DP', 'FX', 'CL', 'RX', 'OP']) {
-    const entry = REF_PREFIX_REGISTRY.find((e) => e.prefix === keepOff);
-    assert.equal(entry?.useNewReference, false, `${keepOff} must remain false in Step 5`);
   }
 
   const p3 = new Phase03Store();
@@ -228,22 +223,87 @@ test('Server wiring — createApp attaches Firestore adapter with ONLY Step 3 + 
     /transaction store is unavailable/i
   );
   await assert.rejects(
+    () => p3.docSequence.allocateNext('INVOICE', 'MCI', new Date('2026-11-15T10:00:00+05:30')),
+    /transaction store is unavailable/i
+  );
+  await assert.rejects(
     () => p3.docSequence.allocateAtomicTransactionId(new Date('2026-11-15T10:00:00+05:30')),
     /transaction store is unavailable/i
   );
 
-  // Still-off legacy INVOICE counter generates legacy format identically
-  const legacyInv = await p3.docSequence.allocateNext('INVOICE', 'MCI', new Date('2026-11-15T10:00:00+05:30'));
-  assert.match(legacyInv, /^MCI-2026-27-\d{6}$/);
-
-  // Switching RC/CU/AP back off still produces legacy MCR/MCC/MCA without touching their counters
+  // Switching IN/RC/CU/AP back off immediately restores legacy MCI/MCR/MCC/MCA without touching their counters
+  p3.docSequence.universal.setPrefixSwitch('IN', false);
   p3.docSequence.universal.setPrefixSwitch('RC', false);
   p3.docSequence.universal.setPrefixSwitch('CU', false);
   p3.docSequence.universal.setPrefixSwitch('AP', false);
+  const legacyInv = await p3.docSequence.allocateNext('INVOICE', 'MCI', new Date('2026-11-15T10:00:00+05:30'));
   const legacyRcpt = await p3.docSequence.allocateNext('RECEIPT', 'MCR', new Date('2026-11-15T10:00:00+05:30'));
   const legacyCust = await p3.docSequence.allocateNext('CUSTOMER', 'MCC', new Date('2026-11-15T10:00:00+05:30'));
   const legacyApp = await p3.docSequence.allocateNext('APPLICATION', 'MCA', new Date('2026-11-15T10:00:00+05:30'));
+  assert.match(legacyInv, /^MCI-2026-27-\d{6}$/);
   assert.match(legacyRcpt, /^MCR-2026-27-\d{6}$/);
   assert.match(legacyCust, /^MCC-2026-27-\d{6}$/);
   assert.match(legacyApp, /^MCA-2026-27-\d{6}$/);
+});
+
+test('Firestore ref adapter — companion RC + IN allocate in the SAME transaction, roll back together with zero gaps, and replay both without incrementing', async () => {
+  const mock = createMockTransactionalFirestore();
+  const adapter = createFirestoreReferenceAdapter(() => mock.db);
+  const engine = new UniversalReferenceEngine();
+  engine.setFirestoreAdapter(adapter);
+
+  const runFullPayment = (key: string, shouldFail: boolean) =>
+    engine.createRecordWithTransaction(
+      'RC',
+      { amount: 500 },
+      (tx, payload, _ref, companionRefs) => {
+        if (shouldFail) {
+          throw new Error('simulated payment write failure');
+        }
+        const txW = tx as { set: (r: unknown, d: Record<string, unknown>) => void };
+        const rec = {
+          receiptNo: payload.referenceNo,
+          invoiceNo: companionRefs?.IN?.referenceNo,
+          amount: 500,
+        };
+        txW.set(mock.db.collection('payments').doc(payload.referenceNo), rec);
+        return rec;
+      },
+      {
+        idempotencyKey: `${key}:rc`,
+        companionAllocations: [
+          {
+            prefix: 'IN',
+            idempotencyKey: `${key}:in`,
+            metadata: { amount: 500 },
+          },
+        ],
+        onReplay: (_tx, existingRef, companionRefs) => ({
+          receiptNo: existingRef.referenceNo,
+          invoiceNo: companionRefs?.IN?.referenceNo,
+          amount: 500,
+        }),
+      }
+    );
+
+  // Failure rolls back BOTH RC and IN counters & idempotency docs
+  await assert.rejects(() => runFullPayment('pay-fail', true), /simulated payment write failure/);
+  assert.equal(mock.getDoc(REF_COUNTERS_COLLECTION, 'RC'), undefined);
+  assert.equal(mock.getDoc(REF_COUNTERS_COLLECTION, 'IN'), undefined);
+
+  // Retry succeeds with strictly 000000001 for BOTH RC and IN
+  const ok1 = await runFullPayment('pay-fail', false);
+  assert.equal(ok1.ref.referenceNo, 'MC-RC-000000001');
+  assert.equal(ok1.companionRefs?.IN?.referenceNo, 'MC-IN-000000001');
+  assert.equal(ok1.record.invoiceNo, 'MC-IN-000000001');
+  assert.equal(mock.getDoc(REF_COUNTERS_COLLECTION, 'RC')?.lastSerial, '1');
+  assert.equal(mock.getDoc(REF_COUNTERS_COLLECTION, 'IN')?.lastSerial, '1');
+
+  // Replay returns BOTH existing numbers WITHOUT incrementing either counter
+  const replay1 = await runFullPayment('pay-fail', false);
+  assert.equal(replay1.ref.idempotentReplay, true);
+  assert.equal(replay1.record.receiptNo, 'MC-RC-000000001');
+  assert.equal(replay1.record.invoiceNo, 'MC-IN-000000001');
+  assert.equal(mock.getDoc(REF_COUNTERS_COLLECTION, 'RC')?.lastSerial, '1');
+  assert.equal(mock.getDoc(REF_COUNTERS_COLLECTION, 'IN')?.lastSerial, '1');
 });

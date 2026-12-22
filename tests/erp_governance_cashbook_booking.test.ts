@@ -18,6 +18,7 @@ import {
 import { computeCanonicalCatalogCounts, formatCatalogCountSummary } from '../shared/catalogStats';
 import { formatAmountInWordsINR } from '../frontend/services/formatters';
 import { createTestUser, performFourLayerLogin } from './testAuthHelper';
+import { attachMockReferenceAdapter } from './mockReferenceFirestore';
 
 interface HttpResult {
   status: number;
@@ -62,6 +63,7 @@ function createHarness() {
   const cscStore = new CscStore();
   const financeStore = new FinanceStore(securityStore, phase03Store, erpStore);
   const reportStore = new ReportStore();
+  attachMockReferenceAdapter(phase03Store);
 
   const app = createApp(securityStore, {
     enableRateLimit: false,
@@ -300,8 +302,8 @@ test('Steps 2, 3, 4 End-to-End: Income GL + Rollback, Expense Governance + Pagin
       status: 'Approved',
       createdAt: `${todayIst}T09:00:00.000Z`,
     });
-    const backfillCount1 = financeStore.backfillIncomeVouchersToGl('MC2627110001');
-    const backfillCount2 = financeStore.backfillIncomeVouchersToGl('MC2627110001');
+    const backfillCount1 = await financeStore.backfillIncomeVouchersToGlAtomic('MC2627110001');
+    const backfillCount2 = await financeStore.backfillIncomeVouchersToGlAtomic('MC2627110001');
     assert.equal(backfillCount1, 1);
     assert.equal(backfillCount2, 0);
 

@@ -1,4 +1,5 @@
 import { getAsiaKolkataTimestampParts } from '../../shared/referenceRegistry.js';
+import { stripUndefinedForFirestore } from '../referenceFirestoreAdapter.js';
 import crypto from 'node:crypto';
 import { SecurityStore } from '../securityStore.js';
 import { Phase03Store } from '../phase03Store.js';
@@ -197,7 +198,7 @@ export class FinanceStore {
     return `${prefix}-${String(this.seqCounters[prefix]).padStart(4, '0')}`;
   }
 
-  public nextVoucherNo(voucherType: VoucherType, date: Date = new Date()): string {
+  private resolveVoucherPrefix(voucherType: VoucherType): string {
     const codeMap: Record<VoucherType, string> = {
       Receipt: 'RV',
       Payment: 'PV',
@@ -213,7 +214,11 @@ export class FinanceStore {
       Reversal: 'RX',
       Opening: 'OP',
     };
-    const p = codeMap[voucherType] || 'JV';
+    return codeMap[voucherType] || 'JV';
+  }
+
+  public nextVoucherNo(voucherType: VoucherType, date: Date = new Date()): string {
+    const p = this.resolveVoucherPrefix(voucherType);
     if (this.phase03Store?.docSequence?.universal?.isNewReferenceEnabled(p)) {
       return this.phase03Store.docSequence.universal.allocateSync(p, { date }).referenceNo;
     }
@@ -296,6 +301,154 @@ export class FinanceStore {
           status: 'Open',
           detectedAt: new Date().toISOString(),
         });
+      }
+    }
+
+    return voucher;
+  }
+
+  /**
+   * Gapless, Firestore-transaction-atomic voucher creation for all 13 voucher prefixes (RV..OP).
+   * - Reserves ref_counters/{PREFIX}, ref_idempotency_keys/{hash}, and writes financeVouchers/{voucherNo}
+   *   in the SAME Firestore transaction so failures roll back with zero gaps.
+   * - On idempotencyKey replay, returns the exact existing voucher without incrementing or creating a duplicate.
+   * - Never falls back to in-memory or Date.now() numbering when Firestore adapter is active.
+   * - Does NOT alter amounts, tax, or double-entry ledger math.
+   */
+  public async postSystemVoucherAtomic(params: {
+    idempotencyKey?: string;
+    entityCode?: string;
+    branchCode?: string;
+    costCenter?: string;
+    voucherDate: string;
+    voucherType: VoucherType;
+    referenceType?: string;
+    referenceId?: string;
+    narration: string;
+    currencyCode?: string;
+    exchangeRate?: number;
+    status?: VoucherStatus;
+    createdBy: string;
+    approvedBy?: string | null;
+    lines: JournalLineInput[];
+    allowClosedPeriodOverride?: boolean;
+    onAfterBuildInTx?: (
+      tx: unknown,
+      voucher: JournalVoucherRecord,
+      refDb: { collection: (name: string) => { doc: (id: string) => unknown } } | null
+    ) => Promise<void> | void;
+  }): Promise<JournalVoucherRecord> {
+    if (params.idempotencyKey) {
+      const existing = this.vouchers.find((v) => v.idempotencyKey === params.idempotencyKey);
+      if (existing) {
+        return existing;
+      }
+    }
+
+    const prefix = this.resolveVoucherPrefix(params.voucherType);
+    const universal = this.phase03Store?.docSequence?.universal;
+    if (!universal || !universal.isNewReferenceEnabled(prefix)) {
+      return this.postSystemVoucher(params);
+    }
+
+    const refDb = universal.getFirestore() as {
+      collection: (name: string) => { doc: (id: string) => unknown };
+    } | null;
+
+    const buildVoucherWithNo = (voucherNo: string): JournalVoucherRecord =>
+      validateAndBuildVoucher({
+        voucherNo,
+        idempotencyKey: params.idempotencyKey,
+        entityCode: params.entityCode || 'ENT-MAIN',
+        branchCode: params.branchCode || 'BR-01',
+        costCenter: params.costCenter || 'GENERAL',
+        voucherDate: params.voucherDate,
+        voucherType: params.voucherType,
+        referenceType: params.referenceType,
+        referenceId: params.referenceId,
+        narration: sanitizeText(params.narration),
+        currencyCode: params.currencyCode,
+        exchangeRate: params.exchangeRate,
+        status: params.status ?? 'Posted',
+        createdBy: params.createdBy,
+        approvedBy: params.approvedBy ?? params.createdBy,
+        lines: params.lines,
+        accounts: this.chartOfAccounts,
+        periods: this.fiscalPeriods,
+        allowClosedPeriodOverride: params.allowClosedPeriodOverride,
+      });
+
+    const created = await this.phase03Store.docSequence.createRecordWithTransaction(
+      prefix,
+      {
+        voucherType: params.voucherType,
+        voucherDate: params.voucherDate,
+        referenceType: params.referenceType,
+        referenceId: params.referenceId,
+      },
+      async (tx, payload) => {
+        const candidate = buildVoucherWithNo(payload.referenceNo);
+        const txWriter = tx as { set?: (ref: unknown, data: Record<string, unknown>) => void } | null;
+        if (refDb && txWriter && typeof txWriter.set === 'function') {
+          txWriter.set(
+            refDb.collection('financeVouchers').doc(candidate.voucherNo),
+            stripUndefinedForFirestore(candidate) as unknown as Record<string, unknown>
+          );
+        }
+        if (params.onAfterBuildInTx) {
+          await params.onAfterBuildInTx(tx, candidate, refDb);
+        }
+        return candidate;
+      },
+      {
+        idempotencyKey: params.idempotencyKey,
+        actorUserId: params.createdBy,
+        onReplay: async (tx, existingRef) => {
+          const inMem = this.vouchers.find((v) => v.voucherNo === existingRef.referenceNo);
+          if (inMem) return inMem;
+          const txReader = tx as {
+            get?: (ref: unknown) => Promise<{ exists: boolean; data: () => Record<string, unknown> | undefined }>;
+          } | null;
+          if (refDb && txReader && typeof txReader.get === 'function') {
+            const snap = await txReader.get(refDb.collection('financeVouchers').doc(existingRef.referenceNo));
+            if (snap.exists) {
+              const data = snap.data() as unknown as JournalVoucherRecord | undefined;
+              if (data) return data;
+            }
+          }
+          return buildVoucherWithNo(existingRef.referenceNo);
+        },
+      }
+    );
+
+    const voucher = created.record;
+    const existingByNo = this.vouchers.find((v) => v.voucherNo === voucher.voucherNo);
+    if (existingByNo) {
+      const sameIdem =
+        (params.idempotencyKey && existingByNo.idempotencyKey === params.idempotencyKey) ||
+        created.ref.idempotentReplay;
+      if (!sameIdem) {
+        throw new Error(
+          `Voucher number collision detected for ${voucher.voucherNo}: ref_counters/${prefix} is behind existing records.`
+        );
+      }
+    } else {
+      this.vouchers.unshift(voucher);
+      if (!created.ref.idempotentReplay && voucher.status === 'Posted') {
+        const cashDebitOrCredit = voucher.lines
+          .filter((l) => ['1001', '1002', '1003'].includes(l.accountCode))
+          .reduce((s, l) => s + Math.max(l.debitAmount, l.creditAmount), 0);
+        if (cashDebitOrCredit >= 50000) {
+          this.fraudAlerts.unshift({
+            alertId: this.nextCode('RISK'),
+            severity: 'HIGH',
+            category: 'High-Value Cash Threshold (>= ₹50,000)',
+            description: `Voucher ${voucher.voucherNo} moved ₹${cashDebitOrCredit.toFixed(2)} in physical cash. Verify Section 269ST compliance.`,
+            referenceId: voucher.voucherNo,
+            status: 'Open',
+            detectedAt: new Date().toISOString(),
+          });
+        }
       }
     }
 
@@ -442,6 +595,48 @@ export class FinanceStore {
     return voucher;
   }
 
+  public async syncErpPaymentToGlAtomic(
+    paymentId: string,
+    actorUserId: string
+  ): Promise<JournalVoucherRecord | null> {
+    const payment = this.erpStore.payments.find((p) => p.transactionId === paymentId);
+    if (!payment || payment.verificationStatus !== 'Confirmed' || payment.isVoided) return null;
+
+    const targetAccount = payment.paymentMethod === 'Cash' ? '1001' : '1010';
+    const creditLines = this.buildErpRevenueCreditLines(
+      payment.applicationNo,
+      payment.customerId,
+      payment.amount,
+      `Service revenue for ${payment.applicationNo}`
+    );
+
+    const voucher = await this.postSystemVoucherAtomic({
+      idempotencyKey: `erp-payment:${payment.transactionId}`,
+      entityCode: 'ENT-MAIN',
+      costCenter: 'FRONT_DESK',
+      voucherDate: payment.recordedAt.slice(0, 10),
+      voucherType: 'Receipt',
+      referenceType: 'ERP_PAYMENT',
+      referenceId: payment.transactionId,
+      narration: `${payment.receiptNo} · ${payment.serviceName} (${payment.customerName}) via ${payment.paymentMethod}`,
+      createdBy: actorUserId,
+      approvedBy: payment.verifiedBy || actorUserId,
+      lines: [
+        {
+          accountCode: targetAccount,
+          partyType: 'CUSTOMER',
+          partyId: payment.customerId,
+          debitAmount: payment.amount,
+          creditAmount: 0,
+          description: `Collection received via ${payment.paymentMethod}`,
+        },
+        ...creditLines,
+      ],
+    });
+    this.recomputeCounterBalances();
+    return voucher;
+  }
+
   public syncPvcPaymentToGl(
     orderId: string,
     receiptNumber: string,
@@ -467,6 +662,61 @@ export class FinanceStore {
       : new Date().toISOString().slice(0, 10);
 
     const voucher = this.postSystemVoucher({
+      idempotencyKey: `pvc-payment:${payment.receiptNumber}`,
+      entityCode: 'ENT-MAIN',
+      costCenter: 'FRONT_DESK',
+      voucherDate,
+      voucherType: 'Receipt',
+      referenceType: 'PVC_DIRECT_PAYMENT',
+      referenceId: payment.receiptNumber,
+      narration: `${payment.receiptNumber} · PVC Order ${order.orderId} (${order.customerName}) via ${payment.paymentMethod}`,
+      createdBy: actorUserId,
+      approvedBy: actorUserId,
+      allowClosedPeriodOverride: options?.allowClosedPeriodOverride,
+      lines: [
+        {
+          accountCode: targetAccount,
+          partyType: 'CUSTOMER',
+          partyId: order.customerId || order.shopId,
+          debitAmount: round2(Number(payment.amount)),
+          creditAmount: 0,
+          description: `PVC collection received via ${payment.paymentMethod}`,
+        },
+        {
+          accountCode: '4002',
+          partyType: 'CUSTOMER',
+          partyId: order.customerId || order.shopId,
+          debitAmount: 0,
+          creditAmount: round2(Number(payment.amount)),
+          description: `PVC card printing income for ${order.orderId}`,
+        },
+      ],
+    });
+    payment.glVoucherNo = voucher.voucherNo;
+    this.recomputeCounterBalances();
+    return voucher;
+  }
+
+  public async syncPvcPaymentToGlAtomic(
+    orderId: string,
+    receiptNumber: string,
+    actorUserId: string,
+    options?: { allowClosedPeriodOverride?: boolean }
+  ): Promise<JournalVoucherRecord | null> {
+    if (!this.cscStore) return null;
+    const order = this.cscStore.pvcOrders.find((o) => o.orderId === orderId || o.id === orderId);
+    if (!order || order.deliveryStatus === 'Cancelled') return null;
+    const payment = order.payments.find((p) => p.receiptNumber === receiptNumber);
+    if (!payment || payment.amount <= 0) return null;
+    if (payment.isMirrored || this.erpStore.payments.some((ep) => ep.receiptNo === payment.receiptNumber)) {
+      return null;
+    }
+    const targetAccount = payment.paymentMethod === 'Cash' ? '1001' : '1010';
+    const rawDate = String(payment.paymentDate || payment.createdAt || '').slice(0, 10);
+    const voucherDate = /^\d{4}-\d{2}-\d{2}$/.test(rawDate)
+      ? rawDate
+      : new Date().toISOString().slice(0, 10);
+    const voucher = await this.postSystemVoucherAtomic({
       idempotencyKey: `pvc-payment:${payment.receiptNumber}`,
       entityCode: 'ENT-MAIN',
       costCenter: 'FRONT_DESK',
@@ -540,6 +790,61 @@ export class FinanceStore {
       }));
 
       const reversal = this.postSystemVoucher({
+        idempotencyKey: revKey,
+        entityCode: orig.entityCode || 'ENT-MAIN',
+        costCenter: orig.costCenter || 'FRONT_DESK',
+        voucherDate: new Date().toISOString().slice(0, 10),
+        voucherType: 'Reversal',
+        referenceType: 'PVC_ORDER_REVERSAL',
+        referenceId: p.receiptNumber,
+        narration: `Reversal of PVC ${order.orderId} receipt ${p.receiptNumber} (${orig.voucherNo}): ${sanitizeText(reason)}`,
+        createdBy: actorUserId,
+        approvedBy: actorUserId,
+        lines: reversalLines,
+      });
+      orig.status = 'Reversed';
+      orig.reversedVoucherNo = reversal.voucherNo;
+      reversals.push(reversal);
+    }
+    if (reversals.length > 0) {
+      this.recomputeCounterBalances();
+    }
+    return reversals;
+  }
+
+  public async reversePvcOrderGlAtomic(
+    orderId: string,
+    reason: string,
+    actorUserId: string
+  ): Promise<JournalVoucherRecord[]> {
+    if (!this.cscStore) return [];
+    const order = this.cscStore.pvcOrders.find((o) => o.orderId === orderId || o.id === orderId);
+    if (!order || order.parentApplicationId) return [];
+    const reversals: JournalVoucherRecord[] = [];
+    for (const p of order.payments) {
+      if (p.isMirrored) continue;
+      const revKey = `pvc-payment-reversal:${p.receiptNumber}`;
+      const existingRev = this.vouchers.find((v) => v.idempotencyKey === revKey);
+      if (existingRev) {
+        reversals.push(existingRev);
+        continue;
+      }
+      const orig = this.vouchers.find(
+        (v) =>
+          (v.idempotencyKey === `pvc-payment:${p.receiptNumber}` ||
+            (p.glVoucherNo && v.voucherNo === p.glVoucherNo)) &&
+          v.status === 'Posted'
+      );
+      if (!orig) continue;
+      const reversalLines = orig.lines.map((l) => ({
+        accountCode: l.accountCode,
+        partyType: l.partyType,
+        partyId: l.partyId,
+        debitAmount: round2(Number(l.creditAmount || 0)),
+        creditAmount: round2(Number(l.debitAmount || 0)),
+        description: `Reversal (${sanitizeText(reason)}): ${l.description}`,
+      }));
+      const reversal = await this.postSystemVoucherAtomic({
         idempotencyKey: revKey,
         entityCode: orig.entityCode || 'ENT-MAIN',
         costCenter: orig.costCenter || 'FRONT_DESK',
@@ -659,6 +964,47 @@ export class FinanceStore {
     return reversal;
   }
 
+  public async reverseErpExpenseGlAtomic(
+    voucherNo: string,
+    reason: string,
+    actorUserId: string
+  ): Promise<JournalVoucherRecord | null> {
+    const revKey = `erp-expense-reversal:${voucherNo}`;
+    const existingRev = this.vouchers.find((v) => v.idempotencyKey === revKey);
+    if (existingRev) return existingRev;
+    const exp = this.erpStore.expenses.find((e) => e.voucherNo === voucherNo);
+    const orig = this.vouchers.find(
+      (v) =>
+        (v.idempotencyKey === `erp-expense:${voucherNo}` ||
+          (exp?.glVoucherNo && v.voucherNo === exp.glVoucherNo)) &&
+        v.status === 'Posted'
+    );
+    if (!orig) return null;
+    const reversalLines = orig.lines.map((l) => ({
+      accountCode: l.accountCode,
+      debitAmount: round2(Number(l.creditAmount || 0)),
+      creditAmount: round2(Number(l.debitAmount || 0)),
+      description: `Reversal (${sanitizeText(reason)}): ${l.description}`,
+    }));
+    const reversal = await this.postSystemVoucherAtomic({
+      idempotencyKey: revKey,
+      entityCode: orig.entityCode || 'ENT-MAIN',
+      costCenter: orig.costCenter || 'FRONT_DESK',
+      voucherDate: new Date().toISOString().slice(0, 10),
+      voucherType: 'Reversal',
+      referenceType: 'ERP_EXPENSE_REVERSAL',
+      referenceId: voucherNo,
+      narration: `Reversal of ${voucherNo} (${orig.voucherNo}): ${sanitizeText(reason)}`,
+      createdBy: actorUserId,
+      approvedBy: actorUserId,
+      lines: reversalLines,
+    });
+    orig.status = 'Reversed';
+    orig.reversedVoucherNo = reversal.voucherNo;
+    this.recomputeCounterBalances();
+    return reversal;
+  }
+
   public syncErpIncomeToGl(
     incomeNo: string,
     actorUserId: string,
@@ -709,6 +1055,54 @@ export class FinanceStore {
     return voucher;
   }
 
+  public async syncErpIncomeToGlAtomic(
+    incomeNo: string,
+    actorUserId: string,
+    options?: { allowClosedPeriodOverride?: boolean }
+  ): Promise<JournalVoucherRecord | null> {
+    const inc = this.erpStore.incomeVouchers.find((v) => v.incomeNo === incomeNo);
+    if (!inc || inc.status !== 'Approved' || inc.amount <= 0) return null;
+    const debitAcc = inc.paymentMethod === 'Cash' ? '1001' : '1010';
+    const rawDate = String(inc.incomeDate || '').trim();
+    const voucherDate = /^\d{4}-\d{2}-\d{2}$/.test(rawDate.slice(0, 10))
+      ? rawDate.slice(0, 10)
+      : /^\d{2}\/\d{2}\/\d{4}$/.test(rawDate)
+        ? `${rawDate.slice(6, 10)}-${rawDate.slice(3, 5)}-${rawDate.slice(0, 2)}`
+        : (inc.createdAt || new Date().toISOString()).slice(0, 10);
+    const voucher = await this.postSystemVoucherAtomic({
+      idempotencyKey: `erp-income:${inc.incomeNo}`,
+      entityCode: 'ENT-MAIN',
+      costCenter: 'FRONT_DESK',
+      voucherDate,
+      voucherType: 'Receipt',
+      referenceType: 'ERP_INCOME',
+      referenceId: inc.incomeNo,
+      narration: `${inc.incomeNo} · ${inc.category}: ${inc.description} (${inc.paymentMethod})`,
+      createdBy: inc.recordedBy || actorUserId,
+      approvedBy: actorUserId,
+      allowClosedPeriodOverride: options?.allowClosedPeriodOverride,
+      lines: [
+        {
+          accountCode: debitAcc,
+          debitAmount: round2(Number(inc.amount)),
+          creditAmount: 0,
+          description:
+            inc.paymentMethod === 'Cash'
+              ? `Direct income cash received (${COUNTER_2_SHOP})`
+              : `Direct income received via ${inc.paymentMethod}`,
+        },
+        {
+          accountCode: '4001',
+          debitAmount: 0,
+          creditAmount: round2(Number(inc.amount)),
+          description: `${inc.category}: ${inc.description}`,
+        },
+      ],
+    });
+    this.recomputeCounterBalances();
+    return voucher;
+  }
+
   public backfillIncomeVouchersToGl(actorUserId = 'SYSTEM_BACKFILL'): number {
     let postedCount = 0;
     for (const inc of this.erpStore.incomeVouchers) {
@@ -716,6 +1110,20 @@ export class FinanceStore {
       const key = `erp-income:${inc.incomeNo}`;
       if (this.vouchers.some((v) => v.idempotencyKey === key)) continue;
       const v = this.syncErpIncomeToGl(inc.incomeNo, actorUserId, {
+        allowClosedPeriodOverride: true,
+      });
+      if (v) postedCount += 1;
+    }
+    return postedCount;
+  }
+
+  public async backfillIncomeVouchersToGlAtomic(actorUserId = 'SYSTEM_BACKFILL'): Promise<number> {
+    let postedCount = 0;
+    for (const inc of this.erpStore.incomeVouchers) {
+      if (inc.status !== 'Approved' || inc.amount <= 0) continue;
+      const key = `erp-income:${inc.incomeNo}`;
+      if (this.vouchers.some((v) => v.idempotencyKey === key)) continue;
+      const v = await this.syncErpIncomeToGlAtomic(inc.incomeNo, actorUserId, {
         allowClosedPeriodOverride: true,
       });
       if (v) postedCount += 1;
@@ -801,6 +1209,20 @@ export class FinanceStore {
     return this.vouchers[existingIdx];
   }
 
+  public async resyncErpPaymentToGlAtomic(
+    paymentId: string,
+    actorUserId: string
+  ): Promise<JournalVoucherRecord | null> {
+    const payment = this.erpStore.payments.find((p) => p.transactionId === paymentId);
+    if (!payment) return null;
+    const key = `erp-payment:${payment.transactionId}`;
+    const existingIdx = this.vouchers.findIndex((v) => v.idempotencyKey === key);
+    if (existingIdx === -1 && !payment.isVoided && payment.verificationStatus === 'Confirmed') {
+      return this.syncErpPaymentToGlAtomic(paymentId, actorUserId);
+    }
+    return this.resyncErpPaymentToGl(paymentId, actorUserId);
+  }
+
   public syncErpRefundToGl(
     refundId: string,
     actorUserId: string
@@ -810,6 +1232,47 @@ export class FinanceStore {
 
     const sourceAccount = refund.refundMethod === 'Cash' ? '1001' : '1010';
     const voucher = this.postSystemVoucher({
+      idempotencyKey: `erp-refund:${refund.refundId}`,
+      entityCode: 'ENT-MAIN',
+      costCenter: 'FRONT_DESK',
+      voucherDate: (refund.processedAt || refund.createdAt).slice(0, 10),
+      voucherType: 'Payment',
+      referenceType: 'ERP_REFUND',
+      referenceId: refund.refundId,
+      narration: `Refund ${refund.refundId} for ${refund.applicationNo}: ${refund.refundReason}`,
+      createdBy: actorUserId,
+      approvedBy: refund.approvedBy || actorUserId,
+      lines: [
+        {
+          accountCode: '4090',
+          partyType: 'CUSTOMER',
+          partyId: refund.customerId,
+          debitAmount: refund.refundAmount,
+          creditAmount: 0,
+          description: `Customer refund reversal (${refund.refundType})`,
+        },
+        {
+          accountCode: sourceAccount,
+          partyType: 'CUSTOMER',
+          partyId: refund.customerId,
+          debitAmount: 0,
+          creditAmount: refund.refundAmount,
+          description: `Refund disbursed via ${refund.refundMethod}`,
+        },
+      ],
+    });
+    this.recomputeCounterBalances();
+    return voucher;
+  }
+
+  public async syncErpRefundToGlAtomic(
+    refundId: string,
+    actorUserId: string
+  ): Promise<JournalVoucherRecord | null> {
+    const refund = this.erpStore.refunds.find((r) => r.refundId === refundId);
+    if (!refund || refund.status !== 'Processed' || refund.refundAmount <= 0) return null;
+    const sourceAccount = refund.refundMethod === 'Cash' ? '1001' : '1010';
+    const voucher = await this.postSystemVoucherAtomic({
       idempotencyKey: `erp-refund:${refund.refundId}`,
       entityCode: 'ENT-MAIN',
       costCenter: 'FRONT_DESK',
@@ -928,6 +1391,90 @@ export class FinanceStore {
     return voucher;
   }
 
+  public async syncErpPaymentCorrectionToGlAtomic(
+    correctionId: string,
+    actorUserId: string
+  ): Promise<JournalVoucherRecord | null> {
+    const correction = (this.erpStore.paymentCorrections ?? []).find(
+      (c) => c.correctionId === correctionId
+    );
+    if (!correction || correction.status !== 'Approved' || correction.amount <= 0) {
+      return null;
+    }
+    const payment = this.erpStore.payments.find(
+      (p) => p.transactionId === correction.linkedTransactionId
+    );
+    const baseMethod =
+      correction.correctionType === 'REFUND' &&
+      correction.refundMethod &&
+      correction.refundMethod !== 'Original Mode'
+        ? correction.refundMethod
+        : payment?.paymentMethod || 'Cash';
+    const counterAccount = baseMethod === 'Cash' ? '1001' : '1010';
+    const voucherDate = (correction.approvedAt || correction.createdAt).slice(0, 10);
+    const isIncrease =
+      correction.correctionType === 'ADJUSTMENT' &&
+      correction.adjustmentDirection === 'INCREASE';
+    const voucher = await this.postSystemVoucherAtomic({
+      idempotencyKey: `erp-correction:${correction.correctionId}`,
+      entityCode: 'ENT-MAIN',
+      costCenter: 'FRONT_DESK',
+      voucherDate,
+      voucherType: isIncrease
+        ? 'Receipt'
+        : correction.correctionType === 'REFUND'
+          ? 'Payment'
+          : 'Reversal',
+      referenceType: 'ERP_PAYMENT_CORRECTION',
+      referenceId: correction.correctionId,
+      narration: sanitizeText(
+        `${correction.correctionType} ${correction.correctionId} for ${correction.linkedReceiptNo || correction.linkedTransactionId} (${correction.applicationNo}): ${correction.reason}`
+      ),
+      createdBy: correction.requestedBy || actorUserId,
+      approvedBy: correction.approvedBy || actorUserId,
+      lines: isIncrease
+        ? [
+            {
+              accountCode: counterAccount,
+              partyType: 'CUSTOMER',
+              partyId: correction.customerId,
+              debitAmount: correction.amount,
+              creditAmount: 0,
+              description: `Upward payment adjustment via ${baseMethod}`,
+            },
+            {
+              accountCode: '4001',
+              partyType: 'CUSTOMER',
+              partyId: correction.customerId,
+              debitAmount: 0,
+              creditAmount: correction.amount,
+              description: `Additional service revenue for ${correction.applicationNo}`,
+            },
+          ]
+        : [
+            {
+              accountCode: '4090',
+              partyType: 'CUSTOMER',
+              partyId: correction.customerId,
+              debitAmount: correction.amount,
+              creditAmount: 0,
+              description: `Payment ${correction.correctionType.toLowerCase()} contra (${correction.linkedReceiptNo || correction.linkedTransactionId})`,
+            },
+            {
+              accountCode: counterAccount,
+              partyType: 'CUSTOMER',
+              partyId: correction.customerId,
+              debitAmount: 0,
+              creditAmount: correction.amount,
+              description: `Counter/Bank reversal via ${baseMethod}`,
+            },
+          ],
+    });
+    correction.glVoucherNo = voucher.voucherNo;
+    this.recomputeCounterBalances();
+    return voucher;
+  }
+
   public syncErpExpenseToGl(
     voucherNo: string,
     actorUserId: string
@@ -955,6 +1502,59 @@ export class FinanceStore {
         : (exp.createdAt || new Date().toISOString()).slice(0, 10);
 
     const voucher = this.postSystemVoucher({
+      idempotencyKey: `erp-expense:${exp.voucherNo}`,
+      entityCode: 'ENT-MAIN',
+      costCenter: 'FRONT_DESK',
+      voucherDate,
+      voucherType: 'Expense',
+      referenceType: 'ERP_EXPENSE',
+      referenceId: exp.voucherNo,
+      narration: `${exp.voucherNo} · ${exp.category}: ${exp.description}`,
+      createdBy: actorUserId,
+      approvedBy: actorUserId,
+      lines: [
+        {
+          accountCode: expenseAcc,
+          debitAmount: exp.amount,
+          creditAmount: 0,
+          description: exp.description,
+        },
+        {
+          accountCode: cashAcc,
+          debitAmount: 0,
+          creditAmount: exp.amount,
+          description: exp.paymentMode === 'Bank' ? `Paid via Bank (${exp.counterCode})` : `Paid from ${exp.counterCode}`,
+        },
+      ],
+    });
+    exp.glVoucherNo = voucher.voucherNo;
+    this.recomputeCounterBalances();
+    return voucher;
+  }
+
+  public async syncErpExpenseToGlAtomic(
+    voucherNo: string,
+    actorUserId: string
+  ): Promise<JournalVoucherRecord | null> {
+    const exp = this.erpStore.expenses.find((e) => e.voucherNo === voucherNo);
+    if (!exp || exp.status !== 'Approved') return null;
+    if (exp.glVoucherNo) {
+      const existingGl = this.vouchers.find((v) => v.voucherNo === exp.glVoucherNo && v.status === 'Posted');
+      if (existingGl) return existingGl;
+    }
+    const cashAcc = exp.paymentMode === 'Bank' ? '1010' : '1001';
+    const expenseAcc = exp.category.toLowerCase().includes('salary')
+      ? '6010'
+      : exp.category.toLowerCase().includes('rent') || exp.category.toLowerCase().includes('util')
+        ? '6020'
+        : '6030';
+    const rawExpDate = String(exp.expenseDate || '').trim();
+    const voucherDate = /^\d{4}-\d{2}-\d{2}$/.test(rawExpDate.slice(0, 10))
+      ? rawExpDate.slice(0, 10)
+      : /^\d{2}\/\d{2}\/\d{4}$/.test(rawExpDate)
+        ? `${rawExpDate.slice(6, 10)}-${rawExpDate.slice(3, 5)}-${rawExpDate.slice(0, 2)}`
+        : (exp.createdAt || new Date().toISOString()).slice(0, 10);
+    const voucher = await this.postSystemVoucherAtomic({
       idempotencyKey: `erp-expense:${exp.voucherNo}`,
       entityCode: 'ENT-MAIN',
       costCenter: 'FRONT_DESK',
@@ -1249,8 +1849,8 @@ export class FinanceStore {
         entityName: 'MUN COMPUTER — Main Service Center & Cafe',
         entityType: 'MAIN_BUSINESS',
         baseCurrency: 'INR',
-        gstin: '19AABCM4581K1Z9',
-        pan: 'AABCM4581K',
+        gstin: '19EGRPR1825R1Z8',
+        pan: 'EGRPR1825R',
         isIsolatedCsp: false,
         status: 'active',
       },
@@ -1259,8 +1859,8 @@ export class FinanceStore {
         entityName: 'MUN COMPUTER — Hardware & Franchise Annex',
         entityType: 'BRANCH',
         baseCurrency: 'INR',
-        gstin: '19AABCM4581K1Z9',
-        pan: 'AABCM4581K',
+        gstin: '19EGRPR1825R1Z8',
+        pan: 'EGRPR1825R',
         isIsolatedCsp: false,
         intercompanyPayableCode: '2190',
         status: 'active',
@@ -1271,7 +1871,7 @@ export class FinanceStore {
         entityType: 'PNB_CSP_SEGREGATED',
         baseCurrency: 'INR',
         gstin: 'EXEMPT-BC-AGENT',
-        pan: 'AABCM4581K',
+        pan: 'EGRPR1825R',
         isIsolatedCsp: true,
         status: 'active',
       },
@@ -1599,15 +2199,17 @@ export class FinanceStore {
     const commission = round2(Math.max(0, Number(params.commissionIncome || 0)));
     let commissionVoucherNo: string | null = null;
 
+    const cspTxnId = this.nextCode('CSP');
     // ONLY actual earned commission enters MUN COMPUTER's business GL!
     if (commission > 0) {
       const v = this.postSystemVoucher({
+        idempotencyKey: `pnb-csp-comm:${cspTxnId}`,
         entityCode: 'ENT-MAIN',
         costCenter: 'CSP_COMMISSION',
         voucherDate: params.txnDate,
         voucherType: 'Receipt',
         referenceType: 'PNB_CSP_COMMISSION_ONLY',
-        referenceId: `CSP-COMM-${Date.now()}`,
+        referenceId: cspTxnId,
         narration: `PNB CSP Commission Earned (${params.txnType}): ${params.customerRef}`,
         createdBy: params.recordedBy,
         approvedBy: params.recordedBy,
@@ -1630,7 +2232,75 @@ export class FinanceStore {
     }
 
     const entry: PnbCspLedgerEntry = {
-      cspTxnId: this.nextCode('CSP'),
+      cspTxnId,
+      cspCounterCode: COUNTER_1_KIOSK,
+      txnDate: params.txnDate.slice(0, 10),
+      txnType: params.txnType,
+      customerRef: sanitizeText(params.customerRef),
+      principalAmount: principal,
+      commissionIncome: commission,
+      commissionPostedVoucher: commissionVoucherNo,
+      settlementStatus: 'Settled',
+      recordedBy: params.recordedBy,
+      remarks: sanitizeText(params.remarks),
+      createdAt: new Date().toISOString(),
+    };
+
+    this.pnbCspLedger.unshift(entry);
+    this.recomputeCounterBalances();
+    return entry;
+  }
+
+  public async recordPnbCspEntryAtomic(params: {
+    txnDate: string;
+    txnType: PnbCspLedgerEntry['txnType'];
+    customerRef: string;
+    principalAmount: number;
+    commissionIncome: number;
+    recordedBy: string;
+    remarks: string;
+    idempotencyKey?: string;
+  }): Promise<PnbCspLedgerEntry> {
+    const principal = round2(Math.max(0, Number(params.principalAmount || 0)));
+    const commission = round2(Math.max(0, Number(params.commissionIncome || 0)));
+    let commissionVoucherNo: string | null = null;
+
+    const cspTxnId = this.nextCode('CSP');
+    // ONLY actual earned commission enters MUN COMPUTER's business GL!
+    if (commission > 0) {
+      const v = await this.postSystemVoucherAtomic({
+        idempotencyKey: params.idempotencyKey
+          ? `pnb-csp-comm:${params.idempotencyKey}`
+          : `pnb-csp-comm:${cspTxnId}`,
+        entityCode: 'ENT-MAIN',
+        costCenter: 'CSP_COMMISSION',
+        voucherDate: params.txnDate,
+        voucherType: 'Receipt',
+        referenceType: 'PNB_CSP_COMMISSION_ONLY',
+        referenceId: cspTxnId,
+        narration: `PNB CSP Commission Earned (${params.txnType}): ${params.customerRef}`,
+        createdBy: params.recordedBy,
+        approvedBy: params.recordedBy,
+        lines: [
+          {
+            accountCode: '1010',
+            debitAmount: commission,
+            creditAmount: 0,
+            description: 'CSP Commission credited to Business Bank',
+          },
+          {
+            accountCode: '4105',
+            debitAmount: 0,
+            creditAmount: commission,
+            description: 'Verified CSP Commission Income (Strictly Commission Only)',
+          },
+        ],
+      });
+      commissionVoucherNo = v.voucherNo;
+    }
+
+    const entry: PnbCspLedgerEntry = {
+      cspTxnId,
       cspCounterCode: COUNTER_1_KIOSK,
       txnDate: params.txnDate.slice(0, 10),
       txnType: params.txnType,

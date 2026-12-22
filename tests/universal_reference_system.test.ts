@@ -9,6 +9,8 @@ import {
   formatUniversalRef,
   getAsiaKolkataTimestampParts,
   isAnyCustomerId,
+  isAnyInvoiceNo,
+  isAnyVoucherNo,
   LEGACY_PREFIXES,
   matchesAnyReference,
   parseUniversalRef,
@@ -60,7 +62,18 @@ test('Universal Reference System v2 — Acceptance Test 1, 2 & 10: existing IDs 
   assert.equal(p3.docSequence.universal.isNewReferenceEnabled('GRIEVANCE'), true);
   assert.equal(p3.docSequence.universal.isNewReferenceEnabled('FEEDBACK'), true);
   assert.equal(p3.docSequence.universal.isNewReferenceEnabled('RECEIPT'), true);
-  assert.equal(p3.docSequence.universal.isNewReferenceEnabled('INVOICE'), false);
+  assert.equal(p3.docSequence.universal.isNewReferenceEnabled('INVOICE'), true);
+  assert.equal(p3.docSequence.universal.isNewReferenceEnabled('CM'), true);
+  assert.equal(p3.docSequence.universal.isNewReferenceEnabled('DN'), true);
+
+  // Dual-format invoice & voucher lookup helpers accept both old and new formats
+  assert.equal(isAnyInvoiceNo('MCI-2026-27-000001'), true);
+  assert.equal(isAnyInvoiceNo('MC-IN-000000001'), true);
+  assert.equal(isAnyInvoiceNo('BAD-INV'), false);
+  assert.equal(isAnyVoucherNo('MC-RV-2026-00001'), true);
+  assert.equal(isAnyVoucherNo('MC-RV-000000001'), true);
+  assert.equal(isAnyVoucherNo('MC-JV-000000042'), true);
+  assert.equal(isAnyVoucherNo('BAD-V'), false);
 
   // Switch OFF -> restores legacy generator immediately
   p3.docSequence.universal.setPrefixSwitch('AP', false);
@@ -192,25 +205,32 @@ test('Universal Reference System v2 — Acceptance Test 7: date across 31 Mar / 
   assert.equal(mar31.fy, '2026-27');
   assert.equal(apr01.fy, '2027-28');
 
-  // Cutover date gate
-  assert.equal(engine.getCutoverDate('RV'), DEFAULT_FINANCIAL_CUTOVER_DATE);
-  assert.equal(engine.isCutoverActive('RV', new Date('2027-03-31T23:59:00+05:30')), false);
-  assert.equal(engine.isCutoverActive('RV', new Date('2027-04-01T00:00:00+05:30')), true);
+  // All financial prefixes including CM/DN are live immediately with no future cutover date
+  assert.equal(engine.getCutoverDate('RV'), null);
+  assert.equal(engine.getCutoverDate('IN'), null);
+  assert.equal(engine.getCutoverDate('CM'), null);
+  assert.equal(engine.getCutoverDate('DN'), null);
+  assert.equal(engine.isCutoverActive('CM', new Date('2026-12-22T10:00:00+05:30')), true);
+  assert.equal(engine.isCutoverActive('DN', new Date('2026-12-22T10:00:00+05:30')), true);
 
-  // Finance voucher generator: dynamic Asia/Kolkata year before cutover, universal MC-RV-000000001 when switched ON
+  // Finance voucher generator: defaults to universal MC-RV-000000001 immediately; switch OFF restores legacy MC-RV-YYYY-NNNNN
   const sec = new SecurityStore();
   const p3 = new Phase03Store();
   const erp = new ErpStore(sec, p3);
   const finance = new FinanceStore(sec, p3, erp);
 
+  const vUnivDefault = finance.nextVoucherNo('Receipt', new Date('2026-12-31T23:55:00+05:30'));
+  assert.equal(vUnivDefault, 'MC-RV-000000001');
+
+  p3.docSequence.universal.setPrefixSwitch('RV', false);
   const v2026 = finance.nextVoucherNo('Receipt', new Date('2026-12-31T23:55:00+05:30'));
   const v2027 = finance.nextVoucherNo('Receipt', new Date('2027-01-01T00:05:00+05:30'));
   assert.match(v2026, /^MC-RV-2026-\d{5}$/);
   assert.match(v2027, /^MC-RV-2027-\d{5}$/);
 
   p3.docSequence.universal.setPrefixSwitch('RV', true);
-  const vUniv = finance.nextVoucherNo('Receipt', new Date('2027-04-01T00:05:00+05:30'));
-  assert.equal(vUniv, 'MC-RV-000000001');
+  const vUnivAgain = finance.nextVoucherNo('Receipt', new Date('2027-04-01T00:05:00+05:30'));
+  assert.equal(vUnivAgain, 'MC-RV-000000002');
   p3.docSequence.universal.setPrefixSwitch('RV', false);
   const vLegacyAgain = finance.nextVoucherNo('Receipt', new Date('2027-04-02T00:05:00+05:30'));
   assert.match(vLegacyAgain, /^MC-RV-2027-\d{5}$/);
@@ -237,25 +257,31 @@ test('Universal Reference System v2 — Acceptance Test 8: RESERVED (MC) & LEGAC
   assert.throws(() =>
     defineRecordType({ prefix: 'RV', recordType: 'DUP_RV', module: 't', entity: 'T', table: 't' })
   );
-  const lp = defineRecordType({
-    prefix: 'LP',
-    recordType: 'LPG_BOOKING',
-    module: 'indianoil-lpg',
-    entity: 'LPG Booking',
-    table: 'lpg_bookings',
+  assert.throws(() =>
+    defineRecordType({ prefix: 'LP', recordType: 'DUP_LP', module: 't', entity: 'T', table: 't' })
+  );
+  assert.throws(() =>
+    defineRecordType({ prefix: 'LPG', recordType: 'BAD_LPG', module: 't', entity: 'T', table: 't' })
+  );
+  const lt = defineRecordType({
+    prefix: 'LT',
+    recordType: 'FUTURE_LEDGER_TAG',
+    module: 'future-module',
+    entity: 'Future Record',
+    table: 'future_records',
     gapless: true,
   });
-  assert.equal(lp.prefix, 'LP');
-  assert.equal(lp.gapless, true);
-  assert.equal(lp.useNewReference, false);
+  assert.equal(lt.prefix, 'LT');
+  assert.equal(lt.gapless, true);
+  assert.equal(lt.useNewReference, false);
 });
 
-test('Universal Reference System v2 — Acceptance Test 9 & 11: auth untouched, 31 active prefixes, migration & docs committed', () => {
+test('Universal Reference System v2 — Acceptance Test 9 & 11: auth untouched, 32 active prefixes, migration & docs committed', () => {
   const sec = new SecurityStore();
   assert.ok(sec.users.length > 0);
   assert.ok(sec.users.every((u) => !parseUniversalRef(u.userId)));
 
-  assert.equal(REF_PREFIX_REGISTRY.length, 31);
+  assert.equal(REF_PREFIX_REGISTRY.length, 32);
   assert.ok(fs.existsSync('database/migrations/012_universal_reference_system.sql'));
   assert.ok(fs.existsSync('ERP_ARCHITECTURE_MASTER.md'));
   const masterDoc = fs.readFileSync('ERP_ARCHITECTURE_MASTER.md', 'utf8');

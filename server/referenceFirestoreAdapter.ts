@@ -279,11 +279,17 @@ export function createFirestoreReferenceAdapter(
           referenceNo: string;
           refFy: string;
           refCreatedAtIst: string;
+          companionRefs?: Record<string, AllocatedUniversalRef>;
         },
-        ref: AllocatedUniversalRef
+        ref: AllocatedUniversalRef,
+        companionRefs?: Record<string, AllocatedUniversalRef>
       ) => Promise<TResult> | TResult,
       opts: FirestoreRefCreateRecordOptions<TResult>
-    ): Promise<{ ref: AllocatedUniversalRef; record: TResult }> {
+    ): Promise<{
+      ref: AllocatedUniversalRef;
+      companionRefs?: Record<string, AllocatedUniversalRef>;
+      record: TResult;
+    }> {
       const db = requireTransactionalFirestore(getDb, entry.prefix);
       const cleanKey = typeof opts.idempotencyKey === 'string' ? opts.idempotencyKey.trim() : '';
       const counterRef = db.collection(REF_COUNTERS_COLLECTION).doc(entry.prefix);
@@ -293,14 +299,32 @@ export function createFirestoreReferenceAdapter(
             .doc(buildRefIdempotencyDocId(entry.prefix, cleanKey))
         : null;
 
+      const companions = (opts.companionAllocations ?? []).map((comp) => {
+        const compKey = typeof comp.idempotencyKey === 'string' ? comp.idempotencyKey.trim() : '';
+        return {
+          entry: comp.entry,
+          cleanKey: compKey,
+          counterRef: db.collection(REF_COUNTERS_COLLECTION).doc(comp.entry.prefix),
+          idempRef: compKey
+            ? db
+                .collection(REF_IDEMPOTENCY_COLLECTION)
+                .doc(buildRefIdempotencyDocId(comp.entry.prefix, compKey))
+            : null,
+        };
+      });
+
       return db.runTransaction(async (tx: Transaction) => {
-        // 1. Always read idempotency + counter docs BEFORE any writes.
-        const [idempSnap, counterSnap] = await Promise.all([
+        // 1. Always read primary + companion idempotency & counter docs BEFORE any writes.
+        const [idempSnap, counterSnap, ...companionSnaps] = await Promise.all([
           idempRef ? tx.get(idempRef) : Promise.resolve(null),
           tx.get(counterRef),
+          ...companions.flatMap((c) => [
+            c.idempRef ? tx.get(c.idempRef) : Promise.resolve(null),
+            tx.get(c.counterRef),
+          ]),
         ]);
 
-        // 2. Repeated request with same idempotencyKey -> return exact existing reference without incrementing.
+        // 2. Repeated request with same idempotencyKey -> return exact existing reference(s) without incrementing.
         if (idempSnap?.exists) {
           const replayBase = parseReplayDoc(
             entry,
@@ -308,13 +332,35 @@ export function createFirestoreReferenceAdapter(
             idempSnap.data() as Record<string, unknown> | undefined
           );
           const replayRef = cleanKey ? { ...replayBase, idempotencyKey: cleanKey } : replayBase;
+          let replayCompanions: Record<string, AllocatedUniversalRef> | undefined;
+          if (companions.length > 0) {
+            replayCompanions = {};
+            for (let i = 0; i < companions.length; i += 1) {
+              const comp = companions[i];
+              const compIdempSnap = companionSnaps[i * 2];
+              if (compIdempSnap?.exists && comp.idempRef) {
+                const cBase = parseReplayDoc(
+                  comp.entry,
+                  comp.idempRef.id,
+                  compIdempSnap.data() as Record<string, unknown> | undefined
+                );
+                replayCompanions[comp.entry.prefix] = comp.cleanKey
+                  ? { ...cBase, idempotencyKey: comp.cleanKey }
+                  : cBase;
+              }
+            }
+          }
           const record = opts.onReplay
-            ? await opts.onReplay(tx, replayRef)
+            ? await opts.onReplay(tx, replayRef, replayCompanions)
             : (undefined as unknown as TResult);
-          return { ref: replayRef, record };
+          return {
+            ref: replayRef,
+            ...(replayCompanions ? { companionRefs: replayCompanions } : {}),
+            record,
+          };
         }
 
-        // 3. Monotonic BigInt serial increment (fail-closed if corrupt).
+        // 3. Monotonic BigInt serial increment (fail-closed if corrupt) for primary + companions.
         const currentSerial = counterSnap.exists
           ? parseCounterSerialFailClosed(
               entry.prefix,
@@ -330,8 +376,52 @@ export function createFirestoreReferenceAdapter(
           opts.actorUserId
         );
 
+        const companionRefs: Record<string, AllocatedUniversalRef> = {};
+        const companionWrites: Array<{
+          counterRef: typeof counterRef;
+          counterDoc: RefCounterDoc;
+          idempRef: typeof idempRef;
+          idempDoc: RefIdempotencyDoc | null;
+        }> = [];
+        for (let i = 0; i < companions.length; i += 1) {
+          const comp = companions[i];
+          const compIdempSnap = companionSnaps[i * 2];
+          const compCounterSnap = companionSnaps[i * 2 + 1];
+          if (compIdempSnap?.exists && comp.idempRef) {
+            const cBase = parseReplayDoc(
+              comp.entry,
+              comp.idempRef.id,
+              compIdempSnap.data() as Record<string, unknown> | undefined
+            );
+            companionRefs[comp.entry.prefix] = comp.cleanKey
+              ? { ...cBase, idempotencyKey: comp.cleanKey }
+              : cBase;
+            continue;
+          }
+          const cSerial = compCounterSnap?.exists
+            ? parseCounterSerialFailClosed(
+                comp.entry.prefix,
+                (compCounterSnap.data() as Record<string, unknown> | undefined)?.lastSerial
+              )
+            : 0n;
+          const built = buildNextAllocation(
+            comp.entry,
+            cSerial,
+            opts.date,
+            comp.cleanKey || undefined,
+            opts.actorUserId
+          );
+          companionRefs[comp.entry.prefix] = built.ref;
+          companionWrites.push({
+            counterRef: comp.counterRef,
+            counterDoc: built.counterDoc,
+            idempRef: comp.idempRef,
+            idempDoc: built.idempDoc,
+          });
+        }
+        const hasCompanions = companions.length > 0;
+
         // 4. Execute caller persistence INSIDE the same transaction BEFORE committing counter/idemp writes.
-        //    If persistInTx performs its own tx.get() before tx.set(), Firestore's read-before-write rule holds.
         //    If persistInTx throws, Firestore rolls back everything -> ZERO gaps, ZERO orphan numbers.
         const record = await persistInTx(
           tx,
@@ -340,17 +430,29 @@ export function createFirestoreReferenceAdapter(
             referenceNo: ref.referenceNo,
             refFy: ref.fy,
             refCreatedAtIst: ref.createdAtIst,
+            ...(hasCompanions ? { companionRefs } : {}),
           },
-          ref
+          ref,
+          hasCompanions ? companionRefs : undefined
         );
 
-        // 5. Commit counter and idempotency key atomically with the caller's record.
+        // 5. Commit primary + companion counters and idempotency keys atomically with the caller's record.
         tx.set(counterRef, counterDoc);
         if (idempRef && idempDoc) {
           tx.set(idempRef, idempDoc);
         }
+        for (const cw of companionWrites) {
+          tx.set(cw.counterRef, cw.counterDoc);
+          if (cw.idempRef && cw.idempDoc) {
+            tx.set(cw.idempRef, cw.idempDoc);
+          }
+        }
 
-        return { ref, record };
+        return {
+          ref,
+          ...(hasCompanions ? { companionRefs } : {}),
+          record,
+        };
       });
     },
   };

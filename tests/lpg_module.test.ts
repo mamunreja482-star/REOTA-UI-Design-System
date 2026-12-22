@@ -13,6 +13,9 @@ import { ErpStore } from '../server/erpStore.js';
 import { LpgStore } from '../server/lpgStore.js';
 import { registerLpgRoutes } from '../server/lpgRoutes.js';
 import { SIDEBAR_NAV_ITEMS } from '../frontend/modules/navigation.js';
+import { Phase03Store } from '../server/phase03Store.js';
+import { isAnyLpgRefNo } from '../shared/referenceRegistry.js';
+import { attachMockReferenceAdapter } from './mockReferenceFirestore.js';
 import type { ErpCustomer } from '../server/erpTypes.js';
 
 function makeCustomer(id: string, fullName: string, mobile: string, smsConsent: boolean, waConsent: boolean): ErpCustomer {
@@ -55,10 +58,15 @@ function makeCustomer(id: string, fullName: string, mobile: string, smsConsent: 
 }
 
 async function createTestServer() {
-  const erpStore = { customers: [
-    makeCustomer('MCC-2026-27-000101', 'Customer One', '9800000101', true, true),
-    makeCustomer('MCC-2026-27-000102', 'Customer Two (Shared Mobile)', '9800000101', false, false),
-  ] } as unknown as ErpStore;
+  const phase03Store = new Phase03Store();
+  attachMockReferenceAdapter(phase03Store);
+  const erpStore = {
+    customers: [
+      makeCustomer('MCC-2026-27-000101', 'Customer One', '9800000101', true, true),
+      makeCustomer('MCC-2026-27-000102', 'Customer Two (Shared Mobile)', '9800000101', false, false),
+    ],
+    phase03Store,
+  } as unknown as ErpStore;
   const lpgStore = new LpgStore({ persistencePath: null, enableFirestoreSync: false });
   const app = express();
   app.use(express.json());
@@ -78,8 +86,14 @@ async function createTestServer() {
   const server = http.createServer(app);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const port = (server.address() as { port: number }).port;
-  const reqJson = async (method: string, path: string, role?: string, body?: unknown) => {
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  const reqJson = async (
+    method: string,
+    path: string,
+    role?: string,
+    body?: unknown,
+    extraHeaders?: Record<string, string>
+  ) => {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json', ...(extraHeaders || {}) };
     if (role) headers['x-test-role'] = role;
     const res = await fetch(`http://127.0.0.1:${port}${path}`, {
       method,
@@ -185,7 +199,7 @@ test('IndianOil LPG Management — 24-Scenario Devil’s Advocate Suite', async 
     assert.throws(() => assertNoIndianOilCredentials({ app_pin: '1111' }));
 
     // 12. Booking separates Internal ERP Ref from Official IndianOil Ref (Pending Verification when blank)
-    const bk1 = await reqJson('POST', '/api/v1/lpg/bookings', 'STAFF', {
+    const bk1Payload = {
       connectionId: conn1.json.data.connectionId,
       cylinderType: '14.2 kg Domestic',
       bookingDate: '2026-11-20',
@@ -194,11 +208,22 @@ test('IndianOil LPG Management — 24-Scenario Devil’s Advocate Suite', async 
       cylinderAmount: 879,
       serviceFee: 20,
       paymentMode: 'Cash',
+    };
+    const bk1 = await reqJson('POST', '/api/v1/lpg/bookings', 'STAFF', bk1Payload, {
+      'Idempotency-Key': 'lpg-bk-idem-1',
     });
     assert.equal(bk1.status, 201);
-    assert.match(bk1.json.data.internalErpRef, /^LPG-\d{4}-\d{2}-\d{6}$/);
+    assert.match(bk1.json.data.internalErpRef, /^MC-LP-\d{9}$/);
+    assert.equal(isAnyLpgRefNo(bk1.json.data.internalErpRef), true);
+    assert.equal(isAnyLpgRefNo('LPG-2026-27-000001'), true);
     assert.equal(bk1.json.data.officialBookingRef, '');
     assert.equal(bk1.json.data.refVerificationStatus, 'Pending Verification');
+
+    const bk1Replay = await reqJson('POST', '/api/v1/lpg/bookings', 'STAFF', bk1Payload, {
+      'Idempotency-Key': 'lpg-bk-idem-1',
+    });
+    assert.equal(bk1Replay.status, 200);
+    assert.equal(bk1Replay.json.data.internalErpRef, bk1.json.data.internalErpRef);
 
     // 13. Cannot mark Delivered without Official Ref verification when policy enabled
     const blockedDeliver = await reqJson('PATCH', `/api/v1/lpg/bookings/${bk1.json.data.bookingId}/status`, 'STAFF', {
@@ -288,7 +313,7 @@ test('IndianOil LPG Management — 24-Scenario Devil’s Advocate Suite', async 
       1250
     );
 
-    // 20. AUDITOR is strictly read-only on mutations
+    // 20. AUDITOR is strictly read-only on mutations; STAFF payment allocates gapless MC-RC- with idempotency
     const audPost = await reqJson('POST', '/api/v1/lpg/payments', 'AUDITOR', {
       customerId: 'MCC-2026-27-000101',
       category: 'Cylinder Value',
@@ -296,6 +321,36 @@ test('IndianOil LPG Management — 24-Scenario Devil’s Advocate Suite', async 
       mode: 'Cash',
     });
     assert.equal(audPost.status, 403);
+    const pay1 = await reqJson(
+      'POST',
+      '/api/v1/lpg/payments',
+      'STAFF',
+      {
+        customerId: 'MCC-2026-27-000101',
+        bookingId: bk1.json.data.bookingId,
+        category: 'Cylinder Value',
+        amount: 879,
+        mode: 'Cash',
+      },
+      { 'Idempotency-Key': 'lpg-pay-idem-1' }
+    );
+    assert.equal(pay1.status, 201);
+    assert.match(pay1.json.data.erpReceiptNo, /^MC-RC-\d{9}$/);
+    const pay1Replay = await reqJson(
+      'POST',
+      '/api/v1/lpg/payments',
+      'STAFF',
+      {
+        customerId: 'MCC-2026-27-000101',
+        bookingId: bk1.json.data.bookingId,
+        category: 'Cylinder Value',
+        amount: 879,
+        mode: 'Cash',
+      },
+      { 'Idempotency-Key': 'lpg-pay-idem-1' }
+    );
+    assert.equal(pay1Replay.status, 200);
+    assert.equal(pay1Replay.json.data.erpReceiptNo, pay1.json.data.erpReceiptNo);
 
     // 21. Consent-gated notification blocks customer without consent
     const ntfBlocked = await reqJson('POST', '/api/v1/lpg/notifications/send', 'STAFF', {

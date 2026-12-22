@@ -142,6 +142,8 @@ import {
 import { registerAppointmentRoutes } from './appointmentRoutes.js';
 import { FinanceStore } from './finance/financeStore.js';
 import { registerFinanceRoutes } from './finance/financeRoutes.js';
+import { TaxNoteStore } from './taxNoteStore.js';
+import { registerTaxNoteRoutes } from './taxNoteRoutes.js';
 import { ReportStore } from './reports/reportStore.js';
 import { ReportDataEngine } from './reports/reportDataEngine.js';
 import { ReportSchedulerService } from './reports/reportScheduler.js';
@@ -366,6 +368,7 @@ export function createApp(
   }
   const erpStore = options.erpStore ?? new ErpStore(store, phase03Store);
   const financeStore = options.financeStore ?? new FinanceStore(store, phase03Store, erpStore);
+  const taxNoteStore = new TaxNoteStore(erpStore, financeStore, phase03Store);
   const reportStore = options.reportStore ?? new ReportStore();
   const cscStore = options.cscStore ?? new CscStore();
   financeStore.setCscStore(cscStore);
@@ -5159,6 +5162,7 @@ export function createApp(
   // PHASE 05: CENTRAL FINANCIAL ENGINE (MODULES 01-94)
   // ==========================================================================
   registerFinanceRoutes(app, store, financeStore, requireAuth);
+  registerTaxNoteRoutes(app, taxNoteStore, financeStore, phase03Store, requireAuth);
 
   // ==========================================================================
   // PHASE 07: ADVANCED REPORTS, PDF, EXCEL, ANALYTICS & PRINTING

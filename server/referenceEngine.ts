@@ -45,12 +45,23 @@ export interface UniversalRefSnapshot {
   txnCounter: string;
 }
 
+export interface CompanionRefAllocationRequest {
+  readonly entry: RefPrefixEntry;
+  readonly idempotencyKey?: string;
+}
+
 export interface FirestoreRefCreateRecordOptions<TResult = unknown>
   extends Required<Pick<UniversalRefAllocationOptions, 'date'>> {
   readonly idempotencyKey?: string;
   readonly actorUserId?: string;
+  /** Optional additional gapless/non-gapless references allocated atomically in the SAME transaction. */
+  readonly companionAllocations?: ReadonlyArray<CompanionRefAllocationRequest>;
   /** Optional read-only replay loader called inside the transaction when idempotencyKey already exists. */
-  readonly onReplay?: (tx: unknown, existingRef: AllocatedUniversalRef) => Promise<TResult> | TResult;
+  readonly onReplay?: (
+    tx: unknown,
+    existingRef: AllocatedUniversalRef,
+    companionRefs?: Record<string, AllocatedUniversalRef>
+  ) => Promise<TResult> | TResult;
 }
 
 export interface FirestoreRefStoreAdapter {
@@ -67,8 +78,8 @@ export interface FirestoreRefStoreAdapter {
 
   /**
    * Optional transactional record creator (REQUIRED for gapless financial documents when Firestore is active).
-   * Reserves the next serial AND runs persistInTx(tx, payload, ref) in the SAME Firestore transaction
-   * so any failure rolls back the counter, idempotency record, and target document together.
+   * Reserves the next serial AND runs persistInTx(tx, payload, ref, companionRefs) in the SAME Firestore transaction
+   * so any failure rolls back the counter, companion counters, idempotency records, and target document together.
    */
   createRecordInTransaction?<TData extends Record<string, unknown>, TResult>(
     entry: RefPrefixEntry,
@@ -79,11 +90,17 @@ export interface FirestoreRefStoreAdapter {
         referenceNo: string;
         refFy: string;
         refCreatedAtIst: string;
+        companionRefs?: Record<string, AllocatedUniversalRef>;
       },
-      ref: AllocatedUniversalRef
+      ref: AllocatedUniversalRef,
+      companionRefs?: Record<string, AllocatedUniversalRef>
     ) => Promise<TResult> | TResult,
     opts: FirestoreRefCreateRecordOptions<TResult>
-  ): Promise<{ ref: AllocatedUniversalRef; record: TResult }>;
+  ): Promise<{
+    ref: AllocatedUniversalRef;
+    companionRefs?: Record<string, AllocatedUniversalRef>;
+    record: TResult;
+  }>;
 
   /** Returns the exact Firestore instance owned by this adapter (used to construct DocRefs inside createRecordWithTransaction). */
   getFirestore?(): unknown;
@@ -465,14 +482,29 @@ export class UniversalReferenceEngine {
         referenceNo: string;
         refFy: string;
         refCreatedAtIst: string;
+        companionRefs?: Record<string, AllocatedUniversalRef>;
       },
-      ref: AllocatedUniversalRef
+      ref: AllocatedUniversalRef,
+      companionRefs?: Record<string, AllocatedUniversalRef>
     ) => Promise<TResult> | TResult,
     opts: UniversalRefAllocationOptions & {
-      readonly onReplay?: (tx: unknown, existingRef: AllocatedUniversalRef) => Promise<TResult> | TResult;
+      readonly companionAllocations?: ReadonlyArray<{ prefix: string; idempotencyKey?: string }>;
+      readonly onReplay?: (
+        tx: unknown,
+        existingRef: AllocatedUniversalRef,
+        companionRefs?: Record<string, AllocatedUniversalRef>
+      ) => Promise<TResult> | TResult;
     } = {}
-  ): Promise<{ ref: AllocatedUniversalRef; record: TResult }> {
+  ): Promise<{
+    ref: AllocatedUniversalRef;
+    companionRefs?: Record<string, AllocatedUniversalRef>;
+    record: TResult;
+  }> {
     const entry = resolveAllocatablePrefix(prefixOrType);
+    const resolvedCompanions = (opts.companionAllocations ?? []).map((c) => ({
+      entry: resolveAllocatablePrefix(c.prefix),
+      ...(c.idempotencyKey ? { idempotencyKey: c.idempotencyKey } : {}),
+    }));
     if (this.firestoreAdapter) {
       if (typeof this.firestoreAdapter.createRecordInTransaction !== 'function') {
         throw new Error(
@@ -487,20 +519,30 @@ export class UniversalReferenceEngine {
           date: opts.date ?? new Date(),
           ...(opts.idempotencyKey ? { idempotencyKey: opts.idempotencyKey } : {}),
           ...(opts.actorUserId ? { actorUserId: opts.actorUserId } : {}),
+          ...(resolvedCompanions.length > 0 ? { companionAllocations: resolvedCompanions } : {}),
           ...(opts.onReplay ? { onReplay: opts.onReplay } : {}),
         }
       );
-      const parsed = parseUniversalRef(res.ref.referenceNo);
-      if (!parsed) {
-        throw new Error(`Reference engine: Firestore adapter returned invalid ref "${res.ref.referenceNo}".`);
-      }
-      const prev = this.counters.get(entry.prefix) ?? 0n;
-      if (parsed.serialNumber > prev) {
-        this.counters.set(entry.prefix, parsed.serialNumber);
-      }
-      this.issued.add(res.ref.referenceNo);
-      if (opts.idempotencyKey && opts.idempotencyKey.trim()) {
-        this.idempotency.set(`${entry.prefix}::${opts.idempotencyKey.trim()}`, res.ref);
+      const recordIssued = (targetEntry: RefPrefixEntry, allocated: AllocatedUniversalRef, key?: string) => {
+        const parsed = parseUniversalRef(allocated.referenceNo);
+        if (!parsed) {
+          throw new Error(`Reference engine: Firestore adapter returned invalid ref "${allocated.referenceNo}".`);
+        }
+        const prev = this.counters.get(targetEntry.prefix) ?? 0n;
+        if (parsed.serialNumber > prev) {
+          this.counters.set(targetEntry.prefix, parsed.serialNumber);
+        }
+        this.issued.add(allocated.referenceNo);
+        if (key && key.trim()) {
+          this.idempotency.set(`${targetEntry.prefix}::${key.trim()}`, allocated);
+        }
+      };
+      recordIssued(entry, res.ref, opts.idempotencyKey);
+      if (res.companionRefs) {
+        for (const comp of resolvedCompanions) {
+          const cRef = res.companionRefs[comp.entry.prefix];
+          if (cRef) recordIssued(comp.entry, cRef, comp.idempotencyKey);
+        }
       }
       return res;
     }
@@ -510,14 +552,37 @@ export class UniversalReferenceEngine {
         const existing = this.idempotency.get(`${entry.prefix}::${cleanKey}`);
         if (existing) {
           const replayRef: AllocatedUniversalRef = { ...existing, idempotentReplay: true };
+          let companionRefs: Record<string, AllocatedUniversalRef> | undefined;
+          if (resolvedCompanions.length > 0) {
+            companionRefs = {};
+            for (const comp of resolvedCompanions) {
+              const cKey = typeof comp.idempotencyKey === 'string' ? comp.idempotencyKey.trim() : '';
+              if (cKey) {
+                const cExisting = this.idempotency.get(`${comp.entry.prefix}::${cKey}`);
+                if (cExisting) {
+                  companionRefs[comp.entry.prefix] = { ...cExisting, idempotentReplay: true };
+                }
+              }
+            }
+          }
           const replayRecord = opts.onReplay
-            ? await opts.onReplay(null, replayRef)
+            ? await opts.onReplay(null, replayRef, companionRefs)
             : (undefined as unknown as TResult);
-          return { ref: replayRef, record: replayRecord };
+          return { ref: replayRef, ...(companionRefs ? { companionRefs } : {}), record: replayRecord };
         }
       }
       const snapshot = this.exportState();
       const ref = this.allocateSync(entry.prefix, { ...opts, insideTransaction: true });
+      const companionRefs: Record<string, AllocatedUniversalRef> = {};
+      for (const comp of resolvedCompanions) {
+        companionRefs[comp.entry.prefix] = this.allocateSync(comp.entry.prefix, {
+          date: opts.date,
+          ...(comp.idempotencyKey ? { idempotencyKey: comp.idempotencyKey } : {}),
+          ...(opts.actorUserId ? { actorUserId: opts.actorUserId } : {}),
+          insideTransaction: true,
+        });
+      }
+      const hasCompanions = resolvedCompanions.length > 0;
       try {
         const record = await persistInTx(
           null,
@@ -526,10 +591,12 @@ export class UniversalReferenceEngine {
             referenceNo: ref.referenceNo,
             refFy: ref.fy,
             refCreatedAtIst: ref.createdAtIst,
+            ...(hasCompanions ? { companionRefs } : {}),
           },
-          ref
+          ref,
+          hasCompanions ? companionRefs : undefined
         );
-        return { ref, record };
+        return { ref, ...(hasCompanions ? { companionRefs } : {}), record };
       } catch (err) {
         this.restoreState(snapshot);
         throw err;

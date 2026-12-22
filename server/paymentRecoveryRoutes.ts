@@ -838,7 +838,7 @@ export function registerPaymentRecoveryRoutes(
           }
           correctionId = allocatedPc.referenceNo;
         } else {
-          correctionId = makeShortId('PCOR');
+          correctionId = await erp.phase03Store.docSequence.allocateNext('PAYMENT_CORRECTION', 'MCPC');
         }
         const linkedTransactionIds: string[] = [];
         let correctionType: PaymentCorrectionRecord['correctionType'] = 'STATUS_RECONCILED';
@@ -1033,10 +1033,21 @@ export function registerPaymentRecoveryRoutes(
             idempotencyKey: idempotencyKey ? `${idempotencyKey}:pay` : undefined,
             actorUserId: actor.userId,
           });
-          const buildCorPay = (receiptNo: string): ErpPaymentRecord => ({
+          const becomesFullAdj = derivedStatus === 'Fully Paid';
+          const useRcNewAdj = erp.phase03Store.docSequence.universal.isNewReferenceEnabled('RC');
+          const useInNewAdj = erp.phase03Store.docSequence.universal.isNewReferenceEnabled('IN');
+          const legacyAdjInvoiceNo =
+            becomesFullAdj && !(useRcNewAdj && useInNewAdj)
+              ? await erp.phase03Store.docSequence.allocateNext(
+                  'INVOICE',
+                  erp.phase03Store.globalConfig.prefixes.INVOICE
+                )
+              : undefined;
+          const buildCorPay = (receiptNo: string, invoiceNo?: string): ErpPaymentRecord => ({
             id: erp.nextNumericId('payment'),
             transactionId: payId,
             receiptNo,
+            ...(invoiceNo ? { invoiceNo } : {}),
             applicationNo: appNo,
             customerId: application.customerId,
             customerName,
@@ -1044,7 +1055,7 @@ export function registerPaymentRecoveryRoutes(
             serviceName: application.serviceSnapshot.name,
             counterCode: application.assignedCounterCode || 'C1',
             collectedBy: actor.userId,
-            paymentType: derivedStatus === 'Fully Paid' ? 'Full' : 'Partial',
+            paymentType: becomesFullAdj ? 'Full' : 'Partial',
             paymentMethod,
             amount: delta,
             signedAmount: delta,
@@ -1058,15 +1069,18 @@ export function registerPaymentRecoveryRoutes(
             idempotencyKey: idempotencyKey ? `${idempotencyKey}:pay` : undefined,
           });
           let corPay: ErpPaymentRecord;
-          if (erp.phase03Store.docSequence.universal.isNewReferenceEnabled('RC')) {
+          if (useRcNewAdj) {
             const refDb = erp.phase03Store.docSequence.universal.getFirestore() as {
               collection: (name: string) => { doc: (id: string) => unknown };
             } | null;
             const rcCreated = await erp.phase03Store.docSequence.createRecordWithTransaction(
               'RC',
               { transactionId: payId, correctionId, applicationNo: appNo, entryKind: 'PAYMENT' },
-              (tx, payload) => {
-                const candidate = buildCorPay(payload.referenceNo);
+              (tx, payload, _ctx, companionRefs) => {
+                const txInvoiceNo = becomesFullAdj
+                  ? companionRefs?.IN?.referenceNo ?? legacyAdjInvoiceNo
+                  : undefined;
+                const candidate = buildCorPay(payload.referenceNo, txInvoiceNo);
                 const txWriter = tx as { set?: (ref: unknown, data: Record<string, unknown>) => void } | null;
                 if (refDb && txWriter && typeof txWriter.set === 'function') {
                   txWriter.set(refDb.collection('payments').doc(payId), stripUndefinedForFirestore(candidate) as unknown as Record<string, unknown>);
@@ -1076,15 +1090,30 @@ export function registerPaymentRecoveryRoutes(
               {
                 idempotencyKey: idempotencyKey ? `${idempotencyKey}:rc:pay` : undefined,
                 actorUserId: actor.userId,
-                onReplay: (_tx, existingRef) => {
-                  const existingPay = erp.payments.find((p) => p.receiptNo === existingRef.referenceNo);
-                  return existingPay ?? buildCorPay(existingRef.referenceNo);
+                companionAllocations:
+                  becomesFullAdj && useInNewAdj
+                    ? [
+                        {
+                          prefix: 'IN',
+                          idempotencyKey: idempotencyKey ? `${idempotencyKey}:in:pay` : undefined,
+                          metadata: { transactionId: payId, correctionId, applicationNo: appNo, amount: delta },
+                        },
+                      ]
+                    : undefined,
+                onReplay: (_tx, existingRef, companionRefs) => {
+                  const existingPay = erp.payments.find(
+                    (p) => p.receiptNo === existingRef.referenceNo || p.transactionId === payId
+                  );
+                  const replayInvNo = becomesFullAdj
+                    ? companionRefs?.IN?.referenceNo ?? existingPay?.invoiceNo ?? legacyAdjInvoiceNo
+                    : undefined;
+                  return existingPay ?? buildCorPay(existingRef.referenceNo, replayInvNo);
                 },
               }
             );
             corPay = rcCreated.record;
           } else {
-            corPay = buildCorPay(`MCR-COR-${correctionId.slice(-6)}`);
+            corPay = buildCorPay(`MCR-COR-${correctionId.slice(-6)}`, legacyAdjInvoiceNo);
           }
           linkedTransactionIds.push(payId);
           if (!erp.payments.some((p) => p.transactionId === corPay.transactionId)) {
@@ -1433,10 +1462,21 @@ export function registerPaymentRecoveryRoutes(
         }
         const customer = erp.customers.find((c) => c.customerId === application.customerId);
         const paySeq = erp.nextNumericId('payment');
-        const buildRecoveryPayment = (receiptNoVal: string): ErpPaymentRecord => ({
+        const becomesFull = amountPaise >= remainingDuePaise;
+        const useRcNew = erp.phase03Store.docSequence.universal.isNewReferenceEnabled('RC');
+        const useInNew = erp.phase03Store.docSequence.universal.isNewReferenceEnabled('IN');
+        const legacyInvoiceNo =
+          becomesFull && !(useRcNew && useInNew)
+            ? await erp.phase03Store.docSequence.allocateNext(
+                'INVOICE',
+                erp.phase03Store.globalConfig.prefixes.INVOICE
+              )
+            : undefined;
+        const buildRecoveryPayment = (receiptNoVal: string, invoiceNoVal?: string): ErpPaymentRecord => ({
           id: paySeq,
           transactionId: txnId,
           receiptNo: receiptNoVal,
+          ...(invoiceNoVal ? { invoiceNo: invoiceNoVal } : {}),
           applicationNo: appNo,
           customerId: application.customerId,
           customerName: customer?.fullName || application.customerSnapshot?.fullName || '',
@@ -1444,7 +1484,7 @@ export function registerPaymentRecoveryRoutes(
           serviceName: application.serviceSnapshot.name,
           counterCode: sanitizeText(String(b.counterCode || application.assignedCounterCode || 'C1')),
           collectedBy: actor.userId,
-          paymentType: amountPaise >= remainingDuePaise ? 'Full' : 'Partial',
+          paymentType: becomesFull ? 'Full' : 'Partial',
           paymentMethod,
           upiReference: paymentMethod === 'UPI' ? cleanUpiRef : undefined,
           amount,
@@ -1459,15 +1499,18 @@ export function registerPaymentRecoveryRoutes(
         });
         let receiptNo = '';
         let payment: ErpPaymentRecord;
-        if (erp.phase03Store.docSequence.universal.isNewReferenceEnabled('RC')) {
+        if (useRcNew) {
           const refDb = erp.phase03Store.docSequence.universal.getFirestore() as {
             collection: (name: string) => { doc: (id: string) => unknown };
           } | null;
           const rcCreated = await erp.phase03Store.docSequence.createRecordWithTransaction(
             'RC',
             { transactionId: txnId, applicationNo: appNo, amount },
-            (tx, payload) => {
-              const candidate = buildRecoveryPayment(payload.referenceNo);
+            (tx, payload, _ctx, companionRefs) => {
+              const txInvoiceNo = becomesFull
+                ? companionRefs?.IN?.referenceNo ?? legacyInvoiceNo
+                : undefined;
+              const candidate = buildRecoveryPayment(payload.referenceNo, txInvoiceNo);
               const txWriter = tx as { set?: (ref: unknown, data: Record<string, unknown>) => void } | null;
               if (refDb && txWriter && typeof txWriter.set === 'function') {
                 txWriter.set(refDb.collection('payments').doc(txnId), stripUndefinedForFirestore(candidate) as unknown as Record<string, unknown>);
@@ -1477,11 +1520,24 @@ export function registerPaymentRecoveryRoutes(
             {
               idempotencyKey: idempotencyKey ? `${idempotencyKey}:rc` : undefined,
               actorUserId: actor.userId,
-              onReplay: (_tx, existingRef) => {
+              companionAllocations:
+                becomesFull && useInNew
+                  ? [
+                      {
+                        prefix: 'IN',
+                        idempotencyKey: idempotencyKey ? `${idempotencyKey}:in` : undefined,
+                        metadata: { transactionId: txnId, applicationNo: appNo, amount },
+                      },
+                    ]
+                  : undefined,
+              onReplay: (_tx, existingRef, companionRefs) => {
                 const replayPay = erp.payments.find(
                   (p) => p.receiptNo === existingRef.referenceNo || p.transactionId === txnId
                 );
-                return replayPay as ErpPaymentRecord;
+                const replayInvNo = becomesFull
+                  ? companionRefs?.IN?.referenceNo ?? replayPay?.invoiceNo ?? legacyInvoiceNo
+                  : undefined;
+                return replayPay ?? buildRecoveryPayment(existingRef.referenceNo, replayInvNo);
               },
             }
           );
@@ -1500,7 +1556,7 @@ export function registerPaymentRecoveryRoutes(
             'RECEIPT',
             erp.phase03Store.globalConfig.prefixes.RECEIPT || 'MCR'
           );
-          payment = buildRecoveryPayment(receiptNo);
+          payment = buildRecoveryPayment(receiptNo, legacyInvoiceNo);
         }
         erp.payments.unshift(payment);
 

@@ -368,39 +368,36 @@ test('P3-4. Service Rate Profit Formula (Charge - Cost) & Immutable Completed Tr
   });
 });
 
-test('P3-5. Atomic Financial-Year Sequential Numbers (MCR/MCI/MCA) under Concurrent Load', async () => {
+test('P3-5. Atomic Sequential Numbers: gapless RC/IN blocked standalone (409), concurrent AP/AT unique', async () => {
   await withServer(async (baseUrl, store) => {
     const admin = await loginAs(baseUrl, store, 'MC2627110001', '8101352105');
 
-    const [receipts, invoices, apps] = await Promise.all([
+    const [receiptBlocked, invoiceBlocked, apps, appointments] = await Promise.all([
+      requestApi(baseUrl, 'POST', '/api/document-sequences/next', { docType: 'RECEIPT' }, admin.cookies),
+      requestApi(baseUrl, 'POST', '/api/document-sequences/next', { docType: 'INVOICE' }, admin.cookies),
       Promise.all(
         Array.from({ length: 5 }, () =>
-          requestApi(baseUrl, 'POST', '/api/document-sequences/next', { docType: 'RECEIPT' }, admin.cookies)
-        )
-      ),
-      Promise.all(
-        Array.from({ length: 3 }, () =>
-          requestApi(baseUrl, 'POST', '/api/document-sequences/next', { docType: 'INVOICE' }, admin.cookies)
-        )
-      ),
-      Promise.all(
-        Array.from({ length: 3 }, () =>
           requestApi(baseUrl, 'POST', '/api/document-sequences/next', { docType: 'APPLICATION' }, admin.cookies)
+        )
+      ),
+      Promise.all(
+        Array.from({ length: 3 }, () =>
+          requestApi(baseUrl, 'POST', '/api/document-sequences/next', { docType: 'APPOINTMENT' }, admin.cookies)
         )
       ),
     ]);
 
-    const receiptNums = receipts.map((r) => r.body.data.generatedNumber);
-    const invoiceNums = invoices.map((r) => r.body.data.generatedNumber);
+    assert.equal(receiptBlocked.status, 409);
+    assert.equal(invoiceBlocked.status, 409);
+
     const appNums = apps.map((r) => r.body.data.generatedNumber);
+    const aptNums = appointments.map((r) => r.body.data.generatedNumber);
 
-    assert.equal(new Set(receiptNums).size, 5);
-    assert.equal(new Set(invoiceNums).size, 3);
-    assert.equal(new Set(appNums).size, 3);
+    assert.equal(new Set(appNums).size, 5);
+    assert.equal(new Set(aptNums).size, 3);
 
-    receiptNums.forEach((n) => assert.match(n, /^MC-RC-\d{9}$/));
-    invoiceNums.forEach((n) => assert.match(n, /^MCI-\d{4}-\d{2}-\d{6}$/));
     appNums.forEach((n) => assert.match(n, /^MC-AP-\d{9}$/));
+    aptNums.forEach((n) => assert.match(n, /^MC-AT-\d{9}$/));
   });
 });
 
