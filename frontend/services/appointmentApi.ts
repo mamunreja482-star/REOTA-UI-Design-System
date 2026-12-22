@@ -30,6 +30,49 @@ export interface AppointmentRecord extends BaseAppointmentRecord {
   totalDurationMinutes?: number;
   totalCapacityUnits?: number;
   trackingTokenExpiresAt?: string;
+  configVersion?: number;
+  appliedServices?: Array<{
+    key: string;
+    label: string;
+    minutes: number;
+    locked: boolean;
+    order: number;
+  }>;
+  appliedMinutesPerPerson?: number;
+  familyMemberCount?: number;
+  totalMinutes?: number;
+  totalSlots?: number;
+  totalTasks?: number;
+  parentCaseId?: string;
+  subCaseIds?: string[];
+  familyMode?: 'SELF_ONLY' | 'FAMILY';
+  familyMembers?: Array<{
+    memberIndex: number;
+    subCaseId: string;
+    name: string;
+    relation: string;
+    mobile?: string;
+    serviceIds: string[];
+    services: Array<{
+      serviceId: string;
+      serviceCode?: string;
+      name: string;
+      isBundled: boolean;
+      configVersion: number;
+      minutes: number;
+      tasksCount: number;
+      appliedBundledKeys?: string[];
+      appliedBundledLabels?: string[];
+    }>;
+    tasksCount: number;
+    durationMinutes: number;
+    slotStartTime?: string;
+    slotEndTime?: string;
+    slotLabel?: string;
+  }>;
+  requiredSlots?: number;
+  totalSubServiceTasks?: number;
+  serviceConfigVersions?: Record<string, number>;
 }
 
 export interface AppointmentSecurityFlag {
@@ -82,6 +125,49 @@ export interface AppointmentConfirmationSlip extends BaseAppointmentConfirmation
   totalFee?: number;
   totalDurationMinutes?: number;
   totalCapacityUnits?: number;
+  configVersion?: number;
+  appliedServices?: Array<{
+    key: string;
+    label: string;
+    minutes: number;
+    locked: boolean;
+    order: number;
+  }>;
+  appliedMinutesPerPerson?: number;
+  familyMemberCount?: number;
+  totalMinutes?: number;
+  totalSlots?: number;
+  totalTasks?: number;
+  parentCaseId?: string;
+  subCaseIds?: string[];
+  familyMode?: 'SELF_ONLY' | 'FAMILY';
+  familyMembers?: Array<{
+    memberIndex: number;
+    subCaseId: string;
+    name: string;
+    relation: string;
+    mobile?: string;
+    serviceIds: string[];
+    services: Array<{
+      serviceId: string;
+      serviceCode?: string;
+      name: string;
+      isBundled: boolean;
+      configVersion: number;
+      minutes: number;
+      tasksCount: number;
+      appliedBundledKeys?: string[];
+      appliedBundledLabels?: string[];
+    }>;
+    tasksCount: number;
+    durationMinutes: number;
+    slotStartTime?: string;
+    slotEndTime?: string;
+    slotLabel?: string;
+  }>;
+  requiredSlots?: number;
+  totalSubServiceTasks?: number;
+  serviceConfigVersions?: Record<string, number>;
   paymentStatus?: string;
   customerNameMasked?: string;
   mobileMasked?: string;
@@ -448,6 +534,8 @@ export const appointmentApi = {
       slotSessionToken?: string;
       bookingToken?: string;
       bookingSessionId?: string;
+      familyMemberCount?: number;
+      selectedOptionalBundleKeys?: string[];
     }
   ) => {
     const q = new URLSearchParams({ date });
@@ -456,6 +544,12 @@ export const appointmentApi = {
       if (cleanIds.length > 0) q.set('serviceIds', cleanIds.join(','));
     } else if (serviceIdOrIds && serviceIdOrIds.trim()) {
       q.set('serviceId', serviceIdOrIds.trim());
+    }
+    if (opts?.familyMemberCount && opts.familyMemberCount > 0) {
+      q.set('familyMemberCount', String(Math.trunc(opts.familyMemberCount)));
+    }
+    if (Array.isArray(opts?.selectedOptionalBundleKeys)) {
+      q.set('selectedOptionalBundleKeys', opts.selectedOptionalBundleKeys.join(','));
     }
     if (opts?.mobile && opts.mobile.trim()) {
       const digits = opts.mobile.replace(/\D/g, '');
@@ -491,6 +585,13 @@ export const appointmentApi = {
       slotStartTime?: string;
       bookingSessionId?: string;
       bookingToken?: string;
+      familyMemberCount?: number;
+      selectedOptionalBundleKeys?: string[];
+      configVersion?: number;
+      appliedMinutesPerPerson?: number;
+      totalMinutes?: number;
+      totalTasks?: number;
+      appliedServiceKeys?: string[];
     },
     opts?: { idempotencyKey?: string }
   ) =>
@@ -648,6 +749,13 @@ export const appointmentApi = {
       fatherOrHusbandName?: string;
       mobile?: string;
       remarks?: string;
+      familyMemberCount?: number;
+      selectedOptionalBundleKeys?: string[];
+      configVersion?: number;
+      appliedMinutesPerPerson?: number;
+      totalMinutes?: number;
+      totalTasks?: number;
+      appliedServiceKeys?: string[];
     },
     opts?: { idempotencyKey?: string }
   ) =>
@@ -719,7 +827,8 @@ export const appointmentApi = {
   getAdminSlots: (
     date: string,
     serviceIdOrIds?: string | string[],
-    excludeAppointmentId?: string
+    excludeAppointmentId?: string,
+    opts?: { familyMemberCount?: number; selectedOptionalBundleKeys?: string[] }
   ) => {
     const q = new URLSearchParams({ date });
     if (Array.isArray(serviceIdOrIds)) {
@@ -730,6 +839,12 @@ export const appointmentApi = {
     }
     if (excludeAppointmentId && excludeAppointmentId.trim()) {
       q.set('excludeAppointmentId', excludeAppointmentId.trim());
+    }
+    if (opts?.familyMemberCount && opts.familyMemberCount > 0) {
+      q.set('familyMemberCount', String(Math.trunc(opts.familyMemberCount)));
+    }
+    if (Array.isArray(opts?.selectedOptionalBundleKeys)) {
+      q.set('selectedOptionalBundleKeys', opts.selectedOptionalBundleKeys.join(','));
     }
     return apiRequest<AppointmentSlotsResponse & { settings: AppointmentSettings }>(
       `/api/appointments/slots?${q.toString()}`
@@ -753,6 +868,13 @@ export const appointmentApi = {
       capacityOverride?: boolean;
       pastSlotOverride?: boolean;
       overrideReason?: string;
+      familyMemberCount?: number;
+      selectedOptionalBundleKeys?: string[];
+      configVersion?: number;
+      appliedMinutesPerPerson?: number;
+      totalMinutes?: number;
+      totalTasks?: number;
+      appliedServiceKeys?: string[];
     },
     opts?: { idempotencyKey?: string }
   ) =>
@@ -785,6 +907,12 @@ export const appointmentApi = {
       capacityOverride?: boolean;
       pastSlotOverride?: boolean;
       overrideReason?: string;
+      familyMemberCount?: number;
+      selectedOptionalBundleKeys?: string[];
+      configVersion?: number;
+      appliedMinutesPerPerson?: number;
+      totalMinutes?: number;
+      totalTasks?: number;
     }
   ) =>
     apiRequest<{

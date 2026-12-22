@@ -5,7 +5,14 @@ import {
   query,
   where,
 } from 'firebase/firestore';
+import {
+  ANNAPURNA_SERVICE_CONFIG_ID,
+  SERVICE_CONFIGS_COLLECTION,
+  createDefaultAnnapurnaServiceConfig,
+  normalizeAnnapurnaServiceConfig,
+} from '../../shared/annapurnaTypes';
 import type {
+  AnnapurnaBundleAuditEntry,
   AnnapurnaCalendarSettings,
   AnnapurnaCaseAuditEntry,
   AnnapurnaCaseRecord,
@@ -18,7 +25,9 @@ import type {
   AnnapurnaModuleSettings,
   AnnapurnaPermissionMatrix,
   AnnapurnaReferenceStatus,
+  AnnapurnaServiceConfigDoc,
   AnnapurnaStatusConfig,
+  BundledServiceItem,
   RationCardFieldMode,
 } from '../../shared/annapurnaTypes';
 import {
@@ -731,4 +740,122 @@ export const annapurnaApi = {
     securityRequest<AnnapurnaCaseAuditEntry[]>(
       `/api/annapurna/audit-logs${caseId ? `?caseId=${encodeURIComponent(caseId)}` : ''}`
     ),
+
+  getPublicServiceConfig: async (): Promise<AnnapurnaServiceConfigDoc> => {
+    const res = await fetch(
+      `/api/public/service-configs/${encodeURIComponent(ANNAPURNA_SERVICE_CONFIG_ID)}`,
+      { cache: 'no-store' }
+    );
+    const json = (await res.json().catch(() => null)) as {
+      success?: boolean;
+      data?: unknown;
+      message?: string;
+    } | null;
+    if (!res.ok || !json?.success) {
+      throw new Error(json?.message || 'Unable to load Annapurna bundled services config.');
+    }
+    return normalizeAnnapurnaServiceConfig(json.data, createDefaultAnnapurnaServiceConfig());
+  },
+
+  getServiceConfig: () =>
+    securityRequest<AnnapurnaServiceConfigDoc>('/api/annapurna/service-config'),
+
+  saveServiceConfig: (payload: {
+    name?: string;
+    departmentEmail: string;
+    linkedCaseTrackingRefs?: string[];
+    bundledServices: BundledServiceItem[];
+    note?: string;
+  }) =>
+    securityRequest<AnnapurnaServiceConfigDoc>('/api/annapurna/service-config', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  getServiceConfigAuditLogs: () =>
+    securityRequest<AnnapurnaBundleAuditEntry[]>('/api/annapurna/service-config/audit-logs'),
 };
+
+/**
+ * Live-subscribes to `serviceConfigs/annapurna_yojana_case_registration` via Firestore `onSnapshot`
+ * with an initial/fallback sync from the public API endpoint so booking pages stay live even in
+ * sandbox/non-Firebase-auth preview mode.
+ */
+export function subscribeAnnapurnaServiceConfig(
+  onData: (config: AnnapurnaServiceConfigDoc) => void,
+  onError?: (err: unknown) => void
+): () => void {
+  let cancelled = false;
+  let lastVersion = 0;
+
+  const emitConfig = (raw: unknown, allowLowerVersion = false) => {
+    if (cancelled) return;
+    const normalized = normalizeAnnapurnaServiceConfig(raw, createDefaultAnnapurnaServiceConfig());
+    if (!allowLowerVersion && normalized.version < lastVersion) return;
+    lastVersion = normalized.version;
+    onData(normalized);
+  };
+
+  // Immediate API fetch for instant hydration (and preview-mode fallback when Firestore isn't accessible)
+  void annapurnaApi
+    .getPublicServiceConfig()
+    .then((cfg) => emitConfig(cfg))
+    .catch((err) => {
+      if (!cancelled) onError?.(err);
+    });
+
+  let unsubSnapshot: (() => void) | null = null;
+  if (isFirebaseConfigured() && db) {
+    try {
+      const cfgRef = doc(db, SERVICE_CONFIGS_COLLECTION, ANNAPURNA_SERVICE_CONFIG_ID);
+      unsubSnapshot = onSnapshot(
+        cfgRef,
+        (snap) => {
+          if (cancelled) return;
+          if (snap.exists()) {
+            recordCloudSyncSuccess();
+            emitConfig(snap.data());
+          }
+        },
+        (err) => {
+          if (cancelled) return;
+          // Non-fatal in preview/unauthenticated mode where API fallback provides live reads
+          recordCloudSyncError(`serviceConfigs/${ANNAPURNA_SERVICE_CONFIG_ID}: ${err.message}`);
+          onError?.(err);
+        }
+      );
+    } catch (err) {
+      onError?.(err);
+    }
+  }
+
+  // Gentle periodic/SSE refresh for authenticated API sessions when Firestore push isn't active
+  const unsubApi = hasActiveApiSession()
+    ? subscribeApiResource<AnnapurnaServiceConfigDoc>(
+        API_SYNC_TOPICS.annapurna,
+        () => annapurnaApi.getPublicServiceConfig(),
+        (cfg) => emitConfig(cfg),
+        undefined,
+        { pollIntervalMs: 30000, immediate: false, resourceKey: 'annapurna-service-config' }
+      )
+    : () => {};
+
+  const pollTimer =
+    typeof window !== 'undefined' && !hasActiveApiSession()
+      ? window.setInterval(() => {
+          if (cancelled) return;
+          void annapurnaApi
+            .getPublicServiceConfig()
+            .then((cfg) => emitConfig(cfg))
+            .catch(() => {});
+        }, 30000)
+      : null;
+
+  return () => {
+    cancelled = true;
+    unsubSnapshot?.();
+    unsubApi();
+    if (pollTimer !== null) window.clearInterval(pollTimer);
+  };
+}
+

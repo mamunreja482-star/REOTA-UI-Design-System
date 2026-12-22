@@ -84168,6 +84168,631 @@ function normalizeIndianMobile10(value) {
 var import_node_crypto16 = __toESM(require("node:crypto"), 1);
 var import_qrcode = __toESM(require_lib3(), 1);
 
+// shared/annapurnaTypes.ts
+var CASE_MANAGEMENT_DEFAULT_STATUSES = [
+  "New Application",
+  "Under Process",
+  "Under Further Verification",
+  "Document Verification Pending",
+  "Sent to Higher Authority",
+  "Approved",
+  "Rejected",
+  "Payment Pending",
+  "Payment Released",
+  "Disposed / Closed"
+];
+var ALL_ANNAPURNA_CASE_STATUSES = [
+  ...CASE_MANAGEMENT_DEFAULT_STATUSES,
+  "Draft",
+  "Submitted",
+  "Document Verification",
+  "Verified",
+  "Disbursed",
+  "Completed",
+  "On Hold"
+];
+var ALLOWED_ANNAPURNA_TRANSITIONS = {
+  // Legacy transitions preserved for existing test suites
+  Draft: ["Submitted", "Document Verification", "On Hold", "Rejected"],
+  Submitted: ["Document Verification", "Verified", "On Hold", "Rejected"],
+  "Document Verification": ["Verified", "Approved", "On Hold", "Rejected"],
+  Verified: ["Approved", "On Hold", "Rejected"],
+  Approved: [
+    "Payment Pending",
+    "Payment Released",
+    "Disposed / Closed",
+    "Disbursed",
+    "Completed",
+    "On Hold",
+    "Rejected"
+  ],
+  Disbursed: ["Disbursed", "Completed", "Disposed / Closed", "On Hold"],
+  "On Hold": ["Submitted", "Document Verification", "Verified", "Approved", "Rejected"],
+  Completed: [],
+  Rejected: [],
+  // Case Management workflow transitions
+  "New Application": [
+    "Under Process",
+    "Under Further Verification",
+    "Document Verification Pending",
+    "Sent to Higher Authority",
+    "Approved",
+    "Rejected",
+    "Disposed / Closed"
+  ],
+  "Under Process": [
+    "Under Further Verification",
+    "Document Verification Pending",
+    "Sent to Higher Authority",
+    "Approved",
+    "Rejected",
+    "Payment Pending",
+    "Disposed / Closed"
+  ],
+  "Under Further Verification": [
+    "Under Process",
+    "Document Verification Pending",
+    "Sent to Higher Authority",
+    "Approved",
+    "Rejected",
+    "Disposed / Closed"
+  ],
+  "Document Verification Pending": [
+    "Under Process",
+    "Under Further Verification",
+    "Sent to Higher Authority",
+    "Approved",
+    "Rejected",
+    "Disposed / Closed"
+  ],
+  "Sent to Higher Authority": [
+    "Under Further Verification",
+    "Document Verification Pending",
+    "Approved",
+    "Rejected",
+    "Payment Pending",
+    "Disposed / Closed"
+  ],
+  "Payment Pending": ["Payment Released", "Disposed / Closed"],
+  "Payment Released": ["Disposed / Closed"],
+  "Disposed / Closed": []
+};
+var ADMIN_MANAGER_ONLY_ANNAPURNA_STATUSES = /* @__PURE__ */ new Set([
+  "Approved",
+  "Payment Released",
+  "Disbursed",
+  "Completed",
+  "Disposed / Closed",
+  "Rejected"
+]);
+var CASE_MANAGEMENT_RATION_CATEGORIES = [
+  "PHH",
+  "AAY",
+  "SPHH",
+  "RKSY-I",
+  "RKSY-II"
+];
+var RATION_CARD_CATEGORIES = [
+  "PHH",
+  "AAY",
+  "SPHH",
+  "RKSY-I",
+  "RKSY-II",
+  "Annapurna",
+  "BPL"
+];
+var DEFAULT_ANNAPURNA_CHECKLIST = [
+  { key: "ration_card", label: "Valid Digital Ration Card", required: true, verified: false },
+  { key: "aadhaar_ekyc", label: "Aadhaar e-KYC Verification (Last 4 Only)", required: true, verified: false },
+  { key: "age_proof", label: "Eligibility & Identity Document Check", required: true, verified: false },
+  { key: "income_cert", label: "Head of Family / Address Verification", required: false, verified: false },
+  { key: "bank_passbook", label: "Supporting Portal Receipt / Acknowledgement", required: false, verified: false }
+];
+function maskRationCardNumber(raw) {
+  const clean = String(raw || "").trim();
+  if (!clean) return "";
+  if (clean.length <= 4) return clean;
+  return `${"X".repeat(Math.max(4, clean.length - 4))}${clean.slice(-4)}`;
+}
+var MERGED_WCD_SWM_DEPT_CODE = "WCD_SOCIAL_WELFARE_MAIL";
+var MERGED_WCD_SWM_DEPT_NAME = "Women & Child Department / Social Welfare Mail";
+function isWcdSocialWelfareDepartment(value) {
+  const clean = String(value || "").trim();
+  if (!clean) return false;
+  const upper = clean.toUpperCase();
+  const normalizedCode = upper.replace(/[^A-Z0-9]+/g, "_").replace(/^_|_$/g, "");
+  if (normalizedCode === "WCD" || normalizedCode === "SOCIAL_WELFARE_MAIL" || normalizedCode === MERGED_WCD_SWM_DEPT_CODE) {
+    return true;
+  }
+  const lower = clean.toLowerCase().replace(/\s+/g, " ");
+  return lower === "women & child development" || lower === "women and child development" || lower === "social welfare mail" || lower === "women & child department / social welfare mail" || lower === "women and child department / social welfare mail";
+}
+function isWbsedclDepartment(value) {
+  const clean = String(value || "").trim();
+  if (!clean) return false;
+  const upper = clean.toUpperCase();
+  const normalizedCode = upper.replace(/[^A-Z0-9]+/g, "_").replace(/^_|_$/g, "");
+  if (normalizedCode === "WBSEDCL") return true;
+  const lower = clean.toLowerCase().replace(/\s+/g, " ");
+  return lower.includes("wbsedcl") || lower.includes("electricity office");
+}
+function filterSelectableAnnapurnaPortalDepartments(departments) {
+  const list = Array.isArray(departments) ? departments : [];
+  return list.filter(
+    (d) => d && d.active !== false && !d.archivedAt && !isWbsedclDepartment(d.code) && !isWbsedclDepartment(d.name)
+  );
+}
+function normalizePortalDepartmentScope(scope) {
+  const upper = String(scope || "").trim().toUpperCase();
+  if (!upper) return "";
+  if (isWcdSocialWelfareDepartment(upper)) {
+    return MERGED_WCD_SWM_DEPT_CODE;
+  }
+  return upper;
+}
+function mergeWcdAndSocialWelfareDepartments(departments, nowIso = (/* @__PURE__ */ new Date()).toISOString()) {
+  const list = Array.isArray(departments) ? departments : [];
+  const matching = list.filter(
+    (d) => isWcdSocialWelfareDepartment(d.code) || isWcdSocialWelfareDepartment(d.name)
+  );
+  if (matching.length === 0) {
+    return { departments: [...list], changed: false };
+  }
+  const alreadySingleCanonical = matching.length === 1 && String(matching[0].code || "").trim().toUpperCase() === MERGED_WCD_SWM_DEPT_CODE && String(matching[0].name || "").trim() === MERGED_WCD_SWM_DEPT_NAME;
+  if (alreadySingleCanonical) {
+    return { departments: [...list], changed: false };
+  }
+  const contactMethods = [];
+  const seenMethods = /* @__PURE__ */ new Set();
+  for (const d of matching) {
+    for (const m of d.contactMethods || []) {
+      const cleanM = String(m || "").trim();
+      if (cleanM && !seenMethods.has(cleanM.toLowerCase())) {
+        seenMethods.add(cleanM.toLowerCase());
+        contactMethods.push(cleanM);
+      }
+    }
+  }
+  for (const defM of [
+    "Official Email",
+    "Department Portal",
+    "District Office Mail",
+    "Block Office Submission"
+  ]) {
+    if (!seenMethods.has(defM.toLowerCase())) {
+      seenMethods.add(defM.toLowerCase());
+      contactMethods.push(defM);
+    }
+  }
+  const existingCanonical = matching.find(
+    (d) => String(d.code || "").trim().toUpperCase() === MERGED_WCD_SWM_DEPT_CODE
+  );
+  const firstInterval = matching.find(
+    (d) => d.defaultFollowUpIntervalDays !== null && d.defaultFollowUpIntervalDays !== void 0
+  )?.defaultFollowUpIntervalDays ?? 10;
+  const firstEmail = matching.map((d) => String(d.defaultRecipientEmail || "").trim()).find(Boolean) || "";
+  const anyActive = matching.some((d) => d.active !== false && !d.archivedAt);
+  const minDisplayOrder = matching.reduce(
+    (min, d) => Math.min(min, Number(d.displayOrder) || 999),
+    999
+  );
+  const mergedEntry = {
+    ...existingCanonical || matching[0],
+    code: MERGED_WCD_SWM_DEPT_CODE,
+    name: MERGED_WCD_SWM_DEPT_NAME,
+    contactMethods,
+    defaultFollowUpIntervalDays: firstInterval,
+    ...firstEmail ? { defaultRecipientEmail: firstEmail } : {},
+    active: anyActive,
+    archivedAt: anyActive ? null : matching[0]?.archivedAt || nowIso,
+    displayOrder: minDisplayOrder === 999 ? 5 : minDisplayOrder,
+    updatedAt: nowIso
+  };
+  let inserted = false;
+  const nextList = [];
+  for (const d of list) {
+    if (isWcdSocialWelfareDepartment(d.code) || isWcdSocialWelfareDepartment(d.name)) {
+      if (!inserted) {
+        nextList.push(mergedEntry);
+        inserted = true;
+      }
+    } else {
+      nextList.push(d);
+    }
+  }
+  return { departments: nextList, changed: true };
+}
+function createDefaultAnnapurnaDepartments() {
+  const now = "2026-04-01T00:00:00.000Z";
+  return [
+    {
+      code: "CMO",
+      name: "CMO",
+      contactMethods: ["CMO Portal", "Official Email", "Physical Grievance"],
+      defaultFollowUpIntervalDays: 7,
+      active: true,
+      displayOrder: 1,
+      updatedAt: now
+    },
+    {
+      code: "MLA",
+      name: "MLA",
+      contactMethods: ["MLA Office Letter", "In Person", "Email"],
+      defaultFollowUpIntervalDays: 7,
+      active: true,
+      displayOrder: 2,
+      updatedAt: now
+    },
+    {
+      code: "CPGRAMS",
+      name: "CPGRAMS",
+      contactMethods: ["CPGRAMS Online Portal"],
+      defaultFollowUpIntervalDays: 15,
+      active: true,
+      displayOrder: 3,
+      updatedAt: now
+    },
+    {
+      code: "RTI_FILE",
+      name: "RTI File",
+      contactMethods: ["RTI Online Portal", "Registered Post / Speed Post"],
+      defaultFollowUpIntervalDays: 30,
+      active: true,
+      displayOrder: 4,
+      updatedAt: now
+    },
+    {
+      code: MERGED_WCD_SWM_DEPT_CODE,
+      name: MERGED_WCD_SWM_DEPT_NAME,
+      contactMethods: [
+        "Official Email",
+        "Department Portal",
+        "District Office Mail",
+        "Block Office Submission"
+      ],
+      defaultFollowUpIntervalDays: 10,
+      defaultRecipientEmail: "",
+      active: true,
+      displayOrder: 5,
+      updatedAt: now
+    },
+    {
+      code: "OTHER",
+      name: "Other",
+      contactMethods: ["Admin Listed Channel", "Official Portal", "Written Application"],
+      defaultFollowUpIntervalDays: 7,
+      isOtherType: true,
+      otherSubOptions: ["BDO Office Desk", "SDO Office Desk", "DM Grievance Cell", "Food & Supplies Inspector"],
+      active: true,
+      displayOrder: 6,
+      updatedAt: now
+    }
+  ];
+}
+function createDefaultAnnapurnaStatuses() {
+  const now = "2026-04-01T00:00:00.000Z";
+  return CASE_MANAGEMENT_DEFAULT_STATUSES.map((label, index) => ({
+    code: label.toUpperCase().replace(/[^A-Z0-9]+/g, "_").replace(/^_|_$/g, ""),
+    label,
+    displayOrder: index + 1,
+    isDefault: label === "New Application",
+    isTerminal: label === "Disposed / Closed",
+    isRejected: label === "Rejected",
+    allowsReappeal: label === "Rejected",
+    requiresConfirmation: label === "Approved" || label === "Payment Released",
+    requiresApprovalPermission: label === "Approved" || label === "Payment Released" || label === "Disposed / Closed" || label === "Rejected",
+    active: true,
+    updatedAt: now
+  }));
+}
+function createDefaultAnnapurnaSettings() {
+  const now = "2026-04-01T00:00:00.000Z";
+  return {
+    rationCardMode: "OPTIONAL",
+    defaultServiceCharge: null,
+    defaultGovtFee: null,
+    departments: createDefaultAnnapurnaDepartments(),
+    statuses: createDefaultAnnapurnaStatuses(),
+    calendar: {
+      weeklyOffDays: [0],
+      // Sunday full-day off
+      halfDayRules: {
+        5: {
+          enabled: true,
+          startTime: "09:00",
+          endTime: "13:00",
+          tiffinEnabled: false
+        }
+      },
+      holidays: [],
+      updatedAt: now,
+      updatedBy: "SYSTEM"
+    },
+    permissionMatrix: {
+      manageSettings: ["ADMIN"],
+      createCase: ["ADMIN", "MANAGER", "STAFF"],
+      editCase: ["ADMIN", "MANAGER", "STAFF"],
+      archiveCase: ["ADMIN", "MANAGER"],
+      createReference: ["ADMIN", "MANAGER", "STAFF"],
+      createFollowUp: ["ADMIN", "MANAGER", "STAFF"],
+      approveStatus: ["ADMIN", "MANAGER"],
+      duplicateOverride: ["ADMIN", "MANAGER"],
+      viewFullRationCard: ["ADMIN", "MANAGER"],
+      viewFamilyDetails: ["ADMIN", "MANAGER", "STAFF"],
+      bookAppointment: ["ADMIN", "MANAGER", "STAFF"],
+      viewAuditLogs: ["ADMIN", "MANAGER", "AUDITOR"]
+    },
+    updatedAt: now,
+    updatedBy: "SYSTEM"
+  };
+}
+var SERVICE_CONFIGS_COLLECTION = "serviceConfigs";
+var ANNAPURNA_SERVICE_CONFIG_ID = "annapurna_yojana_case_registration";
+var ANNAPURNA_SERVICE_CONFIG_NAME = "Annapurna Yojana Case Registration";
+var MAX_BUNDLED_SERVICES = 30;
+var MAX_FAMILY_MEMBER_COUNT = 25;
+var DEFAULT_BUNDLED_SLOT_UNIT_MINUTES = 15;
+function createDefaultAnnapurnaBundledServices() {
+  return [
+    { key: "rti_filing", label: "RTI Filing", minutes: 15, locked: true, active: true, order: 1 },
+    { key: "cmo_complaint", label: "CMO Complaint", minutes: 10, locked: true, active: true, order: 2 },
+    { key: "mla_complaint", label: "MLA Complaint", minutes: 10, locked: true, active: true, order: 3 },
+    {
+      key: "cpgrams_complaint",
+      label: "CPGRAMS / Citizen Portal Complaint",
+      minutes: 15,
+      locked: true,
+      active: true,
+      order: 4
+    }
+  ];
+}
+function createDefaultAnnapurnaServiceConfig(overrides) {
+  return {
+    id: ANNAPURNA_SERVICE_CONFIG_ID,
+    name: ANNAPURNA_SERVICE_CONFIG_NAME,
+    departmentEmail: "",
+    linkedCaseTrackingRefs: [],
+    version: 1,
+    updatedAt: "2026-04-01T00:00:00.000Z",
+    updatedBy: "SYSTEM",
+    bundledServices: createDefaultAnnapurnaBundledServices(),
+    ...overrides || {}
+  };
+}
+function isValidBundledServiceKey(raw) {
+  return /^[a-z0-9][a-z0-9_-]{1,47}$/.test(String(raw || "").trim());
+}
+function isAnnapurnaServiceCandidate(service) {
+  if (!service) return false;
+  const id = String(service.serviceId || "").trim().toLowerCase();
+  const code = String(service.serviceCode || "").trim().toUpperCase();
+  const name = String(service.name || "").trim().toLowerCase();
+  if (id === ANNAPURNA_SERVICE_CONFIG_ID) return true;
+  if (code === "MC2627SRV-001" || id === "mc2627srv-001") return true;
+  return name.includes("annapurna yojana") || name.includes("annapurna case");
+}
+function normalizeBundledServices(items) {
+  if (!Array.isArray(items)) return [];
+  const seen = /* @__PURE__ */ new Set();
+  const normalized = [];
+  for (let i = 0; i < items.length; i += 1) {
+    const raw = items[i] ?? {};
+    const key = String(raw.key || "").trim().toLowerCase();
+    const label = String(raw.label || "").trim();
+    const minutes = Math.round(Number(raw.minutes));
+    if (!isValidBundledServiceKey(key) || seen.has(key) || !label || !Number.isFinite(minutes) || minutes < 1) {
+      continue;
+    }
+    seen.add(key);
+    normalized.push({
+      key,
+      label: label.slice(0, 120),
+      minutes: Math.min(480, Math.max(1, minutes)),
+      locked: Boolean(raw.locked),
+      active: raw.active !== false,
+      order: Number.isFinite(Number(raw.order)) ? Math.round(Number(raw.order)) : i + 1
+    });
+  }
+  return normalized.sort((a, b) => a.order - b.order || a.key.localeCompare(b.key)).map((item, idx) => ({ ...item, order: idx + 1 }));
+}
+function normalizeAnnapurnaServiceConfig(raw, fallback = createDefaultAnnapurnaServiceConfig()) {
+  if (!raw || typeof raw !== "object") return fallback;
+  const obj = raw;
+  const rawBundled = Array.isArray(obj.bundledServices) ? obj.bundledServices : null;
+  const bundledServices = rawBundled ? normalizeBundledServices(rawBundled) : fallback.bundledServices;
+  const versionRaw = Number(obj.version);
+  const version = Number.isFinite(versionRaw) && versionRaw >= 1 ? Math.trunc(versionRaw) : fallback.version;
+  const rawUpdatedAt = obj.updatedAt;
+  let updatedAt = fallback.updatedAt;
+  if (typeof rawUpdatedAt === "string" && rawUpdatedAt.trim()) {
+    updatedAt = rawUpdatedAt.trim();
+  } else if (rawUpdatedAt && typeof rawUpdatedAt === "object" && "toDate" in rawUpdatedAt && typeof rawUpdatedAt.toDate === "function") {
+    updatedAt = rawUpdatedAt.toDate().toISOString();
+  }
+  const refs = Array.isArray(obj.linkedCaseTrackingRefs) ? Array.from(
+    new Set(
+      obj.linkedCaseTrackingRefs.map((r) => String(r || "").trim().slice(0, 120)).filter(Boolean)
+    )
+  ).slice(0, 30) : fallback.linkedCaseTrackingRefs || [];
+  return {
+    id: ANNAPURNA_SERVICE_CONFIG_ID,
+    name: typeof obj.name === "string" && obj.name.trim() ? obj.name.trim().slice(0, 120) : ANNAPURNA_SERVICE_CONFIG_NAME,
+    departmentEmail: typeof obj.departmentEmail === "string" ? obj.departmentEmail.trim().slice(0, 160) : fallback.departmentEmail || "",
+    linkedCaseTrackingRefs: refs,
+    version,
+    updatedAt,
+    updatedBy: typeof obj.updatedBy === "string" && obj.updatedBy.trim() ? obj.updatedBy.trim().slice(0, 80) : fallback.updatedBy,
+    bundledServices
+  };
+}
+function clampFamilyMemberCount(raw) {
+  const n = Math.trunc(Number(raw));
+  if (!Number.isFinite(n) || n < 1) return 1;
+  return Math.min(MAX_FAMILY_MEMBER_COUNT, n);
+}
+function computeAnnapurnaBundleTotals(params) {
+  const familyMemberCount = clampFamilyMemberCount(params.familyMemberCount ?? 1);
+  const slotUnitMinutes = Math.max(
+    1,
+    Math.round(Number(params.baseSlotMinutes || DEFAULT_BUNDLED_SLOT_UNIT_MINUTES))
+  );
+  const sortedActive = [...params.config.bundledServices || []].filter((item) => item && item.active !== false).sort((a, b) => a.order - b.order || a.key.localeCompare(b.key));
+  const lockedServices = sortedActive.filter((item) => Boolean(item.locked));
+  const optionalServices = sortedActive.filter((item) => !item.locked);
+  const optionalSet = Array.isArray(params.selectedOptionalKeys) ? new Set(params.selectedOptionalKeys.map((k) => String(k || "").trim().toLowerCase()).filter(Boolean)) : null;
+  const appliedSource = sortedActive.filter((item) => {
+    if (item.locked) return true;
+    if (optionalSet === null) return true;
+    return optionalSet.has(item.key.toLowerCase());
+  });
+  const appliedServices = appliedSource.map((item) => ({
+    key: item.key,
+    label: item.label,
+    minutes: Math.max(1, Math.round(Number(item.minutes || 1))),
+    locked: Boolean(item.locked),
+    order: item.order
+  }));
+  const minutesPerPerson = appliedServices.reduce((sum, item) => sum + item.minutes, 0);
+  const totalMinutes = minutesPerPerson * familyMemberCount;
+  const totalTasks = appliedServices.length * familyMemberCount;
+  const totalSlots = totalMinutes > 0 ? Math.max(1, Math.ceil(totalMinutes / slotUnitMinutes)) : 0;
+  return {
+    configId: params.config.id || ANNAPURNA_SERVICE_CONFIG_ID,
+    configVersion: Math.max(1, Math.trunc(Number(params.config.version || 1))),
+    familyMemberCount,
+    activeServices: sortedActive,
+    lockedServices,
+    optionalServices,
+    appliedServices,
+    minutesPerPerson,
+    totalMinutes,
+    totalSlots,
+    totalTasks,
+    slotUnitMinutes
+  };
+}
+function validateAnnapurnaBookingTotals(params) {
+  const expected = computeAnnapurnaBundleTotals({
+    config: params.config,
+    familyMemberCount: params.familyMemberCount,
+    selectedOptionalKeys: params.selectedOptionalKeys,
+    baseSlotMinutes: params.baseSlotMinutes
+  });
+  const errors = [];
+  const extraMinutes = Math.max(0, Math.round(Number(params.extraServiceMinutes || 0)));
+  const extraTasks = Math.max(0, Math.trunc(Number(params.extraTaskCount || 0)));
+  const expectedTotalMinutes = expected.totalMinutes + extraMinutes;
+  const expectedTotalTasks = expected.totalTasks + extraTasks;
+  if (params.clientTotalMinutes !== void 0 && params.clientTotalMinutes !== null && params.clientTotalMinutes !== "") {
+    const val = Number(params.clientTotalMinutes);
+    if (!Number.isFinite(val) || Math.round(val) !== expectedTotalMinutes) {
+      errors.push(
+        `totalMinutes mismatch: received ${String(params.clientTotalMinutes)}, expected ${expectedTotalMinutes} for config v${expected.configVersion}.`
+      );
+    }
+  }
+  if (params.clientTotalTasks !== void 0 && params.clientTotalTasks !== null && params.clientTotalTasks !== "") {
+    const val = Number(params.clientTotalTasks);
+    if (!Number.isFinite(val) || Math.trunc(val) !== expectedTotalTasks) {
+      errors.push(
+        `totalTasks mismatch: received ${String(params.clientTotalTasks)}, expected ${expectedTotalTasks} for config v${expected.configVersion}.`
+      );
+    }
+  }
+  if (params.clientMinutesPerPerson !== void 0 && params.clientMinutesPerPerson !== null && params.clientMinutesPerPerson !== "") {
+    const val = Number(params.clientMinutesPerPerson);
+    if (!Number.isFinite(val) || Math.round(val) !== expected.minutesPerPerson) {
+      errors.push(
+        `appliedMinutesPerPerson mismatch: received ${String(params.clientMinutesPerPerson)}, expected ${expected.minutesPerPerson}.`
+      );
+    }
+  }
+  if (params.clientConfigVersion !== void 0 && params.clientConfigVersion !== null && params.clientConfigVersion !== "") {
+    const val = Number(params.clientConfigVersion);
+    if (!Number.isFinite(val) || Math.trunc(val) !== expected.configVersion) {
+      errors.push(
+        `configVersion mismatch: received ${String(params.clientConfigVersion)}, current live version is ${expected.configVersion}.`
+      );
+    }
+  }
+  if (Array.isArray(params.clientAppliedServiceKeys)) {
+    const submitted = new Set(
+      params.clientAppliedServiceKeys.map((k) => String(k || "").trim().toLowerCase()).filter(Boolean)
+    );
+    for (const reqItem of expected.lockedServices) {
+      if (!submitted.has(reqItem.key.toLowerCase())) {
+        errors.push(`Missing locked bundled service "${reqItem.label}" (${reqItem.key}).`);
+      }
+    }
+  }
+  return { ok: errors.length === 0, errors, expected };
+}
+function validateAnnapurnaServiceConfigInput(input) {
+  if (!input || typeof input !== "object") {
+    return { ok: false, error: "Request payload must be an object." };
+  }
+  const obj = input;
+  const name = typeof obj.name === "string" && obj.name.trim() ? obj.name.trim().slice(0, 120) : ANNAPURNA_SERVICE_CONFIG_NAME;
+  const departmentEmail = String(obj.departmentEmail ?? "").trim().slice(0, 160);
+  if (departmentEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(departmentEmail)) {
+    return { ok: false, error: "Please provide a valid Annapurna Yojana Department email address." };
+  }
+  const linkedCaseTrackingRefs = Array.isArray(obj.linkedCaseTrackingRefs) ? Array.from(
+    new Set(
+      obj.linkedCaseTrackingRefs.map((r) => String(r || "").trim().slice(0, 120)).filter(Boolean)
+    )
+  ).slice(0, 30) : [];
+  if (!Array.isArray(obj.bundledServices)) {
+    return { ok: false, error: "bundledServices array is required." };
+  }
+  if (obj.bundledServices.length > MAX_BUNDLED_SERVICES) {
+    return { ok: false, error: `Maximum ${MAX_BUNDLED_SERVICES} bundled services are allowed.` };
+  }
+  const seenKeys = /* @__PURE__ */ new Set();
+  const cleaned = [];
+  for (let i = 0; i < obj.bundledServices.length; i += 1) {
+    const raw = obj.bundledServices[i] ?? {};
+    const key = String(raw.key || "").trim().toLowerCase();
+    const label = String(raw.label || "").trim();
+    const minutes = Math.round(Number(raw.minutes));
+    if (!isValidBundledServiceKey(key)) {
+      return {
+        ok: false,
+        error: `Service #${i + 1} key "${key}" must use lowercase letters, numbers, underscores, or hyphens (2-48 chars).`
+      };
+    }
+    if (seenKeys.has(key)) {
+      return { ok: false, error: `Duplicate bundled service key "${key}". Each key must be unique.` };
+    }
+    if (!label || label.length < 2 || label.length > 120) {
+      return { ok: false, error: `Service "${key}" label must be between 2 and 120 characters.` };
+    }
+    if (!Number.isFinite(minutes) || minutes < 1 || minutes > 480) {
+      return { ok: false, error: `Service "${label}" minutes must be a whole number between 1 and 480.` };
+    }
+    const order = Number.isFinite(Number(raw.order)) ? Math.round(Number(raw.order)) : i + 1;
+    seenKeys.add(key);
+    cleaned.push({
+      key,
+      label,
+      minutes,
+      locked: Boolean(raw.locked),
+      active: raw.active !== false,
+      order
+    });
+  }
+  cleaned.sort((a, b) => a.order - b.order || a.key.localeCompare(b.key));
+  const reordered = cleaned.map((item, idx) => ({ ...item, order: idx + 1 }));
+  return {
+    ok: true,
+    name,
+    departmentEmail,
+    linkedCaseTrackingRefs,
+    bundledServices: reordered
+  };
+}
+
 // server/reports/pdfExportService.ts
 var import_node_fs3 = __toESM(require("node:fs"), 1);
 var import_node_path3 = __toESM(require("node:path"), 1);
@@ -91300,6 +91925,20 @@ function buildConfirmationSlip(record, p3) {
     totalCapacityUnits,
     totalUnits: totalCapacityUnits,
     reservedSlots: resolveRecordReservedSlots(record),
+    ...record.configVersion !== void 0 ? { configVersion: record.configVersion } : {},
+    ...Array.isArray(record.appliedServices) ? { appliedServices: record.appliedServices } : {},
+    ...record.appliedMinutesPerPerson !== void 0 ? { appliedMinutesPerPerson: record.appliedMinutesPerPerson } : {},
+    ...record.familyMemberCount !== void 0 ? { familyMemberCount: record.familyMemberCount } : {},
+    ...record.totalMinutes !== void 0 ? { totalMinutes: record.totalMinutes } : {},
+    ...record.totalSlots !== void 0 ? { totalSlots: record.totalSlots } : {},
+    ...record.totalTasks !== void 0 ? { totalTasks: record.totalTasks } : {},
+    ...record.parentCaseId ? { parentCaseId: record.parentCaseId } : {},
+    ...Array.isArray(record.subCaseIds) ? { subCaseIds: record.subCaseIds } : {},
+    ...record.familyMode ? { familyMode: record.familyMode } : {},
+    ...Array.isArray(record.familyMembers) ? { familyMembers: record.familyMembers } : {},
+    ...record.requiredSlots !== void 0 ? { requiredSlots: record.requiredSlots } : {},
+    ...record.totalSubServiceTasks !== void 0 ? { totalSubServiceTasks: record.totalSubServiceTasks } : {},
+    ...record.serviceConfigVersions ? { serviceConfigVersions: record.serviceConfigVersions } : {},
     pastSlotOverride: Boolean(record.pastSlotOverride),
     pastSlotOverrideReason: record.pastSlotOverrideReason || null,
     overrideLabel: record.overrideLabel || (record.pastSlotOverride ? "Admin Override / Past Slot" : record.capacityOverride ? "Admin Override" : null),
@@ -91374,6 +92013,20 @@ function buildPublicConfirmationSlip(record, p3, options) {
     totalCapacityUnits: full.totalCapacityUnits,
     totalUnits: full.totalCapacityUnits,
     reservedSlots: full.reservedSlots,
+    ...record.configVersion !== void 0 ? { configVersion: record.configVersion } : {},
+    ...Array.isArray(record.appliedServices) ? { appliedServices: record.appliedServices } : {},
+    ...record.appliedMinutesPerPerson !== void 0 ? { appliedMinutesPerPerson: record.appliedMinutesPerPerson } : {},
+    ...record.familyMemberCount !== void 0 ? { familyMemberCount: record.familyMemberCount } : {},
+    ...record.totalMinutes !== void 0 ? { totalMinutes: record.totalMinutes } : {},
+    ...record.totalSlots !== void 0 ? { totalSlots: record.totalSlots } : {},
+    ...record.totalTasks !== void 0 ? { totalTasks: record.totalTasks } : {},
+    ...record.parentCaseId ? { parentCaseId: record.parentCaseId } : {},
+    ...Array.isArray(record.subCaseIds) ? { subCaseIds: record.subCaseIds } : {},
+    ...record.familyMode ? { familyMode: record.familyMode } : {},
+    ...Array.isArray(record.familyMembers) ? { familyMembers: record.familyMembers } : {},
+    ...record.requiredSlots !== void 0 ? { requiredSlots: record.requiredSlots } : {},
+    ...record.totalSubServiceTasks !== void 0 ? { totalSubServiceTasks: record.totalSubServiceTasks } : {},
+    ...record.serviceConfigVersions ? { serviceConfigVersions: record.serviceConfigVersions } : {},
     customerName: full.customerName,
     mobile: reveal ? record.mobile : maskMobile2(record.mobile),
     mobileMasked: maskMobile2(record.mobile),
@@ -91811,6 +92464,35 @@ async function generateAppointmentSlipPdfBuffer(record, p3, options) {
   return assertValidPdfBuffer(rawPdf, "Appointment confirmation slip PDF");
 }
 function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onPersistRuntime, rateLimitOptions) {
+  const annapurnaStoreRef = rateLimitOptions?.annapurnaStore;
+  const loadLiveAnnapurnaBundleConfig = async () => {
+    const db = getPhase1Firestore();
+    if (db) {
+      try {
+        const snap = await db.collection(SERVICE_CONFIGS_COLLECTION).doc(ANNAPURNA_SERVICE_CONFIG_ID).get();
+        if (snap.exists) {
+          const normalized = normalizeAnnapurnaServiceConfig(
+            snap.data(),
+            annapurnaStoreRef?.serviceConfig || createDefaultAnnapurnaServiceConfig()
+          );
+          if (annapurnaStoreRef) annapurnaStoreRef.serviceConfig = normalized;
+          return normalized;
+        }
+      } catch {
+      }
+    }
+    return annapurnaStoreRef?.serviceConfig || createDefaultAnnapurnaServiceConfig();
+  };
+  const parseOptionalBundleKeys = (raw) => {
+    if (raw === void 0 || raw === null || raw === "") return void 0;
+    if (Array.isArray(raw)) {
+      return raw.map((k) => sanitizeText(String(k || "")).trim().toLowerCase()).filter(Boolean);
+    }
+    if (typeof raw === "string") {
+      return raw.split(",").map((k) => sanitizeText(k).trim().toLowerCase()).filter(Boolean);
+    }
+    return void 0;
+  };
   const publicOtpChallenges = /* @__PURE__ */ new Map();
   const verifiedBookingTokens = /* @__PURE__ */ new Map();
   const mobileSendTimestamps = /* @__PURE__ */ new Map();
@@ -92845,17 +93527,35 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
       }
     }
     const baseSlotMinutes = resolveBaseSlotMinutes(erp.appointmentSettings);
-    const totalDurationMinutes = requestedServiceIds.length > 0 ? requestedServiceIds.reduce(
-      (sum, sid) => sum + resolveServiceDurationMinutes(sid, erp.appointmentSettings),
-      0
-    ) : baseSlotMinutes;
-    const requiredUnits = requestedServiceIds.length > 0 ? requestedServiceIds.reduce(
-      (sum, sid) => sum + calculateCapacityUnits(
+    const reqFamilyMemberCount = clampFamilyMemberCount(req.query.familyMemberCount);
+    const reqOptionalKeys = parseOptionalBundleKeys(req.query.selectedOptionalBundleKeys);
+    const hasAnnapurnaSvc = requestedServiceIds.some((sid) => {
+      const s2 = erp.services.find((item) => item.serviceId === sid);
+      return isAnnapurnaServiceCandidate(s2 || { serviceId: sid });
+    });
+    const annapurnaBundle = hasAnnapurnaSvc ? computeAnnapurnaBundleTotals({
+      config: await loadLiveAnnapurnaBundleConfig(),
+      familyMemberCount: reqFamilyMemberCount,
+      selectedOptionalKeys: reqOptionalKeys,
+      baseSlotMinutes
+    }) : null;
+    const totalDurationMinutes = requestedServiceIds.length > 0 ? requestedServiceIds.reduce((sum, sid) => {
+      const s2 = erp.services.find((item) => item.serviceId === sid);
+      if (annapurnaBundle && isAnnapurnaServiceCandidate(s2 || { serviceId: sid })) {
+        return sum + annapurnaBundle.totalMinutes;
+      }
+      return sum + resolveServiceDurationMinutes(sid, erp.appointmentSettings);
+    }, 0) : baseSlotMinutes;
+    const requiredUnits = requestedServiceIds.length > 0 ? requestedServiceIds.reduce((sum, sid) => {
+      const s2 = erp.services.find((item) => item.serviceId === sid);
+      if (annapurnaBundle && isAnnapurnaServiceCandidate(s2 || { serviceId: sid })) {
+        return sum + Math.max(1, annapurnaBundle.totalSlots);
+      }
+      return sum + calculateCapacityUnits(
         resolveServiceDurationMinutes(sid, erp.appointmentSettings),
         baseSlotMinutes
-      ),
-      0
-    ) : 1;
+      );
+    }, 0) : 1;
     const slotInfo = generateSlotsForDate(
       erp,
       requestedDate,
@@ -93049,13 +93749,45 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
       otpDb = phase1Db;
     }
     const baseSlotMinutes = resolveBaseSlotMinutes(settings);
+    const reqFamilyMemberCount = clampFamilyMemberCount(req.body?.familyMemberCount);
+    const reqOptionalKeys = parseOptionalBundleKeys(req.body?.selectedOptionalBundleKeys);
+    const includesAnnapurna = resolvedServices.some((svc) => isAnnapurnaServiceCandidate(svc));
+    let annapurnaBundleSnap = null;
+    if (includesAnnapurna) {
+      const liveCfg = await loadLiveAnnapurnaBundleConfig();
+      const nonAnnapurnaMinutes = resolvedServices.filter((svc) => !isAnnapurnaServiceCandidate(svc)).reduce((sum, svc) => sum + resolveServiceDurationMinutes(svc.serviceId, settings), 0);
+      const nonAnnapurnaTasks = resolvedServices.filter((svc) => !isAnnapurnaServiceCandidate(svc)).length;
+      const guard = validateAnnapurnaBookingTotals({
+        config: liveCfg,
+        familyMemberCount: reqFamilyMemberCount,
+        selectedOptionalKeys: reqOptionalKeys,
+        clientTotalMinutes: req.body?.totalMinutes,
+        clientTotalTasks: req.body?.totalTasks,
+        clientMinutesPerPerson: req.body?.appliedMinutesPerPerson,
+        clientConfigVersion: req.body?.configVersion,
+        clientAppliedServiceKeys: Array.isArray(req.body?.appliedServices) ? req.body.appliedServices.map((a) => String(a?.key || "")) : req.body?.appliedServiceKeys,
+        baseSlotMinutes,
+        extraServiceMinutes: nonAnnapurnaMinutes,
+        extraTaskCount: nonAnnapurnaTasks
+      });
+      if (!guard.ok) {
+        return fail4(
+          res,
+          `Annapurna bundled services verification failed: ${guard.errors.join(" ")}`,
+          422,
+          { code: "ANNAPURNA_BUNDLE_MISMATCH", expectedVersion: guard.expected.configVersion }
+        );
+      }
+      annapurnaBundleSnap = guard.expected;
+    }
     const unifiedStore = req.app?.locals?.unifiedServicesStore;
     const serviceItems = resolvedServices.map((svc, idx) => {
       const feeSnapshot = Number(
         unifiedStore?.getServiceById?.(svc.serviceId)?.price ?? svc.totalCustomerCharge ?? svc.customerCharge ?? 0
       );
-      const durationSnapshot = resolveServiceDurationMinutes(svc.serviceId, settings);
-      const capacityUnits = calculateCapacityUnits(durationSnapshot, baseSlotMinutes);
+      const isAnn = Boolean(annapurnaBundleSnap && isAnnapurnaServiceCandidate(svc));
+      const durationSnapshot = isAnn ? annapurnaBundleSnap.totalMinutes : resolveServiceDurationMinutes(svc.serviceId, settings);
+      const capacityUnits = isAnn ? Math.max(1, annapurnaBundleSnap.totalSlots) : calculateCapacityUnits(durationSnapshot, baseSlotMinutes);
       return {
         itemId: `item-${idx + 1}`,
         serviceId: svc.serviceId,
@@ -93071,6 +93803,7 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
     const totalFee = serviceItems.reduce((sum, item) => sum + item.feeSnapshot, 0);
     const totalDurationMinutes = serviceItems.reduce((sum, item) => sum + item.durationSnapshot, 0);
     const totalCapacityUnits = serviceItems.reduce((sum, item) => sum + item.capacityUnits, 0);
+    const computedTotalTasks = annapurnaBundleSnap ? annapurnaBundleSnap.totalTasks + resolvedServices.filter((svc) => !isAnnapurnaServiceCandidate(svc)).length : void 0;
     const atomicResult = await erp.runAppointmentAtomic(async () => {
       const dayInfo = generateSlotsForDate(erp, appointmentDate, /* @__PURE__ */ new Date(), service.serviceId, true, void 0, {
         maxAdvanceDaysCap: PUBLIC_MAX_ADVANCE_BOOKING_DAYS
@@ -93238,6 +93971,15 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
         totalDurationMinutes,
         totalCapacityUnits,
         reservedSlots: deriveReservedSlots(slotAllocations),
+        ...annapurnaBundleSnap ? {
+          configVersion: annapurnaBundleSnap.configVersion,
+          appliedServices: annapurnaBundleSnap.appliedServices,
+          appliedMinutesPerPerson: annapurnaBundleSnap.minutesPerPerson,
+          familyMemberCount: annapurnaBundleSnap.familyMemberCount,
+          totalMinutes: totalDurationMinutes,
+          totalSlots: totalCapacityUnits,
+          totalTasks: computedTotalTasks
+        } : {},
         customerName,
         fatherOrHusbandName: fatherOrHusbandName || void 0,
         mobile: mobCheck.mobile,
@@ -94591,17 +95333,35 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
       return fail4(res, "Invalid date format. Use YYYY-MM-DD.", 400);
     }
     const baseSlotMinutes = resolveBaseSlotMinutes(erp.appointmentSettings);
-    const totalDurationMinutes = requestedServiceIds.length > 0 ? requestedServiceIds.reduce(
-      (sum, sid) => sum + resolveServiceDurationMinutes(sid, erp.appointmentSettings),
-      0
-    ) : baseSlotMinutes;
-    const requiredUnits = requestedServiceIds.length > 0 ? requestedServiceIds.reduce(
-      (sum, sid) => sum + calculateCapacityUnits(
+    const reqFamilyMemberCount = clampFamilyMemberCount(req.query.familyMemberCount);
+    const reqOptionalKeys = parseOptionalBundleKeys(req.query.selectedOptionalBundleKeys);
+    const hasAnnapurnaSvc = requestedServiceIds.some((sid) => {
+      const s2 = erp.services.find((item) => item.serviceId === sid);
+      return isAnnapurnaServiceCandidate(s2 || { serviceId: sid });
+    });
+    const annapurnaBundle = hasAnnapurnaSvc ? computeAnnapurnaBundleTotals({
+      config: annapurnaStoreRef?.serviceConfig || createDefaultAnnapurnaServiceConfig(),
+      familyMemberCount: reqFamilyMemberCount,
+      selectedOptionalKeys: reqOptionalKeys,
+      baseSlotMinutes
+    }) : null;
+    const totalDurationMinutes = requestedServiceIds.length > 0 ? requestedServiceIds.reduce((sum, sid) => {
+      const s2 = erp.services.find((item) => item.serviceId === sid);
+      if (annapurnaBundle && isAnnapurnaServiceCandidate(s2 || { serviceId: sid })) {
+        return sum + annapurnaBundle.totalMinutes;
+      }
+      return sum + resolveServiceDurationMinutes(sid, erp.appointmentSettings);
+    }, 0) : baseSlotMinutes;
+    const requiredUnits = requestedServiceIds.length > 0 ? requestedServiceIds.reduce((sum, sid) => {
+      const s2 = erp.services.find((item) => item.serviceId === sid);
+      if (annapurnaBundle && isAnnapurnaServiceCandidate(s2 || { serviceId: sid })) {
+        return sum + Math.max(1, annapurnaBundle.totalSlots);
+      }
+      return sum + calculateCapacityUnits(
         resolveServiceDurationMinutes(sid, erp.appointmentSettings),
         baseSlotMinutes
-      ),
-      0
-    ) : 1;
+      );
+    }, 0) : 1;
     const slotInfo = generateSlotsForDate(
       erp,
       requestedDate,
@@ -94862,13 +95622,45 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
       }
     }
     const baseSlotMinutes = resolveBaseSlotMinutes(settings);
+    const reqFamilyMemberCount = clampFamilyMemberCount(req.body?.familyMemberCount);
+    const reqOptionalKeys = parseOptionalBundleKeys(req.body?.selectedOptionalBundleKeys);
+    const includesAnnapurna = resolvedServices.some((svc) => isAnnapurnaServiceCandidate(svc));
+    let annapurnaBundleSnap = null;
+    if (includesAnnapurna) {
+      const liveCfg = await loadLiveAnnapurnaBundleConfig();
+      const nonAnnapurnaMinutes = resolvedServices.filter((svc) => !isAnnapurnaServiceCandidate(svc)).reduce((sum, svc) => sum + resolveServiceDurationMinutes(svc.serviceId, settings), 0);
+      const nonAnnapurnaTasks = resolvedServices.filter((svc) => !isAnnapurnaServiceCandidate(svc)).length;
+      const guard = validateAnnapurnaBookingTotals({
+        config: liveCfg,
+        familyMemberCount: reqFamilyMemberCount,
+        selectedOptionalKeys: reqOptionalKeys,
+        clientTotalMinutes: req.body?.totalMinutes,
+        clientTotalTasks: req.body?.totalTasks,
+        clientMinutesPerPerson: req.body?.appliedMinutesPerPerson,
+        clientConfigVersion: req.body?.configVersion,
+        clientAppliedServiceKeys: Array.isArray(req.body?.appliedServices) ? req.body.appliedServices.map((a) => String(a?.key || "")) : req.body?.appliedServiceKeys,
+        baseSlotMinutes,
+        extraServiceMinutes: nonAnnapurnaMinutes,
+        extraTaskCount: nonAnnapurnaTasks
+      });
+      if (!guard.ok) {
+        return fail4(
+          res,
+          `Annapurna bundled services verification failed: ${guard.errors.join(" ")}`,
+          422,
+          { code: "ANNAPURNA_BUNDLE_MISMATCH", expectedVersion: guard.expected.configVersion }
+        );
+      }
+      annapurnaBundleSnap = guard.expected;
+    }
     const unifiedStore = req.app?.locals?.unifiedServicesStore;
     const serviceItems = resolvedServices.map((svc, idx) => {
       const feeSnapshot = Number(
         unifiedStore?.getServiceById?.(svc.serviceId)?.price ?? svc.totalCustomerCharge ?? svc.customerCharge ?? 0
       );
-      const durationSnapshot = resolveServiceDurationMinutes(svc.serviceId, settings);
-      const capacityUnits = calculateCapacityUnits(durationSnapshot, baseSlotMinutes);
+      const isAnn = Boolean(annapurnaBundleSnap && isAnnapurnaServiceCandidate(svc));
+      const durationSnapshot = isAnn ? annapurnaBundleSnap.totalMinutes : resolveServiceDurationMinutes(svc.serviceId, settings);
+      const capacityUnits = isAnn ? Math.max(1, annapurnaBundleSnap.totalSlots) : calculateCapacityUnits(durationSnapshot, baseSlotMinutes);
       return {
         itemId: `item-${idx + 1}`,
         serviceId: svc.serviceId,
@@ -94884,6 +95676,7 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
     const totalFee = serviceItems.reduce((sum, item) => sum + item.feeSnapshot, 0);
     const totalDurationMinutes = serviceItems.reduce((sum, item) => sum + item.durationSnapshot, 0);
     const totalCapacityUnits = serviceItems.reduce((sum, item) => sum + item.capacityUnits, 0);
+    const computedTotalTasks = annapurnaBundleSnap ? annapurnaBundleSnap.totalTasks + resolvedServices.filter((svc) => !isAnnapurnaServiceCandidate(svc)).length : void 0;
     const atomicRes = await erp.runAppointmentAtomic(async () => {
       const dayInfo = generateSlotsForDate(erp, appointmentDate, /* @__PURE__ */ new Date(), service.serviceId, true, void 0, {
         ignoreAdvanceWindow: true
@@ -95080,6 +95873,15 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
         totalDurationMinutes,
         totalCapacityUnits: deltaUnits,
         reservedSlots,
+        ...annapurnaBundleSnap ? {
+          configVersion: annapurnaBundleSnap.configVersion,
+          appliedServices: annapurnaBundleSnap.appliedServices,
+          appliedMinutesPerPerson: annapurnaBundleSnap.minutesPerPerson,
+          familyMemberCount: annapurnaBundleSnap.familyMemberCount,
+          totalMinutes: totalDurationMinutes,
+          totalSlots: deltaUnits,
+          totalTasks: computedTotalTasks
+        } : {},
         customerName,
         fatherOrHusbandName: fatherOrHusbandName || void 0,
         mobile: mobCheck.mobile,
@@ -95338,6 +96140,40 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
         };
       });
       const nextTotalFee = nextServiceItems.reduce((sum, item) => sum + item.feeSnapshot, 0);
+      let nextAnnapurnaBundleSnap = null;
+      const nextIncludesAnnapurna = resolvedNextServices.some((svc) => isAnnapurnaServiceCandidate(svc));
+      if (nextIncludesAnnapurna) {
+        const liveCfg = await loadLiveAnnapurnaBundleConfig();
+        const nextFamCount = req.body?.familyMemberCount !== void 0 ? clampFamilyMemberCount(req.body.familyMemberCount) : clampFamilyMemberCount(record2.familyMemberCount ?? 1);
+        const nextOptKeys = parseOptionalBundleKeys(req.body?.selectedOptionalBundleKeys);
+        const nonAnnMins = resolvedNextServices.filter((svc) => !isAnnapurnaServiceCandidate(svc)).reduce((sum, svc) => sum + resolveServiceDurationMinutes(svc.serviceId, settings), 0);
+        const nonAnnTasks = resolvedNextServices.filter((svc) => !isAnnapurnaServiceCandidate(svc)).length;
+        const guard = validateAnnapurnaBookingTotals({
+          config: liveCfg,
+          familyMemberCount: nextFamCount,
+          selectedOptionalKeys: nextOptKeys,
+          clientTotalMinutes: req.body?.totalMinutes,
+          clientTotalTasks: req.body?.totalTasks,
+          clientMinutesPerPerson: req.body?.appliedMinutesPerPerson,
+          clientConfigVersion: req.body?.configVersion,
+          baseSlotMinutes,
+          extraServiceMinutes: nonAnnMins,
+          extraTaskCount: nonAnnTasks
+        });
+        if (!guard.ok) {
+          return {
+            errorStatus: 422,
+            errorMessage: `Annapurna bundled services verification failed: ${guard.errors.join(" ")}`
+          };
+        }
+        nextAnnapurnaBundleSnap = guard.expected;
+        for (let idx = 0; idx < nextServiceItems.length; idx += 1) {
+          if (isAnnapurnaServiceCandidate(resolvedNextServices[idx])) {
+            nextServiceItems[idx].durationSnapshot = nextAnnapurnaBundleSnap.totalMinutes;
+            nextServiceItems[idx].capacityUnits = Math.max(1, nextAnnapurnaBundleSnap.totalSlots);
+          }
+        }
+      }
       const nextTotalDurationMinutes = nextServiceItems.reduce((sum, item) => sum + item.durationSnapshot, 0);
       const nextTotalUnits = nextServiceItems.reduce((sum, item) => sum + item.capacityUnits, 0);
       const nextDate = req.body?.appointmentDate !== void 0 ? String(req.body.appointmentDate || "").trim() : record2.appointmentDate;
@@ -95530,6 +96366,15 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
       record2.slotStartTime = nextSlotStart;
       record2.slotEndTime = resolvedSlotEnd;
       record2.reservedSlots = nextReservedSlots;
+      if (nextAnnapurnaBundleSnap) {
+        record2.configVersion = nextAnnapurnaBundleSnap.configVersion;
+        record2.appliedServices = nextAnnapurnaBundleSnap.appliedServices;
+        record2.appliedMinutesPerPerson = nextAnnapurnaBundleSnap.minutesPerPerson;
+        record2.familyMemberCount = nextAnnapurnaBundleSnap.familyMemberCount;
+        record2.totalMinutes = nextTotalDurationMinutes;
+        record2.totalSlots = nextTotalUnits;
+        record2.totalTasks = nextAnnapurnaBundleSnap.totalTasks + resolvedNextServices.filter((svc) => !isAnnapurnaServiceCandidate(svc)).length;
+      }
       record2.remarks = nextRemarks;
       record2.assignedStaffId = nextStaffId;
       record2.assignedStaffName = nextStaffName;
@@ -96603,7 +97448,32 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
       }
       const baselineSlotUnits = getActiveUnitsForSlot(appointmentDate, requestedSlot.slotStartTime);
       const baselineDayUnits = getActiveUnitsForDay(appointmentDate);
-      const deltaUnits = 1;
+      const portalBaseSlotMinutes = Math.max(1, Number(dayInfo.slotDurationMinutes || resolveBaseSlotMinutes(settings)));
+      const portalIncludesAnnapurna = isAnnapurnaServiceCandidate(service);
+      let portalBundleSnap = null;
+      if (portalIncludesAnnapurna) {
+        const liveCfg = await loadLiveAnnapurnaBundleConfig();
+        const guard = validateAnnapurnaBookingTotals({
+          config: liveCfg,
+          familyMemberCount: clampFamilyMemberCount(req.body?.familyMemberCount),
+          selectedOptionalKeys: parseOptionalBundleKeys(req.body?.selectedOptionalBundleKeys),
+          clientTotalMinutes: req.body?.totalMinutes,
+          clientTotalTasks: req.body?.totalTasks,
+          clientMinutesPerPerson: req.body?.appliedMinutesPerPerson,
+          clientConfigVersion: req.body?.configVersion,
+          clientAppliedServiceKeys: Array.isArray(req.body?.appliedServices) ? req.body.appliedServices.map((a) => String(a?.key || "")) : req.body?.appliedServiceKeys,
+          baseSlotMinutes: portalBaseSlotMinutes
+        });
+        if (!guard.ok) {
+          return {
+            errorStatus: 422,
+            errorMessage: `Annapurna bundled services verification failed: ${guard.errors.join(" ")}`
+          };
+        }
+        portalBundleSnap = guard.expected;
+      }
+      const deltaUnits = portalBundleSnap ? Math.max(1, portalBundleSnap.totalSlots) : 1;
+      const portalTotalDurationMinutes = portalBundleSnap ? portalBundleSnap.totalMinutes : dayInfo.slotDurationMinutes;
       if (baselineDayUnits + deltaUnits > dayInfo.dailyCapacity || dayInfo.remainingCapacity <= 0) {
         return {
           errorStatus: 409,
@@ -96686,9 +97556,18 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
         appointmentDate,
         slotStartTime: requestedSlot.slotStartTime,
         slotEndTime: requestedSlot.slotEndTime,
-        slotDurationMinutes: dayInfo.slotDurationMinutes,
-        totalDurationMinutes: dayInfo.slotDurationMinutes,
+        slotDurationMinutes: portalTotalDurationMinutes,
+        totalDurationMinutes: portalTotalDurationMinutes,
         totalCapacityUnits: deltaUnits,
+        ...portalBundleSnap ? {
+          configVersion: portalBundleSnap.configVersion,
+          appliedServices: portalBundleSnap.appliedServices,
+          appliedMinutesPerPerson: portalBundleSnap.minutesPerPerson,
+          familyMemberCount: portalBundleSnap.familyMemberCount,
+          totalMinutes: portalTotalDurationMinutes,
+          totalSlots: deltaUnits,
+          totalTasks: portalBundleSnap.totalTasks
+        } : {},
         customerName,
         fatherOrHusbandName: fatherOrHusbandName || void 0,
         mobile: mobCheck.mobile,
@@ -104814,26 +105693,26 @@ var Phase08Store = class _Phase08Store {
     const p3 = this.phase03Store;
     if (channel === "EMAIL") {
       const integ = p3.apiIntegrations.find((i) => i.channel === "EMAIL_SMTP");
-      const ok12 = Boolean(process.env.SMTP_HOST && process.env.SMTP_USER) || Boolean(integ?.isConfigured);
+      const ok13 = Boolean(process.env.SMTP_HOST && process.env.SMTP_USER) || Boolean(integ?.isConfigured);
       return {
-        configured: ok12,
-        detail: ok12 ? `SMTP Gateway (${integ?.endpointOrHost || process.env.SMTP_HOST})` : "EMAIL_SMTP provider not configured (sandbox OTP preview active for testing)."
+        configured: ok13,
+        detail: ok13 ? `SMTP Gateway (${integ?.endpointOrHost || process.env.SMTP_HOST})` : "EMAIL_SMTP provider not configured (sandbox OTP preview active for testing)."
       };
     }
     if (channel === "WHATSAPP") {
       const integ = p3.apiIntegrations.find((i) => i.channel === "WHATSAPP");
-      const ok12 = Boolean(integ?.isConfigured);
+      const ok13 = Boolean(integ?.isConfigured);
       return {
-        configured: ok12,
-        detail: ok12 ? `WhatsApp Business API (${integ?.senderOrFrom})` : "WHATSAPP provider not configured (sandbox OTP preview active for testing)."
+        configured: ok13,
+        detail: ok13 ? `WhatsApp Business API (${integ?.senderOrFrom})` : "WHATSAPP provider not configured (sandbox OTP preview active for testing)."
       };
     }
     const smsInteg = p3.apiIntegrations.find((i) => i.channel === "SMS");
     const smsCfg = p3.getSmsGatewayConfig();
-    const ok11 = Boolean(smsCfg.apiKey) || Boolean(smsInteg?.isConfigured);
+    const ok12 = Boolean(smsCfg.apiKey) || Boolean(smsInteg?.isConfigured);
     return {
-      configured: ok11,
-      detail: ok11 ? `Fast2SMS Gateway (${smsCfg.senderId || "MUNCMP"} \xB7 ${smsCfg.route.toUpperCase()})` : "Fast2SMS gateway not configured (sandbox OTP preview active for non-production testing)."
+      configured: ok12,
+      detail: ok12 ? `Fast2SMS Gateway (${smsCfg.senderId || "MUNCMP"} \xB7 ${smsCfg.route.toUpperCase()})` : "Fast2SMS gateway not configured (sandbox OTP preview active for non-production testing)."
     };
   }
   checkPasswordAgainstHistory(userId, newPassword) {
@@ -109546,17 +110425,17 @@ var FirestoreBackupService = class {
     });
     const completedOp = await this.waitForOperationDone(initialOp);
     const verifiedStatus = await this.firestoreRest.getOperationStatus(completedOp.name);
-    const ok11 = Boolean(verifiedStatus.done) && !verifiedStatus.error;
+    const ok12 = Boolean(verifiedStatus.done) && !verifiedStatus.error;
     return {
       operationId: completedOp.name,
       sourceUri: params.inputUriPrefix,
       targetProjectId: params.targetProjectId,
       targetDatabaseId: params.targetDatabaseId || "(default)",
       verification: {
-        verified: ok11,
+        verified: ok12,
         operationDone: Boolean(verifiedStatus.done),
         checkedAt: (/* @__PURE__ */ new Date()).toISOString(),
-        detail: ok11 ? `Firestore managed import operation ${completedOp.name} verified complete.` : verifiedStatus.error?.message || "Firestore import verification failed."
+        detail: ok12 ? `Firestore managed import operation ${completedOp.name} verified complete.` : verifiedStatus.error?.message || "Firestore import verification failed."
       }
     };
   }
@@ -109767,8 +110646,8 @@ var StorageBackupService = class {
       });
       restoredFilesCount += 1;
       const meta = await this.gcs.getObjectMetadata(cleanTarget, entry.originalPath);
-      const ok11 = Boolean(meta) && !copied.isPublic && meta.size === entry.fileSizeBytes && (!entry.md5Hash || !meta.md5Hash || entry.md5Hash === meta.md5Hash);
-      if (ok11) {
+      const ok12 = Boolean(meta) && !copied.isPublic && meta.size === entry.fileSizeBytes && (!entry.md5Hash || !meta.md5Hash || entry.md5Hash === meta.md5Hash);
+      if (ok12) {
         verifiedFilesCount += 1;
       } else {
         failedFiles.push(entry.originalPath);
@@ -116453,363 +117332,372 @@ var AnnapurnaCalendarEngine = class {
   }
 };
 
-// shared/annapurnaTypes.ts
-var CASE_MANAGEMENT_DEFAULT_STATUSES = [
-  "New Application",
-  "Under Process",
-  "Under Further Verification",
-  "Document Verification Pending",
-  "Sent to Higher Authority",
-  "Approved",
-  "Rejected",
-  "Payment Pending",
-  "Payment Released",
-  "Disposed / Closed"
-];
-var ALL_ANNAPURNA_CASE_STATUSES = [
-  ...CASE_MANAGEMENT_DEFAULT_STATUSES,
-  "Draft",
-  "Submitted",
-  "Document Verification",
-  "Verified",
-  "Disbursed",
-  "Completed",
-  "On Hold"
-];
-var ALLOWED_ANNAPURNA_TRANSITIONS = {
-  // Legacy transitions preserved for existing test suites
-  Draft: ["Submitted", "Document Verification", "On Hold", "Rejected"],
-  Submitted: ["Document Verification", "Verified", "On Hold", "Rejected"],
-  "Document Verification": ["Verified", "Approved", "On Hold", "Rejected"],
-  Verified: ["Approved", "On Hold", "Rejected"],
-  Approved: [
-    "Payment Pending",
-    "Payment Released",
-    "Disposed / Closed",
-    "Disbursed",
-    "Completed",
-    "On Hold",
-    "Rejected"
-  ],
-  Disbursed: ["Disbursed", "Completed", "Disposed / Closed", "On Hold"],
-  "On Hold": ["Submitted", "Document Verification", "Verified", "Approved", "Rejected"],
-  Completed: [],
-  Rejected: [],
-  // Case Management workflow transitions
-  "New Application": [
-    "Under Process",
-    "Under Further Verification",
-    "Document Verification Pending",
-    "Sent to Higher Authority",
-    "Approved",
-    "Rejected",
-    "Disposed / Closed"
-  ],
-  "Under Process": [
-    "Under Further Verification",
-    "Document Verification Pending",
-    "Sent to Higher Authority",
-    "Approved",
-    "Rejected",
-    "Payment Pending",
-    "Disposed / Closed"
-  ],
-  "Under Further Verification": [
-    "Under Process",
-    "Document Verification Pending",
-    "Sent to Higher Authority",
-    "Approved",
-    "Rejected",
-    "Disposed / Closed"
-  ],
-  "Document Verification Pending": [
-    "Under Process",
-    "Under Further Verification",
-    "Sent to Higher Authority",
-    "Approved",
-    "Rejected",
-    "Disposed / Closed"
-  ],
-  "Sent to Higher Authority": [
-    "Under Further Verification",
-    "Document Verification Pending",
-    "Approved",
-    "Rejected",
-    "Payment Pending",
-    "Disposed / Closed"
-  ],
-  "Payment Pending": ["Payment Released", "Disposed / Closed"],
-  "Payment Released": ["Disposed / Closed"],
-  "Disposed / Closed": []
-};
-var ADMIN_MANAGER_ONLY_ANNAPURNA_STATUSES = /* @__PURE__ */ new Set([
-  "Approved",
-  "Payment Released",
-  "Disbursed",
-  "Completed",
-  "Disposed / Closed",
-  "Rejected"
-]);
-var CASE_MANAGEMENT_RATION_CATEGORIES = [
-  "PHH",
-  "AAY",
-  "SPHH",
-  "RKSY-I",
-  "RKSY-II"
-];
-var RATION_CARD_CATEGORIES = [
-  "PHH",
-  "AAY",
-  "SPHH",
-  "RKSY-I",
-  "RKSY-II",
-  "Annapurna",
-  "BPL"
-];
-var DEFAULT_ANNAPURNA_CHECKLIST = [
-  { key: "ration_card", label: "Valid Digital Ration Card", required: true, verified: false },
-  { key: "aadhaar_ekyc", label: "Aadhaar e-KYC Verification (Last 4 Only)", required: true, verified: false },
-  { key: "age_proof", label: "Eligibility & Identity Document Check", required: true, verified: false },
-  { key: "income_cert", label: "Head of Family / Address Verification", required: false, verified: false },
-  { key: "bank_passbook", label: "Supporting Portal Receipt / Acknowledgement", required: false, verified: false }
-];
-function maskRationCardNumber(raw) {
-  const clean = String(raw || "").trim();
-  if (!clean) return "";
-  if (clean.length <= 4) return clean;
-  return `${"X".repeat(Math.max(4, clean.length - 4))}${clean.slice(-4)}`;
+// shared/slotBookingEngine.ts
+function resolveParentCaseRefPrefix(hasAnnapurna) {
+  return hasAnnapurna ? "AN" : "AT";
 }
-var MERGED_WCD_SWM_DEPT_CODE = "WCD_SOCIAL_WELFARE_MAIL";
-var MERGED_WCD_SWM_DEPT_NAME = "Women & Child Department / Social Welfare Mail";
-function isWcdSocialWelfareDepartment(value) {
-  const clean = String(value || "").trim();
-  if (!clean) return false;
-  const upper = clean.toUpperCase();
-  const normalizedCode = upper.replace(/[^A-Z0-9]+/g, "_").replace(/^_|_$/g, "");
-  if (normalizedCode === "WCD" || normalizedCode === "SOCIAL_WELFARE_MAIL" || normalizedCode === MERGED_WCD_SWM_DEPT_CODE) {
-    return true;
+var SERVICE_CONFIGS_COLLECTION2 = "serviceConfigs";
+var DAILY_SLOTS_COLLECTION = "dailySlots";
+var MAX_FAMILY_MEMBERS = 25;
+var MAX_SERVICE_DURATION_MINUTES = 480;
+function formatParentCaseId(sequence, prefix = "AT") {
+  return formatUniversalRef(prefix, sequence);
+}
+function buildSequentialSubCaseIds(parentCaseId, memberCount) {
+  const count = Math.max(1, Math.min(MAX_FAMILY_MEMBERS, Math.trunc(memberCount || 1)));
+  return Array.from({ length: count }, (_, idx) => `${parentCaseId}-M${idx + 1}`);
+}
+function normalizeUniversalServiceConfig(serviceId, raw, fallback) {
+  const cleanId = String(serviceId || fallback?.id || "").trim();
+  const isAnnapurna = cleanId === ANNAPURNA_SERVICE_CONFIG_ID || isAnnapurnaServiceCandidate({ serviceId: cleanId, name: fallback?.name });
+  if (isAnnapurna && (!raw || typeof raw !== "object")) {
+    const def = createDefaultAnnapurnaServiceConfig();
+    const activeSum = def.bundledServices.filter((s2) => s2.active !== false).reduce((acc, s2) => acc + s2.minutes, 0);
+    return {
+      id: ANNAPURNA_SERVICE_CONFIG_ID,
+      name: def.name,
+      category: "Annapurna Yojana",
+      isBundled: true,
+      durationMinutes: Math.max(1, activeSum),
+      departmentEmail: def.departmentEmail,
+      linkedCaseTrackingRefs: def.linkedCaseTrackingRefs || [],
+      version: def.version,
+      updatedAt: def.updatedAt,
+      updatedBy: def.updatedBy,
+      bundledServices: def.bundledServices
+    };
   }
-  const lower = clean.toLowerCase().replace(/\s+/g, " ");
-  return lower === "women & child development" || lower === "women and child development" || lower === "social welfare mail" || lower === "women & child department / social welfare mail" || lower === "women and child department / social welfare mail";
-}
-function isWbsedclDepartment(value) {
-  const clean = String(value || "").trim();
-  if (!clean) return false;
-  const upper = clean.toUpperCase();
-  const normalizedCode = upper.replace(/[^A-Z0-9]+/g, "_").replace(/^_|_$/g, "");
-  if (normalizedCode === "WBSEDCL") return true;
-  const lower = clean.toLowerCase().replace(/\s+/g, " ");
-  return lower.includes("wbsedcl") || lower.includes("electricity office");
-}
-function filterSelectableAnnapurnaPortalDepartments(departments) {
-  const list = Array.isArray(departments) ? departments : [];
-  return list.filter(
-    (d) => d && d.active !== false && !d.archivedAt && !isWbsedclDepartment(d.code) && !isWbsedclDepartment(d.name)
+  const obj = raw && typeof raw === "object" ? raw : {};
+  const rawBundled = Array.isArray(obj.bundledServices) ? obj.bundledServices : void 0;
+  const bundledServices = rawBundled ? normalizeBundledServices(rawBundled) : Array.isArray(fallback?.bundledServices) ? normalizeBundledServices(fallback.bundledServices) : [];
+  const isBundled = typeof obj.isBundled === "boolean" ? obj.isBundled : bundledServices.length > 0 || Boolean(fallback?.isBundled) || isAnnapurna;
+  const activeBundledMinutes = bundledServices.filter((b) => b.active !== false).reduce((sum, b) => sum + Math.max(1, Math.round(b.minutes)), 0);
+  const rawDuration = Number(obj.durationMinutes ?? obj.minutes ?? fallback?.durationMinutes);
+  const durationMinutes = isBundled && bundledServices.length > 0 ? Math.max(1, activeBundledMinutes || rawDuration || 10) : Math.max(
+    1,
+    Math.min(
+      MAX_SERVICE_DURATION_MINUTES,
+      Math.round(Number.isFinite(rawDuration) && rawDuration > 0 ? rawDuration : 15)
+    )
   );
-}
-function normalizePortalDepartmentScope(scope) {
-  const upper = String(scope || "").trim().toUpperCase();
-  if (!upper) return "";
-  if (isWcdSocialWelfareDepartment(upper)) {
-    return MERGED_WCD_SWM_DEPT_CODE;
+  const versionRaw = Number(obj.version ?? fallback?.version ?? 1);
+  const version = Number.isFinite(versionRaw) && versionRaw >= 1 ? Math.trunc(versionRaw) : 1;
+  let updatedAt = typeof fallback?.updatedAt === "string" && fallback.updatedAt ? fallback.updatedAt : "2026-04-01T00:00:00.000Z";
+  const rawUpdated = obj.updatedAt;
+  if (typeof rawUpdated === "string" && rawUpdated.trim()) {
+    updatedAt = rawUpdated.trim();
+  } else if (rawUpdated && typeof rawUpdated === "object" && "toDate" in rawUpdated && typeof rawUpdated.toDate === "function") {
+    updatedAt = rawUpdated.toDate().toISOString();
   }
-  return upper;
-}
-function mergeWcdAndSocialWelfareDepartments(departments, nowIso = (/* @__PURE__ */ new Date()).toISOString()) {
-  const list = Array.isArray(departments) ? departments : [];
-  const matching = list.filter(
-    (d) => isWcdSocialWelfareDepartment(d.code) || isWcdSocialWelfareDepartment(d.name)
-  );
-  if (matching.length === 0) {
-    return { departments: [...list], changed: false };
-  }
-  const alreadySingleCanonical = matching.length === 1 && String(matching[0].code || "").trim().toUpperCase() === MERGED_WCD_SWM_DEPT_CODE && String(matching[0].name || "").trim() === MERGED_WCD_SWM_DEPT_NAME;
-  if (alreadySingleCanonical) {
-    return { departments: [...list], changed: false };
-  }
-  const contactMethods = [];
-  const seenMethods = /* @__PURE__ */ new Set();
-  for (const d of matching) {
-    for (const m of d.contactMethods || []) {
-      const cleanM = String(m || "").trim();
-      if (cleanM && !seenMethods.has(cleanM.toLowerCase())) {
-        seenMethods.add(cleanM.toLowerCase());
-        contactMethods.push(cleanM);
-      }
-    }
-  }
-  for (const defM of [
-    "Official Email",
-    "Department Portal",
-    "District Office Mail",
-    "Block Office Submission"
-  ]) {
-    if (!seenMethods.has(defM.toLowerCase())) {
-      seenMethods.add(defM.toLowerCase());
-      contactMethods.push(defM);
-    }
-  }
-  const existingCanonical = matching.find(
-    (d) => String(d.code || "").trim().toUpperCase() === MERGED_WCD_SWM_DEPT_CODE
-  );
-  const firstInterval = matching.find(
-    (d) => d.defaultFollowUpIntervalDays !== null && d.defaultFollowUpIntervalDays !== void 0
-  )?.defaultFollowUpIntervalDays ?? 10;
-  const firstEmail = matching.map((d) => String(d.defaultRecipientEmail || "").trim()).find(Boolean) || "";
-  const anyActive = matching.some((d) => d.active !== false && !d.archivedAt);
-  const minDisplayOrder = matching.reduce(
-    (min, d) => Math.min(min, Number(d.displayOrder) || 999),
-    999
-  );
-  const mergedEntry = {
-    ...existingCanonical || matching[0],
-    code: MERGED_WCD_SWM_DEPT_CODE,
-    name: MERGED_WCD_SWM_DEPT_NAME,
-    contactMethods,
-    defaultFollowUpIntervalDays: firstInterval,
-    ...firstEmail ? { defaultRecipientEmail: firstEmail } : {},
-    active: anyActive,
-    archivedAt: anyActive ? null : matching[0]?.archivedAt || nowIso,
-    displayOrder: minDisplayOrder === 999 ? 5 : minDisplayOrder,
-    updatedAt: nowIso
+  return {
+    id: cleanId || ANNAPURNA_SERVICE_CONFIG_ID,
+    name: typeof obj.name === "string" && obj.name.trim() ? obj.name.trim().slice(0, 120) : fallback?.name || cleanId,
+    category: typeof obj.category === "string" && obj.category.trim() ? obj.category.trim().slice(0, 80) : fallback?.category,
+    isBundled,
+    durationMinutes,
+    departmentEmail: typeof obj.departmentEmail === "string" ? obj.departmentEmail.trim().slice(0, 160) : fallback?.departmentEmail,
+    linkedCaseTrackingRefs: Array.isArray(obj.linkedCaseTrackingRefs) ? Array.from(
+      new Set(
+        obj.linkedCaseTrackingRefs.map((r) => String(r || "").trim().slice(0, 120)).filter(Boolean)
+      )
+    ).slice(0, 30) : fallback?.linkedCaseTrackingRefs,
+    version,
+    updatedAt,
+    updatedBy: typeof obj.updatedBy === "string" && obj.updatedBy.trim() ? obj.updatedBy.trim().slice(0, 80) : fallback?.updatedBy,
+    bundledServices
   };
-  let inserted = false;
-  const nextList = [];
-  for (const d of list) {
-    if (isWcdSocialWelfareDepartment(d.code) || isWcdSocialWelfareDepartment(d.name)) {
-      if (!inserted) {
-        nextList.push(mergedEntry);
-        inserted = true;
-      }
-    } else {
-      nextList.push(d);
-    }
+}
+function resolveLiveServiceConfig(service, configMap, fallbackDurationMinutes = 15) {
+  const getDoc = (key) => configMap instanceof Map ? configMap.get(key) : configMap[key];
+  if (isAnnapurnaServiceCandidate(service)) {
+    const annDoc = getDoc(ANNAPURNA_SERVICE_CONFIG_ID) || getDoc(service.serviceId);
+    if (annDoc) return annDoc;
+    return normalizeUniversalServiceConfig(ANNAPURNA_SERVICE_CONFIG_ID, null, {
+      name: service.name || "Annapurna Yojana Case Registration",
+      category: service.categoryName
+    });
   }
-  return { departments: nextList, changed: true };
+  const direct = getDoc(service.serviceId) || (service.serviceCode ? getDoc(service.serviceCode) : void 0);
+  if (direct) return direct;
+  const fallbackDur = Math.max(
+    1,
+    Math.min(
+      MAX_SERVICE_DURATION_MINUTES,
+      Math.round(
+        Number(service.durationMinutes || service.estimatedMinutes || fallbackDurationMinutes || 15)
+      )
+    )
+  );
+  return {
+    id: service.serviceId,
+    name: service.name,
+    category: service.categoryName,
+    isBundled: false,
+    durationMinutes: fallbackDur,
+    version: 1,
+    updatedAt: "2026-04-01T00:00:00.000Z",
+    updatedBy: "SYSTEM",
+    bundledServices: []
+  };
 }
-function createDefaultAnnapurnaDepartments() {
-  const now = "2026-04-01T00:00:00.000Z";
-  return [
-    {
-      code: "CMO",
-      name: "CMO",
-      contactMethods: ["CMO Portal", "Official Email", "Physical Grievance"],
-      defaultFollowUpIntervalDays: 7,
-      active: true,
-      displayOrder: 1,
-      updatedAt: now
-    },
-    {
-      code: "MLA",
-      name: "MLA",
-      contactMethods: ["MLA Office Letter", "In Person", "Email"],
-      defaultFollowUpIntervalDays: 7,
-      active: true,
-      displayOrder: 2,
-      updatedAt: now
-    },
-    {
-      code: "CPGRAMS",
-      name: "CPGRAMS",
-      contactMethods: ["CPGRAMS Online Portal"],
-      defaultFollowUpIntervalDays: 15,
-      active: true,
-      displayOrder: 3,
-      updatedAt: now
-    },
-    {
-      code: "RTI_FILE",
-      name: "RTI File",
-      contactMethods: ["RTI Online Portal", "Registered Post / Speed Post"],
-      defaultFollowUpIntervalDays: 30,
-      active: true,
-      displayOrder: 4,
-      updatedAt: now
-    },
-    {
-      code: MERGED_WCD_SWM_DEPT_CODE,
-      name: MERGED_WCD_SWM_DEPT_NAME,
-      contactMethods: [
-        "Official Email",
-        "Department Portal",
-        "District Office Mail",
-        "Block Office Submission"
-      ],
-      defaultFollowUpIntervalDays: 10,
-      defaultRecipientEmail: "",
-      active: true,
-      displayOrder: 5,
-      updatedAt: now
-    },
-    {
-      code: "OTHER",
-      name: "Other",
-      contactMethods: ["Admin Listed Channel", "Official Portal", "Written Application"],
-      defaultFollowUpIntervalDays: 7,
-      isOtherType: true,
-      otherSubOptions: ["BDO Office Desk", "SDO Office Desk", "DM Grievance Cell", "Food & Supplies Inspector"],
-      active: true,
-      displayOrder: 6,
-      updatedAt: now
-    }
-  ];
-}
-function createDefaultAnnapurnaStatuses() {
-  const now = "2026-04-01T00:00:00.000Z";
-  return CASE_MANAGEMENT_DEFAULT_STATUSES.map((label, index) => ({
-    code: label.toUpperCase().replace(/[^A-Z0-9]+/g, "_").replace(/^_|_$/g, ""),
-    label,
-    displayOrder: index + 1,
-    isDefault: label === "New Application",
-    isTerminal: label === "Disposed / Closed",
-    isRejected: label === "Rejected",
-    allowsReappeal: label === "Rejected",
-    requiresConfirmation: label === "Approved" || label === "Payment Released",
-    requiresApprovalPermission: label === "Approved" || label === "Payment Released" || label === "Disposed / Closed" || label === "Rejected",
-    active: true,
-    updatedAt: now
+function sanitizeFamilyMembers(params) {
+  const primaryName = String(params.primaryApplicantName || "Primary Applicant").trim().slice(0, 120);
+  const primaryMobile = String(params.primaryMobile || "").replace(/\D/g, "").slice(-10) || void 0;
+  if (params.familyMode === "SELF_ONLY") {
+    const first = params.members?.[0];
+    return [
+      {
+        memberIndex: 1,
+        name: String(first?.name || primaryName || "Primary Applicant").trim().slice(0, 120),
+        relation: "Self",
+        mobile: first?.mobile ? String(first.mobile).replace(/\D/g, "").slice(-10) || void 0 : primaryMobile,
+        serviceIds: Array.isArray(first?.serviceIds) && first.serviceIds.length > 0 ? first.serviceIds : void 0,
+        selectedOptionalBundleKeys: first?.selectedOptionalBundleKeys
+      }
+    ];
+  }
+  const incoming = Array.isArray(params.members) ? params.members.slice(0, MAX_FAMILY_MEMBERS) : [];
+  if (incoming.length === 0) {
+    return [
+      { memberIndex: 1, name: primaryName, relation: "Self", mobile: primaryMobile },
+      { memberIndex: 2, name: "Family Member 2", relation: "Spouse" }
+    ];
+  }
+  return incoming.map((m, idx) => ({
+    memberIndex: idx + 1,
+    name: String(m.name || (idx === 0 ? primaryName : `Family Member ${idx + 1}`)).trim().slice(0, 120),
+    relation: String(m.relation || (idx === 0 ? "Self" : "Other")).trim().slice(0, 40),
+    mobile: m.mobile ? String(m.mobile).replace(/\D/g, "").slice(-10) || void 0 : idx === 0 ? primaryMobile : void 0,
+    serviceIds: Array.isArray(m.serviceIds) && m.serviceIds.length > 0 ? Array.from(new Set(m.serviceIds.map((s2) => String(s2 || "").trim()).filter(Boolean))) : void 0,
+    selectedOptionalBundleKeys: Array.isArray(m.selectedOptionalBundleKeys) ? m.selectedOptionalBundleKeys.map((k) => String(k || "").trim().toLowerCase()).filter(Boolean) : void 0
   }));
 }
-function createDefaultAnnapurnaSettings() {
-  const now = "2026-04-01T00:00:00.000Z";
+function computeFamilyBookingPlan(params) {
+  const sanitizedMembers = sanitizeFamilyMembers({
+    familyMode: params.familyMode,
+    primaryApplicantName: params.primaryApplicantName,
+    primaryMobile: params.primaryMobile,
+    members: params.members
+  });
+  const catalogById = /* @__PURE__ */ new Map();
+  for (const s2 of params.servicesCatalog) {
+    catalogById.set(s2.serviceId, s2);
+    if (s2.serviceCode) catalogById.set(s2.serviceCode, s2);
+  }
+  const subCaseIds = params.parentCaseId ? buildSequentialSubCaseIds(params.parentCaseId, sanitizedMembers.length) : sanitizedMembers.map((_, idx) => `PENDING-M${idx + 1}`);
+  const serviceConfigVersions = {};
+  let totalSubServiceTasks = 0;
+  let totalDurationMinutes = 0;
+  const memberRecords = sanitizedMembers.map((member, idx) => {
+    const effectiveServiceIds = member.serviceIds && member.serviceIds.length > 0 ? member.serviceIds : params.primaryServiceIds;
+    const effectiveOptionalKeys = member.selectedOptionalBundleKeys !== void 0 ? member.selectedOptionalBundleKeys : params.primarySelectedOptionalBundleKeys;
+    const breakdowns = effectiveServiceIds.map((sid) => {
+      const cat = catalogById.get(sid) || {
+        serviceId: sid,
+        name: sid === ANNAPURNA_SERVICE_CONFIG_ID ? "Annapurna Yojana Case Registration" : sid
+      };
+      const cfg = resolveLiveServiceConfig(
+        cat,
+        params.serviceConfigs,
+        params.fallbackDurationMinutes || 15
+      );
+      serviceConfigVersions[cfg.id] = cfg.version;
+      if (cfg.isBundled && cfg.bundledServices.length > 0) {
+        const calc = computeAnnapurnaBundleTotals({
+          config: {
+            id: ANNAPURNA_SERVICE_CONFIG_ID,
+            name: cfg.name,
+            departmentEmail: "",
+            version: cfg.version,
+            updatedAt: cfg.updatedAt,
+            bundledServices: cfg.bundledServices
+          },
+          familyMemberCount: 1,
+          selectedOptionalKeys: effectiveOptionalKeys,
+          baseSlotMinutes: Math.max(1, params.fallbackDurationMinutes || 15)
+        });
+        return {
+          serviceId: cat.serviceId,
+          serviceCode: cat.serviceCode,
+          name: cfg.name || cat.name,
+          isBundled: true,
+          configVersion: cfg.version,
+          minutes: calc.minutesPerPerson,
+          tasksCount: calc.appliedServices.length,
+          appliedBundledKeys: calc.appliedServices.map((a) => a.key),
+          appliedBundledLabels: calc.appliedServices.map((a) => a.label)
+        };
+      }
+      return {
+        serviceId: cat.serviceId,
+        serviceCode: cat.serviceCode,
+        name: cfg.name || cat.name,
+        isBundled: false,
+        configVersion: cfg.version,
+        minutes: cfg.durationMinutes,
+        tasksCount: 1
+      };
+    });
+    const memberTasks = breakdowns.reduce((s2, b) => s2 + b.tasksCount, 0);
+    const memberMinutes = breakdowns.reduce((s2, b) => s2 + b.minutes, 0);
+    totalSubServiceTasks += memberTasks;
+    totalDurationMinutes += memberMinutes;
+    return {
+      memberIndex: idx + 1,
+      subCaseId: subCaseIds[idx],
+      name: member.name,
+      relation: member.relation,
+      ...member.mobile ? { mobile: member.mobile } : {},
+      serviceIds: effectiveServiceIds,
+      ...effectiveOptionalKeys ? { selectedOptionalBundleKeys: effectiveOptionalKeys } : {},
+      services: breakdowns,
+      tasksCount: memberTasks,
+      durationMinutes: memberMinutes
+    };
+  });
+  const familyMemberCount = memberRecords.length;
+  const requiredSlots = familyMemberCount;
+  const appliedMinutesPerPerson = memberRecords[0]?.durationMinutes ?? (familyMemberCount > 0 ? Math.round(totalDurationMinutes / familyMemberCount) : 0);
   return {
-    rationCardMode: "OPTIONAL",
-    defaultServiceCharge: null,
-    defaultGovtFee: null,
-    departments: createDefaultAnnapurnaDepartments(),
-    statuses: createDefaultAnnapurnaStatuses(),
-    calendar: {
-      weeklyOffDays: [0],
-      // Sunday full-day off
-      halfDayRules: {
-        5: {
-          enabled: true,
-          startTime: "09:00",
-          endTime: "13:00",
-          tiffinEnabled: false
-        }
-      },
-      holidays: [],
-      updatedAt: now,
-      updatedBy: "SYSTEM"
-    },
-    permissionMatrix: {
-      manageSettings: ["ADMIN"],
-      createCase: ["ADMIN", "MANAGER", "STAFF"],
-      editCase: ["ADMIN", "MANAGER", "STAFF"],
-      archiveCase: ["ADMIN", "MANAGER"],
-      createReference: ["ADMIN", "MANAGER", "STAFF"],
-      createFollowUp: ["ADMIN", "MANAGER", "STAFF"],
-      approveStatus: ["ADMIN", "MANAGER"],
-      duplicateOverride: ["ADMIN", "MANAGER"],
-      viewFullRationCard: ["ADMIN", "MANAGER"],
-      viewFamilyDetails: ["ADMIN", "MANAGER", "STAFF"],
-      bookAppointment: ["ADMIN", "MANAGER", "STAFF"],
-      viewAuditLogs: ["ADMIN", "MANAGER", "AUDITOR"]
-    },
-    updatedAt: now,
-    updatedBy: "SYSTEM"
+    familyMode: familyMemberCount > 1 ? "FAMILY" : params.familyMode,
+    familyMemberCount,
+    requiredSlots,
+    totalSubServiceTasks,
+    totalDurationMinutes,
+    appliedMinutesPerPerson,
+    serviceConfigVersions,
+    members: memberRecords
   };
+}
+function filterConsecutiveAvailableWindows(params) {
+  const n = Math.max(1, Math.min(MAX_FAMILY_MEMBERS, Math.trunc(params.requiredSlots || 1)));
+  const sorted = [...params.slots || []].sort(
+    (a, b) => parseTimeToMinutes(a.slotStartTime) - parseTimeToMinutes(b.slotStartTime)
+  );
+  const windows = [];
+  for (let i = 0; i <= sorted.length - n; i += 1) {
+    const slice = sorted.slice(i, i + n);
+    let valid = true;
+    for (let k = 0; k < slice.length; k += 1) {
+      const slot = slice[k];
+      if (!slot || slot.isBooked || slot.status === "BOOKED" || slot.status === "PAST" || slot.status === "CLOSED") {
+        valid = false;
+        break;
+      }
+      if (k > 0) {
+        const prevEnd = parseTimeToMinutes(slice[k - 1].slotEndTime);
+        const curStart = parseTimeToMinutes(slot.slotStartTime);
+        if (!Number.isFinite(prevEnd) || !Number.isFinite(curStart) || prevEnd !== curStart) {
+          valid = false;
+          break;
+        }
+      }
+    }
+    if (!valid) continue;
+    const first = slice[0];
+    const last = slice[slice.length - 1];
+    const windowDuration = slice.reduce((sum, s2) => {
+      const diff = parseTimeToMinutes(s2.slotEndTime) - parseTimeToMinutes(s2.slotStartTime);
+      return sum + (Number.isFinite(diff) && diff > 0 ? diff : 0);
+    }, 0);
+    const totalMinutes = typeof params.totalDurationMinutes === "number" && params.totalDurationMinutes > 0 ? Math.round(params.totalDurationMinutes) : windowDuration;
+    windows.push({
+      slotStartTime: first.slotStartTime,
+      slotEndTime: last.slotEndTime,
+      startTimeDisplay: formatTime12h(first.slotStartTime),
+      endTimeDisplay: formatTime12h(last.slotEndTime),
+      windowLabel: formatSlotRange12h(first.slotStartTime, last.slotEndTime),
+      session: first.session,
+      requiredSlots: n,
+      totalDurationMinutes: totalMinutes,
+      linkedSubSlots: slice
+    });
+  }
+  return windows;
+}
+function validateServiceConfigUpdatePayload(serviceId, input) {
+  if (!serviceId || !/^[A-Za-z0-9_-]{2,80}$/.test(serviceId.trim())) {
+    return { ok: false, error: "Valid serviceId is required." };
+  }
+  if (!input || typeof input !== "object") {
+    return { ok: false, error: "Request payload must be an object." };
+  }
+  const obj = input;
+  const name = String(obj.name || serviceId).trim().slice(0, 120);
+  if (name.length < 2) {
+    return { ok: false, error: "Service name must be at least 2 characters." };
+  }
+  const isBundled = Boolean(obj.isBundled) || Array.isArray(obj.bundledServices);
+  const bundledServices = Array.isArray(obj.bundledServices) ? normalizeBundledServices(obj.bundledServices) : [];
+  const durationMinutes = Math.round(Number(obj.durationMinutes ?? obj.minutes));
+  if (!isBundled && (!Number.isFinite(durationMinutes) || durationMinutes < 1 || durationMinutes > MAX_SERVICE_DURATION_MINUTES)) {
+    return {
+      ok: false,
+      error: `durationMinutes must be a whole number between 1 and ${MAX_SERVICE_DURATION_MINUTES}.`
+    };
+  }
+  const activeSum = bundledServices.filter((b) => b.active !== false).reduce((sum, b) => sum + b.minutes, 0);
+  const finalMinutes = isBundled ? Math.max(1, activeSum || durationMinutes || 10) : durationMinutes;
+  const departmentEmail = String(obj.departmentEmail ?? "").trim().slice(0, 160);
+  if (departmentEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(departmentEmail)) {
+    return { ok: false, error: "Please provide a valid department email address." };
+  }
+  const linkedCaseTrackingRefs = Array.isArray(obj.linkedCaseTrackingRefs) ? Array.from(
+    new Set(
+      obj.linkedCaseTrackingRefs.map((r) => String(r || "").trim().slice(0, 120)).filter(Boolean)
+    )
+  ).slice(0, 30) : [];
+  return {
+    ok: true,
+    doc: {
+      id: serviceId.trim(),
+      name,
+      category: typeof obj.category === "string" ? obj.category.trim().slice(0, 80) : void 0,
+      isBundled,
+      durationMinutes: finalMinutes,
+      departmentEmail,
+      linkedCaseTrackingRefs,
+      bundledServices
+    }
+  };
+}
+function validateFamilyBookingPlanAgainstClient(params) {
+  const errors = [];
+  if (params.clientTotalDurationMinutes !== void 0 && params.clientTotalDurationMinutes !== null && params.clientTotalDurationMinutes !== "") {
+    const val = Math.round(Number(params.clientTotalDurationMinutes));
+    if (!Number.isFinite(val) || val !== params.expected.totalDurationMinutes) {
+      errors.push(
+        `totalDurationMinutes mismatch: received ${String(params.clientTotalDurationMinutes)}, expected ${params.expected.totalDurationMinutes}.`
+      );
+    }
+  }
+  if (params.clientTotalSubServiceTasks !== void 0 && params.clientTotalSubServiceTasks !== null && params.clientTotalSubServiceTasks !== "") {
+    const val = Math.trunc(Number(params.clientTotalSubServiceTasks));
+    if (!Number.isFinite(val) || val !== params.expected.totalSubServiceTasks) {
+      errors.push(
+        `totalSubServiceTasks mismatch: received ${String(params.clientTotalSubServiceTasks)}, expected ${params.expected.totalSubServiceTasks}.`
+      );
+    }
+  }
+  if (params.clientRequiredSlots !== void 0 && params.clientRequiredSlots !== null && params.clientRequiredSlots !== "") {
+    const val = Math.trunc(Number(params.clientRequiredSlots));
+    if (!Number.isFinite(val) || val !== params.expected.requiredSlots) {
+      errors.push(
+        `requiredSlots mismatch: received ${String(params.clientRequiredSlots)}, expected ${params.expected.requiredSlots}.`
+      );
+    }
+  }
+  if (params.clientServiceConfigVersions && typeof params.clientServiceConfigVersions === "object") {
+    const submitted = params.clientServiceConfigVersions;
+    for (const [sid, expectedVer] of Object.entries(params.expected.serviceConfigVersions)) {
+      if (submitted[sid] !== void 0 && Number(submitted[sid]) !== expectedVer) {
+        errors.push(
+          `configVersion mismatch for ${sid}: received ${String(submitted[sid])}, live version is ${expectedVer}.`
+        );
+      }
+    }
+  }
+  return { ok: errors.length === 0, errors };
 }
 
 // server/annapurnaStore.ts
@@ -116826,10 +117714,35 @@ var AnnapurnaStore = class {
     this.references = [];
     this.followUps = [];
     this.settings = createDefaultAnnapurnaSettings();
+    this.serviceConfig = createDefaultAnnapurnaServiceConfig();
+    this.serviceConfigs = {};
     this.auditLogs = [];
     this.caseCounter = 0;
     this.fyCounters = {};
+    this.parentCaseCounters = {};
+    this.universalParentRefCounters = {};
     this.atomicMutex = Promise.resolve();
+  }
+  getAllServiceConfigs() {
+    const out = { ...this.serviceConfigs };
+    out[ANNAPURNA_SERVICE_CONFIG_ID] = normalizeUniversalServiceConfig(
+      ANNAPURNA_SERVICE_CONFIG_ID,
+      this.serviceConfig
+    );
+    return out;
+  }
+  setServiceConfigDoc(doc) {
+    this.serviceConfigs[doc.id] = doc;
+    if (doc.id === ANNAPURNA_SERVICE_CONFIG_ID) {
+      this.serviceConfig = normalizeAnnapurnaServiceConfig(doc, createDefaultAnnapurnaServiceConfig());
+    }
+  }
+  nextParentCaseId(prefix = "AT") {
+    const raw = this.universalParentRefCounters[prefix];
+    const current = raw && /^\d+$/.test(raw) ? BigInt(raw) : 0n;
+    const nextSeq = current + 1n;
+    this.universalParentRefCounters[prefix] = nextSeq.toString();
+    return formatParentCaseId(nextSeq, prefix);
   }
   async runAtomic(fn) {
     const prev = this.atomicMutex;
@@ -117007,9 +117920,13 @@ var AnnapurnaStore = class {
       cases: JSON.parse(JSON.stringify(this.cases)),
       caseCounter: this.caseCounter,
       fyCounters: { ...this.fyCounters },
+      parentCaseCounters: { ...this.parentCaseCounters },
+      universalParentRefCounters: { ...this.universalParentRefCounters },
       references: JSON.parse(JSON.stringify(this.references)),
       followUps: JSON.parse(JSON.stringify(this.followUps)),
       settings: JSON.parse(JSON.stringify(this.settings)),
+      serviceConfig: JSON.parse(JSON.stringify(this.serviceConfig)),
+      serviceConfigs: JSON.parse(JSON.stringify(this.getAllServiceConfigs())),
       auditLogs: JSON.parse(JSON.stringify(this.auditLogs))
     };
   }
@@ -117059,6 +117976,39 @@ var AnnapurnaStore = class {
           ...snap.settings.permissionMatrix || {}
         }
       };
+    }
+    if (snap.serviceConfig && typeof snap.serviceConfig === "object") {
+      this.serviceConfig = normalizeAnnapurnaServiceConfig(
+        snap.serviceConfig,
+        createDefaultAnnapurnaServiceConfig()
+      );
+    }
+    if (snap.serviceConfigs && typeof snap.serviceConfigs === "object") {
+      for (const [id, rawDoc] of Object.entries(snap.serviceConfigs)) {
+        this.serviceConfigs[id] = normalizeUniversalServiceConfig(id, rawDoc);
+      }
+    }
+    if (snap.parentCaseCounters && typeof snap.parentCaseCounters === "object") {
+      for (const [fy, count] of Object.entries(snap.parentCaseCounters)) {
+        const n = Math.trunc(Number(count));
+        if (Number.isFinite(n) && n > 0) {
+          this.parentCaseCounters[fy] = opts?.exactRestore ? n : Math.max(this.parentCaseCounters[fy] ?? 0, n);
+        }
+      }
+    }
+    if (snap.universalParentRefCounters && typeof snap.universalParentRefCounters === "object") {
+      for (const [prefix, rawVal] of Object.entries(snap.universalParentRefCounters)) {
+        const str = String(rawVal ?? "").trim();
+        if (!/^\d+$/.test(str)) continue;
+        const incoming = BigInt(str);
+        if (opts?.exactRestore) {
+          this.universalParentRefCounters[prefix] = incoming.toString();
+        } else {
+          const curRaw = this.universalParentRefCounters[prefix];
+          const cur = curRaw && /^\d+$/.test(curRaw) ? BigInt(curRaw) : 0n;
+          this.universalParentRefCounters[prefix] = (incoming > cur ? incoming : cur).toString();
+        }
+      }
     }
     if (Array.isArray(snap.auditLogs)) {
       this.auditLogs = JSON.parse(JSON.stringify(snap.auditLogs));
@@ -117557,6 +118507,12 @@ function registerAnnapurnaRoutes(app, securityStore, annapurnaStore, requireAuth
         notes: `SLOT_CAPACITY_OVERRIDE actor=${actor.userId} role=${actor.role} caseId=${params.caseId} date=${appointmentDate} slot=${matchedSlot.slotStartTime} (${matchedSlot.label}) reason=${cleanSlotOverrideReason}`
       });
     }
+    const liveBundleConfig = annapurnaStore.serviceConfig || createDefaultAnnapurnaServiceConfig();
+    const bundleCalc = computeAnnapurnaBundleTotals({
+      config: liveBundleConfig,
+      familyMemberCount: 1,
+      baseSlotMinutes: Math.max(1, Number(slotsInfo.slotDurationMinutes || 15))
+    });
     const apptRecord = {
       id: erpStore.nextNumericId("appointment"),
       appointmentId: formattedAppointmentId,
@@ -117577,7 +118533,16 @@ function registerAnnapurnaRoutes(app, securityStore, annapurnaStore, requireAuth
       slotStartTimeDisplay: formatTime12h(matchedSlot.slotStartTime),
       slotEndTimeDisplay: formatTime12h(matchedSlot.slotEndTime),
       slotLabelDisplay: formatSlotRange12h(matchedSlot.slotStartTime, matchedSlot.slotEndTime),
-      slotDurationMinutes: slotsInfo.slotDurationMinutes,
+      slotDurationMinutes: bundleCalc.totalMinutes || slotsInfo.slotDurationMinutes,
+      totalDurationMinutes: bundleCalc.totalMinutes || slotsInfo.slotDurationMinutes,
+      totalCapacityUnits: Math.max(1, bundleCalc.totalSlots),
+      configVersion: bundleCalc.configVersion,
+      appliedServices: bundleCalc.appliedServices,
+      appliedMinutesPerPerson: bundleCalc.minutesPerPerson,
+      familyMemberCount: bundleCalc.familyMemberCount,
+      totalMinutes: bundleCalc.totalMinutes,
+      totalSlots: bundleCalc.totalSlots,
+      totalTasks: bundleCalc.totalTasks,
       customerName: params.beneficiaryName,
       fatherOrHusbandName: params.guardianName || void 0,
       mobile: mobile10,
@@ -120401,6 +121366,202 @@ function registerAnnapurnaRoutes(app, securityStore, annapurnaStore, requireAuth
     onPersistRuntime?.();
     return ok9(res, annapurnaStore.settings, "Annapurna module settings updated.");
   });
+  const loadLiveServiceConfig = async () => {
+    const db = !isTestRuntimeWithoutEmulator() ? getFirebaseAdminFirestore() : null;
+    if (db) {
+      try {
+        const snap = await db.collection(SERVICE_CONFIGS_COLLECTION).doc(ANNAPURNA_SERVICE_CONFIG_ID).get();
+        if (snap.exists) {
+          const normalized = normalizeAnnapurnaServiceConfig(
+            snap.data(),
+            annapurnaStore.serviceConfig || createDefaultAnnapurnaServiceConfig()
+          );
+          annapurnaStore.serviceConfig = normalized;
+          return normalized;
+        }
+      } catch (err) {
+        logSafeFirestoreSyncError("serviceConfigs/annapurna_yojana_case_registration read", err);
+      }
+    }
+    if (!annapurnaStore.serviceConfig) {
+      annapurnaStore.serviceConfig = createDefaultAnnapurnaServiceConfig();
+    }
+    return annapurnaStore.serviceConfig;
+  };
+  app.get(
+    `/api/public/service-configs/${ANNAPURNA_SERVICE_CONFIG_ID}`,
+    async (_req, res) => {
+      const cfg = await loadLiveServiceConfig();
+      res.setHeader("Cache-Control", "no-store");
+      return ok9(res, cfg);
+    }
+  );
+  app.get("/api/annapurna/service-config", requireAuth, async (_req, res) => {
+    const cfg = await loadLiveServiceConfig();
+    res.setHeader("Cache-Control", "no-store");
+    return ok9(res, cfg);
+  });
+  app.get("/api/annapurna/service-config/audit-logs", requireAuth, async (req, res) => {
+    const actor = req.authUser;
+    if (!hasMatrixPermission(actor, "manageSettings") && !hasMatrixPermission(actor, "viewAuditLogs")) {
+      return fail9(res, "Forbidden: Admin or Auditor access required to view bundle audit logs.", 403);
+    }
+    const db = !isTestRuntimeWithoutEmulator() ? getFirebaseAdminFirestore() : null;
+    if (db) {
+      try {
+        const snap = await db.collection(SERVICE_CONFIGS_COLLECTION).doc(ANNAPURNA_SERVICE_CONFIG_ID).collection("auditLogs").orderBy("version", "desc").limit(50).get();
+        if (!snap.empty) {
+          return ok9(
+            res,
+            snap.docs.map((d) => ({ auditId: d.id, ...d.data() }))
+          );
+        }
+      } catch (err) {
+        logSafeFirestoreSyncError("serviceConfigs auditLogs read", err);
+      }
+    }
+    const localLogs = annapurnaStore.auditLogs.filter((entry) => entry.action === "BUNDLE_CONFIG_UPDATED").slice(0, 50).map((entry) => ({
+      auditId: entry.auditId,
+      timestamp: entry.timestamp,
+      who: entry.actorUserId,
+      actorRole: entry.actorRole,
+      action: entry.action,
+      version: entry.afterValues?.version,
+      before: entry.beforeValues ?? null,
+      after: entry.afterValues ?? null,
+      note: entry.note
+    }));
+    return ok9(res, localLogs);
+  });
+  app.put("/api/annapurna/service-config", requireAuth, async (req, res) => {
+    const actor = req.authUser;
+    if (actor.role !== "ADMIN" && !securityStore.isMasterAdminUser(actor) && !hasMatrixPermission(actor, "manageSettings")) {
+      return fail9(res, "Forbidden: Only Admin can modify Annapurna bundled services.", 403);
+    }
+    const validation = validateAnnapurnaServiceConfigInput(req.body);
+    if (!validation.ok || !validation.bundledServices) {
+      return fail9(res, validation.error || "Invalid bundled services payload.", 422);
+    }
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    let savedDoc = null;
+    let auditEntryRecord = null;
+    await annapurnaStore.runAtomic(async () => {
+      const db = !isTestRuntimeWithoutEmulator() ? getFirebaseAdminFirestore() : null;
+      const currentMem = normalizeAnnapurnaServiceConfig(
+        annapurnaStore.serviceConfig,
+        createDefaultAnnapurnaServiceConfig()
+      );
+      if (db && typeof db.runTransaction === "function") {
+        let serverTimestampValue = nowIso;
+        try {
+          const fsMod = await import("firebase-admin/firestore");
+          if (fsMod?.FieldValue?.serverTimestamp) {
+            serverTimestampValue = fsMod.FieldValue.serverTimestamp();
+          }
+        } catch {
+          serverTimestampValue = nowIso;
+        }
+        const configRef = db.collection(SERVICE_CONFIGS_COLLECTION).doc(ANNAPURNA_SERVICE_CONFIG_ID);
+        await db.runTransaction(async (tx) => {
+          const existingSnap = await tx.get(configRef);
+          const beforeDoc = existingSnap.exists ? normalizeAnnapurnaServiceConfig(existingSnap.data(), currentMem) : currentMem;
+          const nextVersion = Math.max(1, Math.trunc(Number(beforeDoc.version || 0))) + 1;
+          const afterDoc = {
+            id: ANNAPURNA_SERVICE_CONFIG_ID,
+            name: validation.name || beforeDoc.name,
+            departmentEmail: validation.departmentEmail ?? beforeDoc.departmentEmail,
+            linkedCaseTrackingRefs: validation.linkedCaseTrackingRefs ?? beforeDoc.linkedCaseTrackingRefs ?? [],
+            version: nextVersion,
+            updatedAt: nowIso,
+            updatedBy: actor.userId,
+            bundledServices: validation.bundledServices
+          };
+          const auditId = `BND-V${nextVersion}-${Date.now()}`;
+          const auditRef = configRef.collection("auditLogs").doc(auditId);
+          auditEntryRecord = {
+            auditId,
+            timestamp: nowIso,
+            who: actor.userId,
+            actorRole: actor.role,
+            action: "BUNDLE_CONFIG_UPDATED",
+            version: nextVersion,
+            before: beforeDoc,
+            after: afterDoc,
+            note: sanitizeText(String(req.body?.note || "")).trim().slice(0, 240) || `Admin ${actor.userId} saved & synced bundled services v${nextVersion} (${afterDoc.bundledServices.length} item(s))`
+          };
+          tx.set(configRef, {
+            ...stripUndefinedDeep(afterDoc),
+            updatedAt: serverTimestampValue
+          });
+          tx.set(auditRef, {
+            ...stripUndefinedDeep(auditEntryRecord),
+            createdAt: serverTimestampValue
+          });
+          savedDoc = afterDoc;
+        });
+        if (savedDoc) {
+          const committed = savedDoc;
+          const beforeAudit = auditEntryRecord;
+          annapurnaStore.serviceConfig = committed;
+          annapurnaStore.appendAuditLog({
+            auditId: String(beforeAudit.auditId),
+            timestamp: nowIso,
+            actorUserId: actor.userId,
+            actorRole: actor.role,
+            action: "BUNDLE_CONFIG_UPDATED",
+            beforeValues: beforeAudit.before,
+            afterValues: beforeAudit.after,
+            note: String(beforeAudit.note || "")
+          });
+        }
+      } else {
+        const beforeDoc = structuredClone(currentMem);
+        const nextVersion = Math.max(1, Math.trunc(Number(beforeDoc.version || 0))) + 1;
+        const afterDoc = {
+          id: ANNAPURNA_SERVICE_CONFIG_ID,
+          name: validation.name || beforeDoc.name,
+          departmentEmail: validation.departmentEmail ?? beforeDoc.departmentEmail,
+          linkedCaseTrackingRefs: validation.linkedCaseTrackingRefs ?? beforeDoc.linkedCaseTrackingRefs ?? [],
+          version: nextVersion,
+          updatedAt: nowIso,
+          updatedBy: actor.userId,
+          bundledServices: validation.bundledServices
+        };
+        const auditId = `BND-V${nextVersion}-${Date.now()}`;
+        const note = sanitizeText(String(req.body?.note || "")).trim().slice(0, 240) || `Admin ${actor.userId} saved & synced bundled services v${nextVersion} (${afterDoc.bundledServices.length} item(s))`;
+        annapurnaStore.serviceConfig = afterDoc;
+        annapurnaStore.appendAuditLog({
+          auditId,
+          timestamp: nowIso,
+          actorUserId: actor.userId,
+          actorRole: actor.role,
+          action: "BUNDLE_CONFIG_UPDATED",
+          beforeValues: beforeDoc,
+          afterValues: afterDoc,
+          note
+        });
+        auditEntryRecord = {
+          auditId,
+          timestamp: nowIso,
+          who: actor.userId,
+          actorRole: actor.role,
+          action: "BUNDLE_CONFIG_UPDATED",
+          version: nextVersion,
+          before: beforeDoc,
+          after: afterDoc,
+          note
+        };
+        savedDoc = afterDoc;
+      }
+    });
+    await persistAuxSettingsIfPossible();
+    onPersistRuntime?.();
+    return ok9(
+      res,
+      savedDoc,
+      `Bundled services saved & synced (v${savedDoc.version}).`
+    );
+  });
   app.patch("/api/annapurna/settings/departments", requireAuth, async (req, res) => {
     const actor = req.authUser;
     if (!hasMatrixPermission(actor, "manageSettings")) {
@@ -121075,6 +122236,644 @@ function registerAnnapurnaRoutes(app, securityStore, annapurnaStore, requireAuth
     const caseId = typeof req.query.caseId === "string" ? req.query.caseId.trim() : "";
     const logs = annapurnaStore.auditLogs.filter((l) => !caseId || l.caseId === caseId).slice(0, 300);
     return ok9(res, logs);
+  });
+}
+
+// server/slotBookingRoutes.ts
+function ok10(res, data, message2 = "OK", status = 200) {
+  return res.status(status).json({
+    success: true,
+    message: message2,
+    data,
+    meta: { timestamp: (/* @__PURE__ */ new Date()).toISOString() }
+  });
+}
+function fail10(res, message2, status = 400, code, extra) {
+  return res.status(status).json({
+    success: false,
+    message: message2,
+    data: code || extra ? { ...code ? { code } : {}, ...extra || {} } : null,
+    meta: { timestamp: (/* @__PURE__ */ new Date()).toISOString() }
+  });
+}
+function getTodayIstDate2(now = /* @__PURE__ */ new Date()) {
+  const ist = new Date(now.getTime() + 330 * 60 * 1e3);
+  return ist.toISOString().slice(0, 10);
+}
+function getCurrentIstMinutes2(now = /* @__PURE__ */ new Date()) {
+  const ist = new Date(now.getTime() + 330 * 60 * 1e3);
+  return ist.getUTCHours() * 60 + ist.getUTCMinutes();
+}
+function isValidIsoDate2(val) {
+  return /^\d{4}-\d{2}-\d{2}$/.test(val);
+}
+function getDayOfWeekIst2(dateStr) {
+  const [y, m, d] = dateStr.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+}
+function registerSlotBookingRoutes(app, options) {
+  const { securityStore, erpStore, phase03Store, annapurnaStore, requireAuth, onPersistRuntime } = options;
+  const getDb = () => !isTestRuntimeWithoutEmulator() ? getFirebaseAdminFirestore() : null;
+  const loadAllLiveServiceConfigs = async () => {
+    const configs = annapurnaStore.getAllServiceConfigs();
+    const db = getDb();
+    if (db) {
+      try {
+        const snap = await db.collection(SERVICE_CONFIGS_COLLECTION2).limit(200).get();
+        snap.docs.forEach((d) => {
+          const data = d.data();
+          const normalized = normalizeUniversalServiceConfig(d.id, data);
+          configs[d.id] = normalized;
+          annapurnaStore.setServiceConfigDoc(normalized);
+        });
+      } catch (err) {
+        logSafeFirestoreSyncError("serviceConfigs list read", err);
+      }
+    }
+    return configs;
+  };
+  const buildBaseDailySlotsDoc = (dateStr, storedDoc) => {
+    const settings = erpStore.appointmentSettings;
+    const slotDurationMinutes = Math.max(
+      5,
+      Math.min(120, Math.round(Number(settings.slotDurationMinutes || 15)))
+    );
+    const startTime = normalizeTimeTo24h(settings.startTime) || DEFAULT_OFFICE_START_TIME;
+    const endTime = normalizeTimeTo24h(settings.endTime) || DEFAULT_OFFICE_END_TIME;
+    const lunchBreakEnabled = settings.lunchBreakEnabled !== false;
+    const lunchStartTime = normalizeTimeTo24h(settings.lunchStartTime || "") || DEFAULT_LUNCH_START_TIME;
+    const lunchEndTime = normalizeTimeTo24h(settings.lunchEndTime || "") || DEFAULT_LUNCH_END_TIME;
+    const rawSlots = generateOperatingDaySlots({
+      startTime,
+      endTime,
+      slotDurationMinutes,
+      lunchBreakEnabled,
+      lunchStartTime,
+      lunchEndTime
+    });
+    const todayIst = getTodayIstDate2();
+    const nowMinIst = getCurrentIstMinutes2();
+    const isPastDate = dateStr < todayIst;
+    const dayOfWeek = getDayOfWeekIst2(dateStr);
+    const workingDays = Array.isArray(settings.workingDays) ? settings.workingDays : [1, 2, 3, 4, 5, 6];
+    const isWorkingDay = workingDays.includes(dayOfWeek);
+    const holiday = (erpStore.appointmentSettings.holidays || []).find(
+      (h) => h.date === dateStr && h.isClosed
+    );
+    const isClosedDay = !isWorkingDay || Boolean(holiday);
+    const storedByKey = /* @__PURE__ */ new Map();
+    if (storedDoc && Array.isArray(storedDoc.slots)) {
+      for (const s2 of storedDoc.slots) {
+        if (s2?.slotStartTime) storedByKey.set(s2.slotStartTime, s2);
+      }
+    }
+    const bookedByKey = /* @__PURE__ */ new Map();
+    for (const appt of erpStore.appointments) {
+      if (appt.appointmentDate !== dateStr) continue;
+      if (appt.status === "Cancelled" || appt.status === "Rescheduled") continue;
+      const reserved = Array.isArray(appt.reservedSlots) && appt.reservedSlots.length > 0 ? appt.reservedSlots : [appt.slotStartTime];
+      reserved.forEach((slotTime, idx) => {
+        const clean = normalizeTimeTo24h(slotTime) || slotTime;
+        if (!clean) return;
+        bookedByKey.set(clean, {
+          parentCaseId: appt.parentCaseId || appt.appointmentId,
+          subCaseId: appt.subCaseIds?.[idx] || `${appt.parentCaseId || appt.appointmentId}-M${idx + 1}`,
+          memberIndex: idx + 1,
+          appointmentId: appt.appointmentId,
+          serviceId: appt.serviceId
+        });
+      });
+    }
+    const slots = rawSlots.map((raw) => {
+      const fromDb = storedByKey.get(raw.slotStartTime);
+      const fromAppt = bookedByKey.get(raw.slotStartTime);
+      const isBooked = Boolean(fromDb?.isBooked || fromAppt);
+      const startMin = parseTimeToMinutes(raw.slotStartTime);
+      const minAdv = Math.max(0, Number(settings.minAdvanceBookingMinutes ?? 30));
+      let status = "AVAILABLE";
+      if (isBooked) status = "BOOKED";
+      else if (isPastDate || dateStr === todayIst && startMin < nowMinIst + minAdv) status = "PAST";
+      else if (isClosedDay) status = "CLOSED";
+      return {
+        slotKey: raw.slotStartTime,
+        slotStartTime: raw.slotStartTime,
+        slotEndTime: raw.slotEndTime,
+        label: raw.label,
+        session: raw.session,
+        isBooked,
+        status,
+        parentCaseId: fromDb?.parentCaseId ?? fromAppt?.parentCaseId ?? null,
+        subCaseId: fromDb?.subCaseId ?? fromAppt?.subCaseId ?? null,
+        memberIndex: fromDb?.memberIndex ?? fromAppt?.memberIndex ?? null,
+        appointmentId: fromDb?.appointmentId ?? fromAppt?.appointmentId ?? null,
+        serviceId: fromDb?.serviceId ?? fromAppt?.serviceId ?? null,
+        bookedAt: fromDb?.bookedAt ?? null
+      };
+    });
+    return {
+      date: dateStr,
+      slotDurationMinutes,
+      startTime,
+      endTime,
+      lunchBreakEnabled,
+      lunchStartTime,
+      lunchEndTime,
+      updatedAt: storedDoc?.updatedAt || (/* @__PURE__ */ new Date()).toISOString(),
+      slots
+    };
+  };
+  app.get("/api/public/service-configs", async (_req, res) => {
+    const configs = await loadAllLiveServiceConfigs();
+    res.setHeader("Cache-Control", "no-store");
+    return ok10(res, configs);
+  });
+  app.get("/api/public/service-configs/:serviceId", async (req, res) => {
+    const serviceId = sanitizeText(String(req.params.serviceId || "")).trim();
+    if (!serviceId) return fail10(res, "serviceId is required.", 400);
+    const configs = await loadAllLiveServiceConfigs();
+    if (configs[serviceId]) {
+      res.setHeader("Cache-Control", "no-store");
+      return ok10(res, configs[serviceId]);
+    }
+    const cat = erpStore.services.find((s2) => s2.serviceId === serviceId || s2.serviceCode === serviceId);
+    if (!cat) return fail10(res, `Service config "${serviceId}" not found.`, 404);
+    const defaultDoc = normalizeUniversalServiceConfig(serviceId, null, {
+      name: cat.name,
+      category: cat.categoryName,
+      durationMinutes: Number(
+        cat.durationMinutes || erpStore.appointmentSettings.slotDurationMinutes || 15
+      )
+    });
+    res.setHeader("Cache-Control", "no-store");
+    return ok10(res, defaultDoc);
+  });
+  app.put("/api/service-configs/:serviceId", requireAuth, async (req, res) => {
+    const actor = req.authUser;
+    if (actor.role !== "ADMIN" && !securityStore.isMasterAdminUser(actor)) {
+      return fail10(res, "Forbidden: Only Admin can modify live service configurations.", 403);
+    }
+    const serviceId = sanitizeText(String(req.params.serviceId || "")).trim();
+    const validation = validateServiceConfigUpdatePayload(serviceId, req.body);
+    if (!validation.ok || !validation.doc) {
+      return fail10(res, validation.error || "Invalid service config payload.", 422);
+    }
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    let savedDoc = null;
+    await annapurnaStore.runAtomic(async () => {
+      const db = getDb();
+      const existingMem = annapurnaStore.getAllServiceConfigs()[serviceId] || normalizeUniversalServiceConfig(serviceId, null, { name: validation.doc.name });
+      if (db && typeof db.runTransaction === "function") {
+        let serverTimestampValue = nowIso;
+        try {
+          const fsMod = await import("firebase-admin/firestore");
+          if (fsMod?.FieldValue?.serverTimestamp) {
+            serverTimestampValue = fsMod.FieldValue.serverTimestamp();
+          }
+        } catch {
+          serverTimestampValue = nowIso;
+        }
+        const configRef = db.collection(SERVICE_CONFIGS_COLLECTION2).doc(serviceId);
+        await db.runTransaction(async (tx) => {
+          const existingSnap = await tx.get(configRef);
+          const beforeDoc = existingSnap.exists ? normalizeUniversalServiceConfig(serviceId, existingSnap.data(), existingMem) : existingMem;
+          const nextVersion = Math.max(1, Math.trunc(Number(beforeDoc.version || 0))) + 1;
+          const afterDoc = {
+            ...validation.doc,
+            version: nextVersion,
+            updatedAt: nowIso,
+            updatedBy: actor.userId
+          };
+          const auditId = `SVC-V${nextVersion}-${Date.now()}`;
+          const auditRef = configRef.collection("auditLogs").doc(auditId);
+          tx.set(configRef, {
+            ...stripUndefinedDeep(afterDoc),
+            updatedAt: serverTimestampValue
+          });
+          tx.set(auditRef, {
+            auditId,
+            who: actor.userId,
+            actorRole: actor.role,
+            action: "SERVICE_CONFIG_UPDATED",
+            version: nextVersion,
+            before: stripUndefinedDeep(beforeDoc),
+            after: stripUndefinedDeep(afterDoc),
+            createdAt: serverTimestampValue
+          });
+          savedDoc = afterDoc;
+        });
+        if (savedDoc) {
+          const committed = savedDoc;
+          annapurnaStore.setServiceConfigDoc(committed);
+          if (committed.id === ANNAPURNA_SERVICE_CONFIG_ID) {
+            annapurnaStore.serviceConfig = normalizeAnnapurnaServiceConfig(committed);
+          }
+        }
+      } else {
+        const beforeDoc = structuredClone(existingMem);
+        const nextVersion = Math.max(1, Math.trunc(Number(beforeDoc.version || 0))) + 1;
+        const afterDoc = {
+          ...validation.doc,
+          version: nextVersion,
+          updatedAt: nowIso,
+          updatedBy: actor.userId
+        };
+        annapurnaStore.setServiceConfigDoc(afterDoc);
+        annapurnaStore.appendAuditLog({
+          auditId: `SVC-V${nextVersion}-${Date.now()}`,
+          timestamp: nowIso,
+          actorUserId: actor.userId,
+          actorRole: actor.role,
+          action: "BUNDLE_CONFIG_UPDATED",
+          beforeValues: beforeDoc,
+          afterValues: afterDoc,
+          note: `Admin ${actor.userId} updated ${afterDoc.name} to v${nextVersion} (${afterDoc.durationMinutes} min)`
+        });
+        savedDoc = afterDoc;
+      }
+    });
+    onPersistRuntime?.();
+    const out = savedDoc;
+    return ok10(res, out, `Service config synced (v${out.version}, ${out.durationMinutes} min).`);
+  });
+  const handleGetDailySlots = async (req, res) => {
+    const dateStr = sanitizeText(String(req.params.date || "")).trim();
+    if (!isValidIsoDate2(dateStr)) {
+      return fail10(res, "Valid date (YYYY-MM-DD) is required.", 422);
+    }
+    const db = getDb();
+    let storedDoc = null;
+    if (db) {
+      try {
+        const snap = await db.collection(DAILY_SLOTS_COLLECTION).doc(dateStr).get();
+        if (snap.exists) storedDoc = snap.data();
+      } catch (err) {
+        logSafeFirestoreSyncError(`dailySlots/${dateStr} read`, err);
+      }
+    }
+    const doc = buildBaseDailySlotsDoc(dateStr, storedDoc);
+    const requiredSlots = Math.max(1, Math.min(25, Math.trunc(Number(req.query.requiredSlots || 1))));
+    const totalDurationMinutes = req.query.totalDurationMinutes ? Math.max(1, Math.round(Number(req.query.totalDurationMinutes))) : void 0;
+    const consecutiveWindows = filterConsecutiveAvailableWindows({
+      slots: doc.slots,
+      requiredSlots,
+      totalDurationMinutes
+    });
+    res.setHeader("Cache-Control", "no-store");
+    return ok10(res, {
+      ...doc,
+      requiredSlots,
+      consecutiveWindows
+    });
+  };
+  app.get("/api/public/daily-slots/:date", handleGetDailySlots);
+  app.get("/api/daily-slots/:date", requireAuth, handleGetDailySlots);
+  const handleFamilyBooking = async (req, res, bookingSource) => {
+    const body = req.body ?? {};
+    const actor = req.authUser;
+    const appointmentDate = sanitizeText(String(body.appointmentDate || "")).trim();
+    if (!isValidIsoDate2(appointmentDate)) {
+      return fail10(res, "Valid appointmentDate (YYYY-MM-DD) is required.", 422);
+    }
+    const requestedStart = normalizeTimeTo24h(String(body.slotStartTime || ""));
+    if (!requestedStart) {
+      return fail10(res, "Valid slotStartTime (HH:mm or 12h AM/PM) is required.", 422);
+    }
+    const customerName = sanitizeText(String(body.customerName || "")).trim().slice(0, 120);
+    if (customerName.length < 2) {
+      return fail10(res, "Primary applicant name must be at least 2 characters.", 422);
+    }
+    const mobile = String(body.mobile || "").replace(/\D/g, "").slice(-10);
+    if (!/^[6-9]\d{9}$/.test(mobile)) {
+      return fail10(res, "Valid 10-digit Indian mobile number is required.", 422);
+    }
+    const rawServiceIds = Array.isArray(body.serviceIds) ? body.serviceIds.map((s2) => sanitizeText(String(s2 || "")).trim()).filter(Boolean) : body.serviceId ? [sanitizeText(String(body.serviceId)).trim()] : [];
+    const primaryServiceIds = Array.from(new Set(rawServiceIds));
+    if (primaryServiceIds.length === 0) {
+      return fail10(res, "At least one service must be selected.", 422);
+    }
+    const familyMode = body.familyMode === "FAMILY" || Array.isArray(body.familyMembers) && body.familyMembers.length > 1 ? "FAMILY" : "SELF_ONLY";
+    const rawMembers = Array.isArray(body.familyMembers) ? body.familyMembers : [];
+    const selectedOptionalBundleKeys = Array.isArray(body.selectedOptionalBundleKeys) ? body.selectedOptionalBundleKeys.map((k) => String(k || "").trim().toLowerCase()).filter(Boolean) : void 0;
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    const db = getDb();
+    let createdRecord = null;
+    let rejection = null;
+    await erpStore.runAppointmentAtomic(async () => {
+      await annapurnaStore.runAtomic(async () => {
+        const execBooking = async (liveConfigs, storedDailyDoc, allocateParentCaseId, commitDailySlots) => {
+          const plan = computeFamilyBookingPlan({
+            familyMode,
+            primaryApplicantName: customerName,
+            primaryMobile: mobile,
+            members: rawMembers,
+            primaryServiceIds,
+            primarySelectedOptionalBundleKeys: selectedOptionalBundleKeys,
+            servicesCatalog: erpStore.services,
+            serviceConfigs: liveConfigs,
+            fallbackDurationMinutes: Number(erpStore.appointmentSettings.slotDurationMinutes || 15)
+          });
+          const guard = validateFamilyBookingPlanAgainstClient({
+            expected: plan,
+            clientTotalDurationMinutes: body.totalDurationMinutes,
+            clientTotalSubServiceTasks: body.totalSubServiceTasks,
+            clientRequiredSlots: body.requiredSlots,
+            clientServiceConfigVersions: body.serviceConfigVersions
+          });
+          if (!guard.ok) {
+            rejection = {
+              status: 422,
+              code: "SERVICE_CONFIG_MISMATCH",
+              message: guard.errors.join(" "),
+              extra: {
+                errors: guard.errors,
+                expected: {
+                  requiredSlots: plan.requiredSlots,
+                  totalSubServiceTasks: plan.totalSubServiceTasks,
+                  totalDurationMinutes: plan.totalDurationMinutes,
+                  serviceConfigVersions: plan.serviceConfigVersions
+                }
+              }
+            };
+            return;
+          }
+          const dailyDoc = buildBaseDailySlotsDoc(appointmentDate, storedDailyDoc);
+          const availableWindows = filterConsecutiveAvailableWindows({
+            slots: dailyDoc.slots,
+            requiredSlots: plan.requiredSlots,
+            totalDurationMinutes: plan.totalDurationMinutes
+          });
+          const matchedWindow = availableWindows.find((w) => w.slotStartTime === requestedStart);
+          if (!matchedWindow) {
+            rejection = {
+              status: 409,
+              code: "CONSECUTIVE_SLOTS_UNAVAILABLE",
+              message: `Need ${plan.requiredSlots} consecutive free sub-slots starting at ${formatTime12h(requestedStart)}. Please pick an available window.`,
+              extra: {
+                requiredSlots: plan.requiredSlots,
+                availableWindows: availableWindows.slice(0, 12)
+              }
+            };
+            return;
+          }
+          const parentCaseId = await allocateParentCaseId();
+          const subCaseIds = buildSequentialSubCaseIds(parentCaseId, plan.familyMemberCount);
+          const linkedSlots = matchedWindow.linkedSubSlots;
+          const bookedSlotKeys = new Set(linkedSlots.map((s2) => s2.slotStartTime));
+          const updatedMembers = plan.members.map((m, idx) => {
+            const subSlot = linkedSlots[idx];
+            return {
+              ...m,
+              subCaseId: subCaseIds[idx],
+              slotStartTime: subSlot?.slotStartTime,
+              slotEndTime: subSlot?.slotEndTime,
+              slotLabel: subSlot?.label
+            };
+          });
+          const primarySvc = erpStore.services.find((s2) => s2.serviceId === primaryServiceIds[0]) || {
+            serviceId: primaryServiceIds[0],
+            serviceCode: primaryServiceIds[0],
+            name: liveConfigs[primaryServiceIds[0]]?.name || primaryServiceIds[0],
+            categoryName: liveConfigs[primaryServiceIds[0]]?.category || "General Services",
+            customerCharge: 0,
+            totalCustomerCharge: 0
+          };
+          const tokenAlloc = erpStore.allocateNextDailyToken(appointmentDate);
+          const trackingToken = generateToken(18);
+          const financialYear = phase03Store.docSequence.getCurrentFinancialYear();
+          const totalFee = primaryServiceIds.reduce((sum, sid) => {
+            const s2 = erpStore.services.find((x) => x.serviceId === sid);
+            return sum + Number(s2?.totalCustomerCharge ?? s2?.customerCharge ?? 0);
+          }, 0) * plan.familyMemberCount;
+          const hasAnnapurna = primaryServiceIds.some((sid) => {
+            const s2 = erpStore.services.find((x) => x.serviceId === sid);
+            return isAnnapurnaServiceCandidate(s2 || { serviceId: sid });
+          });
+          const annapurnaCfg = liveConfigs[ANNAPURNA_SERVICE_CONFIG_ID];
+          const apptRecord = {
+            id: erpStore.nextNumericId("appointment"),
+            appointmentId: parentCaseId,
+            parentCaseId,
+            subCaseIds,
+            familyMode: plan.familyMode,
+            familyMemberCount: plan.familyMemberCount,
+            familyMembers: updatedMembers,
+            requiredSlots: plan.requiredSlots,
+            totalSubServiceTasks: plan.totalSubServiceTasks,
+            serviceConfigVersions: plan.serviceConfigVersions,
+            financialYear,
+            tokenNumber: tokenAlloc.tokenNumber,
+            tokenSequence: tokenAlloc.tokenSequence,
+            bookingSource,
+            confirmationMode: erpStore.appointmentSettings.confirmationMode,
+            status: "Confirmed",
+            serviceId: primarySvc.serviceId,
+            serviceCode: primarySvc.serviceCode,
+            serviceName: primarySvc.name,
+            categoryName: primarySvc.categoryName,
+            estimatedCharge: totalFee,
+            totalFee,
+            totalServices: primaryServiceIds.length,
+            appointmentDate,
+            slotStartTime: matchedWindow.slotStartTime,
+            slotEndTime: matchedWindow.slotEndTime,
+            slotStartTimeDisplay: matchedWindow.startTimeDisplay,
+            slotEndTimeDisplay: matchedWindow.endTimeDisplay,
+            slotLabelDisplay: matchedWindow.windowLabel,
+            slotDurationMinutes: plan.totalDurationMinutes,
+            totalDurationMinutes: plan.totalDurationMinutes,
+            totalMinutes: plan.totalDurationMinutes,
+            totalCapacityUnits: plan.requiredSlots,
+            totalSlots: plan.requiredSlots,
+            totalTasks: plan.totalSubServiceTasks,
+            reservedSlots: linkedSlots.map((s2) => s2.slotStartTime),
+            appliedMinutesPerPerson: plan.appliedMinutesPerPerson,
+            configVersion: hasAnnapurna && annapurnaCfg ? annapurnaCfg.version : Object.values(plan.serviceConfigVersions)[0] ?? 1,
+            ...hasAnnapurna && updatedMembers[0]?.services.find((s2) => s2.isBundled) ? {
+              appliedServices: (annapurnaCfg?.bundledServices || []).filter((b) => b.active !== false).map((b) => ({
+                key: b.key,
+                label: b.label,
+                minutes: b.minutes,
+                locked: b.locked,
+                order: b.order
+              }))
+            } : {},
+            customerName,
+            fatherOrHusbandName: body.fatherOrHusbandName ? sanitizeText(String(body.fatherOrHusbandName)).trim().slice(0, 120) : void 0,
+            mobile,
+            remarks: body.remarks ? sanitizeText(String(body.remarks)).trim().slice(0, 300) : void 0,
+            otpVerified: bookingSource === "Admin Created Booking",
+            trackingTokenHash: sha256(trackingToken),
+            qrPayload: buildAppointmentQrUrl({
+              appUrl: resolveConfiguredAppBaseUrl(),
+              appointmentId: parentCaseId
+            }),
+            auditHistory: [
+              {
+                at: nowIso,
+                actorUserId: actor?.userId || "PUBLIC_PORTAL",
+                actorRole: actor?.role || "PUBLIC",
+                action: "BOOKED",
+                newValue: `${parentCaseId} \xB7 ${plan.familyMemberCount} member(s) \xB7 ${matchedWindow.windowLabel}`,
+                notes: `${plan.requiredSlots} linked consecutive sub-slot(s), ${plan.totalSubServiceTasks} task(s), ${plan.totalDurationMinutes} min`
+              }
+            ],
+            createdBy: actor?.userId || "PUBLIC_PORTAL",
+            createdAt: nowIso,
+            updatedAt: nowIso
+          };
+          const nextSlots = dailyDoc.slots.map((slot) => {
+            if (!bookedSlotKeys.has(slot.slotStartTime)) return slot;
+            const mIdx = linkedSlots.findIndex((ls) => ls.slotStartTime === slot.slotStartTime);
+            return {
+              ...slot,
+              isBooked: true,
+              status: "BOOKED",
+              parentCaseId,
+              subCaseId: subCaseIds[mIdx] || `${parentCaseId}-M${mIdx + 1}`,
+              memberIndex: mIdx + 1,
+              appointmentId: parentCaseId,
+              serviceId: primarySvc.serviceId,
+              bookedAt: nowIso
+            };
+          });
+          const nextDailyDoc = {
+            ...dailyDoc,
+            updatedAt: nowIso,
+            slots: nextSlots
+          };
+          if (commitDailySlots) {
+            commitDailySlots(nextDailyDoc, apptRecord);
+          }
+          createdRecord = apptRecord;
+        };
+        const hasAnnapurnaInRequest = primaryServiceIds.some((sid) => {
+          const cat = erpStore.services.find((s2) => s2.serviceId === sid);
+          return isAnnapurnaServiceCandidate(cat || { serviceId: sid });
+        }) || rawMembers.some(
+          (m) => (m.serviceIds || []).some((sid) => {
+            const cat = erpStore.services.find((s2) => s2.serviceId === sid);
+            return isAnnapurnaServiceCandidate(cat || { serviceId: sid });
+          })
+        );
+        const parentRefPrefix = resolveParentCaseRefPrefix(hasAnnapurnaInRequest);
+        const parentRefRecordType = parentRefPrefix === "AN" ? "ANNAPURNA_CASE" : "APPOINTMENT";
+        if (db && typeof db.runTransaction === "function") {
+          await db.runTransaction(async (tx) => {
+            const dailyRef = db.collection(DAILY_SLOTS_COLLECTION).doc(appointmentDate);
+            const dailySnap = await tx.get(dailyRef);
+            const storedDaily = dailySnap.exists ? dailySnap.data() : null;
+            const liveConfigs = annapurnaStore.getAllServiceConfigs();
+            const cfgIdsToRead = new Set(primaryServiceIds);
+            for (const sid of primaryServiceIds) {
+              const cat = erpStore.services.find((s2) => s2.serviceId === sid);
+              if (isAnnapurnaServiceCandidate(cat || { serviceId: sid })) {
+                cfgIdsToRead.add(ANNAPURNA_SERVICE_CONFIG_ID);
+              }
+            }
+            for (const m of rawMembers) {
+              for (const sid of m.serviceIds || []) {
+                cfgIdsToRead.add(sid);
+              }
+            }
+            for (const cfgId of cfgIdsToRead) {
+              const ref = db.collection(SERVICE_CONFIGS_COLLECTION2).doc(cfgId);
+              const snap = await tx.get(ref);
+              if (snap.exists) {
+                liveConfigs[cfgId] = normalizeUniversalServiceConfig(cfgId, snap.data());
+              }
+            }
+            const counterRef = db.collection(REF_COUNTERS_COLLECTION).doc(parentRefPrefix);
+            const counterSnap = await tx.get(counterRef);
+            const rawLastSerial = counterSnap.exists ? counterSnap.data()?.lastSerial : void 0;
+            let currentSerial = 0n;
+            if (rawLastSerial !== void 0 && rawLastSerial !== null) {
+              const serialStr = typeof rawLastSerial === "bigint" ? rawLastSerial.toString() : String(rawLastSerial).trim();
+              if (!/^\d+$/.test(serialStr)) {
+                throw new FirestorePersistenceError(
+                  `Corrupt universal reference counter for prefix "${parentRefPrefix}". Allocation aborted.`,
+                  500,
+                  "REFERENCE_COUNTER_CORRUPT"
+                );
+              }
+              currentSerial = BigInt(serialStr);
+            }
+            let nextSerialAllocated = currentSerial;
+            let allocatedParentRef = "";
+            await execBooking(
+              liveConfigs,
+              storedDaily,
+              async () => {
+                nextSerialAllocated = currentSerial + 1n;
+                allocatedParentRef = formatParentCaseId(nextSerialAllocated, parentRefPrefix);
+                return allocatedParentRef;
+              },
+              (nextDailyDoc, apptRecord) => {
+                const istParts = getAsiaKolkataTimestampParts(new Date(nowIso));
+                tx.set(
+                  counterRef,
+                  stripUndefinedDeep({
+                    prefix: parentRefPrefix,
+                    recordType: parentRefRecordType,
+                    lastSerial: nextSerialAllocated.toString(),
+                    lastReferenceNo: allocatedParentRef,
+                    gapless: false,
+                    updatedAtIst: istParts.isoIst,
+                    updatedAt: nowIso,
+                    ...actor?.userId ? { actorUserId: actor.userId } : {}
+                  })
+                );
+                tx.set(
+                  dailyRef,
+                  stripUndefinedDeep(nextDailyDoc)
+                );
+                tx.set(
+                  db.collection("appointments").doc(apptRecord.appointmentId),
+                  stripUndefinedDeep(apptRecord)
+                );
+              }
+            );
+          });
+        } else {
+          const liveConfigs = await loadAllLiveServiceConfigs();
+          await execBooking(
+            liveConfigs,
+            null,
+            async () => annapurnaStore.nextParentCaseId(parentRefPrefix)
+          );
+        }
+      });
+    });
+    if (rejection) {
+      const rej = rejection;
+      return fail10(res, rej.message, rej.status, rej.code, rej.extra);
+    }
+    if (!createdRecord) {
+      return fail10(res, "Failed to confirm family multi-slot booking.", 500);
+    }
+    const committedAppt = createdRecord;
+    erpStore.appointments.unshift(committedAppt);
+    onPersistRuntime?.();
+    const slip = {
+      ...committedAppt,
+      slotRangeIst: `${formatSlotRange12h(committedAppt.slotStartTime, committedAppt.slotEndTime)} IST`,
+      companyName: phase03Store.companyProfile.companyName || "MUN COMPUTER"
+    };
+    return ok10(
+      res,
+      { appointment: committedAppt, slip },
+      `Booking ${committedAppt.parentCaseId} confirmed with ${committedAppt.requiredSlots} linked consecutive sub-slot(s).`,
+      201
+    );
+  };
+  app.post("/api/public/appointments/family-book", async (req, res) => {
+    await handleFamilyBooking(req, res, "Public Online Booking");
+  });
+  app.post("/api/appointments/family-book", requireAuth, async (req, res) => {
+    const actor = req.authUser;
+    if (actor.role === "AUDITOR") {
+      return fail10(res, "Forbidden: Auditors cannot create bookings.", 403);
+    }
+    await handleFamilyBooking(req, res, "Admin Created Booking");
   });
 }
 
@@ -123552,7 +125351,7 @@ var UnifiedServicesStore = class {
 };
 
 // server/servicesRoutes.ts
-function ok10(res, data, message2 = "OK", status = 200, extraMeta) {
+function ok11(res, data, message2 = "OK", status = 200, extraMeta) {
   res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
   return res.status(status).json({
     success: true,
@@ -123564,7 +125363,7 @@ function ok10(res, data, message2 = "OK", status = 200, extraMeta) {
     }
   });
 }
-function fail10(res, message2, status = 400) {
+function fail11(res, message2, status = 400) {
   return res.status(status).json({
     success: false,
     message: message2,
@@ -123587,7 +125386,7 @@ function registerUnifiedServicesRoutes(app, unifiedStore, erp, resolveOptionalUs
       includeInternalCost: canSeeCost
     });
     const stats = unifiedStore.getStats({ includeOrders: Boolean(user && user.role !== "CUSTOMER") });
-    return ok10(res, {
+    return ok11(res, {
       categories,
       subcategories,
       services,
@@ -123610,16 +125409,16 @@ function registerUnifiedServicesRoutes(app, unifiedStore, erp, resolveOptionalUs
       list = list.filter((s2) => !s2.active);
     }
     const stats = unifiedStore.getStats({ includeOrders: Boolean(user && user.role !== "CUSTOMER") });
-    return ok10(res, list, "OK", 200, { stats, total: list.length });
+    return ok11(res, list, "OK", 200, { stats, total: list.length });
   });
   app.get("/api/services/:id", (req, res) => {
     const user = resolveOptionalUser(req);
     const canSeeCost = Boolean(user && ["ADMIN", "MANAGER", "AUDITOR"].includes(user.role));
     const svc = unifiedStore.getServiceById(decodeURIComponent(req.params.id), canSeeCost);
     if (!svc) {
-      return fail10(res, "Service not found.", 404);
+      return fail11(res, "Service not found.", 404);
     }
-    return ok10(res, svc);
+    return ok11(res, svc);
   });
   app.get("/api/stats", (req, res) => {
     const user = resolveOptionalUser(req);
@@ -123631,14 +125430,14 @@ function registerUnifiedServicesRoutes(app, unifiedStore, erp, resolveOptionalUs
       fromDate,
       toDate
     });
-    return ok10(res, stats);
+    return ok11(res, stats);
   });
   app.get("/api/slots", (req, res) => {
     const rawDate = typeof req.query.date === "string" ? req.query.date.trim() : "";
     const date = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : getTodayIstDate();
     const serviceId = typeof req.query.serviceId === "string" ? req.query.serviceId.trim() || void 0 : void 0;
     const result = generateSlotsForDate(erp, date, /* @__PURE__ */ new Date(), serviceId, true);
-    return ok10(res, {
+    return ok11(res, {
       ...result,
       availableSlots: result.slots.filter((s2) => s2.status === "AVAILABLE"),
       availableCount: result.slots.filter((s2) => s2.status === "AVAILABLE").length
@@ -127946,7 +129745,8 @@ data: ${JSON.stringify({ userId: actor.userId, role: actor.role, timestamp: (/* 
     {
       enableRateLimit,
       enforceTrackCaptcha: options.enforceTrackCaptcha,
-      rateLimitBackend: options.rateLimitBackend
+      rateLimitBackend: options.rateLimitBackend,
+      annapurnaStore
     }
   );
   registerFinanceRoutes(app, store, financeStore, requireAuth);
@@ -127996,6 +129796,14 @@ data: ${JSON.stringify({ userId: actor.userId, role: actor.role, timestamp: (/* 
     cscStore,
     phase03Store,
     phase08Store,
+    onPersistRuntime: () => persistRuntimeState()
+  });
+  registerSlotBookingRoutes(app, {
+    securityStore: store,
+    erpStore,
+    phase03Store,
+    annapurnaStore,
+    requireAuth,
     onPersistRuntime: () => persistRuntimeState()
   });
   registerLpgRoutes(app, lpgStore, erpStore, requireAuth);

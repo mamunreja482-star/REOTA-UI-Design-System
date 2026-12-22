@@ -159,6 +159,7 @@ import { CscStore } from './cscStore.js';
 import { registerCscRoutes } from './cscRoutes.js';
 import { AnnapurnaStore } from './annapurnaStore.js';
 import { registerAnnapurnaRoutes } from './annapurnaRoutes.js';
+import { registerSlotBookingRoutes } from './slotBookingRoutes.js';
 import { LpgStore } from './lpgStore.js';
 import { registerLpgRoutes } from './lpgRoutes.js';
 import { UnifiedServicesStore } from './servicesStore.js';
@@ -5152,6 +5153,7 @@ export function createApp(
       enableRateLimit,
       enforceTrackCaptcha: options.enforceTrackCaptcha,
       rateLimitBackend: options.rateLimitBackend,
+      annapurnaStore,
     }
   );
 
@@ -5217,6 +5219,18 @@ export function createApp(
     cscStore,
     phase03Store,
     phase08Store,
+    onPersistRuntime: () => persistRuntimeState(),
+  });
+
+  // ==========================================================================
+  // LIVE CONSECUTIVE SLOT AVAILABILITY & FAMILY MULTI-SLOT BOOKING ENGINE
+  // ==========================================================================
+  registerSlotBookingRoutes(app, {
+    securityStore: store,
+    erpStore,
+    phase03Store,
+    annapurnaStore,
+    requireAuth,
     onPersistRuntime: () => persistRuntimeState(),
   });
 

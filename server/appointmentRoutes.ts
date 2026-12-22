@@ -6,6 +6,18 @@ import QRCode from 'qrcode';
 import { SecurityStore } from './securityStore.js';
 import { Phase03Store } from './phase03Store.js';
 import { ErpStore } from './erpStore.js';
+import type { AnnapurnaStore } from './annapurnaStore.js';
+import {
+  ANNAPURNA_SERVICE_CONFIG_ID,
+  AnnapurnaServiceConfigDoc,
+  SERVICE_CONFIGS_COLLECTION,
+  clampFamilyMemberCount,
+  computeAnnapurnaBundleTotals,
+  createDefaultAnnapurnaServiceConfig,
+  isAnnapurnaServiceCandidate,
+  normalizeAnnapurnaServiceConfig,
+  validateAnnapurnaBookingTotals,
+} from '../shared/annapurnaTypes.js';
 import {
   AppointmentRecord,
   AppointmentSettings,
@@ -484,6 +496,26 @@ function buildConfirmationSlip(
     totalCapacityUnits,
     totalUnits: totalCapacityUnits,
     reservedSlots: resolveRecordReservedSlots(record),
+    ...(record.configVersion !== undefined ? { configVersion: record.configVersion } : {}),
+    ...(Array.isArray(record.appliedServices) ? { appliedServices: record.appliedServices } : {}),
+    ...(record.appliedMinutesPerPerson !== undefined
+      ? { appliedMinutesPerPerson: record.appliedMinutesPerPerson }
+      : {}),
+    ...(record.familyMemberCount !== undefined
+      ? { familyMemberCount: record.familyMemberCount }
+      : {}),
+    ...(record.totalMinutes !== undefined ? { totalMinutes: record.totalMinutes } : {}),
+    ...(record.totalSlots !== undefined ? { totalSlots: record.totalSlots } : {}),
+    ...(record.totalTasks !== undefined ? { totalTasks: record.totalTasks } : {}),
+    ...(record.parentCaseId ? { parentCaseId: record.parentCaseId } : {}),
+    ...(Array.isArray(record.subCaseIds) ? { subCaseIds: record.subCaseIds } : {}),
+    ...(record.familyMode ? { familyMode: record.familyMode } : {}),
+    ...(Array.isArray(record.familyMembers) ? { familyMembers: record.familyMembers } : {}),
+    ...(record.requiredSlots !== undefined ? { requiredSlots: record.requiredSlots } : {}),
+    ...(record.totalSubServiceTasks !== undefined
+      ? { totalSubServiceTasks: record.totalSubServiceTasks }
+      : {}),
+    ...(record.serviceConfigVersions ? { serviceConfigVersions: record.serviceConfigVersions } : {}),
     pastSlotOverride: Boolean(record.pastSlotOverride),
     pastSlotOverrideReason: record.pastSlotOverrideReason || null,
     overrideLabel: record.overrideLabel || (record.pastSlotOverride ? 'Admin Override / Past Slot' : record.capacityOverride ? 'Admin Override' : null),
@@ -565,6 +597,26 @@ function buildPublicConfirmationSlip(
     totalCapacityUnits: full.totalCapacityUnits,
     totalUnits: full.totalCapacityUnits,
     reservedSlots: full.reservedSlots,
+    ...(record.configVersion !== undefined ? { configVersion: record.configVersion } : {}),
+    ...(Array.isArray(record.appliedServices) ? { appliedServices: record.appliedServices } : {}),
+    ...(record.appliedMinutesPerPerson !== undefined
+      ? { appliedMinutesPerPerson: record.appliedMinutesPerPerson }
+      : {}),
+    ...(record.familyMemberCount !== undefined
+      ? { familyMemberCount: record.familyMemberCount }
+      : {}),
+    ...(record.totalMinutes !== undefined ? { totalMinutes: record.totalMinutes } : {}),
+    ...(record.totalSlots !== undefined ? { totalSlots: record.totalSlots } : {}),
+    ...(record.totalTasks !== undefined ? { totalTasks: record.totalTasks } : {}),
+    ...(record.parentCaseId ? { parentCaseId: record.parentCaseId } : {}),
+    ...(Array.isArray(record.subCaseIds) ? { subCaseIds: record.subCaseIds } : {}),
+    ...(record.familyMode ? { familyMode: record.familyMode } : {}),
+    ...(Array.isArray(record.familyMembers) ? { familyMembers: record.familyMembers } : {}),
+    ...(record.requiredSlots !== undefined ? { requiredSlots: record.requiredSlots } : {}),
+    ...(record.totalSubServiceTasks !== undefined
+      ? { totalSubServiceTasks: record.totalSubServiceTasks }
+      : {}),
+    ...(record.serviceConfigVersions ? { serviceConfigVersions: record.serviceConfigVersions } : {}),
     customerName: full.customerName,
     mobile: reveal ? record.mobile : maskMobile(record.mobile),
     mobileMasked: maskMobile(record.mobile),
@@ -1281,8 +1333,45 @@ export function registerAppointmentRoutes(
     enableRateLimit?: boolean;
     enforceTrackCaptcha?: boolean;
     rateLimitBackend?: RateLimitBackend;
+    annapurnaStore?: AnnapurnaStore;
   }
 ) {
+  const annapurnaStoreRef = rateLimitOptions?.annapurnaStore;
+  const loadLiveAnnapurnaBundleConfig = async (): Promise<AnnapurnaServiceConfigDoc> => {
+    const db = getPhase1Firestore();
+    if (db) {
+      try {
+        const snap = await db
+          .collection(SERVICE_CONFIGS_COLLECTION)
+          .doc(ANNAPURNA_SERVICE_CONFIG_ID)
+          .get();
+        if (snap.exists) {
+          const normalized = normalizeAnnapurnaServiceConfig(
+            snap.data(),
+            annapurnaStoreRef?.serviceConfig || createDefaultAnnapurnaServiceConfig()
+          );
+          if (annapurnaStoreRef) annapurnaStoreRef.serviceConfig = normalized;
+          return normalized;
+        }
+      } catch {
+        // Fall through to in-memory / default config
+      }
+    }
+    return annapurnaStoreRef?.serviceConfig || createDefaultAnnapurnaServiceConfig();
+  };
+  const parseOptionalBundleKeys = (raw: unknown): string[] | undefined => {
+    if (raw === undefined || raw === null || raw === '') return undefined;
+    if (Array.isArray(raw)) {
+      return raw.map((k) => sanitizeText(String(k || '')).trim().toLowerCase()).filter(Boolean);
+    }
+    if (typeof raw === 'string') {
+      return raw
+        .split(',')
+        .map((k) => sanitizeText(k).trim().toLowerCase())
+        .filter(Boolean);
+    }
+    return undefined;
+  };
   const publicOtpChallenges = new Map<string, PublicOtpChallengeRecord>();
   const verifiedBookingTokens = new Map<string, VerifiedBookingTokenRecord>();
   const mobileSendTimestamps = new Map<string, number[]>();
@@ -2471,24 +2560,46 @@ export function registerAppointmentRoutes(
     }
 
     const baseSlotMinutes = resolveBaseSlotMinutes(erp.appointmentSettings);
+    const reqFamilyMemberCount = clampFamilyMemberCount(req.query.familyMemberCount);
+    const reqOptionalKeys = parseOptionalBundleKeys(req.query.selectedOptionalBundleKeys);
+    const hasAnnapurnaSvc = requestedServiceIds.some((sid) => {
+      const s = erp.services.find((item) => item.serviceId === sid);
+      return isAnnapurnaServiceCandidate(s || { serviceId: sid });
+    });
+    const annapurnaBundle = hasAnnapurnaSvc
+      ? computeAnnapurnaBundleTotals({
+          config: await loadLiveAnnapurnaBundleConfig(),
+          familyMemberCount: reqFamilyMemberCount,
+          selectedOptionalKeys: reqOptionalKeys,
+          baseSlotMinutes,
+        })
+      : null;
+
     const totalDurationMinutes =
       requestedServiceIds.length > 0
-        ? requestedServiceIds.reduce(
-            (sum, sid) => sum + resolveServiceDurationMinutes(sid, erp.appointmentSettings),
-            0
-          )
+        ? requestedServiceIds.reduce((sum, sid) => {
+            const s = erp.services.find((item) => item.serviceId === sid);
+            if (annapurnaBundle && isAnnapurnaServiceCandidate(s || { serviceId: sid })) {
+              return sum + annapurnaBundle.totalMinutes;
+            }
+            return sum + resolveServiceDurationMinutes(sid, erp.appointmentSettings);
+          }, 0)
         : baseSlotMinutes;
     const requiredUnits =
       requestedServiceIds.length > 0
-        ? requestedServiceIds.reduce(
-            (sum, sid) =>
+        ? requestedServiceIds.reduce((sum, sid) => {
+            const s = erp.services.find((item) => item.serviceId === sid);
+            if (annapurnaBundle && isAnnapurnaServiceCandidate(s || { serviceId: sid })) {
+              return sum + Math.max(1, annapurnaBundle.totalSlots);
+            }
+            return (
               sum +
               calculateCapacityUnits(
                 resolveServiceDurationMinutes(sid, erp.appointmentSettings),
                 baseSlotMinutes
-              ),
-            0
-          )
+              )
+            );
+          }, 0)
         : 1;
 
     const slotInfo = generateSlotsForDate(
@@ -2720,6 +2831,42 @@ export function registerAppointmentRoutes(
     }
 
     const baseSlotMinutes = resolveBaseSlotMinutes(settings);
+    const reqFamilyMemberCount = clampFamilyMemberCount(req.body?.familyMemberCount);
+    const reqOptionalKeys = parseOptionalBundleKeys(req.body?.selectedOptionalBundleKeys);
+    const includesAnnapurna = resolvedServices.some((svc) => isAnnapurnaServiceCandidate(svc));
+    let annapurnaBundleSnap: ReturnType<typeof computeAnnapurnaBundleTotals> | null = null;
+    if (includesAnnapurna) {
+      const liveCfg = await loadLiveAnnapurnaBundleConfig();
+      const nonAnnapurnaMinutes = resolvedServices
+        .filter((svc) => !isAnnapurnaServiceCandidate(svc))
+        .reduce((sum, svc) => sum + resolveServiceDurationMinutes(svc.serviceId, settings), 0);
+      const nonAnnapurnaTasks = resolvedServices.filter((svc) => !isAnnapurnaServiceCandidate(svc)).length;
+      const guard = validateAnnapurnaBookingTotals({
+        config: liveCfg,
+        familyMemberCount: reqFamilyMemberCount,
+        selectedOptionalKeys: reqOptionalKeys,
+        clientTotalMinutes: req.body?.totalMinutes,
+        clientTotalTasks: req.body?.totalTasks,
+        clientMinutesPerPerson: req.body?.appliedMinutesPerPerson,
+        clientConfigVersion: req.body?.configVersion,
+        clientAppliedServiceKeys: Array.isArray(req.body?.appliedServices)
+          ? (req.body.appliedServices as Array<{ key?: unknown }>).map((a) => String(a?.key || ''))
+          : req.body?.appliedServiceKeys,
+        baseSlotMinutes,
+        extraServiceMinutes: nonAnnapurnaMinutes,
+        extraTaskCount: nonAnnapurnaTasks,
+      });
+      if (!guard.ok) {
+        return fail(
+          res,
+          `Annapurna bundled services verification failed: ${guard.errors.join(' ')}`,
+          422,
+          { code: 'ANNAPURNA_BUNDLE_MISMATCH', expectedVersion: guard.expected.configVersion }
+        );
+      }
+      annapurnaBundleSnap = guard.expected;
+    }
+
     const unifiedStore = req.app?.locals?.unifiedServicesStore;
     const serviceItems: AppointmentServiceItem[] = resolvedServices.map((svc, idx) => {
       const feeSnapshot = Number(
@@ -2728,8 +2875,13 @@ export function registerAppointmentRoutes(
           svc.customerCharge ??
           0
       );
-      const durationSnapshot = resolveServiceDurationMinutes(svc.serviceId, settings);
-      const capacityUnits = calculateCapacityUnits(durationSnapshot, baseSlotMinutes);
+      const isAnn = Boolean(annapurnaBundleSnap && isAnnapurnaServiceCandidate(svc));
+      const durationSnapshot = isAnn
+        ? annapurnaBundleSnap!.totalMinutes
+        : resolveServiceDurationMinutes(svc.serviceId, settings);
+      const capacityUnits = isAnn
+        ? Math.max(1, annapurnaBundleSnap!.totalSlots)
+        : calculateCapacityUnits(durationSnapshot, baseSlotMinutes);
       return {
         itemId: `item-${idx + 1}`,
         serviceId: svc.serviceId,
@@ -2745,6 +2897,10 @@ export function registerAppointmentRoutes(
     const totalFee = serviceItems.reduce((sum, item) => sum + item.feeSnapshot, 0);
     const totalDurationMinutes = serviceItems.reduce((sum, item) => sum + item.durationSnapshot, 0);
     const totalCapacityUnits = serviceItems.reduce((sum, item) => sum + item.capacityUnits, 0);
+    const computedTotalTasks = annapurnaBundleSnap
+      ? annapurnaBundleSnap.totalTasks +
+        resolvedServices.filter((svc) => !isAnnapurnaServiceCandidate(svc)).length
+      : undefined;
 
     const atomicResult = await erp.runAppointmentAtomic(async () => {
       const dayInfo = generateSlotsForDate(erp, appointmentDate, new Date(), service.serviceId, true, undefined, {
@@ -2930,6 +3086,17 @@ export function registerAppointmentRoutes(
         totalDurationMinutes,
         totalCapacityUnits,
         reservedSlots: deriveReservedSlots(slotAllocations),
+        ...(annapurnaBundleSnap
+          ? {
+              configVersion: annapurnaBundleSnap.configVersion,
+              appliedServices: annapurnaBundleSnap.appliedServices,
+              appliedMinutesPerPerson: annapurnaBundleSnap.minutesPerPerson,
+              familyMemberCount: annapurnaBundleSnap.familyMemberCount,
+              totalMinutes: totalDurationMinutes,
+              totalSlots: totalCapacityUnits,
+              totalTasks: computedTotalTasks,
+            }
+          : {}),
         customerName,
         fatherOrHusbandName: fatherOrHusbandName || undefined,
         mobile: mobCheck.mobile,
@@ -4607,24 +4774,45 @@ export function registerAppointmentRoutes(
     }
 
     const baseSlotMinutes = resolveBaseSlotMinutes(erp.appointmentSettings);
+    const reqFamilyMemberCount = clampFamilyMemberCount(req.query.familyMemberCount);
+    const reqOptionalKeys = parseOptionalBundleKeys(req.query.selectedOptionalBundleKeys);
+    const hasAnnapurnaSvc = requestedServiceIds.some((sid) => {
+      const s = erp.services.find((item) => item.serviceId === sid);
+      return isAnnapurnaServiceCandidate(s || { serviceId: sid });
+    });
+    const annapurnaBundle = hasAnnapurnaSvc
+      ? computeAnnapurnaBundleTotals({
+          config: annapurnaStoreRef?.serviceConfig || createDefaultAnnapurnaServiceConfig(),
+          familyMemberCount: reqFamilyMemberCount,
+          selectedOptionalKeys: reqOptionalKeys,
+          baseSlotMinutes,
+        })
+      : null;
     const totalDurationMinutes =
       requestedServiceIds.length > 0
-        ? requestedServiceIds.reduce(
-            (sum, sid) => sum + resolveServiceDurationMinutes(sid, erp.appointmentSettings),
-            0
-          )
+        ? requestedServiceIds.reduce((sum, sid) => {
+            const s = erp.services.find((item) => item.serviceId === sid);
+            if (annapurnaBundle && isAnnapurnaServiceCandidate(s || { serviceId: sid })) {
+              return sum + annapurnaBundle.totalMinutes;
+            }
+            return sum + resolveServiceDurationMinutes(sid, erp.appointmentSettings);
+          }, 0)
         : baseSlotMinutes;
     const requiredUnits =
       requestedServiceIds.length > 0
-        ? requestedServiceIds.reduce(
-            (sum, sid) =>
+        ? requestedServiceIds.reduce((sum, sid) => {
+            const s = erp.services.find((item) => item.serviceId === sid);
+            if (annapurnaBundle && isAnnapurnaServiceCandidate(s || { serviceId: sid })) {
+              return sum + Math.max(1, annapurnaBundle.totalSlots);
+            }
+            return (
               sum +
               calculateCapacityUnits(
                 resolveServiceDurationMinutes(sid, erp.appointmentSettings),
                 baseSlotMinutes
-              ),
-            0
-          )
+              )
+            );
+          }, 0)
         : 1;
 
     const slotInfo = generateSlotsForDate(
@@ -4955,6 +5143,42 @@ export function registerAppointmentRoutes(
     }
 
     const baseSlotMinutes = resolveBaseSlotMinutes(settings);
+    const reqFamilyMemberCount = clampFamilyMemberCount(req.body?.familyMemberCount);
+    const reqOptionalKeys = parseOptionalBundleKeys(req.body?.selectedOptionalBundleKeys);
+    const includesAnnapurna = resolvedServices.some((svc) => isAnnapurnaServiceCandidate(svc));
+    let annapurnaBundleSnap: ReturnType<typeof computeAnnapurnaBundleTotals> | null = null;
+    if (includesAnnapurna) {
+      const liveCfg = await loadLiveAnnapurnaBundleConfig();
+      const nonAnnapurnaMinutes = resolvedServices
+        .filter((svc) => !isAnnapurnaServiceCandidate(svc))
+        .reduce((sum, svc) => sum + resolveServiceDurationMinutes(svc.serviceId, settings), 0);
+      const nonAnnapurnaTasks = resolvedServices.filter((svc) => !isAnnapurnaServiceCandidate(svc)).length;
+      const guard = validateAnnapurnaBookingTotals({
+        config: liveCfg,
+        familyMemberCount: reqFamilyMemberCount,
+        selectedOptionalKeys: reqOptionalKeys,
+        clientTotalMinutes: req.body?.totalMinutes,
+        clientTotalTasks: req.body?.totalTasks,
+        clientMinutesPerPerson: req.body?.appliedMinutesPerPerson,
+        clientConfigVersion: req.body?.configVersion,
+        clientAppliedServiceKeys: Array.isArray(req.body?.appliedServices)
+          ? (req.body.appliedServices as Array<{ key?: unknown }>).map((a) => String(a?.key || ''))
+          : req.body?.appliedServiceKeys,
+        baseSlotMinutes,
+        extraServiceMinutes: nonAnnapurnaMinutes,
+        extraTaskCount: nonAnnapurnaTasks,
+      });
+      if (!guard.ok) {
+        return fail(
+          res,
+          `Annapurna bundled services verification failed: ${guard.errors.join(' ')}`,
+          422,
+          { code: 'ANNAPURNA_BUNDLE_MISMATCH', expectedVersion: guard.expected.configVersion }
+        );
+      }
+      annapurnaBundleSnap = guard.expected;
+    }
+
     const unifiedStore = req.app?.locals?.unifiedServicesStore;
     const serviceItems: AppointmentServiceItem[] = resolvedServices.map((svc, idx) => {
       const feeSnapshot = Number(
@@ -4963,8 +5187,13 @@ export function registerAppointmentRoutes(
           svc.customerCharge ??
           0
       );
-      const durationSnapshot = resolveServiceDurationMinutes(svc.serviceId, settings);
-      const capacityUnits = calculateCapacityUnits(durationSnapshot, baseSlotMinutes);
+      const isAnn = Boolean(annapurnaBundleSnap && isAnnapurnaServiceCandidate(svc));
+      const durationSnapshot = isAnn
+        ? annapurnaBundleSnap!.totalMinutes
+        : resolveServiceDurationMinutes(svc.serviceId, settings);
+      const capacityUnits = isAnn
+        ? Math.max(1, annapurnaBundleSnap!.totalSlots)
+        : calculateCapacityUnits(durationSnapshot, baseSlotMinutes);
       return {
         itemId: `item-${idx + 1}`,
         serviceId: svc.serviceId,
@@ -4980,6 +5209,10 @@ export function registerAppointmentRoutes(
     const totalFee = serviceItems.reduce((sum, item) => sum + item.feeSnapshot, 0);
     const totalDurationMinutes = serviceItems.reduce((sum, item) => sum + item.durationSnapshot, 0);
     const totalCapacityUnits = serviceItems.reduce((sum, item) => sum + item.capacityUnits, 0);
+    const computedTotalTasks = annapurnaBundleSnap
+      ? annapurnaBundleSnap.totalTasks +
+        resolvedServices.filter((svc) => !isAnnapurnaServiceCandidate(svc)).length
+      : undefined;
 
     const atomicRes = await erp.runAppointmentAtomic(async () => {
       const dayInfo = generateSlotsForDate(erp, appointmentDate, new Date(), service.serviceId, true, undefined, {
@@ -5208,6 +5441,17 @@ export function registerAppointmentRoutes(
         totalDurationMinutes,
         totalCapacityUnits: deltaUnits,
         reservedSlots,
+        ...(annapurnaBundleSnap
+          ? {
+              configVersion: annapurnaBundleSnap.configVersion,
+              appliedServices: annapurnaBundleSnap.appliedServices,
+              appliedMinutesPerPerson: annapurnaBundleSnap.minutesPerPerson,
+              familyMemberCount: annapurnaBundleSnap.familyMemberCount,
+              totalMinutes: totalDurationMinutes,
+              totalSlots: deltaUnits,
+              totalTasks: computedTotalTasks,
+            }
+          : {}),
         customerName,
         fatherOrHusbandName: fatherOrHusbandName || undefined,
         mobile: mobCheck.mobile,
@@ -5515,6 +5759,45 @@ export function registerAppointmentRoutes(
         };
       });
       const nextTotalFee = nextServiceItems.reduce((sum, item) => sum + item.feeSnapshot, 0);
+      let nextAnnapurnaBundleSnap: ReturnType<typeof computeAnnapurnaBundleTotals> | null = null;
+      const nextIncludesAnnapurna = resolvedNextServices.some((svc) => isAnnapurnaServiceCandidate(svc));
+      if (nextIncludesAnnapurna) {
+        const liveCfg = await loadLiveAnnapurnaBundleConfig();
+        const nextFamCount =
+          req.body?.familyMemberCount !== undefined
+            ? clampFamilyMemberCount(req.body.familyMemberCount)
+            : clampFamilyMemberCount(record.familyMemberCount ?? 1);
+        const nextOptKeys = parseOptionalBundleKeys(req.body?.selectedOptionalBundleKeys);
+        const nonAnnMins = resolvedNextServices
+          .filter((svc) => !isAnnapurnaServiceCandidate(svc))
+          .reduce((sum, svc) => sum + resolveServiceDurationMinutes(svc.serviceId, settings), 0);
+        const nonAnnTasks = resolvedNextServices.filter((svc) => !isAnnapurnaServiceCandidate(svc)).length;
+        const guard = validateAnnapurnaBookingTotals({
+          config: liveCfg,
+          familyMemberCount: nextFamCount,
+          selectedOptionalKeys: nextOptKeys,
+          clientTotalMinutes: req.body?.totalMinutes,
+          clientTotalTasks: req.body?.totalTasks,
+          clientMinutesPerPerson: req.body?.appliedMinutesPerPerson,
+          clientConfigVersion: req.body?.configVersion,
+          baseSlotMinutes,
+          extraServiceMinutes: nonAnnMins,
+          extraTaskCount: nonAnnTasks,
+        });
+        if (!guard.ok) {
+          return {
+            errorStatus: 422,
+            errorMessage: `Annapurna bundled services verification failed: ${guard.errors.join(' ')}`,
+          };
+        }
+        nextAnnapurnaBundleSnap = guard.expected;
+        for (let idx = 0; idx < nextServiceItems.length; idx += 1) {
+          if (isAnnapurnaServiceCandidate(resolvedNextServices[idx])) {
+            nextServiceItems[idx].durationSnapshot = nextAnnapurnaBundleSnap.totalMinutes;
+            nextServiceItems[idx].capacityUnits = Math.max(1, nextAnnapurnaBundleSnap.totalSlots);
+          }
+        }
+      }
       const nextTotalDurationMinutes = nextServiceItems.reduce((sum, item) => sum + item.durationSnapshot, 0);
       const nextTotalUnits = nextServiceItems.reduce((sum, item) => sum + item.capacityUnits, 0);
 
@@ -5761,6 +6044,17 @@ export function registerAppointmentRoutes(
       record.slotStartTime = nextSlotStart;
       record.slotEndTime = resolvedSlotEnd;
       record.reservedSlots = nextReservedSlots;
+      if (nextAnnapurnaBundleSnap) {
+        record.configVersion = nextAnnapurnaBundleSnap.configVersion;
+        record.appliedServices = nextAnnapurnaBundleSnap.appliedServices;
+        record.appliedMinutesPerPerson = nextAnnapurnaBundleSnap.minutesPerPerson;
+        record.familyMemberCount = nextAnnapurnaBundleSnap.familyMemberCount;
+        record.totalMinutes = nextTotalDurationMinutes;
+        record.totalSlots = nextTotalUnits;
+        record.totalTasks =
+          nextAnnapurnaBundleSnap.totalTasks +
+          resolvedNextServices.filter((svc) => !isAnnapurnaServiceCandidate(svc)).length;
+      }
       record.remarks = nextRemarks;
       record.assignedStaffId = nextStaffId;
       record.assignedStaffName = nextStaffName;
@@ -6977,7 +7271,36 @@ export function registerAppointmentRoutes(
       }
       const baselineSlotUnits = getActiveUnitsForSlot(appointmentDate, requestedSlot.slotStartTime);
       const baselineDayUnits = getActiveUnitsForDay(appointmentDate);
-      const deltaUnits = 1;
+      const portalBaseSlotMinutes = Math.max(1, Number(dayInfo.slotDurationMinutes || resolveBaseSlotMinutes(settings)));
+      const portalIncludesAnnapurna = isAnnapurnaServiceCandidate(service);
+      let portalBundleSnap: ReturnType<typeof computeAnnapurnaBundleTotals> | null = null;
+      if (portalIncludesAnnapurna) {
+        const liveCfg = await loadLiveAnnapurnaBundleConfig();
+        const guard = validateAnnapurnaBookingTotals({
+          config: liveCfg,
+          familyMemberCount: clampFamilyMemberCount(req.body?.familyMemberCount),
+          selectedOptionalKeys: parseOptionalBundleKeys(req.body?.selectedOptionalBundleKeys),
+          clientTotalMinutes: req.body?.totalMinutes,
+          clientTotalTasks: req.body?.totalTasks,
+          clientMinutesPerPerson: req.body?.appliedMinutesPerPerson,
+          clientConfigVersion: req.body?.configVersion,
+          clientAppliedServiceKeys: Array.isArray(req.body?.appliedServices)
+            ? (req.body.appliedServices as Array<{ key?: unknown }>).map((a) => String(a?.key || ''))
+            : req.body?.appliedServiceKeys,
+          baseSlotMinutes: portalBaseSlotMinutes,
+        });
+        if (!guard.ok) {
+          return {
+            errorStatus: 422,
+            errorMessage: `Annapurna bundled services verification failed: ${guard.errors.join(' ')}`,
+          };
+        }
+        portalBundleSnap = guard.expected;
+      }
+      const deltaUnits = portalBundleSnap ? Math.max(1, portalBundleSnap.totalSlots) : 1;
+      const portalTotalDurationMinutes = portalBundleSnap
+        ? portalBundleSnap.totalMinutes
+        : dayInfo.slotDurationMinutes;
 
       if (baselineDayUnits + deltaUnits > dayInfo.dailyCapacity || dayInfo.remainingCapacity <= 0) {
         return {
@@ -7073,9 +7396,20 @@ export function registerAppointmentRoutes(
         appointmentDate,
         slotStartTime: requestedSlot.slotStartTime,
         slotEndTime: requestedSlot.slotEndTime,
-        slotDurationMinutes: dayInfo.slotDurationMinutes,
-        totalDurationMinutes: dayInfo.slotDurationMinutes,
+        slotDurationMinutes: portalTotalDurationMinutes,
+        totalDurationMinutes: portalTotalDurationMinutes,
         totalCapacityUnits: deltaUnits,
+        ...(portalBundleSnap
+          ? {
+              configVersion: portalBundleSnap.configVersion,
+              appliedServices: portalBundleSnap.appliedServices,
+              appliedMinutesPerPerson: portalBundleSnap.minutesPerPerson,
+              familyMemberCount: portalBundleSnap.familyMemberCount,
+              totalMinutes: portalTotalDurationMinutes,
+              totalSlots: deltaUnits,
+              totalTasks: portalBundleSnap.totalTasks,
+            }
+          : {}),
         customerName,
         fatherOrHusbandName: fatherOrHusbandName || undefined,
         mobile: mobCheck.mobile,

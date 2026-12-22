@@ -35,6 +35,14 @@ import {
   synthesizeAppointmentServiceItems,
 } from '../../../shared/appointmentHelpers';
 import { saveCscDocumentToFirestore } from '../../services/cscFirestore';
+import { AnnapurnaBookingBundleCard } from '../../components/annapurna/AnnapurnaBookingBundleCard';
+import { subscribeAnnapurnaServiceConfig } from '../../services/annapurnaFirestore';
+import {
+  AnnapurnaServiceConfigDoc,
+  computeAnnapurnaBundleTotals,
+  createDefaultAnnapurnaServiceConfig,
+  isAnnapurnaServiceCandidate,
+} from '../../../shared/annapurnaTypes';
 import {
   downloadCloudAttachment,
   uploadAttachmentToFirebaseStorage,
@@ -86,8 +94,29 @@ export const CustomerPortalPage: React.FC<CustomerPortalPageProps> = ({
   const [bookSlotStart, setBookSlotStart] = useState('');
   const [bookRemarks, setBookRemarks] = useState('');
   const [bookSubmitting, setBookSubmitting] = useState(false);
+  const [annapurnaBundleConfig, setAnnapurnaBundleConfig] = useState<AnnapurnaServiceConfigDoc>(
+    () => createDefaultAnnapurnaServiceConfig()
+  );
+  const [annapurnaFamilyMembers, setAnnapurnaFamilyMembers] = useState(1);
+  const [annapurnaOptionalKeys, setAnnapurnaOptionalKeys] = useState<string[]>([]);
+  const annapurnaOptInitRef = useRef(false);
   const portalBookIdemRef = useRef<{ signature: string; key: string } | null>(null);
   const portalGrvIdemRef = useRef<{ signature: string; key: string } | null>(null);
+
+  useEffect(() => {
+    const unsub = subscribeAnnapurnaServiceConfig((liveCfg) => {
+      setAnnapurnaBundleConfig(liveCfg);
+      if (!annapurnaOptInitRef.current) {
+        annapurnaOptInitRef.current = true;
+        setAnnapurnaOptionalKeys(
+          liveCfg.bundledServices
+            .filter((item) => item.active && !item.locked)
+            .map((item) => item.key)
+        );
+      }
+    });
+    return () => unsub();
+  }, []);
 
   // Self-service Reschedule Modal
   const [reschedTarget, setReschedTarget] = useState<AppointmentRecord | null>(null);
@@ -203,6 +232,22 @@ export const CustomerPortalPage: React.FC<CustomerPortalPageProps> = ({
       .slice(0, 60);
   }, [availableServices, bookServiceSearch]);
 
+  const hasPortalAnnapurnaSelected = useMemo(() => {
+    return bookServiceIds.some((id) => {
+      const svc = availableServices.find((s) => s.serviceId === id);
+      return isAnnapurnaServiceCandidate(svc || { serviceId: id });
+    });
+  }, [bookServiceIds, availableServices]);
+
+  const portalAnnapurnaTotals = useMemo(() => {
+    return computeAnnapurnaBundleTotals({
+      config: annapurnaBundleConfig,
+      familyMemberCount: annapurnaFamilyMembers,
+      selectedOptionalKeys: annapurnaOptionalKeys,
+      baseSlotMinutes: Math.max(1, Number(mySettings?.slotDurationMinutes || 15)),
+    });
+  }, [annapurnaBundleConfig, annapurnaFamilyMembers, annapurnaOptionalKeys, mySettings?.slotDurationMinutes]);
+
   const loadBookSlots = useCallback(async (dateVal: string, svcIds: string[]) => {
     if (!dateVal || svcIds.length === 0) {
       setBookSlots(null);
@@ -211,7 +256,17 @@ export const CustomerPortalPage: React.FC<CustomerPortalPageProps> = ({
     setBookSlotsLoading(true);
     setBookSlotsError(null);
     try {
-      const res = await appointmentApi.getAdminSlots(dateVal, svcIds);
+      const res = await appointmentApi.getAdminSlots(
+        dateVal,
+        svcIds,
+        undefined,
+        hasPortalAnnapurnaSelected
+          ? {
+              familyMemberCount: annapurnaFamilyMembers,
+              selectedOptionalBundleKeys: annapurnaOptionalKeys,
+            }
+          : undefined
+      );
       setBookSlots(res.data);
       setBookSlotStart((prev) =>
         prev && res.data.slots.some((s) => s.slotStartTime === prev && s.status === 'AVAILABLE')
@@ -224,7 +279,7 @@ export const CustomerPortalPage: React.FC<CustomerPortalPageProps> = ({
     } finally {
       setBookSlotsLoading(false);
     }
-  }, []);
+  }, [hasPortalAnnapurnaSelected, annapurnaFamilyMembers, annapurnaOptionalKeys]);
 
   useEffect(() => {
     if (bookModalOpen && bookDate && bookServiceIds.length > 0) {
@@ -312,6 +367,17 @@ export const CustomerPortalPage: React.FC<CustomerPortalPageProps> = ({
         appointmentDate: bookDate,
         slotStartTime: bookSlotStart,
         remarks: bookRemarks.trim() || undefined,
+        ...(hasPortalAnnapurnaSelected
+          ? {
+              familyMemberCount: annapurnaFamilyMembers,
+              selectedOptionalBundleKeys: annapurnaOptionalKeys,
+              configVersion: portalAnnapurnaTotals.configVersion,
+              appliedMinutesPerPerson: portalAnnapurnaTotals.minutesPerPerson,
+              totalMinutes: portalAnnapurnaTotals.totalMinutes,
+              totalTasks: portalAnnapurnaTotals.totalTasks,
+              appliedServiceKeys: portalAnnapurnaTotals.appliedServices.map((s) => s.key),
+            }
+          : {}),
       };
       const sig = JSON.stringify(bookPayload);
       if (!portalBookIdemRef.current || portalBookIdemRef.current.signature !== sig) {
@@ -1034,6 +1100,26 @@ export const CustomerPortalPage: React.FC<CustomerPortalPageProps> = ({
                 />
               </div>
             </div>
+
+            {hasPortalAnnapurnaSelected && (
+              <AnnapurnaBookingBundleCard
+                config={annapurnaBundleConfig}
+                totals={portalAnnapurnaTotals}
+                familyMemberCount={annapurnaFamilyMembers}
+                onFamilyMemberCountChange={(count) => {
+                  setAnnapurnaFamilyMembers(count);
+                  setBookSlotStart('');
+                }}
+                selectedOptionalKeys={annapurnaOptionalKeys}
+                onToggleOptionalKey={(key) => {
+                  setAnnapurnaOptionalKeys((prev) =>
+                    prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]
+                  );
+                  setBookSlotStart('');
+                }}
+                compact
+              />
+            )}
 
             {bookServiceIds.length > 0 && bookDate && (
               <div className="space-y-2">

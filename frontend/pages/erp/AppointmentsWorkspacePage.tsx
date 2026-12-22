@@ -41,6 +41,26 @@ import { triggerIsolatedA4Print } from '../../services/printAcknowledgement';
 import { erpApi } from '../../services/erpApi';
 import { SecurityApiError } from '../../services/securityApi';
 import { extractFriendlyErrorMessage } from '../../services/firebase';
+import { AnnapurnaBookingBundleCard } from '../../components/annapurna/AnnapurnaBookingBundleCard';
+import { subscribeAnnapurnaServiceConfig } from '../../services/annapurnaFirestore';
+import {
+  AnnapurnaServiceConfigDoc,
+  computeAnnapurnaBundleTotals,
+  createDefaultAnnapurnaServiceConfig,
+  isAnnapurnaServiceCandidate,
+} from '../../../shared/annapurnaTypes';
+import {
+  FamilyBookingMode,
+  FamilyMemberInput,
+  UniversalServiceConfigDoc,
+  computeFamilyBookingPlan,
+} from '../../../shared/slotBookingEngine';
+import { FamilyMemberSlotPanel } from '../../components/booking/FamilyMemberSlotPanel';
+import { ServiceDurationConfigPanel } from '../../components/booking/ServiceDurationConfigPanel';
+import {
+  submitAdminFamilyBooking,
+  subscribeAllServiceConfigs,
+} from '../../services/serviceConfigLive';
 import {
   saveAppointmentToFirestore,
   subscribeAppointmentsFromFirestore,
@@ -712,6 +732,19 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
   const [createSlotFilter, setCreateSlotFilter] = useState<'ALL' | 'Morning' | 'Afternoon' | 'Evening'>('ALL');
   const [creating, setCreating] = useState(false);
   const createAptIdemRef = useRef<{ signature: string; key: string } | null>(null);
+  const [liveServiceConfigs, setLiveServiceConfigs] = useState<
+    Record<string, UniversalServiceConfigDoc>
+  >({});
+  const [createFamilyMode, setCreateFamilyMode] = useState<FamilyBookingMode>('SELF_ONLY');
+  const [createFamilyMembersList, setCreateFamilyMembersList] = useState<FamilyMemberInput[]>([
+    { memberIndex: 1, name: '', relation: 'Self', mobile: '' },
+  ]);
+
+  useEffect(() => {
+    return subscribeAllServiceConfigs((configs) => {
+      setLiveServiceConfigs(configs);
+    });
+  }, []);
 
   // Edit Appointment Modal
   const [editTarget, setEditTarget] = useState<AppointmentRecord | null>(null);
@@ -734,6 +767,40 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
     overrideReason: '',
   });
   const [savingEdit, setSavingEdit] = useState(false);
+  const [annapurnaBundleConfig, setAnnapurnaBundleConfig] = useState<AnnapurnaServiceConfigDoc>(
+    () => createDefaultAnnapurnaServiceConfig()
+  );
+  const [createFamilyMembers, setCreateFamilyMembers] = useState(1);
+  const [createOptionalKeys, setCreateOptionalKeys] = useState<string[]>([]);
+  const [editFamilyMembers, setEditFamilyMembers] = useState(1);
+  const [editOptionalKeys, setEditOptionalKeys] = useState<string[]>([]);
+  const annapurnaOptInitRef = useRef(false);
+
+  useEffect(() => {
+    const unsub = subscribeAnnapurnaServiceConfig((liveCfg) => {
+      setAnnapurnaBundleConfig(liveCfg);
+      if (!annapurnaOptInitRef.current) {
+        annapurnaOptInitRef.current = true;
+        const defaults = liveCfg.bundledServices
+          .filter((item) => item.active && !item.locked)
+          .map((item) => item.key);
+        setCreateOptionalKeys(defaults);
+        setEditOptionalKeys(defaults);
+      }
+    });
+    return () => unsub();
+  }, []);
+
+  useEffect(() => {
+    if (editTarget) {
+      setEditFamilyMembers(Math.max(1, Number(editTarget.familyMemberCount || 1)));
+      if (Array.isArray(editTarget.appliedServices) && editTarget.appliedServices.length > 0) {
+        setEditOptionalKeys(
+          editTarget.appliedServices.filter((s) => !s.locked).map((s) => s.key)
+        );
+      }
+    }
+  }, [editTarget]);
 
   // Inline Slot & Cap Settings Modal (Admin only)
   const [slotSettingsOpen, setSlotSettingsOpen] = useState(false);
@@ -1014,12 +1081,63 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
       .catch(() => setPublicQrUrl(''));
   }, [shareOpen, publicBookingUrl]);
 
+  const createHasAnnapurna = useMemo(
+    () =>
+      createForm.serviceIds.some((id) => {
+        const svc = services.find((s) => s.serviceId === id) || getUnifiedServiceById(id);
+        return isAnnapurnaServiceCandidate(svc || { serviceId: id });
+      }),
+    [createForm.serviceIds, services, getUnifiedServiceById]
+  );
+
+  const editHasAnnapurna = useMemo(
+    () =>
+      editForm.serviceIds.some((id) => {
+        const svc = services.find((s) => s.serviceId === id) || getUnifiedServiceById(id);
+        return isAnnapurnaServiceCandidate(svc || { serviceId: id });
+      }),
+    [editForm.serviceIds, services, getUnifiedServiceById]
+  );
+
+  const createAnnapurnaTotals = useMemo(
+    () =>
+      computeAnnapurnaBundleTotals({
+        config: annapurnaBundleConfig,
+        familyMemberCount: createFamilyMembers,
+        selectedOptionalKeys: createOptionalKeys,
+        baseSlotMinutes: Math.max(1, Number(listData?.settings?.slotDurationMinutes || 15)),
+      }),
+    [annapurnaBundleConfig, createFamilyMembers, createOptionalKeys, listData?.settings?.slotDurationMinutes]
+  );
+
+  const editAnnapurnaTotals = useMemo(
+    () =>
+      computeAnnapurnaBundleTotals({
+        config: annapurnaBundleConfig,
+        familyMemberCount: editFamilyMembers,
+        selectedOptionalKeys: editOptionalKeys,
+        baseSlotMinutes: Math.max(1, Number(listData?.settings?.slotDurationMinutes || 15)),
+      }),
+    [annapurnaBundleConfig, editFamilyMembers, editOptionalKeys, listData?.settings?.slotDurationMinutes]
+  );
+
   const createServiceIdsKey = createForm.serviceIds.join(',');
+  const createOptionalKeysSig = createOptionalKeys.join(',');
   useEffect(() => {
     if (!createOpen || !createForm.appointmentDate) return;
     let active = true;
     void appointmentApi
-      .getAdminSlots(createForm.appointmentDate, createForm.serviceIds)
+      .getAdminSlots(
+        createForm.appointmentDate,
+        createForm.serviceIds,
+        undefined,
+        createHasAnnapurna
+          ? {
+              familyMemberCount: createFamilyMembers,
+              selectedOptionalBundleKeys: createOptionalKeys,
+            }
+          : undefined
+      )
       .then((res) => {
         if (!active) return;
         setCreateSlotsData(res.data);
@@ -1030,14 +1148,25 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
     return () => {
       active = false;
     };
-  }, [createOpen, createForm.appointmentDate, createServiceIdsKey]);
+  }, [createOpen, createForm.appointmentDate, createServiceIdsKey, createHasAnnapurna, createFamilyMembers, createOptionalKeysSig]);
 
   const editServiceIdsKey = editForm.serviceIds.join(',');
+  const editOptionalKeysSig = editOptionalKeys.join(',');
   useEffect(() => {
     if (!editTarget || !editForm.appointmentDate) return;
     let active = true;
     void appointmentApi
-      .getAdminSlots(editForm.appointmentDate, editForm.serviceIds, editTarget.appointmentId)
+      .getAdminSlots(
+        editForm.appointmentDate,
+        editForm.serviceIds,
+        editTarget.appointmentId,
+        editHasAnnapurna
+          ? {
+              familyMemberCount: editFamilyMembers,
+              selectedOptionalBundleKeys: editOptionalKeys,
+            }
+          : undefined
+      )
       .then((res) => {
         if (!active) return;
         setEditSlotsData(res.data);
@@ -1048,7 +1177,7 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
     return () => {
       active = false;
     };
-  }, [editTarget, editForm.appointmentDate, editServiceIdsKey]);
+  }, [editTarget, editForm.appointmentDate, editServiceIdsKey, editHasAnnapurna, editFamilyMembers, editOptionalKeysSig]);
 
   useEffect(() => {
     if (!rescheduleTarget || !rescheduleDate) return;
@@ -1238,6 +1367,37 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
     [computeSelectionTotals, editForm.serviceIds, editSlotsData?.slotDurationMinutes]
   );
 
+  const createFamilyPlan = useMemo(
+    () =>
+      computeFamilyBookingPlan({
+        familyMode: createFamilyMode,
+        primaryApplicantName: createForm.customerName,
+        primaryMobile: createForm.mobile,
+        members: createFamilyMembersList,
+        primaryServiceIds: createForm.serviceIds,
+        primarySelectedOptionalBundleKeys: createHasAnnapurna ? createOptionalKeys : undefined,
+        servicesCatalog: activeServices,
+        serviceConfigs: liveServiceConfigs,
+        fallbackDurationMinutes: Math.max(
+          1,
+          Number(createSlotsData?.slotDurationMinutes || listData?.settings?.slotDurationMinutes || 15)
+        ),
+      }),
+    [
+      createFamilyMode,
+      createForm.customerName,
+      createForm.mobile,
+      createFamilyMembersList,
+      createForm.serviceIds,
+      createHasAnnapurna,
+      createOptionalKeys,
+      activeServices,
+      liveServiceConfigs,
+      createSlotsData?.slotDurationMinutes,
+      listData?.settings?.slotDurationMinutes,
+    ]
+  );
+
   const allowedCounters = useMemo(
     () =>
       (listData?.counters || []).filter(
@@ -1418,6 +1578,28 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
         capacityOverride: useCapOverride,
         pastSlotOverride: usePastOverride,
         overrideReason: useCapOverride || usePastOverride ? editForm.overrideReason.trim() : undefined,
+        ...(editHasAnnapurna
+          ? {
+              familyMemberCount: editFamilyMembers,
+              selectedOptionalBundleKeys: editOptionalKeys,
+              configVersion: editAnnapurnaTotals.configVersion,
+              appliedMinutesPerPerson: editAnnapurnaTotals.minutesPerPerson,
+              totalMinutes:
+                editAnnapurnaTotals.totalMinutes +
+                editForm.serviceIds
+                  .filter((id) => {
+                    const s = activeServices.find((x) => x.serviceId === id);
+                    return !isAnnapurnaServiceCandidate(s || { serviceId: id });
+                  })
+                  .reduce((sum, id) => sum + resolveServiceDurationMinutes(id, settings), 0),
+              totalTasks:
+                editAnnapurnaTotals.totalTasks +
+                editForm.serviceIds.filter((id) => {
+                  const s = activeServices.find((x) => x.serviceId === id);
+                  return !isAnnapurnaServiceCandidate(s || { serviceId: id });
+                }).length,
+            }
+          : {}),
       });
       await saveAppointmentToFirestore(res.data.appointment);
       onShowToast(
@@ -1442,13 +1624,21 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
       onShowToast('error', 'Service Required', 'Select at least 1 service before confirming.');
       return;
     }
+    const effectiveRequiredUnits =
+      createFamilyMode === 'FAMILY'
+        ? createFamilyPlan.requiredSlots
+        : createSelectionTotals.requiredUnits;
+    const effectiveRequiredMinutes =
+      createFamilyMode === 'FAMILY'
+        ? createFamilyPlan.totalDurationMinutes
+        : createSelectionTotals.totalDurationMinutes;
     const firstOpenSlot = (createSlotsData?.slots || []).find((s) =>
       createSlotsData
         ? validateAppointmentSlotSelection({
             dayInfo: createSlotsData,
             slotStartTime: s.slotStartTime,
-            requiredUnits: createSelectionTotals.requiredUnits,
-            requiredDurationMinutes: createSelectionTotals.totalDurationMinutes,
+            requiredUnits: effectiveRequiredUnits,
+            requiredDurationMinutes: effectiveRequiredMinutes,
             baseSlotMinutes: createSelectionTotals.baseSlotMinutes,
           }).ok
         : s.status === 'AVAILABLE'
@@ -1458,7 +1648,7 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
       onShowToast(
         'error',
         'Slot Required',
-        `No open ${createSelectionTotals.requiredUnits}-slot window (${createSelectionTotals.totalDurationMinutes} min) is available for the selected date.`
+        `No open ${effectiveRequiredUnits}-slot window (${effectiveRequiredMinutes} min) is available for the selected date.`
       );
       return;
     }
@@ -1472,12 +1662,12 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
       );
       return;
     }
-    if (createSlotsData && !useCapOverride) {
+    if (createSlotsData && !useCapOverride && createFamilyMode !== 'FAMILY') {
       const check = validateAppointmentSlotSelection({
         dayInfo: createSlotsData,
         slotStartTime: resolvedSlotStartTime,
-        requiredUnits: createSelectionTotals.requiredUnits,
-        requiredDurationMinutes: createSelectionTotals.totalDurationMinutes,
+        requiredUnits: effectiveRequiredUnits,
+        requiredDurationMinutes: effectiveRequiredMinutes,
         baseSlotMinutes: createSelectionTotals.baseSlotMinutes,
         allowPastSlotOverride: usePastOverride,
       });
@@ -1505,11 +1695,73 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
         capacityOverride: useCapOverride,
         pastSlotOverride: usePastOverride,
         overrideReason: useCapOverride || usePastOverride ? createForm.overrideReason.trim() : undefined,
+        ...(createHasAnnapurna
+          ? {
+              familyMemberCount: createFamilyMembers,
+              selectedOptionalBundleKeys: createOptionalKeys,
+              configVersion: createAnnapurnaTotals.configVersion,
+              appliedMinutesPerPerson: createAnnapurnaTotals.minutesPerPerson,
+              totalMinutes:
+                createAnnapurnaTotals.totalMinutes +
+                createForm.serviceIds
+                  .filter((id) => {
+                    const s = activeServices.find((x) => x.serviceId === id);
+                    return !isAnnapurnaServiceCandidate(s || { serviceId: id });
+                  })
+                  .reduce((sum, id) => sum + resolveServiceDurationMinutes(id, settings), 0),
+              totalTasks:
+                createAnnapurnaTotals.totalTasks +
+                createForm.serviceIds.filter((id) => {
+                  const s = activeServices.find((x) => x.serviceId === id);
+                  return !isAnnapurnaServiceCandidate(s || { serviceId: id });
+                }).length,
+              appliedServiceKeys: createAnnapurnaTotals.appliedServices.map((s) => s.key),
+            }
+          : {}),
       };
       const sig = JSON.stringify(aptPayload);
       if (!createAptIdemRef.current || createAptIdemRef.current.signature !== sig) {
         createAptIdemRef.current = { signature: sig, key: `at-adm-${crypto.randomUUID()}` };
       }
+      if (createFamilyMode === 'FAMILY') {
+        const famRes = await submitAdminFamilyBooking({
+          appointmentDate: createForm.appointmentDate,
+          slotStartTime: resolvedSlotStartTime,
+          customerName: createForm.customerName.trim(),
+          fatherOrHusbandName: createForm.fatherOrHusbandName.trim() || undefined,
+          mobile: createForm.mobile.trim(),
+          remarks: createForm.remarks.trim() || undefined,
+          serviceIds: createForm.serviceIds,
+          selectedOptionalBundleKeys: createHasAnnapurna ? createOptionalKeys : undefined,
+          familyMode: 'FAMILY',
+          familyMembers: createFamilyMembersList.map((m, i) => ({
+            ...m,
+            memberIndex: i + 1,
+            name: i === 0 ? (m.name || createForm.customerName.trim()) : m.name.trim(),
+            mobile: i === 0 ? (m.mobile || createForm.mobile.trim()) : m.mobile,
+          })),
+          requiredSlots: createFamilyPlan.requiredSlots,
+          totalSubServiceTasks: createFamilyPlan.totalSubServiceTasks,
+          totalDurationMinutes: createFamilyPlan.totalDurationMinutes,
+          serviceConfigVersions: createFamilyPlan.serviceConfigVersions,
+        });
+        await saveAppointmentToFirestore(famRes.appointment);
+        onShowToast(
+          'success',
+          'Family Multi-Slot Booking Confirmed',
+          `${famRes.appointment.parentCaseId || famRes.appointment.appointmentId} · ${createFamilyPlan.requiredSlots} linked sub-slot(s)`
+        );
+        setCreateFamilyMode('SELF_ONLY');
+        setCreateFamilyMembersList([{ memberIndex: 1, name: '', relation: 'Self', mobile: '' }]);
+        clearFormDraft(createDraftKey);
+        setCreateOpen(false);
+        setSelectedDate(createForm.appointmentDate);
+        emitApiSyncTopic(API_SYNC_TOPICS.appointments);
+        void refreshUnifiedServices();
+        void loadWorkspace({ silent: true });
+        return;
+      }
+
       const res = await appointmentApi.createAdminAppointment(aptPayload, {
         idempotencyKey: createAptIdemRef.current.key,
       });
@@ -1867,6 +2119,12 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
 
           return (
             <div className="space-y-2">
+              {currentUser.role === 'ADMIN' && activeServices.length > 0 && (
+                <ServiceDurationConfigPanel
+                  services={activeServices}
+                  onShowToast={onShowToast}
+                />
+              )}
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-semibold text-neutral-800 dark:text-neutral-200">
@@ -2327,6 +2585,49 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
                 slotsData={createSlotsData}
                 resolvePrice={resolveServicePrice}
               />
+              {createHasAnnapurna && (
+                <div className="mt-2">
+                  <AnnapurnaBookingBundleCard
+                    config={annapurnaBundleConfig}
+                    totals={createAnnapurnaTotals}
+                    familyMemberCount={createFamilyMembers}
+                    onFamilyMemberCountChange={(count) => {
+                      setCreateFamilyMembers(count);
+                      setCreateForm((prev) => ({ ...prev, slotStartTime: '' }));
+                    }}
+                    selectedOptionalKeys={createOptionalKeys}
+                    onToggleOptionalKey={(key) => {
+                      setCreateOptionalKeys((prev) =>
+                        prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]
+                      );
+                      setCreateForm((prev) => ({ ...prev, slotStartTime: '' }));
+                    }}
+                    compact
+                  />
+                </div>
+              )}
+              {createForm.serviceIds.length > 0 && (
+                <div className="mt-2">
+                  <FamilyMemberSlotPanel
+                    familyMode={createFamilyMode}
+                    onChangeMode={(mode) => {
+                      setCreateFamilyMode(mode);
+                      setCreateForm((prev) => ({ ...prev, slotStartTime: '' }));
+                    }}
+                    members={createFamilyMembersList}
+                    onChangeMembers={(next) => {
+                      setCreateFamilyMembersList(next);
+                      setCreateForm((prev) => ({ ...prev, slotStartTime: '' }));
+                    }}
+                    primaryApplicantName={createForm.customerName}
+                    primaryMobile={createForm.mobile}
+                    primaryServiceIds={createForm.serviceIds}
+                    availableServices={activeServices}
+                    plan={createFamilyPlan}
+                    compact
+                  />
+                </div>
+              )}
             </div>
             <div>
               <label className="block font-semibold mb-1">Customer Full Name *</label>
@@ -2946,6 +3247,27 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
                   slotsData={editSlotsData}
                   resolvePrice={resolveServicePrice}
                 />
+                {editHasAnnapurna && (
+                  <div className="mt-2">
+                    <AnnapurnaBookingBundleCard
+                      config={annapurnaBundleConfig}
+                      totals={editAnnapurnaTotals}
+                      familyMemberCount={editFamilyMembers}
+                      onFamilyMemberCountChange={(count) => {
+                        setEditFamilyMembers(count);
+                        setEditForm((prev) => ({ ...prev, slotStartTime: '' }));
+                      }}
+                      selectedOptionalKeys={editOptionalKeys}
+                      onToggleOptionalKey={(key) => {
+                        setEditOptionalKeys((prev) =>
+                          prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]
+                        );
+                        setEditForm((prev) => ({ ...prev, slotStartTime: '' }));
+                      }}
+                      compact
+                    />
+                  </div>
+                )}
               </div>
               <div>
                 <label className="block font-semibold mb-1">Customer Full Name *</label>

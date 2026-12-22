@@ -374,6 +374,101 @@ export const AppointmentConfirmationSlipCard: React.FC<AppointmentConfirmationSl
               </div>
             ))}
           </div>
+          {(() => {
+            const snapServices =
+              (Array.isArray(slip?.appliedServices) && slip.appliedServices.length > 0
+                ? slip.appliedServices
+                : Array.isArray(record?.appliedServices) && record.appliedServices.length > 0
+                  ? record.appliedServices
+                  : null);
+            if (!snapServices) return null;
+            const snapVer = slip?.configVersion ?? record?.configVersion;
+            const snapMinPerPerson = slip?.appliedMinutesPerPerson ?? record?.appliedMinutesPerPerson;
+            const snapMembers = slip?.familyMemberCount ?? record?.familyMemberCount ?? 1;
+            const snapTasks = slip?.totalTasks ?? record?.totalTasks ?? snapServices.length * snapMembers;
+            return (
+              <div className="mt-2 pt-2 border-t border-slate-200 bg-slate-50/70 rounded-md p-2.5 space-y-1">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono text-neutral-700">
+                  <span className="font-bold uppercase tracking-wide text-[#0A2E8A]">
+                    Bundled Services Snapshot{snapVer ? ` · v${snapVer}` : ''}
+                  </span>
+                  <span>
+                    {snapMinPerPerson ? `${snapMinPerPerson}m/person · ` : ''}
+                    {snapMembers} member{snapMembers === 1 ? '' : 's'} · {snapTasks} task
+                    {snapTasks === 1 ? '' : 's'}
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5 text-[10px] text-neutral-800">
+                  {snapServices.map((bs) => (
+                    <span
+                      key={bs.key}
+                      className="px-2 py-0.5 rounded bg-white border border-slate-200 font-mono"
+                    >
+                      {bs.label} ({bs.minutes}m{bs.locked ? ', locked' : ''})
+                    </span>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
+          {(() => {
+            const members =
+              Array.isArray(slip?.familyMembers) && slip.familyMembers.length > 0
+                ? slip.familyMembers
+                : Array.isArray(record?.familyMembers) && record.familyMembers.length > 0
+                  ? record.familyMembers
+                  : null;
+            if (!members) return null;
+            const parentCaseId = slip?.parentCaseId || record?.parentCaseId || appointmentId;
+            const memberCount = slip?.familyMemberCount ?? record?.familyMemberCount ?? members.length;
+            const totalSubTasks =
+              slip?.totalSubServiceTasks ??
+              record?.totalSubServiceTasks ??
+              members.reduce((sum, m) => sum + Number(m.tasksCount || 0), 0);
+            const totalDur =
+              slip?.totalDurationMinutes ??
+              record?.totalDurationMinutes ??
+              members.reduce((sum, m) => sum + Number(m.durationMinutes || 0), 0);
+            return (
+              <div className="mt-2 pt-2 border-t border-slate-200 bg-blue-50/50 rounded-md p-2.5 space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono text-neutral-800">
+                  <span className="font-bold uppercase tracking-wide text-[#0A2E8A]">
+                    Family Multi-Slot Breakdown · {parentCaseId}
+                  </span>
+                  <span>
+                    {memberCount} member{memberCount === 1 ? '' : 's'} · {totalSubTasks} task
+                    {totalSubTasks === 1 ? '' : 's'} · {totalDur} min
+                  </span>
+                </div>
+                <div className="text-[10px] text-neutral-700">
+                  Primary Applicant: <strong>{customerName}</strong>
+                </div>
+                <div className="divide-y divide-slate-200/80 border border-slate-200 rounded bg-white">
+                  {members.map((m) => (
+                    <div
+                      key={m.subCaseId}
+                      className="px-2 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[10px]"
+                    >
+                      <div className="min-w-0">
+                        <span className="font-mono font-bold text-[#0A2E8A]">{m.subCaseId}</span>{' '}
+                        <span className="font-semibold text-neutral-900">{m.name}</span>{' '}
+                        <span className="text-neutral-500">({m.relation})</span>
+                        <div className="text-neutral-600">
+                          {m.services.map((s) => `${s.name} (v${s.configVersion}, ${s.minutes}m)`).join(', ')}
+                        </div>
+                      </div>
+                      <div className="font-mono text-right text-neutral-700 shrink-0">
+                        {m.slotLabel || (m.slotStartTime ? formatTime12h(m.slotStartTime) : '—')}
+                        <div>
+                          {m.tasksCount} task{m.tasksCount === 1 ? '' : 's'} · {m.durationMinutes}m
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
         </div>
 
         {/* Centered QR Code Box */}

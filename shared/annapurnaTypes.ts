@@ -861,3 +861,445 @@ export function createDefaultAnnapurnaSettings(): AnnapurnaModuleSettings {
     updatedBy: 'SYSTEM',
   };
 }
+
+// ============================================================================
+// DYNAMIC BUNDLED SERVICES CONFIG (SINGLE SOURCE OF TRUTH)
+// Firestore path: serviceConfigs/annapurna_yojana_case_registration
+// ============================================================================
+
+export const SERVICE_CONFIGS_COLLECTION = 'serviceConfigs';
+export const ANNAPURNA_SERVICE_CONFIG_ID = 'annapurna_yojana_case_registration';
+export const ANNAPURNA_SERVICE_CONFIG_NAME = 'Annapurna Yojana Case Registration';
+export const MAX_BUNDLED_SERVICES = 30;
+export const MAX_FAMILY_MEMBER_COUNT = 25;
+export const DEFAULT_BUNDLED_SLOT_UNIT_MINUTES = 15;
+
+export interface BundledServiceItem {
+  key: string;
+  label: string;
+  minutes: number;
+  locked: boolean;
+  active: boolean;
+  order: number;
+}
+
+export interface AnnapurnaServiceConfigDoc {
+  id: string;
+  name: string;
+  departmentEmail: string;
+  linkedCaseTrackingRefs?: string[];
+  version: number;
+  updatedAt: string;
+  updatedBy?: string;
+  bundledServices: BundledServiceItem[];
+}
+
+export interface AppliedBundledServiceSnapshot {
+  key: string;
+  label: string;
+  minutes: number;
+  locked: boolean;
+  order: number;
+}
+
+export interface AnnapurnaBundleAuditEntry {
+  auditId: string;
+  timestamp: string;
+  who: string;
+  actorRole: string;
+  action: 'BUNDLE_CONFIG_UPDATED';
+  version: number;
+  before: AnnapurnaServiceConfigDoc;
+  after: AnnapurnaServiceConfigDoc;
+  note?: string;
+}
+
+export interface AnnapurnaBundleComputation {
+  configId: string;
+  configVersion: number;
+  familyMemberCount: number;
+  activeServices: BundledServiceItem[];
+  lockedServices: BundledServiceItem[];
+  optionalServices: BundledServiceItem[];
+  appliedServices: AppliedBundledServiceSnapshot[];
+  minutesPerPerson: number;
+  totalMinutes: number;
+  totalSlots: number;
+  totalTasks: number;
+  slotUnitMinutes: number;
+}
+
+export function createDefaultAnnapurnaBundledServices(): BundledServiceItem[] {
+  return [
+    { key: 'rti_filing', label: 'RTI Filing', minutes: 15, locked: true, active: true, order: 1 },
+    { key: 'cmo_complaint', label: 'CMO Complaint', minutes: 10, locked: true, active: true, order: 2 },
+    { key: 'mla_complaint', label: 'MLA Complaint', minutes: 10, locked: true, active: true, order: 3 },
+    {
+      key: 'cpgrams_complaint',
+      label: 'CPGRAMS / Citizen Portal Complaint',
+      minutes: 15,
+      locked: true,
+      active: true,
+      order: 4,
+    },
+  ];
+}
+
+export function createDefaultAnnapurnaServiceConfig(
+  overrides?: Partial<AnnapurnaServiceConfigDoc>
+): AnnapurnaServiceConfigDoc {
+  return {
+    id: ANNAPURNA_SERVICE_CONFIG_ID,
+    name: ANNAPURNA_SERVICE_CONFIG_NAME,
+    departmentEmail: '',
+    linkedCaseTrackingRefs: [],
+    version: 1,
+    updatedAt: '2026-04-01T00:00:00.000Z',
+    updatedBy: 'SYSTEM',
+    bundledServices: createDefaultAnnapurnaBundledServices(),
+    ...(overrides || {}),
+  };
+}
+
+export function isValidBundledServiceKey(raw: string): boolean {
+  return /^[a-z0-9][a-z0-9_-]{1,47}$/.test(String(raw || '').trim());
+}
+
+export function slugifyBundledServiceKey(label: string): string {
+  const slug = String(label || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 48);
+  return slug || 'service_item';
+}
+
+export function isAnnapurnaServiceCandidate(
+  service?: { serviceId?: string | null; serviceCode?: string | null; name?: string | null } | null
+): boolean {
+  if (!service) return false;
+  const id = String(service.serviceId || '').trim().toLowerCase();
+  const code = String(service.serviceCode || '').trim().toUpperCase();
+  const name = String(service.name || '').trim().toLowerCase();
+  if (id === ANNAPURNA_SERVICE_CONFIG_ID) return true;
+  if (code === 'MC2627SRV-001' || id === 'mc2627srv-001') return true;
+  return name.includes('annapurna yojana') || name.includes('annapurna case');
+}
+
+export function normalizeBundledServices(items: unknown): BundledServiceItem[] {
+  if (!Array.isArray(items)) return [];
+  const seen = new Set<string>();
+  const normalized: BundledServiceItem[] = [];
+  for (let i = 0; i < items.length; i += 1) {
+    const raw = (items[i] ?? {}) as Record<string, unknown>;
+    const key = String(raw.key || '').trim().toLowerCase();
+    const label = String(raw.label || '').trim();
+    const minutes = Math.round(Number(raw.minutes));
+    if (!isValidBundledServiceKey(key) || seen.has(key) || !label || !Number.isFinite(minutes) || minutes < 1) {
+      continue;
+    }
+    seen.add(key);
+    normalized.push({
+      key,
+      label: label.slice(0, 120),
+      minutes: Math.min(480, Math.max(1, minutes)),
+      locked: Boolean(raw.locked),
+      active: raw.active !== false,
+      order: Number.isFinite(Number(raw.order)) ? Math.round(Number(raw.order)) : i + 1,
+    });
+  }
+  return normalized
+    .sort((a, b) => a.order - b.order || a.key.localeCompare(b.key))
+    .map((item, idx) => ({ ...item, order: idx + 1 }));
+}
+
+export function normalizeAnnapurnaServiceConfig(
+  raw: unknown,
+  fallback = createDefaultAnnapurnaServiceConfig()
+): AnnapurnaServiceConfigDoc {
+  if (!raw || typeof raw !== 'object') return fallback;
+  const obj = raw as Record<string, unknown>;
+  const rawBundled = Array.isArray(obj.bundledServices) ? obj.bundledServices : null;
+  const bundledServices = rawBundled ? normalizeBundledServices(rawBundled) : fallback.bundledServices;
+  const versionRaw = Number(obj.version);
+  const version = Number.isFinite(versionRaw) && versionRaw >= 1 ? Math.trunc(versionRaw) : fallback.version;
+  const rawUpdatedAt = obj.updatedAt;
+  let updatedAt = fallback.updatedAt;
+  if (typeof rawUpdatedAt === 'string' && rawUpdatedAt.trim()) {
+    updatedAt = rawUpdatedAt.trim();
+  } else if (
+    rawUpdatedAt &&
+    typeof rawUpdatedAt === 'object' &&
+    'toDate' in rawUpdatedAt &&
+    typeof (rawUpdatedAt as { toDate?: () => Date }).toDate === 'function'
+  ) {
+    updatedAt = (rawUpdatedAt as { toDate: () => Date }).toDate().toISOString();
+  }
+  const refs = Array.isArray(obj.linkedCaseTrackingRefs)
+    ? Array.from(
+        new Set(
+          obj.linkedCaseTrackingRefs
+            .map((r) => String(r || '').trim().slice(0, 120))
+            .filter(Boolean)
+        )
+      ).slice(0, 30)
+    : fallback.linkedCaseTrackingRefs || [];
+  return {
+    id: ANNAPURNA_SERVICE_CONFIG_ID,
+    name:
+      typeof obj.name === 'string' && obj.name.trim()
+        ? obj.name.trim().slice(0, 120)
+        : ANNAPURNA_SERVICE_CONFIG_NAME,
+    departmentEmail:
+      typeof obj.departmentEmail === 'string'
+        ? obj.departmentEmail.trim().slice(0, 160)
+        : fallback.departmentEmail || '',
+    linkedCaseTrackingRefs: refs,
+    version,
+    updatedAt,
+    updatedBy:
+      typeof obj.updatedBy === 'string' && obj.updatedBy.trim()
+        ? obj.updatedBy.trim().slice(0, 80)
+        : fallback.updatedBy,
+    bundledServices,
+  };
+}
+
+export function clampFamilyMemberCount(raw: unknown): number {
+  const n = Math.trunc(Number(raw));
+  if (!Number.isFinite(n) || n < 1) return 1;
+  return Math.min(MAX_FAMILY_MEMBER_COUNT, n);
+}
+
+/**
+ * Pure calculation for Annapurna Yojana bundled services during booking and slot lookup.
+ * - All active `locked: true` items are ALWAYS included (cannot be unchecked or removed).
+ * - Active `locked: false` items are included if `selectedOptionalKeys` is undefined (auto-attach all active)
+ *   OR if explicitly included in `selectedOptionalKeys`.
+ */
+export function computeAnnapurnaBundleTotals(params: {
+  config: AnnapurnaServiceConfigDoc;
+  familyMemberCount?: number;
+  selectedOptionalKeys?: string[];
+  baseSlotMinutes?: number;
+}): AnnapurnaBundleComputation {
+  const familyMemberCount = clampFamilyMemberCount(params.familyMemberCount ?? 1);
+  const slotUnitMinutes = Math.max(
+    1,
+    Math.round(Number(params.baseSlotMinutes || DEFAULT_BUNDLED_SLOT_UNIT_MINUTES))
+  );
+  const sortedActive = [...(params.config.bundledServices || [])]
+    .filter((item) => item && item.active !== false)
+    .sort((a, b) => a.order - b.order || a.key.localeCompare(b.key));
+  const lockedServices = sortedActive.filter((item) => Boolean(item.locked));
+  const optionalServices = sortedActive.filter((item) => !item.locked);
+  const optionalSet = Array.isArray(params.selectedOptionalKeys)
+    ? new Set(params.selectedOptionalKeys.map((k) => String(k || '').trim().toLowerCase()).filter(Boolean))
+    : null;
+
+  const appliedSource = sortedActive.filter((item) => {
+    if (item.locked) return true;
+    if (optionalSet === null) return true;
+    return optionalSet.has(item.key.toLowerCase());
+  });
+
+  const appliedServices: AppliedBundledServiceSnapshot[] = appliedSource.map((item) => ({
+    key: item.key,
+    label: item.label,
+    minutes: Math.max(1, Math.round(Number(item.minutes || 1))),
+    locked: Boolean(item.locked),
+    order: item.order,
+  }));
+
+  const minutesPerPerson = appliedServices.reduce((sum, item) => sum + item.minutes, 0);
+  const totalMinutes = minutesPerPerson * familyMemberCount;
+  const totalTasks = appliedServices.length * familyMemberCount;
+  const totalSlots = totalMinutes > 0 ? Math.max(1, Math.ceil(totalMinutes / slotUnitMinutes)) : 0;
+
+  return {
+    configId: params.config.id || ANNAPURNA_SERVICE_CONFIG_ID,
+    configVersion: Math.max(1, Math.trunc(Number(params.config.version || 1))),
+    familyMemberCount,
+    activeServices: sortedActive,
+    lockedServices,
+    optionalServices,
+    appliedServices,
+    minutesPerPerson,
+    totalMinutes,
+    totalSlots,
+    totalTasks,
+    slotUnitMinutes,
+  };
+}
+
+export function validateAnnapurnaBookingTotals(params: {
+  config: AnnapurnaServiceConfigDoc;
+  familyMemberCount?: number;
+  selectedOptionalKeys?: string[];
+  clientTotalMinutes?: unknown;
+  clientTotalTasks?: unknown;
+  clientMinutesPerPerson?: unknown;
+  clientConfigVersion?: unknown;
+  clientAppliedServiceKeys?: unknown;
+  baseSlotMinutes?: number;
+  extraServiceMinutes?: number;
+  extraTaskCount?: number;
+}): {
+  ok: boolean;
+  errors: string[];
+  expected: AnnapurnaBundleComputation;
+} {
+  const expected = computeAnnapurnaBundleTotals({
+    config: params.config,
+    familyMemberCount: params.familyMemberCount,
+    selectedOptionalKeys: params.selectedOptionalKeys,
+    baseSlotMinutes: params.baseSlotMinutes,
+  });
+  const errors: string[] = [];
+  const extraMinutes = Math.max(0, Math.round(Number(params.extraServiceMinutes || 0)));
+  const extraTasks = Math.max(0, Math.trunc(Number(params.extraTaskCount || 0)));
+  const expectedTotalMinutes = expected.totalMinutes + extraMinutes;
+  const expectedTotalTasks = expected.totalTasks + extraTasks;
+
+  if (
+    params.clientTotalMinutes !== undefined &&
+    params.clientTotalMinutes !== null &&
+    params.clientTotalMinutes !== ''
+  ) {
+    const val = Number(params.clientTotalMinutes);
+    if (!Number.isFinite(val) || Math.round(val) !== expectedTotalMinutes) {
+      errors.push(
+        `totalMinutes mismatch: received ${String(params.clientTotalMinutes)}, expected ${expectedTotalMinutes} for config v${expected.configVersion}.`
+      );
+    }
+  }
+  if (
+    params.clientTotalTasks !== undefined &&
+    params.clientTotalTasks !== null &&
+    params.clientTotalTasks !== ''
+  ) {
+    const val = Number(params.clientTotalTasks);
+    if (!Number.isFinite(val) || Math.trunc(val) !== expectedTotalTasks) {
+      errors.push(
+        `totalTasks mismatch: received ${String(params.clientTotalTasks)}, expected ${expectedTotalTasks} for config v${expected.configVersion}.`
+      );
+    }
+  }
+  if (
+    params.clientMinutesPerPerson !== undefined &&
+    params.clientMinutesPerPerson !== null &&
+    params.clientMinutesPerPerson !== ''
+  ) {
+    const val = Number(params.clientMinutesPerPerson);
+    if (!Number.isFinite(val) || Math.round(val) !== expected.minutesPerPerson) {
+      errors.push(
+        `appliedMinutesPerPerson mismatch: received ${String(params.clientMinutesPerPerson)}, expected ${expected.minutesPerPerson}.`
+      );
+    }
+  }
+  if (
+    params.clientConfigVersion !== undefined &&
+    params.clientConfigVersion !== null &&
+    params.clientConfigVersion !== ''
+  ) {
+    const val = Number(params.clientConfigVersion);
+    if (!Number.isFinite(val) || Math.trunc(val) !== expected.configVersion) {
+      errors.push(
+        `configVersion mismatch: received ${String(params.clientConfigVersion)}, current live version is ${expected.configVersion}.`
+      );
+    }
+  }
+  if (Array.isArray(params.clientAppliedServiceKeys)) {
+    const submitted = new Set(
+      params.clientAppliedServiceKeys.map((k) => String(k || '').trim().toLowerCase()).filter(Boolean)
+    );
+    for (const reqItem of expected.lockedServices) {
+      if (!submitted.has(reqItem.key.toLowerCase())) {
+        errors.push(`Missing locked bundled service "${reqItem.label}" (${reqItem.key}).`);
+      }
+    }
+  }
+  return { ok: errors.length === 0, errors, expected };
+}
+
+export function validateAnnapurnaServiceConfigInput(input: unknown): {
+  ok: boolean;
+  error?: string;
+  departmentEmail?: string;
+  linkedCaseTrackingRefs?: string[];
+  name?: string;
+  bundledServices?: BundledServiceItem[];
+} {
+  if (!input || typeof input !== 'object') {
+    return { ok: false, error: 'Request payload must be an object.' };
+  }
+  const obj = input as Record<string, unknown>;
+  const name =
+    typeof obj.name === 'string' && obj.name.trim()
+      ? obj.name.trim().slice(0, 120)
+      : ANNAPURNA_SERVICE_CONFIG_NAME;
+  const departmentEmail = String(obj.departmentEmail ?? '').trim().slice(0, 160);
+  if (departmentEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(departmentEmail)) {
+    return { ok: false, error: 'Please provide a valid Annapurna Yojana Department email address.' };
+  }
+  const linkedCaseTrackingRefs = Array.isArray(obj.linkedCaseTrackingRefs)
+    ? Array.from(
+        new Set(
+          obj.linkedCaseTrackingRefs
+            .map((r) => String(r || '').trim().slice(0, 120))
+            .filter(Boolean)
+        )
+      ).slice(0, 30)
+    : [];
+
+  if (!Array.isArray(obj.bundledServices)) {
+    return { ok: false, error: 'bundledServices array is required.' };
+  }
+  if (obj.bundledServices.length > MAX_BUNDLED_SERVICES) {
+    return { ok: false, error: `Maximum ${MAX_BUNDLED_SERVICES} bundled services are allowed.` };
+  }
+  const seenKeys = new Set<string>();
+  const cleaned: BundledServiceItem[] = [];
+  for (let i = 0; i < obj.bundledServices.length; i += 1) {
+    const raw = (obj.bundledServices[i] ?? {}) as Record<string, unknown>;
+    const key = String(raw.key || '').trim().toLowerCase();
+    const label = String(raw.label || '').trim();
+    const minutes = Math.round(Number(raw.minutes));
+    if (!isValidBundledServiceKey(key)) {
+      return {
+        ok: false,
+        error: `Service #${i + 1} key "${key}" must use lowercase letters, numbers, underscores, or hyphens (2-48 chars).`,
+      };
+    }
+    if (seenKeys.has(key)) {
+      return { ok: false, error: `Duplicate bundled service key "${key}". Each key must be unique.` };
+    }
+    if (!label || label.length < 2 || label.length > 120) {
+      return { ok: false, error: `Service "${key}" label must be between 2 and 120 characters.` };
+    }
+    if (!Number.isFinite(minutes) || minutes < 1 || minutes > 480) {
+      return { ok: false, error: `Service "${label}" minutes must be a whole number between 1 and 480.` };
+    }
+    const order = Number.isFinite(Number(raw.order)) ? Math.round(Number(raw.order)) : i + 1;
+    seenKeys.add(key);
+    cleaned.push({
+      key,
+      label,
+      minutes,
+      locked: Boolean(raw.locked),
+      active: raw.active !== false,
+      order,
+    });
+  }
+  cleaned.sort((a, b) => a.order - b.order || a.key.localeCompare(b.key));
+  const reordered = cleaned.map((item, idx) => ({ ...item, order: idx + 1 }));
+  return {
+    ok: true,
+    name,
+    departmentEmail,
+    linkedCaseTrackingRefs,
+    bundledServices: reordered,
+  };
+}
+

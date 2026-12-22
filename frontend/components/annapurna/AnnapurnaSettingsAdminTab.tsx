@@ -20,6 +20,7 @@ import {
 import { annapurnaApi } from '../../services/annapurnaFirestore';
 import { extractFriendlyErrorMessage } from '../../services/firebase';
 import { Button } from '../Button';
+import { AnnapurnaBundleEditorPanel } from './AnnapurnaBundleEditorPanel';
 
 interface AnnapurnaSettingsAdminTabProps {
   settings: AnnapurnaModuleSettings;
@@ -239,6 +240,9 @@ export const AnnapurnaSettingsAdminTab: React.FC<AnnapurnaSettingsAdminTabProps>
 
   return (
     <div className="space-y-6 text-xs">
+      {/* Dynamic Bundled Services Editor (Single Source of Truth) */}
+      <AnnapurnaBundleEditorPanel onShowToast={onShowToast} />
+
       {/* General Settings & Ration Card Conditional Rule */}
       <form
         onSubmit={handleSaveGeneral}

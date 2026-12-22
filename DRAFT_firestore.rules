@@ -627,5 +627,66 @@ service cloud.firestore {
     match /ref_counters/{docId} { allow read, write: if false; }
     match /ref_idempotency_keys/{docId} { allow read, write: if false; }
 
+    // =========================================================================
+    // 7. Dynamic Service Configs (Single & Bundled Services) + Daily Slot Grid
+    // =========================================================================
+    function isValidUniversalServiceConfig(data, configId) {
+      return data.keys().hasAll(['id', 'name', 'version', 'updatedAt']) &&
+        data.id == configId &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 120 &&
+        (!('category' in data) || (data.category is string && data.category.size() <= 80)) &&
+        (!('isBundled' in data) || data.isBundled is bool) &&
+        (!('durationMinutes' in data) || (data.durationMinutes is int && data.durationMinutes >= 1 && data.durationMinutes <= 480)) &&
+        (!('departmentEmail' in data) || (data.departmentEmail is string && data.departmentEmail.size() <= 160)) &&
+        (!('linkedCaseTrackingRefs' in data) || (data.linkedCaseTrackingRefs is list && data.linkedCaseTrackingRefs.size() <= 30)) &&
+        data.version is int && data.version >= 1 &&
+        data.updatedAt == request.time &&
+        (!('bundledServices' in data) || (data.bundledServices is list && data.bundledServices.size() <= 30));
+    }
+
+    function isValidAnnapurnaAppointmentTotalsGuard(data) {
+      let cfg = get(/databases/$(database)/documents/serviceConfigs/annapurna_yojana_case_registration).data;
+      return !('configVersion' in data) || (
+        data.configVersion is int &&
+        data.configVersion == cfg.version &&
+        (!('familyMemberCount' in data) || (data.familyMemberCount is int && data.familyMemberCount >= 1 && data.familyMemberCount <= 25)) &&
+        (!('appliedMinutesPerPerson' in data) || (data.appliedMinutesPerPerson is int && data.appliedMinutesPerPerson >= 0)) &&
+        (!('totalMinutes' in data) || (data.totalMinutes is int && data.totalMinutes >= 0)) &&
+        (!('totalTasks' in data) || (data.totalTasks is int && data.totalTasks >= 0))
+      );
+    }
+
+    match /serviceConfigs/{configId} {
+      allow get, list: if isValidId(configId);
+      allow create: if (isMasterAdmin() || isVerifiedSecondaryAdmin()) &&
+        isValidId(configId) &&
+        isValidUniversalServiceConfig(incoming(), configId) &&
+        incoming().version == 1;
+      allow update: if (isMasterAdmin() || isVerifiedSecondaryAdmin()) &&
+        isValidId(configId) &&
+        isValidUniversalServiceConfig(incoming(), configId) &&
+        incoming().version == existing().version + 1;
+      allow delete: if false;
+
+      match /auditLogs/{auditId} {
+        allow read: if isMasterAdmin() || isVerifiedSecondaryAdmin();
+        allow create: if (isMasterAdmin() || isVerifiedSecondaryAdmin()) &&
+          isValidId(auditId) &&
+          incoming().keys().hasAll(['who', 'before', 'after', 'version', 'createdAt']) &&
+          incoming().who is string && incoming().who.size() >= 1 && incoming().who.size() <= 128 &&
+          incoming().version is int && incoming().version >= 1 &&
+          incoming().before is map &&
+          incoming().after is map &&
+          incoming().createdAt == request.time;
+        allow update, delete: if false;
+      }
+    }
+
+    match /dailySlots/{dateId} {
+      allow get: if dateId.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+      allow list: if isMasterAdmin() || isVerifiedSecondaryAdmin();
+      allow write: if false;
+    }
+
   }
 }

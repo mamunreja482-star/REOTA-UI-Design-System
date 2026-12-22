@@ -280,12 +280,43 @@ export default {
 
     const hasBody = method !== 'GET' && method !== 'HEAD';
 
+    // Edge guard: re-validate Annapurna Yojana booking totals & locked services
+    // against live Firestore serviceConfigs/annapurna_yojana_case_registration
+    let forwardBody = hasBody ? request.body : undefined;
+    if (
+      method === 'POST' &&
+      (pathname === '/api/public/appointments/book' ||
+        pathname === '/api/appointments' ||
+        pathname === '/api/appointments/my/book')
+    ) {
+      let rawText = '';
+      try {
+        rawText = await request.text();
+        forwardBody = rawText;
+        const parsed = rawText ? JSON.parse(rawText) : null;
+        if (parsed && typeof parsed === 'object') {
+          const guardResult = await guardAnnapurnaBookingAtEdge(parsed, env);
+          if (guardResult && !guardResult.ok) {
+            return jsonError(
+              422,
+              'ANNAPURNA_BUNDLE_MISMATCH',
+              guardResult.message,
+              { expectedVersion: guardResult.expectedVersion, errors: guardResult.errors },
+              originCheck
+            );
+          }
+        }
+      } catch {
+        // Malformed JSON or Firestore REST unreachable -> let authoritative backend validate
+      }
+    }
+
     let upstreamRes;
     try {
       upstreamRes = await fetch(upstreamTarget, {
         method,
         headers: forwardHeaders,
-        body: hasBody ? request.body : undefined,
+        body: forwardBody,
         redirect: 'manual',
       });
     } catch (err) {
@@ -362,3 +393,188 @@ export default {
     });
   },
 };
+
+const ANNAPURNA_SERVICE_CONFIG_ID = 'annapurna_yojana_case_registration';
+
+function decodeFirestoreValue(v) {
+  if (!v || typeof v !== 'object') return undefined;
+  if ('stringValue' in v) return v.stringValue;
+  if ('booleanValue' in v) return Boolean(v.booleanValue);
+  if ('integerValue' in v) return Number(v.integerValue);
+  if ('doubleValue' in v) return Number(v.doubleValue);
+  if ('nullValue' in v) return null;
+  if ('timestampValue' in v) return v.timestampValue;
+  if ('arrayValue' in v) {
+    return Array.isArray(v.arrayValue?.values)
+      ? v.arrayValue.values.map(decodeFirestoreValue)
+      : [];
+  }
+  if ('mapValue' in v) {
+    const out = {};
+    const fields = v.mapValue?.fields || {};
+    for (const [k, fv] of Object.entries(fields)) {
+      out[k] = decodeFirestoreValue(fv);
+    }
+    return out;
+  }
+  return undefined;
+}
+
+function isAnnapurnaTargetPayload(payload) {
+  const candidates = [];
+  if (typeof payload.serviceId === 'string') candidates.push(payload.serviceId);
+  if (Array.isArray(payload.serviceIds)) {
+    for (const id of payload.serviceIds) {
+      if (typeof id === 'string') candidates.push(id);
+    }
+  }
+  return candidates.some((id) => {
+    const low = id.trim().toLowerCase();
+    return (
+      low === ANNAPURNA_SERVICE_CONFIG_ID ||
+      low === 'mc2627srv-001' ||
+      low.includes('annapurna')
+    );
+  });
+}
+
+async function guardAnnapurnaBookingAtEdge(payload, env) {
+  // Only check payloads targeting Annapurna Yojana Case Registration that declare bundle fields
+  const hasBundleFields =
+    payload.totalMinutes !== undefined ||
+    payload.totalTasks !== undefined ||
+    payload.appliedMinutesPerPerson !== undefined ||
+    payload.configVersion !== undefined ||
+    Array.isArray(payload.appliedServiceKeys);
+  if (!hasBundleFields && !isAnnapurnaTargetPayload(payload)) {
+    return null;
+  }
+  if (!isAnnapurnaTargetPayload(payload)) {
+    return null;
+  }
+
+  const projectId = String(env?.FIREBASE_PROJECT_ID || '').trim();
+  const databaseId = String(env?.FIREBASE_DATABASE_ID || '(default)').trim() || '(default)';
+  if (!projectId) {
+    // Worker lacks Firestore REST config -> defer to authoritative backend guard
+    return null;
+  }
+
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    projectId
+  )}/databases/${encodeURIComponent(
+    databaseId
+  )}/documents/serviceConfigs/${encodeURIComponent(ANNAPURNA_SERVICE_CONFIG_ID)}`;
+
+  const res = await fetch(url, { method: 'GET', headers: { Accept: 'application/json' } });
+  if (!res.ok) {
+    return null;
+  }
+  const docJson = await res.json();
+  const fields = docJson?.fields || {};
+  const liveVersion = Number(decodeFirestoreValue(fields.version) || 1);
+  const bundled = decodeFirestoreValue(fields.bundledServices);
+  if (!Array.isArray(bundled)) {
+    return null;
+  }
+
+  const familyCountRaw = Math.trunc(Number(payload.familyMemberCount ?? 1));
+  const familyMemberCount = Number.isFinite(familyCountRaw)
+    ? Math.max(1, Math.min(25, familyCountRaw))
+    : 1;
+  const optSet = Array.isArray(payload.selectedOptionalBundleKeys)
+    ? new Set(
+        payload.selectedOptionalBundleKeys
+          .map((k) => String(k || '').trim().toLowerCase())
+          .filter(Boolean)
+      )
+    : null;
+
+  const active = bundled.filter((item) => item && item.active !== false);
+  const locked = active.filter((item) => Boolean(item.locked));
+  const applied = active.filter(
+    (item) => Boolean(item.locked) || optSet === null || optSet.has(String(item.key || '').toLowerCase())
+  );
+
+  const minutesPerPerson = applied.reduce(
+    (sum, item) => sum + Math.max(1, Math.round(Number(item.minutes || 1))),
+    0
+  );
+  const expectedTotalMinutes = minutesPerPerson * familyMemberCount;
+  const expectedTotalTasks = applied.length * familyMemberCount;
+  const hasOtherServices =
+    Array.isArray(payload.serviceIds) &&
+    payload.serviceIds.some((id) => {
+      const low = String(id || '').trim().toLowerCase();
+      return !(
+        low === ANNAPURNA_SERVICE_CONFIG_ID ||
+        low === 'mc2627srv-001' ||
+        low.includes('annapurna')
+      );
+    });
+
+  const errors = [];
+  if (payload.configVersion !== undefined && Number(payload.configVersion) !== liveVersion) {
+    errors.push(`configVersion ${payload.configVersion} != live v${liveVersion}`);
+  }
+  if (
+    payload.appliedMinutesPerPerson !== undefined &&
+    Math.round(Number(payload.appliedMinutesPerPerson)) !== minutesPerPerson
+  ) {
+    errors.push(
+      `appliedMinutesPerPerson ${payload.appliedMinutesPerPerson} != expected ${minutesPerPerson}`
+    );
+  }
+  if (!hasOtherServices) {
+    if (
+      payload.totalMinutes !== undefined &&
+      Math.round(Number(payload.totalMinutes)) !== expectedTotalMinutes
+    ) {
+      errors.push(`totalMinutes ${payload.totalMinutes} != expected ${expectedTotalMinutes}`);
+    }
+    if (
+      payload.totalTasks !== undefined &&
+      Math.trunc(Number(payload.totalTasks)) !== expectedTotalTasks
+    ) {
+      errors.push(`totalTasks ${payload.totalTasks} != expected ${expectedTotalTasks}`);
+    }
+  } else {
+    if (
+      payload.totalMinutes !== undefined &&
+      Math.round(Number(payload.totalMinutes)) < expectedTotalMinutes
+    ) {
+      errors.push(
+        `totalMinutes ${payload.totalMinutes} is less than required bundle minimum ${expectedTotalMinutes}`
+      );
+    }
+    if (
+      payload.totalTasks !== undefined &&
+      Math.trunc(Number(payload.totalTasks)) < expectedTotalTasks
+    ) {
+      errors.push(
+        `totalTasks ${payload.totalTasks} is less than required bundle minimum ${expectedTotalTasks}`
+      );
+    }
+  }
+  if (Array.isArray(payload.appliedServiceKeys)) {
+    const sent = new Set(
+      payload.appliedServiceKeys.map((k) => String(k || '').trim().toLowerCase()).filter(Boolean)
+    );
+    for (const reqItem of locked) {
+      if (!sent.has(String(reqItem.key || '').toLowerCase())) {
+        errors.push(`missing locked bundled service "${reqItem.key}"`);
+      }
+    }
+  }
+
+  if (errors.length > 0) {
+    return {
+      ok: false,
+      expectedVersion: liveVersion,
+      errors,
+      message: `Annapurna bundled services verification failed at edge: ${errors.join('; ')}.`,
+    };
+  }
+  return { ok: true, expectedVersion: liveVersion, errors: [] };
+}
+

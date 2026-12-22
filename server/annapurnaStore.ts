@@ -3,22 +3,38 @@ import {
   AnnapurnaCalendarEngine,
 } from './annapurnaCalendar.js';
 import {
+  ANNAPURNA_SERVICE_CONFIG_ID,
   AnnapurnaCaseAuditEntry,
   AnnapurnaCaseRecord,
   AnnapurnaCaseReference,
   AnnapurnaCaseStatus,
   AnnapurnaFollowUpTask,
   AnnapurnaModuleSettings,
+  AnnapurnaServiceConfigDoc,
+  createDefaultAnnapurnaServiceConfig,
   createDefaultAnnapurnaSettings,
+  normalizeAnnapurnaServiceConfig,
 } from '../shared/annapurnaTypes.js';
+import {
+  ParentCaseRefPrefix,
+  UniversalServiceConfigDoc,
+  formatParentCaseId,
+  normalizeUniversalServiceConfig,
+} from '../shared/slotBookingEngine.js';
 
 export interface AnnapurnaSnapshot {
   cases: AnnapurnaCaseRecord[];
   caseCounter: number;
   fyCounters?: Record<string, number>;
+  /** Legacy FY parentCaseCounters preserved read-only for historical snapshot compatibility. */
+  parentCaseCounters?: Record<string, number>;
+  /** Permanent year-independent Universal Reference counters keyed by 'AT' | 'AN' (BigInt decimal string). */
+  universalParentRefCounters?: Record<string, string>;
   references?: AnnapurnaCaseReference[];
   followUps?: AnnapurnaFollowUpTask[];
   settings?: AnnapurnaModuleSettings;
+  serviceConfig?: AnnapurnaServiceConfigDoc;
+  serviceConfigs?: Record<string, UniversalServiceConfigDoc>;
   auditLogs?: AnnapurnaCaseAuditEntry[];
 }
 
@@ -55,10 +71,38 @@ export class AnnapurnaStore {
   public references: AnnapurnaCaseReference[] = [];
   public followUps: AnnapurnaFollowUpTask[] = [];
   public settings: AnnapurnaModuleSettings = createDefaultAnnapurnaSettings();
+  public serviceConfig: AnnapurnaServiceConfigDoc = createDefaultAnnapurnaServiceConfig();
+  public serviceConfigs: Record<string, UniversalServiceConfigDoc> = {};
   public auditLogs: AnnapurnaCaseAuditEntry[] = [];
   private caseCounter = 0;
   private fyCounters: Record<string, number> = {};
+  private parentCaseCounters: Record<string, number> = {};
+  private universalParentRefCounters: Record<string, string> = {};
   private atomicMutex: Promise<void> = Promise.resolve();
+
+  public getAllServiceConfigs(): Record<string, UniversalServiceConfigDoc> {
+    const out: Record<string, UniversalServiceConfigDoc> = { ...this.serviceConfigs };
+    out[ANNAPURNA_SERVICE_CONFIG_ID] = normalizeUniversalServiceConfig(
+      ANNAPURNA_SERVICE_CONFIG_ID,
+      this.serviceConfig
+    );
+    return out;
+  }
+
+  public setServiceConfigDoc(doc: UniversalServiceConfigDoc): void {
+    this.serviceConfigs[doc.id] = doc;
+    if (doc.id === ANNAPURNA_SERVICE_CONFIG_ID) {
+      this.serviceConfig = normalizeAnnapurnaServiceConfig(doc, createDefaultAnnapurnaServiceConfig());
+    }
+  }
+
+  public nextParentCaseId(prefix: ParentCaseRefPrefix = 'AT'): string {
+    const raw = this.universalParentRefCounters[prefix];
+    const current = raw && /^\d+$/.test(raw) ? BigInt(raw) : 0n;
+    const nextSeq = current + 1n;
+    this.universalParentRefCounters[prefix] = nextSeq.toString();
+    return formatParentCaseId(nextSeq, prefix);
+  }
 
   public async runAtomic<T>(fn: () => Promise<T> | T): Promise<T> {
     const prev = this.atomicMutex;
@@ -249,9 +293,16 @@ export class AnnapurnaStore {
       cases: JSON.parse(JSON.stringify(this.cases)) as AnnapurnaCaseRecord[],
       caseCounter: this.caseCounter,
       fyCounters: { ...this.fyCounters },
+      parentCaseCounters: { ...this.parentCaseCounters },
+      universalParentRefCounters: { ...this.universalParentRefCounters },
       references: JSON.parse(JSON.stringify(this.references)) as AnnapurnaCaseReference[],
       followUps: JSON.parse(JSON.stringify(this.followUps)) as AnnapurnaFollowUpTask[],
       settings: JSON.parse(JSON.stringify(this.settings)) as AnnapurnaModuleSettings,
+      serviceConfig: JSON.parse(JSON.stringify(this.serviceConfig)) as AnnapurnaServiceConfigDoc,
+      serviceConfigs: JSON.parse(JSON.stringify(this.getAllServiceConfigs())) as Record<
+        string,
+        UniversalServiceConfigDoc
+      >,
       auditLogs: JSON.parse(JSON.stringify(this.auditLogs)) as AnnapurnaCaseAuditEntry[],
     };
   }
@@ -307,6 +358,41 @@ export class AnnapurnaStore {
           ...(snap.settings.permissionMatrix || {}),
         },
       };
+    }
+    if (snap.serviceConfig && typeof snap.serviceConfig === 'object') {
+      this.serviceConfig = normalizeAnnapurnaServiceConfig(
+        snap.serviceConfig,
+        createDefaultAnnapurnaServiceConfig()
+      );
+    }
+    if (snap.serviceConfigs && typeof snap.serviceConfigs === 'object') {
+      for (const [id, rawDoc] of Object.entries(snap.serviceConfigs)) {
+        this.serviceConfigs[id] = normalizeUniversalServiceConfig(id, rawDoc);
+      }
+    }
+    if (snap.parentCaseCounters && typeof snap.parentCaseCounters === 'object') {
+      for (const [fy, count] of Object.entries(snap.parentCaseCounters)) {
+        const n = Math.trunc(Number(count));
+        if (Number.isFinite(n) && n > 0) {
+          this.parentCaseCounters[fy] = opts?.exactRestore
+            ? n
+            : Math.max(this.parentCaseCounters[fy] ?? 0, n);
+        }
+      }
+    }
+    if (snap.universalParentRefCounters && typeof snap.universalParentRefCounters === 'object') {
+      for (const [prefix, rawVal] of Object.entries(snap.universalParentRefCounters)) {
+        const str = String(rawVal ?? '').trim();
+        if (!/^\d+$/.test(str)) continue;
+        const incoming = BigInt(str);
+        if (opts?.exactRestore) {
+          this.universalParentRefCounters[prefix] = incoming.toString();
+        } else {
+          const curRaw = this.universalParentRefCounters[prefix];
+          const cur = curRaw && /^\d+$/.test(curRaw) ? BigInt(curRaw) : 0n;
+          this.universalParentRefCounters[prefix] = (incoming > cur ? incoming : cur).toString();
+        }
+      }
     }
     if (Array.isArray(snap.auditLogs)) {
       this.auditLogs = JSON.parse(JSON.stringify(snap.auditLogs)) as AnnapurnaCaseAuditEntry[];

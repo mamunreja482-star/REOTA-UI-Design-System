@@ -25,13 +25,20 @@ import {
   RATION_CARD_CATEGORIES,
   RationCardCategory,
   RationCardFieldMode,
+  ANNAPURNA_SERVICE_CONFIG_ID,
+  AnnapurnaServiceConfigDoc,
+  SERVICE_CONFIGS_COLLECTION,
+  computeAnnapurnaBundleTotals,
+  createDefaultAnnapurnaServiceConfig,
   createDefaultAnnapurnaSettings,
   filterSelectableAnnapurnaPortalDepartments,
   isWbsedclDepartment,
   isWcdSocialWelfareDepartment,
   maskRationCardNumber,
   mergeWcdAndSocialWelfareDepartments,
+  normalizeAnnapurnaServiceConfig,
   normalizePortalDepartmentScope,
+  validateAnnapurnaServiceConfigInput,
 } from '../shared/annapurnaTypes.js';
 import {
   buildFollowUpSlotKey,
@@ -752,6 +759,13 @@ export function registerAnnapurnaRoutes(
       });
     }
 
+    const liveBundleConfig = annapurnaStore.serviceConfig || createDefaultAnnapurnaServiceConfig();
+    const bundleCalc = computeAnnapurnaBundleTotals({
+      config: liveBundleConfig,
+      familyMemberCount: 1,
+      baseSlotMinutes: Math.max(1, Number(slotsInfo.slotDurationMinutes || 15)),
+    });
+
     const apptRecord: AppointmentRecord = {
       id: erpStore.nextNumericId('appointment'),
       appointmentId: formattedAppointmentId,
@@ -772,7 +786,16 @@ export function registerAnnapurnaRoutes(
       slotStartTimeDisplay: formatTime12h(matchedSlot.slotStartTime),
       slotEndTimeDisplay: formatTime12h(matchedSlot.slotEndTime),
       slotLabelDisplay: formatSlotRange12h(matchedSlot.slotStartTime, matchedSlot.slotEndTime),
-      slotDurationMinutes: slotsInfo.slotDurationMinutes,
+      slotDurationMinutes: bundleCalc.totalMinutes || slotsInfo.slotDurationMinutes,
+      totalDurationMinutes: bundleCalc.totalMinutes || slotsInfo.slotDurationMinutes,
+      totalCapacityUnits: Math.max(1, bundleCalc.totalSlots),
+      configVersion: bundleCalc.configVersion,
+      appliedServices: bundleCalc.appliedServices,
+      appliedMinutesPerPerson: bundleCalc.minutesPerPerson,
+      familyMemberCount: bundleCalc.familyMemberCount,
+      totalMinutes: bundleCalc.totalMinutes,
+      totalSlots: bundleCalc.totalSlots,
+      totalTasks: bundleCalc.totalTasks,
       customerName: params.beneficiaryName,
       fatherOrHusbandName: params.guardianName || undefined,
       mobile: mobile10,
@@ -4231,6 +4254,248 @@ export function registerAnnapurnaRoutes(
     await persistAuxSettingsIfPossible();
     onPersistRuntime?.();
     return ok(res, annapurnaStore.settings, 'Annapurna module settings updated.');
+  });
+
+  // =========================================================================
+  // DYNAMIC BUNDLED SERVICES CONFIG (SINGLE SOURCE OF TRUTH)
+  // Firestore: serviceConfigs/annapurna_yojana_case_registration
+  // =========================================================================
+  const loadLiveServiceConfig = async (): Promise<AnnapurnaServiceConfigDoc> => {
+    const db = !isTestRuntimeWithoutEmulator() ? getFirebaseAdminFirestore() : null;
+    if (db) {
+      try {
+        const snap = await db
+          .collection(SERVICE_CONFIGS_COLLECTION)
+          .doc(ANNAPURNA_SERVICE_CONFIG_ID)
+          .get();
+        if (snap.exists) {
+          const normalized = normalizeAnnapurnaServiceConfig(
+            snap.data(),
+            annapurnaStore.serviceConfig || createDefaultAnnapurnaServiceConfig()
+          );
+          annapurnaStore.serviceConfig = normalized;
+          return normalized;
+        }
+      } catch (err) {
+        logSafeFirestoreSyncError('serviceConfigs/annapurna_yojana_case_registration read', err);
+      }
+    }
+    if (!annapurnaStore.serviceConfig) {
+      annapurnaStore.serviceConfig = createDefaultAnnapurnaServiceConfig();
+    }
+    return annapurnaStore.serviceConfig;
+  };
+
+  // Non-PII public read endpoint for live booking forms & fallback when client Firestore rules/auth are unavailable
+  app.get(
+    `/api/public/service-configs/${ANNAPURNA_SERVICE_CONFIG_ID}`,
+    async (_req, res) => {
+      const cfg = await loadLiveServiceConfig();
+      res.setHeader('Cache-Control', 'no-store');
+      return ok(res, cfg);
+    }
+  );
+
+  app.get('/api/annapurna/service-config', requireAuth, async (_req: AuthedRequest, res) => {
+    const cfg = await loadLiveServiceConfig();
+    res.setHeader('Cache-Control', 'no-store');
+    return ok(res, cfg);
+  });
+
+  app.get('/api/annapurna/service-config/audit-logs', requireAuth, async (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (
+      !hasMatrixPermission(actor, 'manageSettings') &&
+      !hasMatrixPermission(actor, 'viewAuditLogs')
+    ) {
+      return fail(res, 'Forbidden: Admin or Auditor access required to view bundle audit logs.', 403);
+    }
+    const db = !isTestRuntimeWithoutEmulator() ? getFirebaseAdminFirestore() : null;
+    if (db) {
+      try {
+        const snap = await db
+          .collection(SERVICE_CONFIGS_COLLECTION)
+          .doc(ANNAPURNA_SERVICE_CONFIG_ID)
+          .collection('auditLogs')
+          .orderBy('version', 'desc')
+          .limit(50)
+          .get();
+        if (!snap.empty) {
+          return ok(
+            res,
+            snap.docs.map((d) => ({ auditId: d.id, ...(d.data() as Record<string, unknown>) }))
+          );
+        }
+      } catch (err) {
+        logSafeFirestoreSyncError('serviceConfigs auditLogs read', err);
+      }
+    }
+    const localLogs = annapurnaStore.auditLogs
+      .filter((entry) => entry.action === 'BUNDLE_CONFIG_UPDATED')
+      .slice(0, 50)
+      .map((entry) => ({
+        auditId: entry.auditId,
+        timestamp: entry.timestamp,
+        who: entry.actorUserId,
+        actorRole: entry.actorRole,
+        action: entry.action,
+        version: (entry.afterValues as Record<string, unknown> | undefined)?.version,
+        before: entry.beforeValues ?? null,
+        after: entry.afterValues ?? null,
+        note: entry.note,
+      }));
+    return ok(res, localLogs);
+  });
+
+  app.put('/api/annapurna/service-config', requireAuth, async (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (
+      actor.role !== 'ADMIN' &&
+      !securityStore.isMasterAdminUser(actor) &&
+      !hasMatrixPermission(actor, 'manageSettings')
+    ) {
+      return fail(res, 'Forbidden: Only Admin can modify Annapurna bundled services.', 403);
+    }
+
+    const validation = validateAnnapurnaServiceConfigInput(req.body);
+    if (!validation.ok || !validation.bundledServices) {
+      return fail(res, validation.error || 'Invalid bundled services payload.', 422);
+    }
+
+    const nowIso = new Date().toISOString();
+    let savedDoc: AnnapurnaServiceConfigDoc | null = null;
+    let auditEntryRecord: Record<string, unknown> | null = null;
+
+    await annapurnaStore.runAtomic(async () => {
+      const db = !isTestRuntimeWithoutEmulator() ? getFirebaseAdminFirestore() : null;
+      const currentMem = normalizeAnnapurnaServiceConfig(
+        annapurnaStore.serviceConfig,
+        createDefaultAnnapurnaServiceConfig()
+      );
+
+      if (db && typeof db.runTransaction === 'function') {
+        let serverTimestampValue: unknown = nowIso;
+        try {
+          const fsMod = await import('firebase-admin/firestore');
+          if (fsMod?.FieldValue?.serverTimestamp) {
+            serverTimestampValue = fsMod.FieldValue.serverTimestamp();
+          }
+        } catch {
+          serverTimestampValue = nowIso;
+        }
+
+        const configRef = db
+          .collection(SERVICE_CONFIGS_COLLECTION)
+          .doc(ANNAPURNA_SERVICE_CONFIG_ID);
+
+        await db.runTransaction(async (tx) => {
+          const existingSnap = await tx.get(configRef);
+          const beforeDoc = existingSnap.exists
+            ? normalizeAnnapurnaServiceConfig(existingSnap.data(), currentMem)
+            : currentMem;
+          const nextVersion = Math.max(1, Math.trunc(Number(beforeDoc.version || 0))) + 1;
+          const afterDoc: AnnapurnaServiceConfigDoc = {
+            id: ANNAPURNA_SERVICE_CONFIG_ID,
+            name: validation.name || beforeDoc.name,
+            departmentEmail: validation.departmentEmail ?? beforeDoc.departmentEmail,
+            linkedCaseTrackingRefs:
+              validation.linkedCaseTrackingRefs ?? beforeDoc.linkedCaseTrackingRefs ?? [],
+            version: nextVersion,
+            updatedAt: nowIso,
+            updatedBy: actor.userId,
+            bundledServices: validation.bundledServices!,
+          };
+          const auditId = `BND-V${nextVersion}-${Date.now()}`;
+          const auditRef = configRef.collection('auditLogs').doc(auditId);
+          auditEntryRecord = {
+            auditId,
+            timestamp: nowIso,
+            who: actor.userId,
+            actorRole: actor.role,
+            action: 'BUNDLE_CONFIG_UPDATED',
+            version: nextVersion,
+            before: beforeDoc,
+            after: afterDoc,
+            note: sanitizeText(String((req.body as Record<string, unknown>)?.note || '')).trim().slice(0, 240) ||
+              `Admin ${actor.userId} saved & synced bundled services v${nextVersion} (${afterDoc.bundledServices.length} item(s))`,
+          };
+          tx.set(configRef, {
+            ...stripUndefinedDeep(afterDoc),
+            updatedAt: serverTimestampValue,
+          });
+          tx.set(auditRef, {
+            ...stripUndefinedDeep(auditEntryRecord),
+            createdAt: serverTimestampValue,
+          });
+          savedDoc = afterDoc;
+        });
+
+        if (savedDoc) {
+          const committed = savedDoc as AnnapurnaServiceConfigDoc;
+          const beforeAudit = auditEntryRecord as Record<string, unknown>;
+          annapurnaStore.serviceConfig = committed;
+          annapurnaStore.appendAuditLog({
+            auditId: String(beforeAudit.auditId),
+            timestamp: nowIso,
+            actorUserId: actor.userId,
+            actorRole: actor.role,
+            action: 'BUNDLE_CONFIG_UPDATED',
+            beforeValues: beforeAudit.before as unknown as Record<string, unknown>,
+            afterValues: beforeAudit.after as unknown as Record<string, unknown>,
+            note: String(beforeAudit.note || ''),
+          });
+        }
+      } else {
+        const beforeDoc = structuredClone(currentMem);
+        const nextVersion = Math.max(1, Math.trunc(Number(beforeDoc.version || 0))) + 1;
+        const afterDoc: AnnapurnaServiceConfigDoc = {
+          id: ANNAPURNA_SERVICE_CONFIG_ID,
+          name: validation.name || beforeDoc.name,
+          departmentEmail: validation.departmentEmail ?? beforeDoc.departmentEmail,
+          linkedCaseTrackingRefs:
+            validation.linkedCaseTrackingRefs ?? beforeDoc.linkedCaseTrackingRefs ?? [],
+          version: nextVersion,
+          updatedAt: nowIso,
+          updatedBy: actor.userId,
+          bundledServices: validation.bundledServices!,
+        };
+        const auditId = `BND-V${nextVersion}-${Date.now()}`;
+        const note =
+          sanitizeText(String((req.body as Record<string, unknown>)?.note || '')).trim().slice(0, 240) ||
+          `Admin ${actor.userId} saved & synced bundled services v${nextVersion} (${afterDoc.bundledServices.length} item(s))`;
+        annapurnaStore.serviceConfig = afterDoc;
+        annapurnaStore.appendAuditLog({
+          auditId,
+          timestamp: nowIso,
+          actorUserId: actor.userId,
+          actorRole: actor.role,
+          action: 'BUNDLE_CONFIG_UPDATED',
+          beforeValues: beforeDoc as unknown as Record<string, unknown>,
+          afterValues: afterDoc as unknown as Record<string, unknown>,
+          note,
+        });
+        auditEntryRecord = {
+          auditId,
+          timestamp: nowIso,
+          who: actor.userId,
+          actorRole: actor.role,
+          action: 'BUNDLE_CONFIG_UPDATED',
+          version: nextVersion,
+          before: beforeDoc,
+          after: afterDoc,
+          note,
+        };
+        savedDoc = afterDoc;
+      }
+    });
+
+    await persistAuxSettingsIfPossible();
+    onPersistRuntime?.();
+    return ok(
+      res,
+      savedDoc,
+      `Bundled services saved & synced (v${savedDoc!.version}).`
+    );
   });
 
   app.patch('/api/annapurna/settings/departments', requireAuth, async (req: AuthedRequest, res) => {

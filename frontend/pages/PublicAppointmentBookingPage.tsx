@@ -43,6 +43,29 @@ import {
 } from '../../shared/appointmentHelpers';
 import { Button } from '../components/Button';
 import { ShopLogoContainer } from '../components/PrintLayout';
+import { AnnapurnaBookingBundleCard } from '../components/annapurna/AnnapurnaBookingBundleCard';
+import { subscribeAnnapurnaServiceConfig } from '../services/annapurnaFirestore';
+import {
+  AnnapurnaServiceConfigDoc,
+  computeAnnapurnaBundleTotals,
+  createDefaultAnnapurnaServiceConfig,
+  isAnnapurnaServiceCandidate,
+} from '../../shared/annapurnaTypes';
+import {
+  DailySlotsDoc,
+  FamilyBookingMode,
+  FamilyMemberInput,
+  UniversalServiceConfigDoc,
+  computeFamilyBookingPlan,
+  filterConsecutiveAvailableWindows,
+} from '../../shared/slotBookingEngine';
+import { FamilyMemberSlotPanel } from '../components/booking/FamilyMemberSlotPanel';
+import { ConsecutiveSlotGrid } from '../components/booking/ConsecutiveSlotGrid';
+import {
+  subscribeAllServiceConfigs,
+  subscribeDailySlots,
+  submitPublicFamilyBooking,
+} from '../services/serviceConfigLive';
 import { AppointmentConfirmationSlipCard } from '../components/AppointmentConfirmationSlipCard';
 import { AppointmentSlipViewer } from '../components/AppointmentSlipViewer';
 import {
@@ -182,6 +205,43 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
     initialDraftRef.current?.selectedServiceIds ?? []
   );
   const [serviceLimitError, setServiceLimitError] = useState<string | null>(null);
+  const [annapurnaBundleConfig, setAnnapurnaBundleConfig] = useState<AnnapurnaServiceConfigDoc>(
+    () => createDefaultAnnapurnaServiceConfig()
+  );
+  const [annapurnaFamilyMembers, setAnnapurnaFamilyMembers] = useState<number>(1);
+  const [annapurnaOptionalKeys, setAnnapurnaOptionalKeys] = useState<string[]>([]);
+  const annapurnaOptInitializedRef = useRef(false);
+
+  useEffect(() => {
+    const unsub = subscribeAnnapurnaServiceConfig((liveCfg) => {
+      setAnnapurnaBundleConfig(liveCfg);
+      if (!annapurnaOptInitializedRef.current) {
+        annapurnaOptInitializedRef.current = true;
+        setAnnapurnaOptionalKeys(
+          liveCfg.bundledServices
+            .filter((item) => item.active && !item.locked)
+            .map((item) => item.key)
+        );
+      }
+    });
+    return () => unsub();
+  }, []);
+
+  // Universal live serviceConfigs + Family Multi-Slot Booking state
+  const [liveServiceConfigs, setLiveServiceConfigs] = useState<
+    Record<string, UniversalServiceConfigDoc>
+  >({});
+  const [familyMode, setFamilyMode] = useState<FamilyBookingMode>('SELF_ONLY');
+  const [familyMembers, setFamilyMembers] = useState<FamilyMemberInput[]>([
+    { memberIndex: 1, name: '', relation: 'Self', mobile: '' },
+  ]);
+  const [liveDailySlots, setLiveDailySlots] = useState<DailySlotsDoc | null>(null);
+
+  useEffect(() => {
+    return subscribeAllServiceConfigs((configs) => {
+      setLiveServiceConfigs(configs);
+    });
+  }, []);
 
   // Step 3: Date & IST slot state
   const [selectedDate, setSelectedDate] = useState(initialDraftRef.current?.selectedDate || '');
@@ -405,17 +465,41 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
     [config?.slotDurationMinutes]
   );
 
+  const hasAnnapurnaSelected = useMemo(() => {
+    return selectedServiceIds.some((id) => {
+      const svc = mergedConfigServices.find((s) => s.serviceId === id);
+      return isAnnapurnaServiceCandidate(svc || { serviceId: id });
+    });
+  }, [selectedServiceIds, mergedConfigServices]);
+
+  const annapurnaBundleTotals = useMemo(() => {
+    return computeAnnapurnaBundleTotals({
+      config: annapurnaBundleConfig,
+      familyMemberCount: annapurnaFamilyMembers,
+      selectedOptionalKeys: annapurnaOptionalKeys,
+      baseSlotMinutes,
+    });
+  }, [annapurnaBundleConfig, annapurnaFamilyMembers, annapurnaOptionalKeys, baseSlotMinutes]);
+
   const resolvedSelectedServices = useMemo(() => {
     return selectedServiceIds
       .map((id) => mergedConfigServices.find((s) => s.serviceId === id))
       .filter((s): s is PublicAppointmentServiceItem => Boolean(s))
       .map((svc) => {
         const fee = Number(svc.totalCustomerCharge ?? svc.customerCharge ?? svc.price ?? 0);
-        const durationMinutes = resolveServiceDurationMinutes(svc.serviceId, {
-          slotDurationMinutes: config?.slotDurationMinutes,
-          perServiceSettings: config?.perServiceSettings,
-        });
-        const units = calculateCapacityUnits(durationMinutes, baseSlotMinutes);
+        const isAnn = isAnnapurnaServiceCandidate(svc);
+        const liveCfg = liveServiceConfigs[svc.serviceId];
+        const durationMinutes = isAnn
+          ? annapurnaBundleTotals.totalMinutes
+          : liveCfg?.durationMinutes
+            ? liveCfg.durationMinutes
+            : resolveServiceDurationMinutes(svc.serviceId, {
+                slotDurationMinutes: config?.slotDurationMinutes,
+                perServiceSettings: config?.perServiceSettings,
+              });
+        const units = isAnn
+          ? Math.max(1, annapurnaBundleTotals.totalSlots)
+          : calculateCapacityUnits(durationMinutes, baseSlotMinutes);
         return {
           ...svc,
           fee,
@@ -423,7 +507,14 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
           units,
         };
       });
-  }, [selectedServiceIds, mergedConfigServices, config, baseSlotMinutes]);
+  }, [
+    selectedServiceIds,
+    mergedConfigServices,
+    config,
+    baseSlotMinutes,
+    annapurnaBundleTotals,
+    liveServiceConfigs,
+  ]);
 
   const selectionTotals = useMemo(() => {
     const totalServices = resolvedSelectedServices.length;
@@ -440,6 +531,65 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
       totalCapacityUnits,
     };
   }, [resolvedSelectedServices]);
+
+  const familyPlan = useMemo(
+    () =>
+      computeFamilyBookingPlan({
+        familyMode,
+        primaryApplicantName: customerName,
+        primaryMobile: cleanMobile10,
+        members: familyMembers,
+        primaryServiceIds: selectedServiceIds,
+        primarySelectedOptionalBundleKeys: hasAnnapurnaSelected ? annapurnaOptionalKeys : undefined,
+        servicesCatalog: mergedConfigServices,
+        serviceConfigs: liveServiceConfigs,
+        fallbackDurationMinutes: baseSlotMinutes,
+      }),
+    [
+      familyMode,
+      customerName,
+      cleanMobile10,
+      familyMembers,
+      selectedServiceIds,
+      hasAnnapurnaSelected,
+      annapurnaOptionalKeys,
+      mergedConfigServices,
+      liveServiceConfigs,
+      baseSlotMinutes,
+    ]
+  );
+
+  useEffect(() => {
+    if (!selectedDate || !/^\d{4}-\d{2}-\d{2}$/.test(selectedDate) || familyMode !== 'FAMILY') {
+      return;
+    }
+    return subscribeDailySlots(
+      selectedDate,
+      familyPlan.requiredSlots,
+      familyPlan.totalDurationMinutes,
+      (docData) => setLiveDailySlots(docData)
+    );
+  }, [selectedDate, familyMode, familyPlan.requiredSlots, familyPlan.totalDurationMinutes]);
+
+  const familyConsecutiveWindows = useMemo(() => {
+    const baseEntries =
+      liveDailySlots && liveDailySlots.date === selectedDate && Array.isArray(liveDailySlots.slots)
+        ? liveDailySlots.slots
+        : (slotsData?.slots || []).map((s) => ({
+            slotKey: s.slotStartTime,
+            slotStartTime: s.slotStartTime,
+            slotEndTime: s.slotEndTime,
+            label: s.label,
+            session: s.session || 'MORNING',
+            isBooked: s.status !== 'AVAILABLE',
+            status: s.status,
+          }));
+    return filterConsecutiveAvailableWindows({
+      slots: baseEntries,
+      requiredSlots: familyPlan.requiredSlots,
+      totalDurationMinutes: familyPlan.totalDurationMinutes,
+    });
+  }, [liveDailySlots, selectedDate, slotsData?.slots, familyPlan.requiredSlots, familyPlan.totalDurationMinutes]);
 
   const filteredServices = useMemo(() => {
     const q = serviceSearch.trim().toLowerCase();
@@ -598,6 +748,12 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
           slotSessionToken: otpProof?.slotSessionToken || undefined,
           bookingToken: otpProof?.bookingToken || undefined,
           bookingSessionId,
+          ...(hasAnnapurnaSelected
+            ? {
+                familyMemberCount: annapurnaFamilyMembers,
+                selectedOptionalBundleKeys: annapurnaOptionalKeys,
+              }
+            : {}),
         });
         if (reqId !== slotRequestRef.current) return;
         setSlotsData(data);
@@ -629,7 +785,16 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
         if (reqId === slotRequestRef.current) setLoadingSlots(false);
       }
     },
-    [slotsRequireOtp, otpGate.unlocked, cleanMobile10, otpProof, bookingSessionId]
+    [
+      slotsRequireOtp,
+      otpGate.unlocked,
+      cleanMobile10,
+      otpProof,
+      bookingSessionId,
+      hasAnnapurnaSelected,
+      annapurnaFamilyMembers,
+      annapurnaOptionalKeys,
+    ]
   );
 
   useEffect(() => {
@@ -826,7 +991,15 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
     if (!validation || !validation.ok) return null;
     return slotsData.slots.find((s) => s.slotStartTime === selectedSlotStart) ?? null;
   }, [slotsData, selectedDate, selectedSlotStart, validateSlotForCurrentSelection]);
-  const effectiveSlotStart = selectedSlotInfo?.slotStartTime ?? '';
+  const selectedFamilyWindow = useMemo(() => {
+    if (familyMode !== 'FAMILY' || !selectedSlotStart) return null;
+    return familyConsecutiveWindows.find((w) => w.slotStartTime === selectedSlotStart) ?? null;
+  }, [familyMode, familyConsecutiveWindows, selectedSlotStart]);
+
+  const effectiveSlotStart =
+    familyMode === 'FAMILY'
+      ? (selectedFamilyWindow?.slotStartTime ?? '')
+      : (selectedSlotInfo?.slotStartTime ?? '');
 
   const classifySlotSession = (slot: {
     session?: string;
@@ -916,11 +1089,21 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
       setCurrentStep(3);
       return;
     }
-    const step5SlotCheck = validateSlotForCurrentSelection(effectiveSlotStart);
-    if (step5SlotCheck && !step5SlotCheck.ok) {
-      setBookingError(step5SlotCheck.message);
-      setCurrentStep(3);
-      return;
+    if (familyMode === 'FAMILY') {
+      if (!selectedFamilyWindow) {
+        setBookingError(
+          `Selected time does not have ${familyPlan.requiredSlots} consecutive free sub-slots (${familyPlan.totalDurationMinutes} min). Please choose an available window in Step 3.`
+        );
+        setCurrentStep(3);
+        return;
+      }
+    } else {
+      const step5SlotCheck = validateSlotForCurrentSelection(effectiveSlotStart);
+      if (step5SlotCheck && !step5SlotCheck.ok) {
+        setBookingError(step5SlotCheck.message);
+        setCurrentStep(3);
+        return;
+      }
     }
 
     bookingInFlightRef.current = true;
@@ -939,11 +1122,54 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
         slotStartTime: effectiveSlotStart,
         bookingSessionId,
         bookingToken: otpProof?.bookingToken || undefined,
+        ...(hasAnnapurnaSelected
+          ? {
+              familyMemberCount: annapurnaFamilyMembers,
+              selectedOptionalBundleKeys: annapurnaOptionalKeys,
+              configVersion: annapurnaBundleTotals.configVersion,
+              appliedMinutesPerPerson: annapurnaBundleTotals.minutesPerPerson,
+              totalMinutes: selectionTotals.totalDurationMinutes,
+              totalTasks:
+                annapurnaBundleTotals.totalTasks +
+                resolvedSelectedServices.filter((s) => !isAnnapurnaServiceCandidate(s)).length,
+              appliedServiceKeys: annapurnaBundleTotals.appliedServices.map((s) => s.key),
+            }
+          : {}),
       };
       const sig = JSON.stringify(bookPayload);
       if (!bookingIdemRef.current || bookingIdemRef.current.signature !== sig) {
         bookingIdemRef.current = { signature: sig, key: `at-pub-${crypto.randomUUID()}` };
       }
+      if (familyMode === 'FAMILY') {
+        const res = await submitPublicFamilyBooking({
+          appointmentDate: effectiveDate,
+          slotStartTime: effectiveSlotStart,
+          customerName: customerName.trim(),
+          fatherOrHusbandName: fatherOrHusbandName.trim() || undefined,
+          mobile: cleanMobile10,
+          remarks: remarks.trim() || undefined,
+          serviceIds: selectedServiceIds,
+          selectedOptionalBundleKeys: hasAnnapurnaSelected ? annapurnaOptionalKeys : undefined,
+          familyMode: 'FAMILY',
+          familyMembers: familyMembers.map((m, i) => ({
+            ...m,
+            memberIndex: i + 1,
+            name: i === 0 ? (m.name || customerName.trim()) : m.name.trim(),
+            mobile: i === 0 ? (m.mobile || cleanMobile10) : m.mobile,
+          })),
+          requiredSlots: familyPlan.requiredSlots,
+          totalSubServiceTasks: familyPlan.totalSubServiceTasks,
+          totalDurationMinutes: familyPlan.totalDurationMinutes,
+          serviceConfigVersions: familyPlan.serviceConfigVersions,
+        });
+        setConfirmedSlip(res.slip);
+        setConfirmedTrackingToken(null);
+        setTrackingTokenCopied(false);
+        clearPublicOtpProof(bookingSessionId);
+        clearPublicBookingDraft(bookingSessionId);
+        return;
+      }
+
       const res = await appointmentApi.bookPublicAppointment(bookPayload, {
         idempotencyKey: bookingIdemRef.current.key,
       });
@@ -1784,6 +2010,45 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                   )}
                 </div>
 
+                {hasAnnapurnaSelected && (
+                  <AnnapurnaBookingBundleCard
+                    config={annapurnaBundleConfig}
+                    totals={annapurnaBundleTotals}
+                    familyMemberCount={annapurnaFamilyMembers}
+                    onFamilyMemberCountChange={(count) => {
+                      setAnnapurnaFamilyMembers(count);
+                      setSelectedSlotStart('');
+                    }}
+                    selectedOptionalKeys={annapurnaOptionalKeys}
+                    onToggleOptionalKey={(key) => {
+                      setAnnapurnaOptionalKeys((prev) =>
+                        prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]
+                      );
+                      setSelectedSlotStart('');
+                    }}
+                  />
+                )}
+
+                {selectedServiceIds.length > 0 && (
+                  <FamilyMemberSlotPanel
+                    familyMode={familyMode}
+                    onChangeMode={(mode) => {
+                      setFamilyMode(mode);
+                      setSelectedSlotStart('');
+                    }}
+                    members={familyMembers}
+                    onChangeMembers={(next) => {
+                      setFamilyMembers(next);
+                      setSelectedSlotStart('');
+                    }}
+                    primaryApplicantName={customerName}
+                    primaryMobile={cleanMobile10}
+                    primaryServiceIds={selectedServiceIds}
+                    availableServices={mergedConfigServices}
+                    plan={familyPlan}
+                  />
+                )}
+
                 <div className="pt-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-t border-slate-100">
                   <Button
                     type="button"
@@ -1975,7 +2240,18 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                             </div>
                           )}
 
-                        {!slotsData.isPastDate &&
+                        {familyMode === 'FAMILY' && !slotsData.isPastDate && !slotsData.isClosed && (
+                          <ConsecutiveSlotGrid
+                            windows={familyConsecutiveWindows}
+                            selectedStartTime={selectedSlotStart}
+                            onSelectWindow={(win) => setSelectedSlotStart(win.slotStartTime)}
+                            requiredSlots={familyPlan.requiredSlots}
+                            totalDurationMinutes={familyPlan.totalDurationMinutes}
+                          />
+                        )}
+
+                        {familyMode !== 'FAMILY' &&
+                          !slotsData.isPastDate &&
                           slotsData.isWithinWindow &&
                           slotsData.isWorkingDay &&
                           !slotsData.isClosed &&
