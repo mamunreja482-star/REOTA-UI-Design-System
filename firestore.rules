@@ -505,6 +505,7 @@ service cloud.firestore {
     match /employees/{empId} { allow read, write: if false; }
     match /payrollRuns/{runId} { allow read, write: if false; }
     match /attendance/{attendanceId} { allow read, write: if false; }
+    match /taxNotes/{docId} { allow read, write: if false; }
 
     // --- 6D. Security Logs, Audit Chains, Devices, Backups & Recovery ---
     match /securityLogs/{logId} { allow read, write: if false; }
@@ -572,6 +573,7 @@ service cloud.firestore {
     match /deliveryRecords/{deliveryId} { allow read, write: if false; }
     match /deliveries/{deliveryId} { allow read, write: if false; }
     match /feedbacks/{feedbackId} { allow read, write: if false; }
+    match /notices/{noticeId} { allow read, write: if false; }
     match /appointments/{appointmentId} { allow read, write: if false; }
     match /cscCustomCategories/{catId} { allow read, write: if false; }
     match /cscServiceOverrides/{serviceId} { allow read, write: if false; }

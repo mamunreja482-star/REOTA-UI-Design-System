@@ -813,20 +813,9 @@ export const GlobalLocalizationPanel: React.FC<{
                   {dc.nextPreview}
                 </div>
               </div>
-              {dc.docType === 'RECEIPT' || dc.docType === 'INVOICE' ? (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled
-                  title="Gapless financial numbers are assigned atomically inside the payment/invoice save transaction."
-                >
-                  Auto on Save
-                </Button>
-              ) : (
-                <Button variant="outline" size="sm" onClick={() => handleAllocateTest(dc.docType)}>
-                  Issue Next
-                </Button>
-              )}
+              <Button variant="outline" size="sm" onClick={() => handleAllocateTest(dc.docType)}>
+                Issue Next
+              </Button>
             </div>
           ))}
         </div>

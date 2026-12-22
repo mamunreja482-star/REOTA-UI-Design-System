@@ -1515,6 +1515,30 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["caseId", "beneficiaryName", "mobile", "rationCardNumber", "rationCardCategory", "status", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "NoticeRecord": {
+      "title": "NoticeRecord",
+      "description": "Public notice board announcement with PDF attachment and universal reference number",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "refNo": { "type": "string", "minLength": 3, "maxLength": 64 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 220 },
+        "category": { "type": "string", "enum": ["Holiday", "Counter Update", "Urgent", "General"] },
+        "date": { "type": "string", "maxLength": 32 },
+        "pdfUrl": { "type": "string", "maxLength": 1000 },
+        "storagePath": { "type": "string", "maxLength": 300 },
+        "fileName": { "type": "string", "maxLength": 160 },
+        "fileSizeBytes": { "type": "number" },
+        "mimeType": { "type": "string", "maxLength": 64 },
+        "isActive": { "type": "boolean" },
+        "publishedAt": { "type": ["string", "null"], "maxLength": 64 },
+        "createdBy": { "type": "string", "maxLength": 64 },
+        "updatedBy": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "refNo", "title", "category", "date", "pdfUrl", "isActive", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -1897,6 +1921,10 @@
     "/annapurnaCases/{caseId}": {
       "schema": { "$ref": "#/entities/AnnapurnaCaseRecord" },
       "description": "Annapurna Yojana beneficiary cases, ration card verification & disbursement ledger"
+    },
+    "/notices/{noticeId}": {
+      "schema": { "$ref": "#/entities/NoticeRecord" },
+      "description": "Admin-managed public notice board announcements with PDF attachments"
     }
   }
 }

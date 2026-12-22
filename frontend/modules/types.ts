@@ -91,7 +91,8 @@ export type PageKey =
   | 'csc-schemes'
   | 'csc-operators'
   | 'annapurna-yojana'
-  | 'customer-portal';
+  | 'customer-portal'
+  | 'manage-notices';
 
 export type ApplicationStatus = 'Completed' | 'Processing' | 'Pending' | 'On Hold';
 export type TransactionStatus = 'Paid' | 'Pending' | 'Refunded';
@@ -1706,3 +1707,23 @@ export interface AppointmentConfirmationSlip {
   instructions: string[];
 }
 
+export type NoticeCategory = 'Holiday' | 'Counter Update' | 'Urgent' | 'General';
+
+export interface ErpNoticeItem {
+  id: string;
+  refNo: string;
+  title: string;
+  category: NoticeCategory;
+  date: string;
+  pdfUrl: string;
+  storagePath?: string;
+  fileName?: string;
+  fileSizeBytes?: number;
+  mimeType?: string;
+  isActive: boolean;
+  publishedAt?: string | null;
+  createdBy: string;
+  updatedBy: string;
+  createdAt: string;
+  updatedAt: string;
+}

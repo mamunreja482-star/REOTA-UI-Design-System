@@ -98,6 +98,7 @@ export const ALLOWED_STORAGE_ROOT_FOLDERS = new Set([
   'cscDocuments',
   'documents',
   'financeAttachments',
+  'notices',
 ]);
 
 let activeCloudContext: ActiveCloudUserContext = {

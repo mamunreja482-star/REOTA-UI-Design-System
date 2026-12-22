@@ -561,6 +561,22 @@ export const SIDEBAR_NAV_ITEMS: NavItemConfig[] = [
     apiEndpoints: ['POST /api/v1/qa/financial-reconciliation/run', 'POST /api/v1/qa/backup-drills/run', 'POST /api/v1/qa/release/approve'],
   },
   {
+    id: 'manage-notices',
+    label: 'Manage Notices',
+    group: 'System',
+    description: 'Publish public Notice Board announcements and PDF circulars with auto-generated Notice Ref No.',
+    phaseStatus: 'Phase 03 Active',
+    mysqlTables: ['notices'],
+    apiEndpoints: [
+      'GET /api/erp/notices',
+      'POST /api/erp/notices',
+      'PATCH /api/erp/notices/:id',
+      'DELETE /api/erp/notices/:id',
+      'GET /api/public/portal/notices',
+    ],
+    requiredPermission: 'settings.EDIT',
+  },
+  {
     id: 'settings',
     label: 'System Architecture',
     group: 'System',

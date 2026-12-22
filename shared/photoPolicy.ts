@@ -23,6 +23,7 @@ export const ALLOWED_STORAGE_ROOTS = new Set([
   'cscDocuments',
   'documents',
   'financeAttachments',
+  'notices',
 ]);
 
 export function isSafeStorageRelativePath(raw: unknown, allowedRoots?: Set<string>): boolean {

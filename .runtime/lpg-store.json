@@ -26,104 +26,6 @@
   "collections": [],
   "paymentTransactions": [
     {
-      "paymentId": "LPGPAY-000015",
-      "erpReceiptNo": "MCR-2026-27-L00015",
-      "customerId": "LPGC-TEST-1",
-      "customerName": "LPG Test User",
-      "bookingId": null,
-      "category": "Refill",
-      "amount": 950,
-      "mode": "Cash",
-      "date": "2026-12-22",
-      "remarks": "",
-      "recordedBy": "ADMIN",
-      "createdAt": "2026-12-22T15:59:37.256Z"
-    },
-    {
-      "paymentId": "LPGPAY-000014",
-      "erpReceiptNo": "MCR-2026-27-L00014",
-      "customerId": "LPGC-TEST-1",
-      "customerName": "LPG Test User",
-      "bookingId": null,
-      "category": "Refill",
-      "amount": 950,
-      "mode": "Cash",
-      "date": "2026-12-22",
-      "remarks": "",
-      "recordedBy": "ADMIN",
-      "createdAt": "2026-12-22T14:26:15.139Z"
-    },
-    {
-      "paymentId": "LPGPAY-000013",
-      "erpReceiptNo": "MCR-2026-27-L00013",
-      "customerId": "LPGC-TEST-1",
-      "customerName": "LPG Test User",
-      "bookingId": null,
-      "category": "Refill",
-      "amount": 950,
-      "mode": "Cash",
-      "date": "2026-12-22",
-      "remarks": "",
-      "recordedBy": "ADMIN",
-      "createdAt": "2026-12-22T14:23:16.199Z"
-    },
-    {
-      "paymentId": "LPGPAY-000012",
-      "erpReceiptNo": "MCR-2026-27-L00012",
-      "customerId": "LPGC-TEST-1",
-      "customerName": "LPG Test User",
-      "bookingId": null,
-      "category": "Refill",
-      "amount": 950,
-      "mode": "Cash",
-      "date": "2026-12-22",
-      "remarks": "",
-      "recordedBy": "ADMIN",
-      "createdAt": "2026-12-22T12:27:30.928Z"
-    },
-    {
-      "paymentId": "LPGPAY-000011",
-      "erpReceiptNo": "MCR-2026-27-L00011",
-      "customerId": "LPGC-TEST-1",
-      "customerName": "LPG Test User",
-      "bookingId": null,
-      "category": "Refill",
-      "amount": 950,
-      "mode": "Cash",
-      "date": "2026-12-22",
-      "remarks": "",
-      "recordedBy": "ADMIN",
-      "createdAt": "2026-12-22T12:25:44.236Z"
-    },
-    {
-      "paymentId": "LPGPAY-000010",
-      "erpReceiptNo": "MCR-2026-27-L00010",
-      "customerId": "LPGC-TEST-1",
-      "customerName": "LPG Test User",
-      "bookingId": null,
-      "category": "Refill",
-      "amount": 950,
-      "mode": "Cash",
-      "date": "2026-12-22",
-      "remarks": "",
-      "recordedBy": "ADMIN",
-      "createdAt": "2026-12-22T12:25:00.099Z"
-    },
-    {
-      "paymentId": "LPGPAY-000009",
-      "erpReceiptNo": "MCR-2026-27-L00009",
-      "customerId": "LPGC-TEST-1",
-      "customerName": "LPG Test User",
-      "bookingId": null,
-      "category": "Refill",
-      "amount": 950,
-      "mode": "Cash",
-      "date": "2026-12-22",
-      "remarks": "",
-      "recordedBy": "ADMIN",
-      "createdAt": "2026-12-22T12:23:43.833Z"
-    },
-    {
       "paymentId": "LPGPAY-000008",
       "erpReceiptNo": "MCR-2026-27-L00008",
       "customerId": "LPGC-TEST-1",
@@ -135,7 +37,7 @@
       "date": "2026-12-22",
       "remarks": "",
       "recordedBy": "ADMIN",
-      "createdAt": "2026-12-22T11:48:08.468Z"
+      "createdAt": "2026-12-22T16:26:12.808Z"
     },
     {
       "paymentId": "LPGPAY-000007",
@@ -149,7 +51,7 @@
       "date": "2026-12-22",
       "remarks": "",
       "recordedBy": "ADMIN",
-      "createdAt": "2026-12-22T11:36:38.669Z"
+      "createdAt": "2026-12-22T16:23:52.581Z"
     },
     {
       "paymentId": "LPGPAY-000006",
@@ -163,7 +65,7 @@
       "date": "2026-12-22",
       "remarks": "",
       "recordedBy": "ADMIN",
-      "createdAt": "2026-12-22T11:35:51.007Z"
+      "createdAt": "2026-12-22T16:20:26.667Z"
     },
     {
       "paymentId": "LPGPAY-000005",
@@ -240,15 +142,15 @@
     {
       "date": "2026-12-22",
       "openingBalance": 0,
-      "cashReceived": 14250,
+      "cashReceived": 7600,
       "otherReceipts": 0,
       "expenses": 0,
       "refunds": 0,
       "bankDeposits": 0,
-      "expectedClosingCash": 14250,
+      "expectedClosingCash": 7600,
       "notes": "",
       "updatedBy": "ADMIN",
-      "updatedAt": "2026-12-22T15:59:37.256Z"
+      "updatedAt": "2026-12-22T16:26:12.808Z"
     }
   ],
   "cashClosings": [],
@@ -258,78 +160,8 @@
   "aiAuditLogs": [],
   "auditLogs": [
     {
-      "auditId": "LPGAUD-000015",
-      "timestamp": "2026-12-22T15:59:37.257Z",
-      "actor": "ADMIN",
-      "role": "ADMIN",
-      "action": "PAYMENT_RECORDED",
-      "entity": "MCR-2026-27-L00015",
-      "summary": "Refill ₹950 via Cash",
-      "immutableLock": true
-    },
-    {
-      "auditId": "LPGAUD-000014",
-      "timestamp": "2026-12-22T14:26:15.142Z",
-      "actor": "ADMIN",
-      "role": "ADMIN",
-      "action": "PAYMENT_RECORDED",
-      "entity": "MCR-2026-27-L00014",
-      "summary": "Refill ₹950 via Cash",
-      "immutableLock": true
-    },
-    {
-      "auditId": "LPGAUD-000013",
-      "timestamp": "2026-12-22T14:23:16.200Z",
-      "actor": "ADMIN",
-      "role": "ADMIN",
-      "action": "PAYMENT_RECORDED",
-      "entity": "MCR-2026-27-L00013",
-      "summary": "Refill ₹950 via Cash",
-      "immutableLock": true
-    },
-    {
-      "auditId": "LPGAUD-000012",
-      "timestamp": "2026-12-22T12:27:30.929Z",
-      "actor": "ADMIN",
-      "role": "ADMIN",
-      "action": "PAYMENT_RECORDED",
-      "entity": "MCR-2026-27-L00012",
-      "summary": "Refill ₹950 via Cash",
-      "immutableLock": true
-    },
-    {
-      "auditId": "LPGAUD-000011",
-      "timestamp": "2026-12-22T12:25:44.238Z",
-      "actor": "ADMIN",
-      "role": "ADMIN",
-      "action": "PAYMENT_RECORDED",
-      "entity": "MCR-2026-27-L00011",
-      "summary": "Refill ₹950 via Cash",
-      "immutableLock": true
-    },
-    {
-      "auditId": "LPGAUD-000010",
-      "timestamp": "2026-12-22T12:25:00.100Z",
-      "actor": "ADMIN",
-      "role": "ADMIN",
-      "action": "PAYMENT_RECORDED",
-      "entity": "MCR-2026-27-L00010",
-      "summary": "Refill ₹950 via Cash",
-      "immutableLock": true
-    },
-    {
-      "auditId": "LPGAUD-000009",
-      "timestamp": "2026-12-22T12:23:43.834Z",
-      "actor": "ADMIN",
-      "role": "ADMIN",
-      "action": "PAYMENT_RECORDED",
-      "entity": "MCR-2026-27-L00009",
-      "summary": "Refill ₹950 via Cash",
-      "immutableLock": true
-    },
-    {
       "auditId": "LPGAUD-000008",
-      "timestamp": "2026-12-22T11:48:08.469Z",
+      "timestamp": "2026-12-22T16:26:12.808Z",
       "actor": "ADMIN",
       "role": "ADMIN",
       "action": "PAYMENT_RECORDED",
@@ -339,7 +171,7 @@
     },
     {
       "auditId": "LPGAUD-000007",
-      "timestamp": "2026-12-22T11:36:38.670Z",
+      "timestamp": "2026-12-22T16:23:52.582Z",
       "actor": "ADMIN",
       "role": "ADMIN",
       "action": "PAYMENT_RECORDED",
@@ -349,7 +181,7 @@
     },
     {
       "auditId": "LPGAUD-000006",
-      "timestamp": "2026-12-22T11:35:51.008Z",
+      "timestamp": "2026-12-22T16:20:26.668Z",
       "actor": "ADMIN",
       "role": "ADMIN",
       "action": "PAYMENT_RECORDED",
@@ -427,13 +259,13 @@
     "product": 0,
     "history": 0,
     "collection": 0,
-    "payment": 15,
+    "payment": 8,
     "closing": 0,
     "expense": 0,
     "notification": 0,
     "complaint": 0,
     "aiLog": 0,
-    "audit": 15,
+    "audit": 8,
     "distributor": 0
   }
 }

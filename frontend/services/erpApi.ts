@@ -6,10 +6,12 @@ import {
   ErpCustomerItem,
   ErpDashboardSummary,
   ErpExpenseItem,
+  ErpNoticeItem,
   ErpNotificationDispatchItem,
   ErpPaymentItem,
   ErpRefundItem,
   ErpServiceItem,
+  NoticeCategory,
   PaymentCorrectionItem,
   ReferenceFieldDefItem,
   ServiceCategoryItem,
@@ -1523,6 +1525,66 @@ export const erpApi = {
       method: 'POST',
       body: JSON.stringify({ reportName, format, rowCount }),
     }),
+
+  // Public Notice Board Admin Management
+  getNoticeNextRefPreview: () =>
+    securityRequest<{ nextRefNo: string; todayIst: string }>('/api/erp/notices/next-ref-preview'),
+
+  listNotices: () =>
+    securityRequest<{
+      notices: ErpNoticeItem[];
+      nextRefNo: string;
+      todayIst: string;
+    }>('/api/erp/notices'),
+
+  createNotice: (payload: {
+    title: string;
+    category: NoticeCategory;
+    date: string;
+    isActive: boolean;
+    storagePath?: string;
+    pdfUrl?: string;
+    fileName?: string;
+    fileSizeBytes?: number;
+    idempotencyKey?: string;
+  }) => {
+    const key =
+      payload.idempotencyKey?.trim() ||
+      `UI-NT-${Date.now()}-${Math.random().toString(36).slice(2, 10).toUpperCase()}`;
+    return securityRequest<{ notice: ErpNoticeItem; nextRefNo: string }>('/api/erp/notices', {
+      method: 'POST',
+      headers: {
+        'Idempotency-Key': key,
+      },
+      body: JSON.stringify({ ...payload, idempotencyKey: key }),
+    });
+  },
+
+  updateNotice: (
+    id: string,
+    payload: Partial<{
+      title: string;
+      category: NoticeCategory;
+      date: string;
+      isActive: boolean;
+      storagePath: string;
+      pdfUrl: string;
+      fileName: string;
+      fileSizeBytes: number;
+    }>
+  ) =>
+    securityRequest<{ notice: ErpNoticeItem }>(`/api/erp/notices/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteNotice: (id: string) =>
+    securityRequest<{ deletedId: string; refNo: string; nextRefNo: string }>(
+      `/api/erp/notices/${encodeURIComponent(id)}`,
+      {
+        method: 'DELETE',
+      }
+    ),
 };
 
 export function readFileAsBase64(file: File): Promise<string> {

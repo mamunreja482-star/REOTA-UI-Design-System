@@ -202,6 +202,9 @@ const ModulePlaceholderPage = lazy(() =>
 const SettingsPage = lazy(() =>
   import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage }))
 );
+const ManageNoticesPage = lazy(() =>
+  import('./pages/ManageNoticesPage').then((m) => ({ default: m.ManageNoticesPage }))
+);
 const MasterSettingsHub = lazy(() =>
   import('./pages/master-settings/MasterSettingsHub').then((m) => ({
     default: m.MasterSettingsHub,
@@ -514,6 +517,9 @@ function resolveSystemRouteFromLocation(): SystemRouteMatch | null {
         submenuKey: mod === 'feedback' || mod === 'rewards' || mod === 'feedback-rewards' ? 'FEEDBACK_REWARDS' : undefined,
       };
     }
+    if (pathname === '/settings/notices' || pageParam === 'manage-notices') {
+      return { page: 'manage-notices' };
+    }
     if (pathname === '/settings/audit-logs' || pathname === '/settings/security') {
       return { page: 'security-logs', submenuKey: 'rewards' };
     }
@@ -538,6 +544,7 @@ const SYSTEM_ROUTE_PATHS: Partial<Record<PageKey, string>> = {
   'indianoil-lpg': '/operations/lpg',
   employees: '/operations/employees',
   customers: '/customers',
+  'manage-notices': '/settings/notices',
 };
 
 
@@ -2465,6 +2472,9 @@ export function MunComputerApp() {
     if (page === 'csc-operators') {
       return user.role === 'MANAGER';
     }
+    if (page === 'manage-notices') {
+      return user.role === 'MANAGER' || Boolean(user.permissions?.['settings.EDIT']);
+    }
     const navItem = SIDEBAR_NAV_ITEMS.find((n) => n.id === page);
     if (!navItem?.requiredPermission) return true;
     return Boolean(user.permissions?.[navItem.requiredPermission]);
@@ -2781,6 +2791,8 @@ export function MunComputerApp() {
             onShowToast={showToast}
           />
         );
+      case 'manage-notices':
+        return <ManageNoticesPage currentUser={user} onShowToast={showToast} />;
       // Phase 02 Security & User Management Routes
       case 'users':
         return (

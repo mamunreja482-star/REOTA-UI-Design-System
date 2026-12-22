@@ -661,16 +661,6 @@ export function registerPhase03Routes(
       (docType === 'APPOINTMENT' ? 'MAP' : 'DOC');
     let generatedNumber: string;
     if (p3.docSequence.universal.isNewReferenceEnabled(docType)) {
-      if (
-        p3.docSequence.universal.isGapless(docType) &&
-        p3.docSequence.universal.hasFirestoreAdapter()
-      ) {
-        return apiFail(
-          res,
-          `Gapless ${docType} reference numbers are assigned atomically inside the payment/invoice save transaction and cannot be pre-allocated standalone.`,
-          409
-        );
-      }
       const bodyIdem = typeof req.body?.idempotencyKey === 'string' ? req.body.idempotencyKey.trim() : '';
       const headerIdem =
         (typeof req.headers['idempotency-key'] === 'string' && req.headers['idempotency-key'].trim()) ||

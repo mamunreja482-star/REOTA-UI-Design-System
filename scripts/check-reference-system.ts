@@ -4,7 +4,7 @@
  *  1. Every committed prefix in REF_PREFIX_REGISTRY is unique and matches ^[A-Z]{2,3}$.
  *  2. Zero overlap between active, RESERVED ('MC'), and LEGACY (including 'FB') prefixes.
  *  3. All financial documents (RV..OP, IN, CM, DN, RC, RF, CR) enforce gapless=true.
- *  4. Only CM and DN (not yet implemented) retain cutoverDate = '2027-04-01'; IN and RV..OP are live immediately (useNewReference=true, cutoverDate=null).
+ *  4. Vouchers, GST invoices, and credit/debit notes have cutoverDate = '2027-04-01'.
  *  5. Canonical single parser rejects legacy "MC-RV-2026-00001" and accepts "MC-AP-000000001" / 10+ digits.
  *  6. No hand-built universal reference literals (MC-<ACTIVE_PREFIX>-...) outside allowed files.
  *  7. No ad-hoc replace(/^MCC-/, '') customer reference/referral derivations remain.
@@ -31,8 +31,7 @@ const requiredGapless = new Set([
   'RV', 'PV', 'JV', 'CV', 'SV', 'PU', 'EV', 'PR', 'DP', 'FX', 'CL', 'RX', 'OP',
   'IN', 'CM', 'DN', 'RC', 'RF', 'CR',
 ]);
-const requiredCutover = new Set<string>([]);
-const requiredStep6Live = new Set([
+const requiredCutover = new Set([
   'RV', 'PV', 'JV', 'CV', 'SV', 'PU', 'EV', 'PR', 'DP', 'FX', 'CL', 'RX', 'OP',
   'IN', 'CM', 'DN',
 ]);
@@ -60,9 +59,6 @@ for (const entry of REF_PREFIX_REGISTRY) {
   }
   if (requiredCutover.has(entry.prefix) && entry.cutoverDate !== DEFAULT_FINANCIAL_CUTOVER_DATE) {
     errors.push(`Prefix "${entry.prefix}" MUST have cutoverDate=${DEFAULT_FINANCIAL_CUTOVER_DATE}`);
-  }
-  if (requiredStep6Live.has(entry.prefix) && (!entry.useNewReference || entry.cutoverDate !== null)) {
-    errors.push(`Step 6 prefix "${entry.prefix}" MUST have useNewReference=true and cutoverDate=null`);
   }
   seenPrefixes.add(entry.prefix);
   seenTypes.add(entry.recordType);

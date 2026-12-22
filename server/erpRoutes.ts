@@ -1,5 +1,6 @@
 import {
   deriveCustomerReferenceNo,
+  formatUniversalRef,
   getFeedbackFirestoreDocId,
   isAnyCustomerId,
   matchesFeedbackIdentifier,
@@ -58,8 +59,10 @@ import {
   ErpApplication,
   ErpApplicationStatus,
   ErpCustomer,
+  ErpNoticeRecord,
   ErpPaymentRecord,
   ErpService,
+  NoticeCategory,
   ServiceRequiredDocumentDef,
   ServiceSubcategory,
 } from './erpTypes.js';
@@ -344,6 +347,7 @@ function resolveErpMutationTopics(method: string, path: string): string[] {
   if (cleanPath.startsWith('/expenses')) return ['mun:expenses-changed'];
   if (cleanPath.startsWith('/income')) return ['mun:income-changed'];
   if (cleanPath.startsWith('/feedback')) return ['mun:feedbacks-changed'];
+  if (cleanPath.startsWith('/notices')) return ['mun:notices-changed'];
   if (cleanPath.startsWith('/notifications')) return ['mun:notifications-changed'];
   return [];
 }
@@ -7407,11 +7411,8 @@ export function registerErpRoutes(
             const amt = fromPaise(validatedInitialPayAmtPaise);
             const method = validatedInitialPayMethod;
             const intakeIdemKey = extractReservationIdempotencyKey(req) || undefined;
-            const becomesFull = validatedInitialPayAmtPaise >= finalNetPayablePaise;
-            const useRcNew = p3.docSequence.universal.isNewReferenceEnabled('RC');
-            const useInNew = p3.docSequence.universal.isNewReferenceEnabled('IN');
-            const legacyInvoiceNo =
-              becomesFull && !(useRcNew && useInNew)
+            const invoiceNo =
+              validatedInitialPayAmtPaise >= finalNetPayablePaise
                 ? await p3.docSequence.allocateNext('INVOICE', p3.globalConfig.prefixes.INVOICE)
                 : undefined;
             const txId = await p3.docSequence.allocateAtomicTransactionId(new Date(), {
@@ -7419,11 +7420,11 @@ export function registerErpRoutes(
               actorUserId: actor.userId,
             });
             const paymentNumId = erp.nextNumericId('payment');
-            const buildInitialPayment = (receiptNoVal: string, invoiceNoVal?: string) => ({
+            const buildInitialPayment = (receiptNoVal: string) => ({
               id: paymentNumId,
               transactionId: txId,
               receiptNo: receiptNoVal,
-              invoiceNo: invoiceNoVal,
+              invoiceNo,
               applicationNo,
               customerId: customer.customerId,
               customerName: customer.fullName,
@@ -7431,7 +7432,7 @@ export function registerErpRoutes(
               serviceName: combinedServiceName,
               counterCode: assignedCounterCode,
               collectedBy: actor.userId,
-              paymentType: (becomesFull ? 'Full' : 'Advance') as
+              paymentType: (validatedInitialPayAmtPaise >= finalNetPayablePaise ? 'Full' : 'Advance') as
                 | 'Advance'
                 | 'Partial'
                 | 'Full',
@@ -7449,18 +7450,15 @@ export function registerErpRoutes(
               notes: sanitizeText(String(b.initialPayment?.notes ?? 'Initial intake payment')),
             });
             let initialPaymentRecord: ReturnType<typeof buildInitialPayment>;
-            if (useRcNew) {
+            if (p3.docSequence.universal.isNewReferenceEnabled('RC')) {
               const refDb = p3.docSequence.universal.getFirestore() as {
                 collection: (name: string) => { doc: (id: string) => unknown };
               } | null;
               const rcCreated = await p3.docSequence.createRecordWithTransaction(
                 'RC',
                 { transactionId: txId, applicationNo, amount: amt },
-                (tx, payload, _ctx, companionRefs) => {
-                  const txInvoiceNo = becomesFull
-                    ? companionRefs?.IN?.referenceNo ?? legacyInvoiceNo
-                    : undefined;
-                  const candidate = buildInitialPayment(payload.referenceNo, txInvoiceNo);
+                (tx, payload) => {
+                  const candidate = buildInitialPayment(payload.referenceNo);
                   const txWriter = tx as { set?: (ref: unknown, data: Record<string, unknown>) => void } | null;
                   if (refDb && txWriter && typeof txWriter.set === 'function') {
                     txWriter.set(refDb.collection('payments').doc(txId), stripUndefinedForFirestore(candidate));
@@ -7470,31 +7468,18 @@ export function registerErpRoutes(
                 {
                   idempotencyKey: intakeIdemKey ? `${intakeIdemKey}:rc` : undefined,
                   actorUserId: actor.userId,
-                  companionAllocations:
-                    becomesFull && useInNew
-                      ? [
-                          {
-                            prefix: 'IN',
-                            idempotencyKey: intakeIdemKey ? `${intakeIdemKey}:in` : undefined,
-                            metadata: { transactionId: txId, applicationNo, amount: amt },
-                          },
-                        ]
-                      : undefined,
-                  onReplay: (_tx, existingRef, companionRefs) => {
+                  onReplay: (_tx, existingRef) => {
                     const existingPay = erp.payments.find(
                       (p) => p.receiptNo === existingRef.referenceNo || p.transactionId === txId
                     );
-                    const replayInvNo = becomesFull
-                      ? companionRefs?.IN?.referenceNo ?? existingPay?.invoiceNo ?? legacyInvoiceNo
-                      : undefined;
-                    return (existingPay ?? buildInitialPayment(existingRef.referenceNo, replayInvNo)) as ReturnType<typeof buildInitialPayment>;
+                    return (existingPay ?? buildInitialPayment(existingRef.referenceNo)) as ReturnType<typeof buildInitialPayment>;
                   },
                 }
               );
               initialPaymentRecord = rcCreated.record;
             } else {
               const receiptNo = await p3.docSequence.allocateNext('RECEIPT', p3.globalConfig.prefixes.RECEIPT);
-              initialPaymentRecord = buildInitialPayment(receiptNo, legacyInvoiceNo);
+              initialPaymentRecord = buildInitialPayment(receiptNo);
             }
             if (!erp.payments.some((p) => p.transactionId === initialPaymentRecord.transactionId)) {
               erp.payments.unshift(initialPaymentRecord);
@@ -7503,7 +7488,7 @@ export function registerErpRoutes(
             createdPaymentRecord = initialPaymentRecord;
             createdPaymentTxnId = initialPaymentRecord.transactionId;
             initialPaymentTxnId = initialPaymentRecord.transactionId;
-            initialPaymentInvoiceNo = initialPaymentRecord.invoiceNo;
+            initialPaymentInvoiceNo = invoiceNo;
             initialPaymentConfirmed = initialPaymentRecord.verificationStatus === 'Confirmed';
 
             const payAudit: PaymentAuditLogRecord = {
@@ -7713,45 +7698,13 @@ export function registerErpRoutes(
             });
           }
 
-          let zeroInv = initialPaymentInvoiceNo;
-          if (
+          const zeroInv =
             (initialPaymentConfirmed ||
               (finalNetPayable === 0 && totalRewardDiscountAmount > 0 && mode === 'Submitted')) &&
             !initialPaymentInvoiceNo &&
             finalNetPayable === 0
-          ) {
-            if (p3.docSequence.universal.isNewReferenceEnabled('IN')) {
-              const zeroIdemKey = extractReservationIdempotencyKey(req) || undefined;
-              const refDb = p3.docSequence.universal.getFirestore() as {
-                collection: (name: string) => { doc: (id: string) => unknown };
-              } | null;
-              const inCreated = await p3.docSequence.createRecordWithTransaction(
-                'IN',
-                { applicationNo, amount: 0, reason: 'REWARD_SETTLED' },
-                (tx, payload) => {
-                  const txWriter = tx as { set?: (ref: unknown, data: Record<string, unknown>) => void } | null;
-                  if (refDb && txWriter && typeof txWriter.set === 'function') {
-                    txWriter.set(
-                      refDb.collection('applications').doc(applicationNo),
-                      stripUndefinedForFirestore({ ...newApp, invoiceNo: payload.referenceNo })
-                    );
-                  }
-                  return payload.referenceNo;
-                },
-                {
-                  idempotencyKey: zeroIdemKey ? `${zeroIdemKey}:zero-inv` : undefined,
-                  actorUserId: actor.userId,
-                  onReplay: (_tx, existingRef) => existingRef.referenceNo,
-                }
-              );
-              zeroInv = inCreated.record;
-              if (zeroInv) {
-                (newApp as unknown as { invoiceNo?: string }).invoiceNo = zeroInv;
-              }
-            } else {
-              zeroInv = await p3.docSequence.allocateNext('INVOICE', p3.globalConfig.prefixes.INVOICE);
-            }
-          }
+              ? await p3.docSequence.allocateNext('INVOICE', p3.globalConfig.prefixes.INVOICE)
+              : initialPaymentInvoiceNo;
 
           let createdPvcOrder: ReturnType<CscStore['createPvcOrder']> | null = null;
           if (hasPvcSelected && cscStore && pvcQuote?.hasPvcLines) {
@@ -7827,7 +7780,7 @@ export function registerErpRoutes(
 
           let createdGlVoucher: ReturnType<FinanceStore['syncErpPaymentToGl']> = null;
           if (financeStore && createdPaymentRecord && initialPaymentConfirmed) {
-            createdGlVoucher = await financeStore.syncErpPaymentToGlAtomic(
+            createdGlVoucher = financeStore.syncErpPaymentToGl(
               createdPaymentRecord.transactionId,
               actor.userId
             );
@@ -8372,22 +8325,19 @@ export function registerErpRoutes(
               const amt = fromPaise(draftSubmitPayPaise);
               const draftIdemKey = extractReservationIdempotencyKey(req) || undefined;
               const becomesFull = draftSubmitPayPaise >= dueBeforePaise;
-              const useRcNew = p3.docSequence.universal.isNewReferenceEnabled('RC');
-              const useInNew = p3.docSequence.universal.isNewReferenceEnabled('IN');
-              const legacyInvoiceNo =
-                becomesFull && !(useRcNew && useInNew)
-                  ? await p3.docSequence.allocateNext('INVOICE', p3.globalConfig.prefixes.INVOICE)
-                  : undefined;
+              const invoiceNo = becomesFull
+                ? await p3.docSequence.allocateNext('INVOICE', p3.globalConfig.prefixes.INVOICE)
+                : undefined;
               const txId = await p3.docSequence.allocateAtomicTransactionId(new Date(), {
                 idempotencyKey: draftIdemKey ? `${draftIdemKey}:draftpay` : undefined,
                 actorUserId: actor.userId,
               });
               const draftPayNumId = erp.nextNumericId('payment');
-              const buildDraftPayment = (receiptNoVal: string, invoiceNoVal?: string) => ({
+              const buildDraftPayment = (receiptNoVal: string) => ({
                 id: draftPayNumId,
                 transactionId: txId,
                 receiptNo: receiptNoVal,
-                invoiceNo: invoiceNoVal,
+                invoiceNo,
                 applicationNo: application.applicationNo,
                 customerId: application.customerId,
                 customerName: application.customerSnapshot.fullName,
@@ -8409,18 +8359,15 @@ export function registerErpRoutes(
                 recordedAt: now,
                 notes: sanitizeText(String(b.initialPayment?.notes ?? 'Initial payment collected on Draft submit')),
               });
-              if (useRcNew) {
+              if (p3.docSequence.universal.isNewReferenceEnabled('RC')) {
                 const refDb = p3.docSequence.universal.getFirestore() as {
                   collection: (name: string) => { doc: (id: string) => unknown };
                 } | null;
                 const rcCreated = await p3.docSequence.createRecordWithTransaction(
                   'RC',
                   { transactionId: txId, applicationNo: application.applicationNo, amount: amt },
-                  (tx, payload, _ctx, companionRefs) => {
-                    const txInvoiceNo = becomesFull
-                      ? companionRefs?.IN?.referenceNo ?? legacyInvoiceNo
-                      : undefined;
-                    const candidate = buildDraftPayment(payload.referenceNo, txInvoiceNo);
+                  (tx, payload) => {
+                    const candidate = buildDraftPayment(payload.referenceNo);
                     const txWriter = tx as { set?: (ref: unknown, data: Record<string, unknown>) => void } | null;
                     if (refDb && txWriter && typeof txWriter.set === 'function') {
                       txWriter.set(refDb.collection('payments').doc(txId), stripUndefinedForFirestore(candidate));
@@ -8430,31 +8377,18 @@ export function registerErpRoutes(
                   {
                     idempotencyKey: draftIdemKey ? `${draftIdemKey}:draftpay:rc` : undefined,
                     actorUserId: actor.userId,
-                    companionAllocations:
-                      becomesFull && useInNew
-                        ? [
-                            {
-                              prefix: 'IN',
-                              idempotencyKey: draftIdemKey ? `${draftIdemKey}:draftpay:in` : undefined,
-                              metadata: { transactionId: txId, applicationNo: application.applicationNo, amount: amt },
-                            },
-                          ]
-                        : undefined,
-                    onReplay: (_tx, existingRef, companionRefs) => {
+                    onReplay: (_tx, existingRef) => {
                       const existingPay = erp.payments.find(
                         (p) => p.receiptNo === existingRef.referenceNo || p.transactionId === txId
                       );
-                      const replayInvNo = becomesFull
-                        ? companionRefs?.IN?.referenceNo ?? existingPay?.invoiceNo ?? legacyInvoiceNo
-                        : undefined;
-                      return (existingPay ?? buildDraftPayment(existingRef.referenceNo, replayInvNo)) as ReturnType<typeof buildDraftPayment>;
+                      return (existingPay ?? buildDraftPayment(existingRef.referenceNo)) as ReturnType<typeof buildDraftPayment>;
                     },
                   }
                 );
                 createdPaymentRecord = rcCreated.record;
               } else {
                 const receiptNo = await p3.docSequence.allocateNext('RECEIPT', p3.globalConfig.prefixes.RECEIPT);
-                createdPaymentRecord = buildDraftPayment(receiptNo, legacyInvoiceNo);
+                createdPaymentRecord = buildDraftPayment(receiptNo);
               }
               const receiptNo = createdPaymentRecord.receiptNo;
               if (!erp.payments.some((p) => p.transactionId === createdPaymentRecord!.transactionId)) {
@@ -8494,7 +8428,7 @@ export function registerErpRoutes(
               });
 
               if (financeStore && createdPaymentRecord.verificationStatus === 'Confirmed') {
-                createdGlVoucher = await financeStore.syncErpPaymentToGlAtomic(
+                createdGlVoucher = financeStore.syncErpPaymentToGl(
                   createdPaymentRecord.transactionId,
                   actor.userId
                 );
@@ -11015,12 +10949,9 @@ export function registerErpRoutes(
           const now = new Date().toISOString();
           const payIdemKey = extractReservationIdempotencyKey(req) || undefined;
           const becomesFull = amt >= maxPayable;
-          const useRcNew = p3.docSequence.universal.isNewReferenceEnabled('RC');
-          const useInNew = p3.docSequence.universal.isNewReferenceEnabled('IN');
-          const legacyInvoiceNo =
-            becomesFull && !(useRcNew && useInNew)
-              ? await p3.docSequence.allocateNext('INVOICE', p3.globalConfig.prefixes.INVOICE)
-              : undefined;
+          const invoiceNo = becomesFull
+            ? await p3.docSequence.allocateNext('INVOICE', p3.globalConfig.prefixes.INVOICE)
+            : undefined;
 
           const customer = erp.customers.find((c) => c.customerId === application.customerId);
           const paymentNumId = erp.nextNumericId('payment');
@@ -11045,11 +10976,11 @@ export function registerErpRoutes(
               };
             }
           }
-          const buildCounterPayment = (receiptNoVal: string, invoiceNoVal?: string) => ({
+          const buildCounterPayment = (receiptNoVal: string) => ({
             id: paymentNumId,
             transactionId: txId,
             receiptNo: receiptNoVal,
-            invoiceNo: invoiceNoVal,
+            invoiceNo,
             applicationNo: application.applicationNo,
             customerId: application.customerId,
             customerName: application.customerSnapshot.fullName,
@@ -11075,18 +11006,15 @@ export function registerErpRoutes(
             notes: sanitizeText(String(notes ?? '')),
           });
           let payment: ReturnType<typeof buildCounterPayment>;
-          if (useRcNew) {
+          if (p3.docSequence.universal.isNewReferenceEnabled('RC')) {
             const refDb = p3.docSequence.universal.getFirestore() as {
               collection: (name: string) => { doc: (id: string) => unknown };
             } | null;
             const rcCreated = await p3.docSequence.createRecordWithTransaction(
               'RC',
               { transactionId: txId, applicationNo: application.applicationNo, amount: amt },
-              (tx, payload, _ctx, companionRefs) => {
-                const txInvoiceNo = becomesFull
-                  ? companionRefs?.IN?.referenceNo ?? legacyInvoiceNo
-                  : undefined;
-                const candidate = buildCounterPayment(payload.referenceNo, txInvoiceNo);
+              (tx, payload) => {
+                const candidate = buildCounterPayment(payload.referenceNo);
                 const txWriter = tx as { set?: (ref: unknown, data: Record<string, unknown>) => void } | null;
                 if (refDb && txWriter && typeof txWriter.set === 'function') {
                   txWriter.set(refDb.collection('payments').doc(txId), stripUndefinedForFirestore(candidate));
@@ -11096,24 +11024,11 @@ export function registerErpRoutes(
               {
                 idempotencyKey: payIdemKey ? `${payIdemKey}:rc` : undefined,
                 actorUserId: actor.userId,
-                companionAllocations:
-                  becomesFull && useInNew
-                    ? [
-                        {
-                          prefix: 'IN',
-                          idempotencyKey: payIdemKey ? `${payIdemKey}:in` : undefined,
-                          metadata: { transactionId: txId, applicationNo: application.applicationNo, amount: amt },
-                        },
-                      ]
-                    : undefined,
-                onReplay: (_tx, existingRef, companionRefs) => {
+                onReplay: (_tx, existingRef) => {
                   const existingPay = erp.payments.find(
                     (p) => p.receiptNo === existingRef.referenceNo || p.transactionId === txId
                   );
-                  const replayInvNo = becomesFull
-                    ? companionRefs?.IN?.referenceNo ?? existingPay?.invoiceNo ?? legacyInvoiceNo
-                    : undefined;
-                  return (existingPay ?? buildCounterPayment(existingRef.referenceNo, replayInvNo)) as ReturnType<typeof buildCounterPayment>;
+                  return (existingPay ?? buildCounterPayment(existingRef.referenceNo)) as ReturnType<typeof buildCounterPayment>;
                 },
               }
             );
@@ -11134,7 +11049,7 @@ export function registerErpRoutes(
             payment = rcCreated.record;
           } else {
             const receiptNo = await p3.docSequence.allocateNext('RECEIPT', p3.globalConfig.prefixes.RECEIPT);
-            payment = buildCounterPayment(receiptNo, legacyInvoiceNo);
+            payment = buildCounterPayment(receiptNo);
           }
 
           const receiptNo = payment.receiptNo;
@@ -11146,7 +11061,7 @@ export function registerErpRoutes(
           let createdGlVoucher: ReturnType<FinanceStore['syncErpPaymentToGl']> = null;
           if (financeStore && payment.verificationStatus === 'Confirmed') {
             try {
-              createdGlVoucher = await financeStore.syncErpPaymentToGlAtomic(payment.transactionId, actor.userId);
+              createdGlVoucher = financeStore.syncErpPaymentToGl(payment.transactionId, actor.userId);
             } catch (err) {
               throw new HttpValidationError(
                 err instanceof Error ? err.message : 'GL Period Lock blocked payment posting.',
@@ -11446,7 +11361,7 @@ export function registerErpRoutes(
           payment.verifiedBy = actor.userId;
           payment.verifiedAt = new Date().toISOString();
           const glVoucher = financeStore
-            ? await financeStore.resyncErpPaymentToGlAtomic(payment.transactionId, actor.userId)
+            ? financeStore.resyncErpPaymentToGl(payment.transactionId, actor.userId)
             : null;
           let updatedPvcOrder: ReturnType<CscStore['recomputePvcOrderFinancials']> | null = null;
           if (cscStore && application) {
@@ -11780,7 +11695,7 @@ export function registerErpRoutes(
 
           if (financeStore && payment.verificationStatus === 'Confirmed' && !payment.isVoided) {
             try {
-              await financeStore.resyncErpPaymentToGlAtomic(payment.transactionId, actor.userId);
+              financeStore.resyncErpPaymentToGl(payment.transactionId, actor.userId);
             } catch (err) {
               throw new HttpValidationError(
                 err instanceof Error ? err.message : 'GL Period Lock blocked metadata update.',
@@ -12002,7 +11917,7 @@ export function registerErpRoutes(
           }
           if (financeStore && refundRecord.status === 'Processed') {
             try {
-              await financeStore.syncErpRefundToGlAtomic(refundRecord.refundId, actor.userId);
+              financeStore.syncErpRefundToGl(refundRecord.refundId, actor.userId);
             } catch (err) {
               throw new HttpValidationError(
                 err instanceof Error ? err.message : 'GL Period Lock blocked refund posting.',
@@ -12132,7 +12047,7 @@ export function registerErpRoutes(
 
           if (financeStore && decision === 'Processed') {
             try {
-              await financeStore.syncErpRefundToGlAtomic(refund.refundId, actor.userId);
+              financeStore.syncErpRefundToGl(refund.refundId, actor.userId);
             } catch (err) {
               throw new HttpValidationError(
                 err instanceof Error ? err.message : 'GL Period Lock blocked refund posting.',
@@ -12427,7 +12342,7 @@ export function registerErpRoutes(
 
             if (financeStore) {
               try {
-                await financeStore.syncErpPaymentCorrectionToGlAtomic(correction.correctionId, actor.userId);
+                financeStore.syncErpPaymentCorrectionToGl(correction.correctionId, actor.userId);
               } catch (err) {
                 throw new HttpValidationError(
                   err instanceof Error ? err.message : 'GL Period Lock blocked payment correction posting.',
@@ -12699,7 +12614,7 @@ export function registerErpRoutes(
 
             if (financeStore) {
               try {
-                await financeStore.syncErpPaymentCorrectionToGlAtomic(correction.correctionId, actor.userId);
+                financeStore.syncErpPaymentCorrectionToGl(correction.correctionId, actor.userId);
               } catch (err) {
                 throw new HttpValidationError(
                   err instanceof Error ? err.message : 'GL Period Lock blocked correction approval.',
@@ -12934,7 +12849,7 @@ export function registerErpRoutes(
           erp.expenses.unshift(exp);
           if (financeStore && exp.status === 'Approved') {
             try {
-              await financeStore.syncErpExpenseToGlAtomic(exp.voucherNo, actor.userId);
+              financeStore.syncErpExpenseToGl(exp.voucherNo, actor.userId);
             } catch (err) {
               throw new HttpValidationError(
                 err instanceof Error ? err.message : 'GL Period Lock blocked expense posting.',
@@ -13034,7 +12949,7 @@ export function registerErpRoutes(
       let linkedRun: (NonNullable<typeof financeStore>['payrollRuns'])[number] | null = null;
       if (financeStore) {
         try {
-          await financeStore.syncErpExpenseToGlAtomic(exp.voucherNo, actor.userId);
+          financeStore.syncErpExpenseToGl(exp.voucherNo, actor.userId);
         } catch (err) {
           throw new HttpValidationError(
             err instanceof Error ? err.message : 'GL Period Lock blocked expense posting.',
@@ -13299,7 +13214,7 @@ export function registerErpRoutes(
       let reversalVoucherNo = '';
       if (financeStore) {
         try {
-          const rev = await financeStore.reverseErpExpenseGlAtomic(exp.voucherNo, reason, actor.userId);
+          const rev = financeStore.reverseErpExpenseGl(exp.voucherNo, reason, actor.userId);
           reversalVoucherNo = rev?.voucherNo || '';
         } catch (err) {
           throw new HttpValidationError(
@@ -13461,7 +13376,7 @@ export function registerErpRoutes(
           erp.incomeVouchers.unshift(record);
           if (financeStore) {
             try {
-              const glVoucher = await financeStore.syncErpIncomeToGlAtomic(record.incomeNo, actor.userId);
+              const glVoucher = financeStore.syncErpIncomeToGl(record.incomeNo, actor.userId);
               if (glVoucher) {
                 record.glVoucherNo = glVoucher.voucherNo;
               }
@@ -13955,42 +13870,580 @@ export function registerErpRoutes(
     });
   });
 
-  // Public: Live Portal Notices (Firestore portal_notices + upcoming Admin holiday calendar notices)
-  app.get('/api/public/portal/notices', safeAsyncHandler<Request>(async (_req: Request, res: Response) => {
-    res.setHeader('Cache-Control', 'public, max-age=60');
-    interface PublicNoticeItem {
-      id: string;
-      date: string;
-      title: string;
-      category: 'ANNOUNCEMENT' | 'HOLIDAY' | 'WORKING_DAY';
-    }
+  const NOTICE_CATEGORIES = new Set<NoticeCategory>(['Holiday', 'Counter Update', 'Urgent', 'General']);
 
-    const notices: PublicNoticeItem[] = [];
-    const todayIst = new Intl.DateTimeFormat('en-CA', {
+  const canManageNotices = (actor: ServerUser): boolean =>
+    actor.role !== 'CUSTOMER' &&
+    (securityStore.isMasterAdminUser(actor) ||
+      actor.role === 'ADMIN' ||
+      actor.role === 'MANAGER' ||
+      securityStore.hasPermission(actor, 'settings', 'EDIT'));
+
+  const getTodayIstDateStr = (): string =>
+    new Intl.DateTimeFormat('en-CA', {
       timeZone: 'Asia/Kolkata',
       year: 'numeric',
       month: '2-digit',
       day: '2-digit',
     }).format(new Date());
 
-    // 1. Read live announcements from Firestore `portal_notices` if Admin SDK is active
+  const computeNextNoticeRefPreview = async (): Promise<string> => {
+    let maxSerial = p3.docSequence.universal.getLastSerial('NT');
+    for (const item of erp.notices) {
+      const parsed = parseUniversalRef(item?.refNo || item?.id);
+      if (parsed && parsed.prefix === 'NT' && parsed.serialNumber > maxSerial) {
+        maxSerial = parsed.serialNumber;
+      }
+    }
+    try {
+      const fsDb = getFirebaseAdminFirestore();
+      if (fsDb) {
+        const counterDoc = await fsDb.collection('ref_counters').doc('NT').get();
+        if (counterDoc.exists) {
+          const data = (counterDoc.data() || {}) as Record<string, unknown>;
+          const rawLast = data.lastSerial ?? data.last_serial ?? 0;
+          const fsSerial = BigInt(Math.max(0, Number(rawLast) || 0));
+          if (fsSerial > maxSerial) maxSerial = fsSerial;
+        }
+      }
+    } catch {
+      // Local sandbox / emulator unavailable falls back to in-memory sequence
+    }
+    return formatUniversalRef('NT', maxSerial + 1n);
+  };
+
+  const mergeNoticesWithFirestore = async (): Promise<ErpNoticeRecord[]> => {
+    const merged = new Map<string, ErpNoticeRecord>();
+    try {
+      const fsDb = getFirebaseAdminFirestore();
+      if (fsDb) {
+        const snap = await fsDb.collection('notices').limit(100).get();
+        for (const doc of snap.docs) {
+          const raw = (doc.data() || {}) as Partial<ErpNoticeRecord>;
+          const refNo = sanitizeText(String(raw.refNo || doc.id || '')).trim();
+          const title = sanitizeText(String(raw.title || '')).trim();
+          if (!refNo || !title) continue;
+          const rec: ErpNoticeRecord = {
+            id: sanitizeText(String(raw.id || refNo)).trim(),
+            refNo,
+            title,
+            category: NOTICE_CATEGORIES.has(raw.category as NoticeCategory)
+              ? (raw.category as NoticeCategory)
+              : 'General',
+            date: /^\d{4}-\d{2}-\d{2}$/.test(String(raw.date || ''))
+              ? String(raw.date)
+              : getTodayIstDateStr(),
+            pdfUrl: String(raw.pdfUrl || '').trim(),
+            ...(raw.storagePath ? { storagePath: String(raw.storagePath).trim() } : {}),
+            ...(raw.fileName ? { fileName: sanitizeText(String(raw.fileName)).trim() } : {}),
+            ...(typeof raw.fileSizeBytes === 'number' ? { fileSizeBytes: raw.fileSizeBytes } : {}),
+            mimeType: raw.mimeType ? String(raw.mimeType) : 'application/pdf',
+            isActive: raw.isActive !== false,
+            publishedAt: raw.publishedAt ?? null,
+            createdBy: sanitizeText(String(raw.createdBy || 'SYSTEM')),
+            updatedBy: sanitizeText(String(raw.updatedBy || 'SYSTEM')),
+            createdAt: String(raw.createdAt || new Date().toISOString()),
+            updatedAt: String(raw.updatedAt || new Date().toISOString()),
+          };
+          merged.set(rec.refNo, rec);
+        }
+      }
+    } catch {
+      // Fall back cleanly to in-memory ErpStore notices when Firestore is unavailable
+    }
+    for (const local of erp.notices) {
+      if (!local) continue;
+      const key = String(local.refNo || local.id || '').trim();
+      if (!key) continue;
+      const prev = merged.get(key);
+      if (!prev || String(local.updatedAt || '') >= String(prev.updatedAt || '')) {
+        merged.set(key, local);
+      }
+    }
+    return Array.from(merged.values()).sort((a, b) =>
+      `${b.date || ''}::${b.createdAt || ''}`.localeCompare(`${a.date || ''}::${a.createdAt || ''}`)
+    );
+  };
+
+  // Admin / Manager: Preview next sequential Universal Notice Ref No.
+  app.get('/api/erp/notices/next-ref-preview', requireAuth, safeAsyncHandler(async (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (!canManageNotices(actor)) {
+      return fail(res, 'Forbidden: Admin or Manager notice permission required.', 403);
+    }
+    return ok(res, {
+      nextRefNo: await computeNextNoticeRefPreview(),
+      todayIst: getTodayIstDateStr(),
+    });
+  }));
+
+  // Admin / Manager: List all notices (Active + Draft)
+  app.get('/api/erp/notices', requireAuth, safeAsyncHandler(async (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (!canManageNotices(actor)) {
+      return fail(res, 'Forbidden: Admin or Manager notice permission required.', 403);
+    }
+    const notices = await mergeNoticesWithFirestore();
+    return ok(res, {
+      notices,
+      nextRefNo: await computeNextNoticeRefPreview(),
+      todayIst: getTodayIstDateStr(),
+    });
+  }));
+
+  // Admin / Manager: Create notice with atomic Universal Ref No. (NT) + uploaded PDF in notices/
+  app.post('/api/erp/notices', requireAuth, safeAsyncHandler(async (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (!canManageNotices(actor)) {
+      return fail(res, 'Forbidden: Admin or Manager notice permission required.', 403);
+    }
+    const b = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const title = sanitizeText(String(b.title || '')).trim().slice(0, 200);
+    if (title.length < 2) {
+      return fail(res, 'Notice Title must be at least 2 characters.', 422);
+    }
+    const rawCategory = sanitizeText(String(b.category || 'General')).trim() as NoticeCategory;
+    if (!NOTICE_CATEGORIES.has(rawCategory)) {
+      return fail(
+        res,
+        'Invalid Notice Category. Allowed: Holiday, Counter Update, Urgent, General.',
+        422
+      );
+    }
+    const todayIst = getTodayIstDateStr();
+    const rawDate = String(b.date || todayIst).trim().slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(rawDate)) {
+      return fail(res, 'Invalid Notice Date format. Expected YYYY-MM-DD.', 422);
+    }
+    const isActive = b.isActive === undefined ? true : Boolean(b.isActive);
+    const storagePath = String(b.storagePath || '').trim();
+    const rawPdfUrl = String(b.pdfUrl || '').trim();
+    const noticeStorageRoots = new Set(['notices']);
+    if (storagePath) {
+      if (!isSafeStorageRelativePath(storagePath, noticeStorageRoots)) {
+        return fail(res, 'Invalid notice PDF storagePath: must reside inside notices/ folder.', 422);
+      }
+    } else if (!rawPdfUrl || !isSafeExistingHttpsUrl(rawPdfUrl)) {
+      return fail(
+        res,
+        'Please upload a valid PDF notice attachment to notices/ storage before saving.',
+        422
+      );
+    }
+
+    const fileName = b.fileName ? sanitizeText(String(b.fileName)).trim().slice(0, 160) : undefined;
+    const rawSize = Number(b.fileSizeBytes);
+    const fileSizeBytes = Number.isFinite(rawSize) && rawSize > 0 ? Math.trunc(rawSize) : undefined;
+
+    let minSerial = 0n;
+    for (const item of erp.notices) {
+      const parsed = parseUniversalRef(item?.refNo || item?.id);
+      if (parsed && parsed.prefix === 'NT' && parsed.serialNumber > minSerial) {
+        minSerial = parsed.serialNumber;
+      }
+    }
+
+    let refNo: string;
+    try {
+      const idemKey = extractReservationIdempotencyKey(req) || undefined;
+      const allocated = await p3.docSequence.universal.allocate('NT', {
+        idempotencyKey: idemKey,
+        actorUserId: actor.userId,
+        minSerial,
+      });
+      refNo = allocated.referenceNo;
+      if (allocated.idempotentReplay) {
+        const existing = erp.notices.find((n) => n.refNo === refNo || n.id === refNo);
+        if (existing) {
+          return ok(
+            res,
+            { notice: existing, nextRefNo: await computeNextNoticeRefPreview() },
+            `Notice ${refNo} already published (idempotent replay).`,
+            200
+          );
+        }
+      }
+    } catch (err) {
+      const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
+      const code = err instanceof FirestorePersistenceError ? err.code : 'REFERENCE_STORE_UNAVAILABLE';
+      return fail(
+        res,
+        err instanceof Error
+          ? err.message
+          : 'Unable to allocate Notice Ref No. from central reference engine.',
+        status,
+        undefined,
+        code
+      );
+    }
+
+    const now = new Date().toISOString();
+    const resolvedPdfUrl = storagePath
+      ? `/api/public/portal/notices/${encodeURIComponent(refNo)}/pdf`
+      : rawPdfUrl;
+
+    const record: ErpNoticeRecord = {
+      id: refNo,
+      refNo,
+      title,
+      category: rawCategory,
+      date: rawDate,
+      pdfUrl: resolvedPdfUrl,
+      ...(storagePath ? { storagePath } : {}),
+      ...(fileName ? { fileName } : {}),
+      ...(fileSizeBytes !== undefined ? { fileSizeBytes } : {}),
+      mimeType: 'application/pdf',
+      isActive,
+      publishedAt: isActive ? now : null,
+      createdBy: actor.userId,
+      updatedBy: actor.userId,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    erp.notices.unshift(record);
+    erp.addActivity({
+      actorUserId: actor.userId,
+      actorRole: actor.role,
+      action: isActive ? 'PUBLISH_NOTICE' : 'SAVE_NOTICE_DRAFT',
+      newValue: `${refNo} · ${rawCategory} · ${title}`,
+      ipAddress: getIp(req),
+    });
+
+    return ok(
+      res,
+      {
+        notice: record,
+        nextRefNo: await computeNextNoticeRefPreview(),
+      },
+      `Notice ${refNo} ${isActive ? 'published' : 'saved as draft'}.`,
+      201
+    );
+  }));
+
+  // Admin / Manager: Update / Toggle Active-Draft status for a notice
+  app.patch('/api/erp/notices/:id', requireAuth, safeAsyncHandler(async (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (!canManageNotices(actor)) {
+      return fail(res, 'Forbidden: Admin or Manager notice permission required.', 403);
+    }
+    const reqId = sanitizeText(decodeURIComponent(String(req.params.id || '')).trim());
+    if (!reqId) {
+      return fail(res, 'Notice identifier is required.', 400);
+    }
+    let existing = erp.notices.find((n) => n.id === reqId || n.refNo === reqId);
+    if (!existing) {
+      try {
+        const fsDb = getFirebaseAdminFirestore();
+        if (fsDb) {
+          const snap = await fsDb.collection('notices').doc(reqId).get();
+          if (snap.exists) {
+            const raw = (snap.data() || {}) as ErpNoticeRecord;
+            if (raw.refNo || raw.id) {
+              existing = {
+                ...raw,
+                id: String(raw.id || snap.id),
+                refNo: String(raw.refNo || snap.id),
+              };
+              erp.notices.unshift(existing);
+            }
+          }
+        }
+      } catch {
+        // Ignore transient lookup error
+      }
+    }
+    if (!existing) {
+      return fail(res, `Notice "${reqId}" not found.`, 404);
+    }
+
+    const b = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    if (b.title !== undefined) {
+      const nextTitle = sanitizeText(String(b.title || '')).trim().slice(0, 200);
+      if (nextTitle.length < 2) {
+        return fail(res, 'Notice Title must be at least 2 characters.', 422);
+      }
+      existing.title = nextTitle;
+    }
+    if (b.category !== undefined) {
+      const nextCat = sanitizeText(String(b.category || '')).trim() as NoticeCategory;
+      if (!NOTICE_CATEGORIES.has(nextCat)) {
+        return fail(res, 'Invalid Notice Category.', 422);
+      }
+      existing.category = nextCat;
+    }
+    if (b.date !== undefined) {
+      const nextDate = String(b.date || '').trim().slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(nextDate)) {
+        return fail(res, 'Invalid Notice Date format. Expected YYYY-MM-DD.', 422);
+      }
+      existing.date = nextDate;
+    }
+    if (b.storagePath !== undefined) {
+      const nextPath = String(b.storagePath || '').trim();
+      if (!isSafeStorageRelativePath(nextPath, new Set(['notices']))) {
+        return fail(res, 'Invalid notice PDF storagePath.', 422);
+      }
+      existing.storagePath = nextPath;
+      existing.pdfUrl = `/api/public/portal/notices/${encodeURIComponent(existing.refNo)}/pdf`;
+      existing.mimeType = 'application/pdf';
+    } else if (b.pdfUrl !== undefined) {
+      const nextUrl = String(b.pdfUrl || '').trim();
+      if (!isSafeExistingHttpsUrl(nextUrl)) {
+        return fail(res, 'Invalid external PDF URL.', 422);
+      }
+      existing.pdfUrl = nextUrl;
+      delete existing.storagePath;
+    }
+    if (b.fileName !== undefined) {
+      existing.fileName = sanitizeText(String(b.fileName || '')).trim().slice(0, 160) || undefined;
+    }
+    if (b.fileSizeBytes !== undefined) {
+      const n = Number(b.fileSizeBytes);
+      existing.fileSizeBytes = Number.isFinite(n) && n > 0 ? Math.trunc(n) : existing.fileSizeBytes;
+    }
+
+    const now = new Date().toISOString();
+    if (b.isActive !== undefined) {
+      existing.isActive = Boolean(b.isActive);
+      existing.publishedAt = existing.isActive ? existing.publishedAt || now : null;
+    }
+    existing.updatedBy = actor.userId;
+    existing.updatedAt = now;
+
+    erp.addActivity({
+      actorUserId: actor.userId,
+      actorRole: actor.role,
+      action: 'UPDATE_NOTICE',
+      newValue: `${existing.refNo} · ${existing.isActive ? 'Active' : 'Draft'}`,
+      ipAddress: getIp(req),
+    });
+
+    return ok(res, { notice: existing }, `Notice ${existing.refNo} updated.`);
+  }));
+
+  // Admin / Manager: Delete a notice (and best-effort cleanup of stored PDF)
+  app.delete('/api/erp/notices/:id', requireAuth, safeAsyncHandler(async (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (!canManageNotices(actor)) {
+      return fail(res, 'Forbidden: Admin or Manager notice permission required.', 403);
+    }
+    const reqId = sanitizeText(decodeURIComponent(String(req.params.id || '')).trim());
+    if (!reqId) {
+      return fail(res, 'Notice identifier is required.', 400);
+    }
+    const idx = erp.notices.findIndex((n) => n.id === reqId || n.refNo === reqId);
+    if (idx < 0) {
+      return fail(res, `Notice "${reqId}" not found.`, 404);
+    }
+    const [removed] = erp.notices.splice(idx, 1);
+
+    if (
+      removed?.storagePath &&
+      isSafeStorageRelativePath(removed.storagePath, new Set(['notices'])) &&
+      isFirebaseStorageInitialized()
+    ) {
+      await deleteFileFromFirebaseStorage(removed.storagePath).catch(() => false);
+    }
+
+    try {
+      const fsDb = getFirebaseAdminFirestore();
+      if (fsDb) {
+        await fsDb.collection('notices').doc(String(removed.id || removed.refNo)).delete();
+      }
+    } catch {
+      // Domain sync also reconciles deletions when active
+    }
+
+    erp.addActivity({
+      actorUserId: actor.userId,
+      actorRole: actor.role,
+      action: 'DELETE_NOTICE',
+      newValue: `${removed.refNo} · ${removed.title}`,
+      ipAddress: getIp(req),
+    });
+
+    return ok(
+      res,
+      {
+        deletedId: removed.id,
+        refNo: removed.refNo,
+        nextRefNo: await computeNextNoticeRefPreview(),
+      },
+      `Notice ${removed.refNo} deleted.`
+    );
+  }));
+
+  // Public: Active Notice PDF stream (allows visitors to View/Download active notice PDFs only)
+  app.get('/api/public/portal/notices/:id/pdf', safeAsyncHandler<Request>(async (req: Request, res: Response) => {
+    const rawId = String(req.params.id || '').trim();
+    if (!rawId || rawId.includes('\0') || rawId.includes('/') || rawId.includes('\\') || rawId.includes('..')) {
+      return fail(res, 'Invalid notice identifier.', 400);
+    }
+    const cleanId = sanitizeText(rawId);
+    let notice = erp.notices.find((n) => n.id === cleanId || n.refNo === cleanId);
+    if (!notice) {
+      try {
+        const fsDb = getFirebaseAdminFirestore();
+        if (fsDb) {
+          const snap = await fsDb.collection('notices').doc(cleanId).get();
+          if (snap.exists) {
+            notice = snap.data() as ErpNoticeRecord;
+          }
+        }
+      } catch {
+        // Local sandbox fallback
+      }
+    }
+    if (!notice || notice.isActive !== true) {
+      return fail(res, 'Notice PDF not found or not currently published.', 404);
+    }
+    if (notice.storagePath && isSafeStorageRelativePath(notice.storagePath, new Set(['notices']))) {
+      if (!isFirebaseStorageInitialized()) {
+        return res.status(503).json({
+          success: false,
+          message: 'Firebase Storage is not enabled (STORAGE_NOT_ENABLED).',
+          data: { code: 'STORAGE_NOT_ENABLED' },
+          meta: { timestamp: new Date().toISOString() },
+        });
+      }
+      const found = await downloadFileFromFirebaseStorage(notice.storagePath);
+      if (!found) {
+        return fail(res, 'Published notice PDF file was not found in storage.', 404);
+      }
+      const safeDownloadName = sanitizeText(
+        notice.fileName || `${notice.refNo || cleanId}.pdf`
+      ).replace(/[^a-zA-Z0-9._-]/g, '_');
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Length', String(found.sizeBytes));
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'public, max-age=300');
+      res.setHeader('Content-Disposition', `inline; filename="${safeDownloadName}"`);
+      return res.status(200).send(found.buffer);
+    }
+    if (notice.pdfUrl && isSafeExistingHttpsUrl(notice.pdfUrl)) {
+      return res.redirect(302, notice.pdfUrl);
+    }
+    return fail(res, 'No PDF attachment available for this notice.', 404);
+  }));
+
+  // Public: Live Portal Notices (Active admin notices + Firestore portal_notices + upcoming Admin holiday calendar notices)
+  app.get('/api/public/portal/notices', safeAsyncHandler<Request>(async (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'public, max-age=60');
+    interface PublicNoticeItem {
+      id: string;
+      refNo?: string;
+      date: string;
+      title: string;
+      category: 'ANNOUNCEMENT' | 'HOLIDAY' | 'WORKING_DAY';
+      noticeCategory?: NoticeCategory;
+      pdfUrl?: string;
+      fileName?: string;
+      publishedAt?: string | null;
+    }
+
+    const notices: PublicNoticeItem[] = [];
+    const todayIst = getTodayIstDateStr();
+    const activeManagedByRef = new Map<string, ErpNoticeRecord>();
+
+    // 1. Read live active notices from Firestore `notices` (`where("isActive", "==", true)`) if Admin SDK is active
+    try {
+      const fsDb = getFirebaseAdminFirestore();
+      if (fsDb) {
+        const activeSnap = await fsDb
+          .collection('notices')
+          .where('isActive', '==', true)
+          .limit(30)
+          .get();
+        for (const doc of activeSnap.docs) {
+          const data = (doc.data() || {}) as Partial<ErpNoticeRecord>;
+          const refNo = sanitizeText(String(data.refNo || doc.id || '')).trim();
+          const title = sanitizeText(String(data.title || '').trim()).slice(0, 200);
+          if (!refNo || !title || data.isActive !== true) continue;
+          activeManagedByRef.set(refNo, {
+            id: sanitizeText(String(data.id || refNo)).trim(),
+            refNo,
+            title,
+            category: NOTICE_CATEGORIES.has(data.category as NoticeCategory)
+              ? (data.category as NoticeCategory)
+              : 'General',
+            date: /^\d{4}-\d{2}-\d{2}$/.test(String(data.date || '')) ? String(data.date) : todayIst,
+            pdfUrl: String(data.pdfUrl || '').trim(),
+            ...(data.storagePath ? { storagePath: String(data.storagePath).trim() } : {}),
+            ...(data.fileName ? { fileName: sanitizeText(String(data.fileName)).trim() } : {}),
+            isActive: true,
+            publishedAt: data.publishedAt ?? null,
+            createdBy: sanitizeText(String(data.createdBy || 'SYSTEM')),
+            updatedBy: sanitizeText(String(data.updatedBy || 'SYSTEM')),
+            createdAt: String(data.createdAt || new Date().toISOString()),
+            updatedAt: String(data.updatedAt || new Date().toISOString()),
+          });
+        }
+      }
+    } catch {
+      // Fall back cleanly if Firestore is unavailable
+    }
+
+    // Merge local ErpStore active notices cleanly (ensuring draft notices stay hidden)
+    for (const local of erp.notices) {
+      if (!local) continue;
+      const key = String(local.refNo || local.id || '').trim();
+      if (!key) continue;
+      if (local.isActive !== true) {
+        activeManagedByRef.delete(key);
+        continue;
+      }
+      const prev = activeManagedByRef.get(key);
+      if (!prev || String(local.updatedAt || '') >= String(prev.updatedAt || '')) {
+        activeManagedByRef.set(key, local);
+      }
+    }
+
+    for (const item of activeManagedByRef.values()) {
+      const publicCategory: 'ANNOUNCEMENT' | 'HOLIDAY' | 'WORKING_DAY' =
+        item.category === 'Holiday' ? 'HOLIDAY' : 'ANNOUNCEMENT';
+      const pdfUrl =
+        item.storagePath && isSafeStorageRelativePath(item.storagePath, new Set(['notices']))
+          ? `/api/public/portal/notices/${encodeURIComponent(item.refNo)}/pdf`
+          : isSafeExistingHttpsUrl(item.pdfUrl) || /^\/api\/public\/portal\/notices\/[^/]+\/pdf$/i.test(String(item.pdfUrl || ''))
+          ? String(item.pdfUrl).trim()
+          : undefined;
+      notices.push({
+        id: item.id || item.refNo,
+        refNo: item.refNo,
+        date: item.date || todayIst,
+        title: item.title,
+        category: publicCategory,
+        noticeCategory: item.category,
+        ...(pdfUrl ? { pdfUrl } : {}),
+        ...(item.fileName ? { fileName: item.fileName } : {}),
+        publishedAt: item.publishedAt ?? item.createdAt,
+      });
+    }
+
+    // 2. Also read legacy/external `portal_notices` from Firestore if Admin SDK is active
     try {
       const fsDb = getFirebaseAdminFirestore();
       if (fsDb) {
         const snap = await fsDb.collection('portal_notices').limit(30).get();
         for (const doc of snap.docs) {
           const data = (doc.data() || {}) as Record<string, unknown>;
-          if (data.active === false || data.published === false) continue;
+          if (data.active === false || data.published === false || data.isActive === false) continue;
           const expiresAt = String(data.expiresAt || '').trim();
           if (expiresAt && expiresAt.slice(0, 10) < todayIst) continue;
           const title = sanitizeText(String(data.title || data.message || '').trim()).slice(0, 180);
           if (!title) continue;
           const dateVal = String(data.date || data.publishedAt || data.createdAt || todayIst).slice(0, 10);
+          const rawPdf = String(data.pdfUrl || '').trim();
           notices.push({
             id: `notice-${doc.id}`,
+            ...(typeof data.refNo === 'string' && data.refNo.trim()
+              ? { refNo: sanitizeText(data.refNo.trim()) }
+              : {}),
             date: /^\d{4}-\d{2}-\d{2}$/.test(dateVal) ? dateVal : todayIst,
             title,
             category: 'ANNOUNCEMENT',
+            ...(isSafeExistingHttpsUrl(rawPdf) ? { pdfUrl: rawPdf } : {}),
           });
         }
       }
@@ -13998,7 +14451,7 @@ export function registerErpRoutes(
       // Gracefully fall back if Firestore is unavailable in local sandbox
     }
 
-    // 2. Include upcoming Admin-configured office closures / special working days (next 60 days)
+    // 3. Include upcoming Admin-configured office closures / special working days (next 60 days)
     const maxDateMs = Date.now() + 60 * 24 * 60 * 60 * 1000;
     const maxDateIst = new Intl.DateTimeFormat('en-CA', {
       timeZone: 'Asia/Kolkata',
@@ -14031,7 +14484,9 @@ export function registerErpRoutes(
       }
     }
 
-    notices.sort((a, b) => b.date.localeCompare(a.date));
+    notices.sort((a, b) =>
+      `${b.date}::${b.publishedAt || ''}`.localeCompare(`${a.date}::${a.publishedAt || ''}`)
+    );
 
     return ok(res, {
       notices: notices.slice(0, 20),
@@ -14687,6 +15142,27 @@ export function registerErpRoutes(
       return { ok: true, rootFolder, ownerSeg };
     }
 
+    if (rootFolder === 'notices') {
+      const allowed =
+        action === 'DOWNLOAD'
+          ? securityStore.isMasterAdminUser(actor) ||
+            actor.role === 'ADMIN' ||
+            actor.role === 'MANAGER' ||
+            securityStore.hasPermission(actor, 'settings', 'VIEW')
+          : securityStore.isMasterAdminUser(actor) ||
+            actor.role === 'ADMIN' ||
+            actor.role === 'MANAGER' ||
+            securityStore.hasPermission(actor, 'settings', 'EDIT');
+      if (!allowed) {
+        return {
+          ok: false,
+          status: 403,
+          message: 'Forbidden: notices storage requires Admin, Manager, or settings permission.',
+        };
+      }
+      return { ok: true, rootFolder, ownerSeg };
+    }
+
     if (rootFolder === 'employees') {
       const allowed =
         action === 'DOWNLOAD'
@@ -14838,9 +15314,17 @@ export function registerErpRoutes(
     }
 
     const imageOnly = Boolean(req.body?.imageOnly) || rootFolder === 'customers';
+    const pdfOnly = rootFolder === 'notices';
     const rawContentType = String(req.body?.contentType || req.body?.mimeType || '').trim().toLowerCase();
     const normalizedDeclaredMime = rawContentType === 'image/jpg' ? 'image/jpeg' : rawContentType;
-    if (imageOnly) {
+    if (pdfOnly) {
+      if (normalizedDeclaredMime && normalizedDeclaredMime !== 'application/pdf') {
+        return fail(res, 'Notice attachments must be PDF files (application/pdf only).', 422);
+      }
+      if (reqExt && reqExt !== 'pdf') {
+        return fail(res, 'Invalid notice file extension. Only .pdf files are allowed.', 422);
+      }
+    } else if (imageOnly) {
       if (normalizedDeclaredMime && !ALLOWED_CUSTOMER_PHOTO_MIMES.has(normalizedDeclaredMime)) {
         return fail(res, 'Invalid image MIME type. Only JPG, JPEG, PNG, and WEBP are allowed.', 422);
       }
@@ -14892,7 +15376,11 @@ export function registerErpRoutes(
     const detectedMime = imageOnly
       ? detectImageMimeFromBytes(buffer)
       : detectDocumentOrImageMimeFromBytes(buffer);
-    if (imageOnly) {
+    if (pdfOnly) {
+      if (detectedMime !== 'application/pdf') {
+        return fail(res, 'Uploaded notice file signature failed PDF validation (%PDF- required).', 422);
+      }
+    } else if (imageOnly) {
       if (!detectedMime || !ALLOWED_CUSTOMER_PHOTO_MIMES.has(detectedMime)) {
         return fail(res, 'Uploaded image content signature failed validation (JPG, PNG, WEBP only).', 422);
       }

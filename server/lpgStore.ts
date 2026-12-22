@@ -432,7 +432,6 @@ export class LpgStore {
       serviceFee: number;
       paymentMode: LpgBookingRecord['paymentMode'];
       notes?: string;
-      internalErpRef?: string;
     },
     actor: string,
     role: string
@@ -444,10 +443,7 @@ export class LpgStore {
     this.state.sequences.booking += 1;
     const now = new Date().toISOString();
     const fy = getFinancialYearLabel(new Date(now));
-    const internalErpRef =
-      input.internalErpRef && input.internalErpRef.trim()
-        ? input.internalErpRef.trim()
-        : `LPG-${fy}-${String(this.state.sequences.booking).padStart(6, '0')}`;
+    const internalErpRef = `LPG-${fy}-${String(this.state.sequences.booking).padStart(6, '0')}`;
     const officialRef = (input.officialBookingRef ?? '').trim();
     const refVerificationStatus: LpgRefVerificationStatus =
       input.status === 'Draft'

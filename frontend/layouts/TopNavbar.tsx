@@ -265,9 +265,13 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
           ? nav.id === 'customer-portal' || nav.id === 'user-profile'
           : nav.id !== 'customer-portal' &&
             (nav.id !== 'csc-operators' || user.role === 'ADMIN' || user.role === 'MANAGER') &&
-            (!nav.requiredPermission ||
-              user.role === 'ADMIN' ||
-              Boolean(user.permissions?.[nav.requiredPermission]));
+            (nav.id === 'manage-notices'
+              ? user.role === 'ADMIN' ||
+                user.role === 'MANAGER' ||
+                Boolean(user.permissions?.['settings.EDIT'])
+              : !nav.requiredPermission ||
+                user.role === 'ADMIN' ||
+                Boolean(user.permissions?.[nav.requiredPermission]));
       if (!allowed) return;
       const localized = t.navLabels[nav.id] ?? nav.label;
       pushIfMatch(

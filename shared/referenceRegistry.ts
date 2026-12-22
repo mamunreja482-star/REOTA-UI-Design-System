@@ -158,7 +158,6 @@ export const LEGACY_PREFIXES = [
   'ANNAUD',
   'CERT',
   'REF',
-  'LPG',
 ] as const;
 
 export const RESERVED_PREFIX_SET: ReadonlySet<string> = new Set(RESERVED_PREFIXES);
@@ -359,35 +358,6 @@ export function isAnyCscReceiptNo(value: unknown): boolean {
 }
 
 /**
- * Returns true if the given string is either a legacy MCI-YYYY-YY-NNNNNN invoice number
- * or a new universal MC-IN-NNNNNNNNN invoice number.
- */
-export function isAnyInvoiceNo(value: unknown): boolean {
-  if (typeof value !== 'string') return false;
-  const s = value.trim().toUpperCase();
-  if (/^MCI-\d{4}-\d{2}-\d+$/.test(s)) return true;
-  const parsed = parseUniversalRef(s);
-  return Boolean(parsed && parsed.prefix === 'IN');
-}
-
-/**
- * Returns true if the given string is either a legacy MC-<VP>-YYYY-NNNNN voucher number
- * or a new universal MC-<VP>-NNNNNNNNN voucher number (for RV..OP).
- */
-export function isAnyVoucherNo(value: unknown): boolean {
-  if (typeof value !== 'string') return false;
-  const s = value.trim().toUpperCase();
-  if (/^MC-(RV|PV|JV|CV|SV|PU|EV|PR|DP|FX|CL|RX|OP)-\d{4}-\d+$/.test(s)) return true;
-  const parsed = parseUniversalRef(s);
-  return Boolean(
-    parsed &&
-      ['RV', 'PV', 'JV', 'CV', 'SV', 'PU', 'EV', 'PR', 'DP', 'FX', 'CL', 'RX', 'OP'].includes(
-        parsed.prefix
-      )
-  );
-}
-
-/**
  * Returns the Firestore document ID for a feedback record:
  * - New universal FD references (`MC-FD-000000001`): doc ID equals the reference number.
  * - Legacy double-prefixed doc IDs (`FB-FB-YYYY-NNNNN`): preserved verbatim.
@@ -445,9 +415,8 @@ export function matchesFeedbackIdentifier(
  *   2. Appointments (AT)
  *   3. Applications (AP)
  *   4. Customers (CU)
- *   5. Receipts (RC) / Refunds (RF) / Payment Corrections (PC) / Transactions (TX) / CSC Receipts (CR)
- *   6. GST Invoices (IN) and Accounting Vouchers (RV..OP) active immediately on deploy.
- *      Credit/Debit Notes (CM/DN) stay inactive until a credit/debit note feature exists.
+ *   5. Receipts (RC) / Refunds (RF) / Payment Corrections (PC) / Transactions (TX)
+ *   6. Accounting Vouchers (RV..OP), GST Invoices (IN), Credit/Debit Notes (CM/DN) at 2027-04-01 cutover
  */
 export const REF_PREFIX_REGISTRY: readonly RefPrefixEntry[] = [
   // Core business records
@@ -501,37 +470,37 @@ export const REF_PREFIX_REGISTRY: readonly RefPrefixEntry[] = [
     module: 'erp',
     generatorType: 'universal_sequence',
     status: 'active',
-    useNewReference: true,
+    useNewReference: false,
     gapless: true,
-    cutoverDate: null,
+    cutoverDate: DEFAULT_FINANCIAL_CUTOVER_DATE,
     legacyPrefix: 'MCI',
-    notes: 'Gapless GST tax invoice series (max 16 chars; MC-IN-000000001 = 15). Active immediately on deploy.',
+    notes: 'Gapless GST tax invoice series (max 16 chars; MC-IN-000000001 = 15). Accountant approval required before cutover.',
   },
   {
     prefix: 'CM',
     recordType: 'GST_CREDIT_NOTE',
     entity: 'GST Credit Note',
-    table: 'taxNotes',
+    table: 'transactions',
     module: 'finance',
     generatorType: 'universal_sequence',
     status: 'active',
-    useNewReference: true,
+    useNewReference: false,
     gapless: true,
-    cutoverDate: null,
-    notes: 'Separate gapless GST Credit Note series (CN is used by Cancellation Request). Active per CGST Sec 34 / Rule 53(1A).',
+    cutoverDate: DEFAULT_FINANCIAL_CUTOVER_DATE,
+    notes: 'Separate gapless GST Credit Note series (CN is used by Cancellation Request).',
   },
   {
     prefix: 'DN',
     recordType: 'GST_DEBIT_NOTE',
     entity: 'GST Debit Note',
-    table: 'taxNotes',
+    table: 'transactions',
     module: 'finance',
     generatorType: 'universal_sequence',
     status: 'active',
-    useNewReference: true,
+    useNewReference: false,
     gapless: true,
-    cutoverDate: null,
-    notes: 'Separate gapless GST Debit Note series. Active per CGST Sec 34 / Rule 53(1A).',
+    cutoverDate: DEFAULT_FINANCIAL_CUTOVER_DATE,
+    notes: 'Separate gapless GST Debit Note series.',
   },
   {
     prefix: 'RF',
@@ -699,22 +668,8 @@ export const REF_PREFIX_REGISTRY: readonly RefPrefixEntry[] = [
     legacyPrefix: 'CSCRCP',
     notes: 'Gapless CSC order/PVC payment receipts.',
   },
-  {
-    prefix: 'LP',
-    recordType: 'LPG_BOOKING',
-    entity: 'LPG Booking',
-    table: 'lpg_bookings',
-    module: 'lpg',
-    generatorType: 'universal_sequence',
-    status: 'active',
-    useNewReference: true,
-    gapless: false,
-    cutoverDate: null,
-    legacyPrefix: 'LPG',
-    notes: 'Internal ERP ref for LPG bookings (MC-LP-NNNNNNNNN). Strictly separate from Official IndianOil Booking Ref.',
-  },
 
-  // Accounting Vouchers (gapless = true, active immediately on deploy)
+  // Accounting Vouchers (gapless = true, cutoverDate = 2027-04-01 / start of FY 2027-28)
   {
     prefix: 'RV',
     recordType: 'VOUCHER_RECEIPT',
@@ -723,10 +678,10 @@ export const REF_PREFIX_REGISTRY: readonly RefPrefixEntry[] = [
     module: 'finance',
     generatorType: 'universal_sequence',
     status: 'active',
-    useNewReference: true,
+    useNewReference: false,
     gapless: true,
-    cutoverDate: null,
-    notes: 'Gapless Receipt Voucher. Active immediately on deploy; legacy MC-RV-YYYY-NNNNN stays searchable.',
+    cutoverDate: DEFAULT_FINANCIAL_CUTOVER_DATE,
+    notes: 'Gapless Receipt Voucher. Legacy MC-RV-YYYY-NNNNN until cutover.',
   },
   {
     prefix: 'PV',
@@ -736,10 +691,10 @@ export const REF_PREFIX_REGISTRY: readonly RefPrefixEntry[] = [
     module: 'finance',
     generatorType: 'universal_sequence',
     status: 'active',
-    useNewReference: true,
+    useNewReference: false,
     gapless: true,
-    cutoverDate: null,
-    notes: 'Gapless Payment Voucher. Active immediately on deploy; legacy MC-PV-YYYY-NNNNN stays searchable.',
+    cutoverDate: DEFAULT_FINANCIAL_CUTOVER_DATE,
+    notes: 'Gapless Payment Voucher. Legacy MC-PV-YYYY-NNNNN until cutover.',
   },
   {
     prefix: 'JV',
@@ -749,10 +704,10 @@ export const REF_PREFIX_REGISTRY: readonly RefPrefixEntry[] = [
     module: 'finance',
     generatorType: 'universal_sequence',
     status: 'active',
-    useNewReference: true,
+    useNewReference: false,
     gapless: true,
-    cutoverDate: null,
-    notes: 'Gapless Journal Voucher. Active immediately on deploy; legacy MC-JV-YYYY-NNNNN stays searchable.',
+    cutoverDate: DEFAULT_FINANCIAL_CUTOVER_DATE,
+    notes: 'Gapless Journal Voucher. Legacy MC-JV-YYYY-NNNNN until cutover.',
   },
   {
     prefix: 'CV',
@@ -762,10 +717,10 @@ export const REF_PREFIX_REGISTRY: readonly RefPrefixEntry[] = [
     module: 'finance',
     generatorType: 'universal_sequence',
     status: 'active',
-    useNewReference: true,
+    useNewReference: false,
     gapless: true,
-    cutoverDate: null,
-    notes: 'Gapless Contra Voucher. Active immediately on deploy; legacy MC-CV-YYYY-NNNNN stays searchable.',
+    cutoverDate: DEFAULT_FINANCIAL_CUTOVER_DATE,
+    notes: 'Gapless Contra Voucher. Legacy MC-CV-YYYY-NNNNN until cutover.',
   },
   {
     prefix: 'SV',
@@ -775,10 +730,10 @@ export const REF_PREFIX_REGISTRY: readonly RefPrefixEntry[] = [
     module: 'finance',
     generatorType: 'universal_sequence',
     status: 'active',
-    useNewReference: true,
+    useNewReference: false,
     gapless: true,
-    cutoverDate: null,
-    notes: 'Gapless Sales Voucher. Active immediately on deploy; legacy MC-SV-YYYY-NNNNN stays searchable.',
+    cutoverDate: DEFAULT_FINANCIAL_CUTOVER_DATE,
+    notes: 'Gapless Sales Voucher. Legacy MC-SV-YYYY-NNNNN until cutover.',
   },
   {
     prefix: 'PU',
@@ -788,10 +743,10 @@ export const REF_PREFIX_REGISTRY: readonly RefPrefixEntry[] = [
     module: 'finance',
     generatorType: 'universal_sequence',
     status: 'active',
-    useNewReference: true,
+    useNewReference: false,
     gapless: true,
-    cutoverDate: null,
-    notes: 'Gapless Purchase Voucher. Active immediately on deploy; legacy MC-PU-YYYY-NNNNN stays searchable.',
+    cutoverDate: DEFAULT_FINANCIAL_CUTOVER_DATE,
+    notes: 'Gapless Purchase Voucher. Legacy MC-PU-YYYY-NNNNN until cutover.',
   },
   {
     prefix: 'EV',
@@ -801,10 +756,10 @@ export const REF_PREFIX_REGISTRY: readonly RefPrefixEntry[] = [
     module: 'finance',
     generatorType: 'universal_sequence',
     status: 'active',
-    useNewReference: true,
+    useNewReference: false,
     gapless: true,
-    cutoverDate: null,
-    notes: 'Gapless Expense Voucher. Active immediately on deploy; legacy MC-EV-YYYY-NNNNN stays searchable.',
+    cutoverDate: DEFAULT_FINANCIAL_CUTOVER_DATE,
+    notes: 'Gapless Expense Voucher. Legacy MC-EV-YYYY-NNNNN until cutover.',
   },
   {
     prefix: 'PR',
@@ -814,10 +769,10 @@ export const REF_PREFIX_REGISTRY: readonly RefPrefixEntry[] = [
     module: 'finance',
     generatorType: 'universal_sequence',
     status: 'active',
-    useNewReference: true,
+    useNewReference: false,
     gapless: true,
-    cutoverDate: null,
-    notes: 'Gapless Payroll Voucher. Active immediately on deploy; legacy MC-PR-YYYY-NNNNN stays searchable.',
+    cutoverDate: DEFAULT_FINANCIAL_CUTOVER_DATE,
+    notes: 'Gapless Payroll Voucher. Legacy MC-PR-YYYY-NNNNN until cutover.',
   },
   {
     prefix: 'DP',
@@ -827,10 +782,10 @@ export const REF_PREFIX_REGISTRY: readonly RefPrefixEntry[] = [
     module: 'finance',
     generatorType: 'universal_sequence',
     status: 'active',
-    useNewReference: true,
+    useNewReference: false,
     gapless: true,
-    cutoverDate: null,
-    notes: 'Gapless Depreciation Voucher. Active immediately on deploy; legacy MC-DP-YYYY-NNNNN stays searchable.',
+    cutoverDate: DEFAULT_FINANCIAL_CUTOVER_DATE,
+    notes: 'Gapless Depreciation Voucher. Legacy MC-DP-YYYY-NNNNN until cutover.',
   },
   {
     prefix: 'FX',
@@ -840,10 +795,10 @@ export const REF_PREFIX_REGISTRY: readonly RefPrefixEntry[] = [
     module: 'finance',
     generatorType: 'universal_sequence',
     status: 'active',
-    useNewReference: true,
+    useNewReference: false,
     gapless: true,
-    cutoverDate: null,
-    notes: 'Gapless FX Revaluation Voucher. Active immediately on deploy; legacy MC-FX-YYYY-NNNNN stays searchable.',
+    cutoverDate: DEFAULT_FINANCIAL_CUTOVER_DATE,
+    notes: 'Gapless FX Revaluation Voucher. Legacy MC-FX-YYYY-NNNNN until cutover.',
   },
   {
     prefix: 'CL',
@@ -853,10 +808,10 @@ export const REF_PREFIX_REGISTRY: readonly RefPrefixEntry[] = [
     module: 'finance',
     generatorType: 'universal_sequence',
     status: 'active',
-    useNewReference: true,
+    useNewReference: false,
     gapless: true,
-    cutoverDate: null,
-    notes: 'Gapless Closing Voucher. Active immediately on deploy; legacy MC-CL-YYYY-NNNNN stays searchable.',
+    cutoverDate: DEFAULT_FINANCIAL_CUTOVER_DATE,
+    notes: 'Gapless Closing Voucher. Legacy MC-CL-YYYY-NNNNN until cutover.',
   },
   {
     prefix: 'RX',
@@ -866,10 +821,10 @@ export const REF_PREFIX_REGISTRY: readonly RefPrefixEntry[] = [
     module: 'finance',
     generatorType: 'universal_sequence',
     status: 'active',
-    useNewReference: true,
+    useNewReference: false,
     gapless: true,
-    cutoverDate: null,
-    notes: 'Gapless Reversal Voucher. Active immediately on deploy; legacy MC-RX-YYYY-NNNNN stays searchable.',
+    cutoverDate: DEFAULT_FINANCIAL_CUTOVER_DATE,
+    notes: 'Gapless Reversal Voucher. Legacy MC-RX-YYYY-NNNNN until cutover.',
   },
   {
     prefix: 'OP',
@@ -879,10 +834,10 @@ export const REF_PREFIX_REGISTRY: readonly RefPrefixEntry[] = [
     module: 'finance',
     generatorType: 'universal_sequence',
     status: 'active',
-    useNewReference: true,
+    useNewReference: false,
     gapless: true,
-    cutoverDate: null,
-    notes: 'Gapless Opening Voucher. Active immediately on deploy; legacy MC-OP-YYYY-NNNNN stays searchable.',
+    cutoverDate: DEFAULT_FINANCIAL_CUTOVER_DATE,
+    notes: 'Gapless Opening Voucher. Legacy MC-OP-YYYY-NNNNN until cutover.',
   },
 ] as const;
 
@@ -976,12 +931,26 @@ export function defineRecordType(
   };
 }
 
+export const NOTICE_RECORD_TYPE: RefPrefixEntry = {
+  ...defineRecordType({
+    prefix: 'NT',
+    recordType: 'NOTICE',
+    module: 'portal',
+    entity: 'Notice',
+    table: 'notices',
+    gapless: false,
+    notes: 'Public portal Notice Board live announcements (universal MC-NT-NNNNNNNNN).',
+  }),
+  useNewReference: true,
+};
+
 /**
  * Dual-format lookup matcher: matches either legacy ID fields OR the new universal referenceNo.
  */
 export function matchesAnyReference(
   record: {
     referenceNo?: string | null;
+    refNo?: string | null;
     customerId?: string | null;
     referralCode?: string | null;
     applicationNo?: string | null;
@@ -998,10 +967,6 @@ export function matchesAnyReference(
     trackingId?: string | null;
     requestCode?: string | null;
     feedbackNo?: string | null;
-    internalErpRef?: string | null;
-    erpReceiptNo?: string | null;
-    noteNo?: string | null;
-    originalInvoiceNo?: string | null;
     id?: string | number | null;
   },
   query: string,
@@ -1011,6 +976,7 @@ export function matchesAnyReference(
   if (!q) return false;
   const candidates = [
     record.referenceNo,
+    record.refNo,
     record.customerId,
     record.referralCode,
     record.applicationNo,
@@ -1027,10 +993,6 @@ export function matchesAnyReference(
     record.trackingId,
     record.requestCode,
     record.feedbackNo,
-    record.internalErpRef,
-    record.erpReceiptNo,
-    record.noteNo,
-    record.originalInvoiceNo,
     record.id !== undefined && record.id !== null ? String(record.id) : null,
   ];
   for (const raw of candidates) {
@@ -1041,21 +1003,4 @@ export function matchesAnyReference(
     }
   }
   return false;
-}
-
-/** Accepts either new MC-LP-######### or frozen legacy LPG-YYYY-YY-###### internal ERP references. */
-export function isAnyLpgRefNo(value: string): boolean {
-  const s = String(value || '').trim().toUpperCase();
-  if (!s) return false;
-  const parsed = parseUniversalRef(s);
-  if (parsed && parsed.prefix === 'LP') return true;
-  return /^LPG-\d{4}-\d{2}-\d{6}$/.test(s);
-}
-
-/** Accepts valid universal GST Credit Note (MC-CM-#########) or Debit Note (MC-DN-#########) numbers. */
-export function isAnyTaxNoteNo(value: unknown, expectedType?: 'CM' | 'DN'): boolean {
-  const parsed = parseUniversalRef(value);
-  if (!parsed) return false;
-  if (expectedType) return parsed.prefix === expectedType;
-  return parsed.prefix === 'CM' || parsed.prefix === 'DN';
 }

@@ -27,6 +27,13 @@ function canAccessPage(user: UserProfile, itemId: PageKey, requiredPerm?: string
   if (itemId === 'csc-operators') {
     return user.role === 'ADMIN' || user.role === 'MANAGER';
   }
+  if (itemId === 'manage-notices') {
+    return (
+      user.role === 'ADMIN' ||
+      user.role === 'MANAGER' ||
+      Boolean(user.permissions?.['settings.EDIT'])
+    );
+  }
   if (!requiredPerm) return true;
   if (user.role === 'ADMIN') return true;
   return Boolean(user.permissions?.[requiredPerm]);

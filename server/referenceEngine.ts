@@ -5,6 +5,7 @@ import {
   isCutoverReached,
   isLegacyPrefix,
   isReservedPrefix,
+  NOTICE_RECORD_TYPE,
   parseUniversalRef,
   REF_PREFIX_REGISTRY,
   REF_REGISTRY_BY_PREFIX,
@@ -45,23 +46,12 @@ export interface UniversalRefSnapshot {
   txnCounter: string;
 }
 
-export interface CompanionRefAllocationRequest {
-  readonly entry: RefPrefixEntry;
-  readonly idempotencyKey?: string;
-}
-
 export interface FirestoreRefCreateRecordOptions<TResult = unknown>
   extends Required<Pick<UniversalRefAllocationOptions, 'date'>> {
   readonly idempotencyKey?: string;
   readonly actorUserId?: string;
-  /** Optional additional gapless/non-gapless references allocated atomically in the SAME transaction. */
-  readonly companionAllocations?: ReadonlyArray<CompanionRefAllocationRequest>;
   /** Optional read-only replay loader called inside the transaction when idempotencyKey already exists. */
-  readonly onReplay?: (
-    tx: unknown,
-    existingRef: AllocatedUniversalRef,
-    companionRefs?: Record<string, AllocatedUniversalRef>
-  ) => Promise<TResult> | TResult;
+  readonly onReplay?: (tx: unknown, existingRef: AllocatedUniversalRef) => Promise<TResult> | TResult;
 }
 
 export interface FirestoreRefStoreAdapter {
@@ -78,8 +68,8 @@ export interface FirestoreRefStoreAdapter {
 
   /**
    * Optional transactional record creator (REQUIRED for gapless financial documents when Firestore is active).
-   * Reserves the next serial AND runs persistInTx(tx, payload, ref, companionRefs) in the SAME Firestore transaction
-   * so any failure rolls back the counter, companion counters, idempotency records, and target document together.
+   * Reserves the next serial AND runs persistInTx(tx, payload, ref) in the SAME Firestore transaction
+   * so any failure rolls back the counter, idempotency record, and target document together.
    */
   createRecordInTransaction?<TData extends Record<string, unknown>, TResult>(
     entry: RefPrefixEntry,
@@ -90,17 +80,11 @@ export interface FirestoreRefStoreAdapter {
         referenceNo: string;
         refFy: string;
         refCreatedAtIst: string;
-        companionRefs?: Record<string, AllocatedUniversalRef>;
       },
-      ref: AllocatedUniversalRef,
-      companionRefs?: Record<string, AllocatedUniversalRef>
+      ref: AllocatedUniversalRef
     ) => Promise<TResult> | TResult,
     opts: FirestoreRefCreateRecordOptions<TResult>
-  ): Promise<{
-    ref: AllocatedUniversalRef;
-    companionRefs?: Record<string, AllocatedUniversalRef>;
-    record: TResult;
-  }>;
+  ): Promise<{ ref: AllocatedUniversalRef; record: TResult }>;
 
   /** Returns the exact Firestore instance owned by this adapter (used to construct DocRefs inside createRecordWithTransaction). */
   getFirestore?(): unknown;
@@ -172,11 +156,43 @@ export class UniversalReferenceEngine {
   private txnCounter = 0n;
   private lock: Promise<void> = Promise.resolve();
   private firestoreAdapter: FirestoreRefStoreAdapter | null = null;
+  private extraEntriesByPrefix = new Map<string, RefPrefixEntry>();
+  private extraEntriesByType = new Map<string, RefPrefixEntry>();
 
   constructor() {
     for (const entry of REF_PREFIX_REGISTRY) {
       this.switches.set(entry.prefix, entry.useNewReference);
     }
+    this.registerModuleRecordType(NOTICE_RECORD_TYPE);
+  }
+
+  public registerModuleRecordType(entry: RefPrefixEntry): void {
+    if (
+      REF_REGISTRY_BY_PREFIX.has(entry.prefix) ||
+      REF_REGISTRY_BY_TYPE.has(entry.recordType) ||
+      isReservedPrefix(entry.prefix) ||
+      isLegacyPrefix(entry.prefix)
+    ) {
+      return;
+    }
+    this.extraEntriesByPrefix.set(entry.prefix, entry);
+    this.extraEntriesByType.set(entry.recordType, entry);
+    if (!this.switches.has(entry.prefix)) {
+      this.switches.set(entry.prefix, entry.useNewReference);
+    }
+  }
+
+  private resolveEntry(prefixOrType: string): RefPrefixEntry {
+    const raw = String(prefixOrType || '').trim();
+    const key = raw.toUpperCase();
+    const extra = this.extraEntriesByPrefix.get(key) ?? this.extraEntriesByType.get(key);
+    if (extra) {
+      if (isReservedPrefix(extra.prefix) || isLegacyPrefix(extra.prefix)) {
+        throw new Error(`Reference engine: prefix "${extra.prefix}" cannot be allocated.`);
+      }
+      return extra;
+    }
+    return resolveAllocatablePrefix(prefixOrType);
   }
 
   public setFirestoreAdapter(adapter: FirestoreRefStoreAdapter | null): void {
@@ -196,17 +212,17 @@ export class UniversalReferenceEngine {
   }
 
   public isGapless(prefixOrType: string): boolean {
-    const entry = resolveAllocatablePrefix(prefixOrType);
+    const entry = this.resolveEntry(prefixOrType);
     return entry.gapless;
   }
 
   public getCutoverDate(prefixOrType: string): string | null {
-    const entry = resolveAllocatablePrefix(prefixOrType);
+    const entry = this.resolveEntry(prefixOrType);
     return entry.cutoverDate;
   }
 
   public isCutoverActive(prefixOrType: string, date: Date = new Date()): boolean {
-    const entry = resolveAllocatablePrefix(prefixOrType);
+    const entry = this.resolveEntry(prefixOrType);
     return isCutoverReached(entry, date);
   }
 
@@ -218,7 +234,11 @@ export class UniversalReferenceEngine {
       VOUCHER_TYPE_TO_REF_PREFIX[raw] ??
       VOUCHER_TYPE_TO_REF_PREFIX[key] ??
       key;
-    const entry = REF_REGISTRY_BY_PREFIX.get(mapped) ?? REF_REGISTRY_BY_TYPE.get(mapped);
+    const entry =
+      this.extraEntriesByPrefix.get(mapped) ??
+      this.extraEntriesByType.get(mapped) ??
+      REF_REGISTRY_BY_PREFIX.get(mapped) ??
+      REF_REGISTRY_BY_TYPE.get(mapped);
     if (!entry || entry.status !== 'active') return false;
     return this.switches.get(entry.prefix) ?? entry.useNewReference;
   }
@@ -228,7 +248,7 @@ export class UniversalReferenceEngine {
    * Turning a type off immediately restores its legacy generator.
    */
   public setPrefixSwitch(prefixOrType: string, enabled: boolean): RefPrefixEntry {
-    const entry = resolveAllocatablePrefix(prefixOrType);
+    const entry = this.resolveEntry(prefixOrType);
     this.switches.set(entry.prefix, Boolean(enabled));
     return entry;
   }
@@ -237,7 +257,7 @@ export class UniversalReferenceEngine {
    * Seeds a counter floor (monotonically increasing only — never rewinds or resets).
    */
   public seedCounter(prefixOrType: string, lastSerial: number | bigint): void {
-    const entry = resolveAllocatablePrefix(prefixOrType);
+    const entry = this.resolveEntry(prefixOrType);
     const big = typeof lastSerial === 'bigint' ? lastSerial : BigInt(Math.max(0, Math.trunc(lastSerial)));
     const prev = this.counters.get(entry.prefix) ?? 0n;
     if (big > prev) {
@@ -249,7 +269,7 @@ export class UniversalReferenceEngine {
   }
 
   public getLastSerial(prefixOrType: string): bigint {
-    const entry = resolveAllocatablePrefix(prefixOrType);
+    const entry = this.resolveEntry(prefixOrType);
     return this.counters.get(entry.prefix) ?? 0n;
   }
 
@@ -281,6 +301,11 @@ export class UniversalReferenceEngine {
         return true;
       }
     }
+    for (const entry of this.extraEntriesByPrefix.values()) {
+      if ((this.switches.get(entry.prefix) ?? entry.useNewReference) !== entry.useNewReference) {
+        return true;
+      }
+    }
     return false;
   }
 
@@ -293,7 +318,7 @@ export class UniversalReferenceEngine {
         'Reference engine: Firestore adapter is attached; synchronous in-memory allocation is forbidden. Use async allocate() or createRecordWithTransaction().'
       );
     }
-    const entry = resolveAllocatablePrefix(prefixOrType);
+    const entry = this.resolveEntry(prefixOrType);
     const cleanKey = typeof opts.idempotencyKey === 'string' ? opts.idempotencyKey.trim() : '';
 
     // Idempotency: ALWAYS look up the key first and return the existing document number.
@@ -348,7 +373,7 @@ export class UniversalReferenceEngine {
     prefixOrType: string,
     opts: UniversalRefAllocationOptions = {}
   ): Promise<AllocatedUniversalRef> {
-    const entry = resolveAllocatablePrefix(prefixOrType);
+    const entry = this.resolveEntry(prefixOrType);
     return this.withLock(async () => {
       if (this.firestoreAdapter) {
         const memFloor = this.counters.get(entry.prefix) ?? 0n;
@@ -424,7 +449,7 @@ export class UniversalReferenceEngine {
     ) => Promise<TResult> | TResult,
     opts: UniversalRefAllocationOptions = {}
   ): Promise<{ ref: AllocatedUniversalRef; record: TResult }> {
-    const entry = resolveAllocatablePrefix(prefixOrType);
+    const entry = this.resolveEntry(prefixOrType);
     if (this.firestoreAdapter) {
       if (entry.gapless) {
         throw new Error(
@@ -482,29 +507,14 @@ export class UniversalReferenceEngine {
         referenceNo: string;
         refFy: string;
         refCreatedAtIst: string;
-        companionRefs?: Record<string, AllocatedUniversalRef>;
       },
-      ref: AllocatedUniversalRef,
-      companionRefs?: Record<string, AllocatedUniversalRef>
+      ref: AllocatedUniversalRef
     ) => Promise<TResult> | TResult,
     opts: UniversalRefAllocationOptions & {
-      readonly companionAllocations?: ReadonlyArray<{ prefix: string; idempotencyKey?: string }>;
-      readonly onReplay?: (
-        tx: unknown,
-        existingRef: AllocatedUniversalRef,
-        companionRefs?: Record<string, AllocatedUniversalRef>
-      ) => Promise<TResult> | TResult;
+      readonly onReplay?: (tx: unknown, existingRef: AllocatedUniversalRef) => Promise<TResult> | TResult;
     } = {}
-  ): Promise<{
-    ref: AllocatedUniversalRef;
-    companionRefs?: Record<string, AllocatedUniversalRef>;
-    record: TResult;
-  }> {
-    const entry = resolveAllocatablePrefix(prefixOrType);
-    const resolvedCompanions = (opts.companionAllocations ?? []).map((c) => ({
-      entry: resolveAllocatablePrefix(c.prefix),
-      ...(c.idempotencyKey ? { idempotencyKey: c.idempotencyKey } : {}),
-    }));
+  ): Promise<{ ref: AllocatedUniversalRef; record: TResult }> {
+    const entry = this.resolveEntry(prefixOrType);
     if (this.firestoreAdapter) {
       if (typeof this.firestoreAdapter.createRecordInTransaction !== 'function') {
         throw new Error(
@@ -519,30 +529,20 @@ export class UniversalReferenceEngine {
           date: opts.date ?? new Date(),
           ...(opts.idempotencyKey ? { idempotencyKey: opts.idempotencyKey } : {}),
           ...(opts.actorUserId ? { actorUserId: opts.actorUserId } : {}),
-          ...(resolvedCompanions.length > 0 ? { companionAllocations: resolvedCompanions } : {}),
           ...(opts.onReplay ? { onReplay: opts.onReplay } : {}),
         }
       );
-      const recordIssued = (targetEntry: RefPrefixEntry, allocated: AllocatedUniversalRef, key?: string) => {
-        const parsed = parseUniversalRef(allocated.referenceNo);
-        if (!parsed) {
-          throw new Error(`Reference engine: Firestore adapter returned invalid ref "${allocated.referenceNo}".`);
-        }
-        const prev = this.counters.get(targetEntry.prefix) ?? 0n;
-        if (parsed.serialNumber > prev) {
-          this.counters.set(targetEntry.prefix, parsed.serialNumber);
-        }
-        this.issued.add(allocated.referenceNo);
-        if (key && key.trim()) {
-          this.idempotency.set(`${targetEntry.prefix}::${key.trim()}`, allocated);
-        }
-      };
-      recordIssued(entry, res.ref, opts.idempotencyKey);
-      if (res.companionRefs) {
-        for (const comp of resolvedCompanions) {
-          const cRef = res.companionRefs[comp.entry.prefix];
-          if (cRef) recordIssued(comp.entry, cRef, comp.idempotencyKey);
-        }
+      const parsed = parseUniversalRef(res.ref.referenceNo);
+      if (!parsed) {
+        throw new Error(`Reference engine: Firestore adapter returned invalid ref "${res.ref.referenceNo}".`);
+      }
+      const prev = this.counters.get(entry.prefix) ?? 0n;
+      if (parsed.serialNumber > prev) {
+        this.counters.set(entry.prefix, parsed.serialNumber);
+      }
+      this.issued.add(res.ref.referenceNo);
+      if (opts.idempotencyKey && opts.idempotencyKey.trim()) {
+        this.idempotency.set(`${entry.prefix}::${opts.idempotencyKey.trim()}`, res.ref);
       }
       return res;
     }
@@ -552,37 +552,14 @@ export class UniversalReferenceEngine {
         const existing = this.idempotency.get(`${entry.prefix}::${cleanKey}`);
         if (existing) {
           const replayRef: AllocatedUniversalRef = { ...existing, idempotentReplay: true };
-          let companionRefs: Record<string, AllocatedUniversalRef> | undefined;
-          if (resolvedCompanions.length > 0) {
-            companionRefs = {};
-            for (const comp of resolvedCompanions) {
-              const cKey = typeof comp.idempotencyKey === 'string' ? comp.idempotencyKey.trim() : '';
-              if (cKey) {
-                const cExisting = this.idempotency.get(`${comp.entry.prefix}::${cKey}`);
-                if (cExisting) {
-                  companionRefs[comp.entry.prefix] = { ...cExisting, idempotentReplay: true };
-                }
-              }
-            }
-          }
           const replayRecord = opts.onReplay
-            ? await opts.onReplay(null, replayRef, companionRefs)
+            ? await opts.onReplay(null, replayRef)
             : (undefined as unknown as TResult);
-          return { ref: replayRef, ...(companionRefs ? { companionRefs } : {}), record: replayRecord };
+          return { ref: replayRef, record: replayRecord };
         }
       }
       const snapshot = this.exportState();
       const ref = this.allocateSync(entry.prefix, { ...opts, insideTransaction: true });
-      const companionRefs: Record<string, AllocatedUniversalRef> = {};
-      for (const comp of resolvedCompanions) {
-        companionRefs[comp.entry.prefix] = this.allocateSync(comp.entry.prefix, {
-          date: opts.date,
-          ...(comp.idempotencyKey ? { idempotencyKey: comp.idempotencyKey } : {}),
-          ...(opts.actorUserId ? { actorUserId: opts.actorUserId } : {}),
-          insideTransaction: true,
-        });
-      }
-      const hasCompanions = resolvedCompanions.length > 0;
       try {
         const record = await persistInTx(
           null,
@@ -591,12 +568,10 @@ export class UniversalReferenceEngine {
             referenceNo: ref.referenceNo,
             refFy: ref.fy,
             refCreatedAtIst: ref.createdAtIst,
-            ...(hasCompanions ? { companionRefs } : {}),
           },
-          ref,
-          hasCompanions ? companionRefs : undefined
+          ref
         );
-        return { ref, ...(hasCompanions ? { companionRefs } : {}), record };
+        return { ref, record };
       } catch (err) {
         this.restoreState(snapshot);
         throw err;
@@ -659,7 +634,7 @@ export class UniversalReferenceEngine {
     }
     if (state.switches && typeof state.switches === 'object') {
       for (const [k, v] of Object.entries(state.switches)) {
-        if (typeof v === 'boolean' && REF_REGISTRY_BY_PREFIX.has(k)) {
+        if (typeof v === 'boolean' && (REF_REGISTRY_BY_PREFIX.has(k) || this.extraEntriesByPrefix.has(k))) {
           this.switches.set(k, v);
         }
       }
@@ -681,6 +656,9 @@ export class UniversalReferenceEngine {
     this.cancelledRefs.clear();
     this.txnCounter = 0n;
     for (const entry of REF_PREFIX_REGISTRY) {
+      this.switches.set(entry.prefix, entry.useNewReference);
+    }
+    for (const entry of this.extraEntriesByPrefix.values()) {
       this.switches.set(entry.prefix, entry.useNewReference);
     }
     this.hydrateState(state);

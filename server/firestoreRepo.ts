@@ -4307,6 +4307,7 @@ function buildDomainOps(domain: RepoDomain, stores: StoreBundle): PendingDocOp[]
       collectArrayDocs(ops, 'expenses', erp.expenses, (e) => String(e.voucherNo || e.id));
       collectArrayDocs(ops, 'income', erp.incomeVouchers, (v) => String(v.incomeNo || v.id));
       collectArrayDocs(ops, 'feedbacks', erp.feedbacks, (f) => getFeedbackFirestoreDocId(String(f.id)));
+      collectArrayDocs(ops, 'notices', erp.notices, (n) => String(n.id || n.refNo));
       collectArrayDocs(ops, 'notifications', erp.notifications, (n) =>
         `NOTIF-${String(n.id)}`
       );
@@ -4756,6 +4757,7 @@ const DOMAIN_SYNCED_COLLECTIONS: Record<Exclude<RepoDomain, 'all'>, string[]> = 
     'expenses',
     'income',
     'feedbacks',
+    'notices',
   ],
   appointments: ['appointments'],
   rewards: ['rewardScratchCards', 'rewardReferralEarnings', 'rewardLedger', 'rewardAuditLogs'],
@@ -5484,6 +5486,7 @@ export async function hydrateAllStoresFromFirestore(
     'expenses',
     'income',
     'feedbacks',
+    'notices',
     'notifications',
     'appointments',
     'settings',
@@ -5603,6 +5606,7 @@ export async function hydrateAllStoresFromFirestore(
   const expensesDocs = getCol('expenses');
   const incomeDocs = getCol('income');
   const feedbacksDocs = getCol('feedbacks');
+  const noticesDocs = getCol('notices');
   const notificationsDocs = getCol('notifications');
   const appointmentsDocs = getCol('appointments');
   const appSettingsDocs = getCol('settings');
@@ -6097,6 +6101,7 @@ export async function hydrateAllStoresFromFirestore(
     ...(expensesDocs.length > 0 ? { expenses: expensesDocs.map((d) => d.data as never) } : {}),
     ...(incomeDocs.length > 0 ? { incomeVouchers: incomeDocs.map((d) => d.data as never) } : {}),
     ...(feedbacksDocs.length > 0 ? { feedbacks: feedbacksDocs.map((d) => d.data as never) } : {}),
+    ...(noticesDocs.length > 0 ? { notices: noticesDocs.map((d) => d.data as never) } : {}),
     ...(notificationsDocs.some((d) => !isPhase02NotificationDoc(d) && typeof d.data.id === 'number')
       ? {
           notifications: notificationsDocs

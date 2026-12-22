@@ -1045,4 +1045,24 @@ export interface AppointmentSlotInfo {
   slotAllocations?: Array<{ slotStartTime: string; units: number }>;
 }
 
+export type NoticeCategory = 'Holiday' | 'Counter Update' | 'Urgent' | 'General';
+
+export interface ErpNoticeRecord {
+  id: string;
+  refNo: string;
+  title: string;
+  category: NoticeCategory;
+  date: string;
+  pdfUrl: string;
+  storagePath?: string | null;
+  fileName?: string | null;
+  fileSizeBytes?: number | null;
+  mimeType?: string | null;
+  isActive: boolean;
+  publishedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  createdBy: string;
+  updatedBy?: string;
+}
 

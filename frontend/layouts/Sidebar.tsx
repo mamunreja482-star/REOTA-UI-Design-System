@@ -238,6 +238,7 @@ const ICON_MAP: Record<PageKey, React.ComponentType<{ className?: string }>> = {
   'csc-operators': UserCog,
   'annapurna-yojana': ClipboardCheck,
   'customer-portal': UserSquare2,
+  'manage-notices': Bell,
   feedback: Star,
   'indianoil-lpg': Flame,
 };
@@ -381,6 +382,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
     if (itemId === 'customer-portal') return false;
     if (itemId === 'csc-operators') {
       return user.role === 'ADMIN' || user.role === 'MANAGER';
+    }
+    if (itemId === 'manage-notices') {
+      return (
+        user.role === 'ADMIN' ||
+        user.role === 'MANAGER' ||
+        Boolean(user.permissions?.['settings.EDIT'])
+      );
     }
     if (!requiredPerm) return true;
     if (user.role === 'ADMIN') return true;

@@ -73,12 +73,12 @@ async function withServer(
   }
 }
 
-test('Step 4 — registry enables all 32 active prefixes (incl. CM, DN)', () => {
-  const off = REF_PREFIX_REGISTRY.filter((e) => !e.useNewReference).map((e) => e.prefix).sort();
-  assert.deepEqual(off, []);
-  for (const onPrefix of ['RA', 'CN', 'AN', 'CO', 'PO', 'TX', 'PC', 'IN', 'CM', 'DN', 'RV', 'PV', 'JV', 'CV', 'SV', 'PU', 'EV', 'PR', 'DP', 'FX', 'CL', 'RX', 'OP']) {
-    const entry = REF_PREFIX_REGISTRY.find((e) => e.prefix === onPrefix);
-    assert.equal(entry?.useNewReference, true, `${onPrefix} must be enabled`);
+test('Step 4 — registry enables ONLY Step 3 + Step 4 + Step 5 (RC,RF,CR); future prefixes stay false', () => {
+  const enabled = REF_PREFIX_REGISTRY.filter((e) => e.useNewReference).map((e) => e.prefix).sort();
+  assert.deepEqual(enabled, ['AN', 'AP', 'AT', 'CN', 'CO', 'CR', 'CU', 'FD', 'GR', 'PC', 'PO', 'RA', 'RC', 'RF', 'TX']);
+  for (const offPrefix of ['IN', 'CM', 'DN', 'RV', 'PV', 'JV']) {
+    const entry = REF_PREFIX_REGISTRY.find((e) => e.prefix === offPrefix);
+    assert.equal(entry?.useNewReference, false, `${offPrefix} must remain false`);
   }
 });
 

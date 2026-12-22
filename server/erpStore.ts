@@ -26,6 +26,7 @@ import {
   ErpExportLog,
   ErpFeedbackRecord,
   ErpIncomeRecord,
+  ErpNoticeRecord,
   ErpNotificationDispatch,
   ErpPaymentRecord,
   ErpRefundRecord,
@@ -269,6 +270,7 @@ export interface ErpSnapshot {
   expenses: ErpExpenseRecord[];
   incomeVouchers?: ErpIncomeRecord[];
   feedbacks?: ErpFeedbackRecord[];
+  notices?: ErpNoticeRecord[];
   notifications: ErpNotificationDispatch[];
   activities: ErpActivityEntry[];
   exportLogs: ErpExportLog[];
@@ -391,6 +393,7 @@ export class ErpStore {
   public expenses: ErpExpenseRecord[] = [];
   public incomeVouchers: ErpIncomeRecord[] = [];
   public feedbacks: ErpFeedbackRecord[] = [];
+  public notices: ErpNoticeRecord[] = [];
   public notifications: ErpNotificationDispatch[] = [];
   public activities: ErpActivityEntry[] = [];
   public exportLogs: ErpExportLog[] = [];
@@ -1083,6 +1086,7 @@ export class ErpStore {
       expenses: this.expenses,
       incomeVouchers: this.incomeVouchers,
       feedbacks: this.feedbacks,
+      notices: this.notices,
       notifications: this.notifications,
       activities: this.activities,
       exportLogs: this.exportLogs,
@@ -1268,6 +1272,7 @@ export class ErpStore {
     if (Array.isArray(snapshot.expenses)) this.expenses = snapshot.expenses;
     if (Array.isArray(snapshot.incomeVouchers)) this.incomeVouchers = snapshot.incomeVouchers;
     if (Array.isArray(snapshot.feedbacks)) this.feedbacks = snapshot.feedbacks;
+    if (Array.isArray(snapshot.notices)) this.notices = snapshot.notices;
     if (Array.isArray(snapshot.notifications)) this.notifications = snapshot.notifications;
     if (Array.isArray(snapshot.activities)) this.activities = snapshot.activities;
     if (Array.isArray(snapshot.exportLogs)) this.exportLogs = snapshot.exportLogs;
@@ -1464,6 +1469,12 @@ export class ErpStore {
           this.appointmentTokenSequences[apt.appointmentDate] ?? 0,
           apt.tokenSequence
         );
+      }
+    }
+    for (const notice of this.notices) {
+      const parsedNt = parseUniversalRef(notice?.refNo || notice?.id);
+      if (parsedNt && parsedNt.prefix === 'NT') {
+        this.phase03Store.docSequence.universal.seedCounter('NT', parsedNt.serialNumber);
       }
     }
   }

@@ -36,6 +36,7 @@ import {
   setAuthToken,
   setCsrfToken,
 } from '../services/securityApi';
+import { resolveApiUrl } from '../services/authTokenStorage';
 
 export interface LoginPageProps {
   initialUserId?: string;
@@ -89,9 +90,22 @@ interface PublicReviewItem {
 
 interface PublicNoticeItem {
   id: string;
+  refNo?: string;
   date: string;
   title: string;
   category: 'ANNOUNCEMENT' | 'HOLIDAY' | 'WORKING_DAY';
+  noticeCategory?: string;
+  pdfUrl?: string;
+  fileName?: string;
+  publishedAt?: string | null;
+}
+
+function isSafeNoticePdfUrl(raw?: string | null): boolean {
+  if (!raw || typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (!trimmed || /^(javascript:|data:|blob:|vbscript:)/i.test(trimmed)) return false;
+  if (/^\/api\/public\/portal\/notices\/[^/\s"'<>]+\/pdf$/i.test(trimmed)) return true;
+  return /^https:\/\/[^\s"'<>]+$/i.test(trimmed);
 }
 
 const CENTER_MAPS_URL =
@@ -1256,18 +1270,49 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                       No active announcements published right now. Official counter updates and holiday notices appear here automatically.
                     </p>
                   ) : (
-                    <ul className="space-y-2 text-xs text-slate-700">
-                      {notices.slice(0, 3).map((item) => (
-                        <li key={item.id} className="flex items-start gap-2">
-                          <Calendar className="h-3.5 w-3.5 text-slate-400 shrink-0 mt-0.5" aria-hidden="true" />
-                          <span className="leading-snug">
-                            <span className="font-semibold text-[#082356]">
-                              {formatNoticeDate(item.date)}:
-                            </span>{' '}
-                            {item.title}
-                          </span>
-                        </li>
-                      ))}
+                    <ul className="space-y-2.5 text-xs text-slate-700">
+                      {notices.slice(0, 3).map((item) => {
+                        const hasPdf = isSafeNoticePdfUrl(item.pdfUrl);
+                        const pdfHref = hasPdf && item.pdfUrl ? resolveApiUrl(item.pdfUrl) : '';
+                        return (
+                          <li key={item.id} className="flex items-start gap-2">
+                            <Calendar className="h-3.5 w-3.5 text-slate-400 shrink-0 mt-0.5" aria-hidden="true" />
+                            <div className="min-w-0 flex-1 space-y-1">
+                              <div className="leading-snug">
+                                <span className="font-semibold text-[#082356]">
+                                  {formatNoticeDate(item.date)}:
+                                </span>{' '}
+                                {item.title}
+                              </div>
+                              {(item.refNo || item.noticeCategory || hasPdf) && (
+                                <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                                  {item.refNo && (
+                                    <span className="font-mono font-semibold text-[#082356] bg-slate-100 px-1.5 py-0.5 rounded">
+                                      {item.refNo}
+                                    </span>
+                                  )}
+                                  {item.noticeCategory && (
+                                    <span className="text-slate-600 bg-slate-100 px-1.5 py-0.5 rounded">
+                                      {item.noticeCategory}
+                                    </span>
+                                  )}
+                                  {hasPdf && (
+                                    <a
+                                      href={pdfHref}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="inline-flex items-center gap-1 font-semibold text-[#dc2626] hover:underline"
+                                    >
+                                      <Download className="h-3 w-3" aria-hidden="true" />
+                                      <span>View / Download PDF</span>
+                                    </a>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          </li>
+                        );
+                      })}
                     </ul>
                   )}
                 </div>
@@ -1413,20 +1458,49 @@ export const LoginPage: React.FC<LoginPageProps> = ({
               </div>
             ) : (
               <ul className="space-y-2.5 max-h-80 overflow-y-auto pr-1">
-                {notices.map((item) => (
-                  <li
-                    key={item.id}
-                    className="rounded-lg border border-slate-200 bg-slate-50 p-3 flex items-start gap-2.5 text-xs"
-                  >
-                    <Calendar className="h-4 w-4 text-[#dc2626] shrink-0 mt-0.5" aria-hidden="true" />
-                    <div className="space-y-0.5">
-                      <div className="font-bold text-[#082356]">
-                        {formatNoticeDate(item.date)}
+                {notices.map((item) => {
+                  const hasPdf = isSafeNoticePdfUrl(item.pdfUrl);
+                  const pdfHref = hasPdf && item.pdfUrl ? resolveApiUrl(item.pdfUrl) : '';
+                  return (
+                    <li
+                      key={item.id}
+                      className="rounded-lg border border-slate-200 bg-slate-50 p-3 flex items-start gap-2.5 text-xs"
+                    >
+                      <Calendar className="h-4 w-4 text-[#dc2626] shrink-0 mt-0.5" aria-hidden="true" />
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-bold text-[#082356]">
+                            {formatNoticeDate(item.date)}
+                          </span>
+                          {item.refNo && (
+                            <span className="font-mono text-[10px] font-semibold text-[#082356] bg-white border border-slate-200 px-1.5 py-0.5 rounded">
+                              {item.refNo}
+                            </span>
+                          )}
+                          {item.noticeCategory && (
+                            <span className="text-[10px] font-medium text-slate-600 bg-white border border-slate-200 px-1.5 py-0.5 rounded">
+                              {item.noticeCategory}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-slate-700 leading-snug">{item.title}</div>
+                        {hasPdf && (
+                          <div className="pt-0.5">
+                            <a
+                              href={pdfHref}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1.5 font-semibold text-[#dc2626] hover:underline"
+                            >
+                              <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>View / Download PDF</span>
+                            </a>
+                          </div>
+                        )}
                       </div>
-                      <div className="text-slate-700 leading-snug">{item.title}</div>
-                    </div>
-                  </li>
-                ))}
+                    </li>
+                  );
+                })}
               </ul>
             )}
 

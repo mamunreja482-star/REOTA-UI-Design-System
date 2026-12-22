@@ -64,15 +64,6 @@ function handleErr(res: Response, err: unknown): void {
   );
 }
 
-function getIdempotencyKey(req: Request): string {
-  const raw =
-    (req.body && typeof req.body.idempotencyKey === 'string' && req.body.idempotencyKey) ||
-    (typeof req.headers['idempotency-key'] === 'string' && req.headers['idempotency-key']) ||
-    (typeof req.headers['x-idempotency-key'] === 'string' && req.headers['x-idempotency-key']) ||
-    '';
-  return String(raw || '').trim();
-}
-
 function requireRoles(allowed: string[]): RequestHandler {
   return (req: Request, res: Response, next) => {
     const role = String((req as AuthedRequest).authUser?.role || '').toUpperCase();
@@ -285,39 +276,15 @@ export function registerLpgRoutes(
   });
 
   // Bookings (strict separation between internalErpRef and officialBookingRef)
-  app.post('/api/v1/lpg/bookings', requireAuth, canOperate, rejectCredentials, async (req: AuthedRequest, res) => {
+  app.post('/api/v1/lpg/bookings', requireAuth, canOperate, rejectCredentials, (req: AuthedRequest, res) => {
     try {
       const { actor, role } = actorOf(req);
       const b = req.body ?? {};
       const allowedStatuses: LpgBookingStatus[] = ['Draft', 'Booked', 'Pending Verification', 'Delivered', 'Cancelled'];
       const status: LpgBookingStatus = allowedStatuses.includes(b.status) ? b.status : 'Pending Verification';
-      const connectionId = String(b.connectionId || '');
-      if (!lpgStore.getConnectionById(connectionId)) {
-        sendErr(res, 404, 'CONNECTION_NOT_FOUND', 'LPG connection not found.');
-        return;
-      }
-      const idemKey = getIdempotencyKey(req);
-      let internalErpRef: string | undefined;
-      const universal = erpStore.phase03Store?.docSequence?.universal;
-      if (universal?.isNewReferenceEnabled('LP')) {
-        const allocated = await universal.allocate('LP', {
-          idempotencyKey: idemKey ? `lpg-booking:${idemKey}` : undefined,
-          actorUserId: req.authUser?.userId || actor,
-        });
-        if (allocated.idempotentReplay) {
-          const existing = lpgStore
-            .getSnapshot()
-            .bookings.find((bk) => bk.internalErpRef === allocated.referenceNo);
-          if (existing) {
-            sendOk(res, existing, 'Booking already created (idempotent replay)', 200);
-            return;
-          }
-        }
-        internalErpRef = allocated.referenceNo;
-      }
       const booking = lpgStore.createBooking(
         {
-          connectionId,
+          connectionId: String(b.connectionId || ''),
           customerId: String(b.customerId || ''),
           cylinderType: b.cylinderType || '14.2 kg Domestic',
           bookingDate: String(b.bookingDate || new Date().toISOString().slice(0, 10)),
@@ -327,7 +294,6 @@ export function registerLpgRoutes(
           serviceFee: Number(b.serviceFee) || 0,
           paymentMode: b.paymentMode || 'Due',
           notes: String(b.notes || ''),
-          ...(internalErpRef ? { internalErpRef } : {}),
         },
         actor,
         role
@@ -612,7 +578,7 @@ export function registerLpgRoutes(
   });
 
   // Payments & Expenses
-  app.post('/api/v1/lpg/payments', requireAuth, canOperate, rejectCredentials, async (req: AuthedRequest, res) => {
+  app.post('/api/v1/lpg/payments', requireAuth, canOperate, rejectCredentials, (req: AuthedRequest, res) => {
     try {
       const { actor, role } = actorOf(req);
       const b = req.body ?? {};
@@ -626,74 +592,13 @@ export function registerLpgRoutes(
         sendErr(res, 404, 'BOOKING_NOT_FOUND', 'Referenced LPG booking not found.');
         return;
       }
-      const amount = Number(b.amount) || 0;
-      if (amount <= 0) {
-        sendErr(res, 400, 'INVALID_AMOUNT', 'Payment amount must be greater than zero.');
-        return;
-      }
-      const idemKey = getIdempotencyKey(req);
-      const docSequence = erpStore.phase03Store?.docSequence;
-      if (docSequence?.universal?.isNewReferenceEnabled('RC')) {
-        const refDb = docSequence.universal.getFirestore() as {
-          collection: (name: string) => { doc: (id: string) => unknown };
-        } | null;
-        const created = await docSequence.createRecordWithTransaction(
-          'RC',
-          { customerId: customer.customerId, bookingId, amount, module: 'lpg' },
-          (tx, payload) => {
-            const payRec = lpgStore.recordPayment(
-              {
-                customerId: customer.customerId,
-                customerName: customer.fullName || customer.name || customer.customerId,
-                bookingId,
-                category: (b.category as LpgPaymentCategory) || 'Cylinder Value',
-                amount,
-                mode: (b.mode as LpgPaymentMode) || 'Cash',
-                remarks: String(b.remarks || ''),
-                date: b.date ? String(b.date) : undefined,
-                erpReceiptNo: payload.referenceNo,
-              },
-              actor,
-              role
-            );
-            const txWriter = tx as { set?: (ref: unknown, data: Record<string, unknown>) => void } | null;
-            if (refDb && txWriter && typeof txWriter.set === 'function') {
-              txWriter.set(refDb.collection('lpg_payment_transactions').doc(payRec.paymentId), payRec as unknown as Record<string, unknown>);
-            }
-            return payRec;
-          },
-          {
-            idempotencyKey: idemKey ? `lpg-payment:${idemKey}` : undefined,
-            actorUserId: req.authUser?.userId || actor,
-            onReplay: (_tx, existingRef) => {
-              const existing = lpgStore
-                .getSnapshot()
-                .paymentTransactions.find((p) => p.erpReceiptNo === existingRef.referenceNo);
-              if (!existing) {
-                throw Object.assign(
-                  new Error(`Replayed LPG receipt ${existingRef.referenceNo} was not found in store.`),
-                  { statusCode: 409, code: 'LPG_REPLAY_MISSING' }
-                );
-              }
-              return existing;
-            },
-          }
-        );
-        sendOk(
-          res,
-          created.record,
-          created.ref.idempotentReplay ? 'Payment already recorded (idempotent replay)' : 'Payment recorded',
-          created.ref.idempotentReplay ? 200 : 201
-        );
-        return;
-      }
       const rec = lpgStore.recordPayment(
         {
           customerId: customer.customerId,
           customerName: customer.fullName || customer.name || customer.customerId,
           bookingId,
           category: (b.category as LpgPaymentCategory) || 'Cylinder Value',
-          amount,
+          amount: Number(b.amount) || 0,
           mode: (b.mode as LpgPaymentMode) || 'Cash',
           remarks: String(b.remarks || ''),
           date: b.date ? String(b.date) : undefined,

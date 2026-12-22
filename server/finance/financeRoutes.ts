@@ -342,9 +342,7 @@ export function registerFinanceRoutes(
         actorUserId: actor.userId,
         lockKey: 'finance:vouchers:create',
         run: async () => {
-          const reqIdemKey = String(req.headers['idempotency-key'] || '').trim() || undefined;
-          const voucher = await finance.postSystemVoucherAtomic({
-            idempotencyKey: reqIdemKey ? `manual-voucher:${reqIdemKey}` : undefined,
+          const voucher = finance.postSystemVoucher({
             entityCode: String(entityCode || 'ENT-MAIN'),
             costCenter: String(costCenter || 'GENERAL'),
             voucherDate: String(voucherDate || new Date().toISOString().slice(0, 10)),
@@ -507,7 +505,7 @@ export function registerFinanceRoutes(
           }
 
           const reason = sanitizeText(String(req.body?.reason || 'Audit correction reversal'));
-          const reversal = await finance.postSystemVoucherAtomic({
+          const reversal = finance.postSystemVoucher({
             entityCode: orig.entityCode,
             branchCode: orig.branchCode,
             costCenter: orig.costCenter,
@@ -657,7 +655,7 @@ export function registerFinanceRoutes(
         scope: 'finance:cash-transfers:create',
         actorUserId: actor.userId,
         run: async () => {
-          const v = await finance.postSystemVoucherAtomic({
+          const v = finance.postSystemVoucher({
             entityCode: 'ENT-MAIN',
             costCenter: 'TREASURY',
             voucherDate: new Date().toISOString().slice(0, 10),
@@ -714,7 +712,7 @@ export function registerFinanceRoutes(
     }
   });
 
-  app.post('/api/finance/pnb-csp', requireAuth, async (req: AuthedRequest, res) => {
+  app.post('/api/finance/pnb-csp', requireAuth, (req: AuthedRequest, res) => {
     const actor = requireFinanceAnyPerm(req, res, [
       ['finance_engine', 'ADD'],
       ['receipts', 'ADD'],
@@ -747,30 +745,17 @@ export function registerFinanceRoutes(
       return fail(res, 'Valid customer banking reference and finite non-negative amounts required.', 422);
     }
 
-    const finSnap = fastCloneSnapshotValue(finance.exportSnapshot());
-    try {
-      const reqIdemKey = String(req.headers['idempotency-key'] || '').trim() || undefined;
-      const entry = await finance.recordPnbCspEntryAtomic({
-        idempotencyKey: reqIdemKey,
-        txnDate: new Date().toISOString().slice(0, 10),
-        txnType: resolvedTxnType,
-        customerRef: sanitizeText(String(customerRef)),
-        principalAmount: round2(principal),
-        commissionIncome: round2(commission),
-        recordedBy: actor.userId,
-        remarks: sanitizeText(String(remarks || 'PNB CSP counter transaction')),
-      });
-      finance.saveEncryptedSnapshotToDisk();
-      return ok(res, entry, `Recorded segregated PNB CSP entry ${entry.cspTxnId}.`, 201);
-    } catch (err) {
-      if (!hasContextDurableOrUncertainWrites(operationContextStorage.getStore())) {
-        finance.hydrateSnapshot(finSnap);
-      }
-      if (err instanceof FirestorePersistenceError) {
-        return fail(res, err.message, err.statusCode);
-      }
-      return fail(res, err instanceof Error ? err.message : 'PNB CSP entry failed.', 422);
-    }
+    const entry = finance.recordPnbCspEntry({
+      txnDate: new Date().toISOString().slice(0, 10),
+      txnType: resolvedTxnType,
+      customerRef: sanitizeText(String(customerRef)),
+      principalAmount: round2(principal),
+      commissionIncome: round2(commission),
+      recordedBy: actor.userId,
+      remarks: sanitizeText(String(remarks || 'PNB CSP counter transaction')),
+    });
+    finance.saveEncryptedSnapshotToDisk();
+    return ok(res, entry, `Recorded segregated PNB CSP entry ${entry.cspTxnId}.`, 201);
   });
 
   // ==========================================================================
@@ -791,7 +776,7 @@ export function registerFinanceRoutes(
       lineId: finance.nextCode('STMT'),
       bankId: bank.bankId,
       txnDate: String(txnDate || new Date().toISOString().slice(0, 10)),
-      utrOrRef: sanitizeText(String(utrOrRef || '')),
+      utrOrRef: sanitizeText(String(utrOrRef || `UTR-${Date.now().toString().slice(-6)}`)),
       description: sanitizeText(String(description || 'Bank statement line')),
       debitAmount: dr,
       creditAmount: cr,
@@ -875,60 +860,48 @@ export function registerFinanceRoutes(
     return ok(res, { matchedCount, bankStatements: finance.bankStatements }, `Auto-reconciled ${matchedCount} statement line(s).`);
   });
 
-  app.post('/api/finance/banking/statements/:lineId/reconcile', requireAuth, async (req: AuthedRequest, res) => {
+  app.post('/api/finance/banking/statements/:lineId/reconcile', requireAuth, (req: AuthedRequest, res) => {
     const actor = requireFinancePerm(req, res, 'finance_engine', 'ADD');
     if (!actor) return;
 
     const line = finance.bankStatements.find((l) => l.lineId === req.params.lineId);
     if (!line) return fail(res, 'Statement line not found.', 404);
     const { voucherNo } = req.body ?? {};
-    const finSnap = fastCloneSnapshotValue(finance.exportSnapshot());
-    try {
-      if (voucherNo) {
-        const v = finance.vouchers.find((x) => x.voucherNo === voucherNo);
-        if (!v) return fail(res, 'Voucher not found.', 404);
-        line.matchStatus = 'Manually Reconciled';
-        line.matchedVoucherNo = v.voucherNo;
-      } else {
-        // Create balancing voucher for bank expense/fee if unmatched debit
-        const bank = finance.bankAccounts.find((b) => b.bankId === line.bankId);
-        if (!bank || bank.isCspSettlement) return fail(res, 'Cannot auto-post for isolated CSP bank.', 400);
-        const amt = line.debitAmount > 0 ? line.debitAmount : line.creditAmount;
-        const v = await finance.postSystemVoucherAtomic({
-          idempotencyKey: `brs-reconcile:${line.lineId}`,
-          entityCode: 'ENT-MAIN',
-          costCenter: 'GENERAL',
-          voucherDate: line.txnDate,
-          voucherType: line.debitAmount > 0 ? 'Expense' : 'Receipt',
-          referenceType: 'BRS_ADJUSTMENT',
-          referenceId: line.lineId,
-          narration: `BRS Adjustment (${line.utrOrRef}): ${line.description}`,
-          createdBy: actor.userId,
-          approvedBy: actor.userId,
-          lines:
-            line.debitAmount > 0
-              ? [
-                  { accountCode: '6020', debitAmount: amt, creditAmount: 0 },
-                  { accountCode: bank.coaAccountCode, debitAmount: 0, creditAmount: amt },
-                ]
-              : [
-                  { accountCode: bank.coaAccountCode, debitAmount: amt, creditAmount: 0 },
-                  { accountCode: '4130', debitAmount: 0, creditAmount: amt },
-                ],
-        });
-        line.matchStatus = 'Manually Reconciled';
-        line.matchedVoucherNo = v.voucherNo;
-      }
-      return ok(res, line, `Statement line ${line.lineId} reconciled.`);
-    } catch (err) {
-      if (!hasContextDurableOrUncertainWrites(operationContextStorage.getStore())) {
-        finance.hydrateSnapshot(finSnap);
-      }
-      if (err instanceof FirestorePersistenceError) {
-        return fail(res, err.message, err.statusCode);
-      }
-      return fail(res, err instanceof Error ? err.message : 'Statement reconciliation failed.', 422);
+    if (voucherNo) {
+      const v = finance.vouchers.find((x) => x.voucherNo === voucherNo);
+      if (!v) return fail(res, 'Voucher not found.', 404);
+      line.matchStatus = 'Manually Reconciled';
+      line.matchedVoucherNo = v.voucherNo;
+    } else {
+      // Create balancing voucher for bank expense/fee if unmatched debit
+      const bank = finance.bankAccounts.find((b) => b.bankId === line.bankId);
+      if (!bank || bank.isCspSettlement) return fail(res, 'Cannot auto-post for isolated CSP bank.', 400);
+      const amt = line.debitAmount > 0 ? line.debitAmount : line.creditAmount;
+      const v = finance.postSystemVoucher({
+        entityCode: 'ENT-MAIN',
+        costCenter: 'GENERAL',
+        voucherDate: line.txnDate,
+        voucherType: line.debitAmount > 0 ? 'Expense' : 'Receipt',
+        referenceType: 'BRS_ADJUSTMENT',
+        referenceId: line.lineId,
+        narration: `BRS Adjustment (${line.utrOrRef}): ${line.description}`,
+        createdBy: actor.userId,
+        approvedBy: actor.userId,
+        lines:
+          line.debitAmount > 0
+            ? [
+                { accountCode: '6020', debitAmount: amt, creditAmount: 0 },
+                { accountCode: bank.coaAccountCode, debitAmount: 0, creditAmount: amt },
+              ]
+            : [
+                { accountCode: bank.coaAccountCode, debitAmount: amt, creditAmount: 0 },
+                { accountCode: '4130', debitAmount: 0, creditAmount: amt },
+              ],
+      });
+      line.matchStatus = 'Manually Reconciled';
+      line.matchedVoucherNo = v.voucherNo;
     }
+    return ok(res, line, `Statement line ${line.lineId} reconciled.`);
   });
 
   // ==========================================================================
@@ -990,7 +963,7 @@ export function registerFinanceRoutes(
             lines.push({ accountCode: '2120', debitAmount: 0, creditAmount: tds, description: 'TDS Deducted at Source' });
           }
 
-          const v = await finance.postSystemVoucherAtomic({
+          const v = finance.postSystemVoucher({
             entityCode: 'ENT-MAIN',
             costCenter: 'PROCUREMENT',
             voucherDate: String(billDate || new Date().toISOString().slice(0, 10)),
@@ -1106,7 +1079,7 @@ export function registerFinanceRoutes(
           }
 
           const sourceAcc = req.body?.paymentMode === 'Cash' ? '1001' : '1010';
-          const v = await finance.postSystemVoucherAtomic({
+          const v = finance.postSystemVoucher({
             entityCode: 'ENT-MAIN',
             costCenter: 'PROCUREMENT',
             voucherDate: new Date().toISOString().slice(0, 10),
@@ -2451,7 +2424,7 @@ export function registerFinanceRoutes(
             lines.push({ accountCode: '2120', debitAmount: 0, creditAmount: totalDeductions, description: `PF & TDS Statutory Payroll Deductions (${monthCode})` });
           }
 
-          const v = await finance.postSystemVoucherAtomic({
+          const v = finance.postSystemVoucher({
             idempotencyKey: `payroll-run:${monthCode}`,
             entityCode: 'ENT-MAIN',
             costCenter: 'HR_PAYROLL',
@@ -2622,7 +2595,7 @@ export function registerFinanceRoutes(
 
           const orig = finance.vouchers.find((x) => x.voucherNo === run.voucherNo);
           if (orig && orig.status === 'Posted' && !orig.reversedVoucherNo) {
-            const reversal = await finance.postSystemVoucherAtomic({
+            const reversal = finance.postSystemVoucher({
               idempotencyKey: `payroll-void-rev:${runId}:${orig.voucherNo}`,
               entityCode: orig.entityCode,
               branchCode: orig.branchCode,
@@ -2787,7 +2760,7 @@ export function registerFinanceRoutes(
 
           const orig = finance.vouchers.find((x) => x.voucherNo === run.voucherNo);
           if (orig && orig.status === 'Posted' && !orig.reversedVoucherNo) {
-            const reversal = await finance.postSystemVoucherAtomic({
+            const reversal = finance.postSystemVoucher({
               idempotencyKey: `payroll-del-rev:${runId}:${orig.voucherNo}`,
               entityCode: orig.entityCode,
               branchCode: orig.branchCode,
@@ -2985,7 +2958,7 @@ export function registerFinanceRoutes(
           let initialVoucherNo = '';
           if (qty > 0 && cost > 0) {
             const invTotal = round2(qty * cost);
-            const v = await finance.postSystemVoucherAtomic({
+            const v = finance.postSystemVoucher({
               entityCode: 'ENT-MAIN',
               costCenter: 'POS_INVENTORY',
               voucherDate: new Date().toISOString().slice(0, 10),
@@ -3080,7 +3053,7 @@ export function registerFinanceRoutes(
         run: async () => {
           const totalCost = round2(qty * cost);
           const creditAcc = paymentAccount === '2001' ? '2001' : paymentAccount === '1001' ? '1001' : '1010';
-          const v = await finance.postSystemVoucherAtomic({
+          const v = finance.postSystemVoucher({
             entityCode: 'ENT-MAIN',
             costCenter: 'POS_INVENTORY',
             voucherDate: new Date().toISOString().slice(0, 10),
@@ -3189,7 +3162,7 @@ export function registerFinanceRoutes(
             lines.push({ accountCode: '2110', debitAmount: 0, creditAmount: gstAmount, description: `Output GST @ ${prod.gstRatePct}%` });
           }
 
-          const v = await finance.postSystemVoucherAtomic({
+          const v = finance.postSystemVoucher({
             entityCode: 'ENT-MAIN',
             costCenter: 'POS_INVENTORY',
             voucherDate: new Date().toISOString().slice(0, 10),
@@ -3275,53 +3248,40 @@ export function registerFinanceRoutes(
   // ==========================================================================
   // 10. FIXED ASSETS DEPRECIATION, LOANS/EMI, INVESTMENTS, EQUITY & FX (Mod 11, 26, 49, 50, 51, 79, 80, 88, 89)
   // ==========================================================================
-  app.post('/api/finance/assets/run-depreciation', requireAuth, async (req: AuthedRequest, res) => {
+  app.post('/api/finance/assets/run-depreciation', requireAuth, (req: AuthedRequest, res) => {
     const actor = requireFinancePerm(req, res, 'finance_engine', 'FINANCIAL');
     if (!actor) return;
     const months = Math.max(1, Math.min(12, Number(req.body?.months || 1)));
-    const finSnap = fastCloneSnapshotValue(finance.exportSnapshot());
-    try {
-      let totalDep = 0;
-      const details: string[] = [];
+    let totalDep = 0;
+    const details: string[] = [];
 
-      for (const asset of finance.fixedAssets) {
-        const dep = calculateAnnualOrMonthlyDepreciation(asset, months);
-        if (dep > 0) {
-          asset.accumulatedDepreciation = round2(asset.accumulatedDepreciation + dep);
-          asset.lastDepreciatedDate = new Date().toISOString().slice(0, 10);
-          totalDep = round2(totalDep + dep);
-          details.push(`${asset.assetCode}: ₹${dep}`);
-        }
+    for (const asset of finance.fixedAssets) {
+      const dep = calculateAnnualOrMonthlyDepreciation(asset, months);
+      if (dep > 0) {
+        asset.accumulatedDepreciation = round2(asset.accumulatedDepreciation + dep);
+        asset.lastDepreciatedDate = new Date().toISOString().slice(0, 10);
+        totalDep = round2(totalDep + dep);
+        details.push(`${asset.assetCode}: ₹${dep}`);
       }
-      if (totalDep <= 0) return fail(res, 'No depreciable asset balance remaining.', 400);
-
-      const reqIdemKey = String(req.headers['idempotency-key'] || '').trim() || undefined;
-      const v = await finance.postSystemVoucherAtomic({
-        idempotencyKey: reqIdemKey ? `dep-batch:${reqIdemKey}` : undefined,
-        entityCode: 'ENT-MAIN',
-        costCenter: 'GENERAL',
-        voucherDate: new Date().toISOString().slice(0, 10),
-        voucherType: 'Depreciation',
-        referenceType: 'DEPRECIATION_BATCH',
-        referenceId: `${months}M`,
-        narration: `Depreciation Batch (${months} mo): ${details.join(', ')}`,
-        createdBy: actor.userId,
-        approvedBy: actor.userId,
-        lines: [
-          { accountCode: '6040', debitAmount: totalDep, creditAmount: 0 },
-          { accountCode: '1590', debitAmount: 0, creditAmount: totalDep },
-        ],
-      });
-      return ok(res, { totalDep, voucher: v, fixedAssets: finance.fixedAssets }, `Posted ₹${totalDep} depreciation (${v.voucherNo}).`, 201);
-    } catch (err) {
-      if (!hasContextDurableOrUncertainWrites(operationContextStorage.getStore())) {
-        finance.hydrateSnapshot(finSnap);
-      }
-      if (err instanceof FirestorePersistenceError) {
-        return fail(res, err.message, err.statusCode);
-      }
-      return fail(res, err instanceof Error ? err.message : 'Depreciation run failed.', 422);
     }
+    if (totalDep <= 0) return fail(res, 'No depreciable asset balance remaining.', 400);
+
+    const v = finance.postSystemVoucher({
+      entityCode: 'ENT-MAIN',
+      costCenter: 'GENERAL',
+      voucherDate: new Date().toISOString().slice(0, 10),
+      voucherType: 'Depreciation',
+      referenceType: 'DEPRECIATION_BATCH',
+      referenceId: `${months}M`,
+      narration: `Depreciation Batch (${months} mo): ${details.join(', ')}`,
+      createdBy: actor.userId,
+      approvedBy: actor.userId,
+      lines: [
+        { accountCode: '6040', debitAmount: totalDep, creditAmount: 0 },
+        { accountCode: '1590', debitAmount: 0, creditAmount: totalDep },
+      ],
+    });
+    return ok(res, { totalDep, voucher: v, fixedAssets: finance.fixedAssets }, `Posted ₹${totalDep} depreciation (${v.voucherNo}).`, 201);
   });
 
   app.post('/api/finance/loans/:loanId/pay-emi', requireAuth, async (req: AuthedRequest, res) => {
@@ -3359,7 +3319,7 @@ export function registerFinanceRoutes(
             lines.push({ accountCode: '6050', debitAmount: interestPart, creditAmount: 0, description: 'Loan Interest Expense' });
           }
 
-          const v = await finance.postSystemVoucherAtomic({
+          const v = finance.postSystemVoucher({
             entityCode: 'ENT-MAIN',
             costCenter: 'TREASURY',
             voucherDate: new Date().toISOString().slice(0, 10),
@@ -3406,7 +3366,7 @@ export function registerFinanceRoutes(
     }
   });
 
-  app.post('/api/finance/equity/transaction', requireAuth, async (req: AuthedRequest, res) => {
+  app.post('/api/finance/equity/transaction', requireAuth, (req: AuthedRequest, res) => {
     const actor = requireFinancePerm(req, res, 'finance_engine', 'FINANCIAL');
     if (!actor) return;
     const { partnerId, actionType, amount, notes } = req.body ?? {};
@@ -3414,44 +3374,31 @@ export function registerFinanceRoutes(
     const amt = round2(Number(amount || 0));
     if (!partner || amt <= 0) return fail(res, 'Valid partner and positive amount required.', 422);
 
-    const finSnap = fastCloneSnapshotValue(finance.exportSnapshot());
-    try {
-      const isInfusion = actionType === 'CAPITAL_INFUSION';
-      const reqIdemKey = String(req.headers['idempotency-key'] || '').trim() || undefined;
-      const v = await finance.postSystemVoucherAtomic({
-        idempotencyKey: reqIdemKey ? `equity:${reqIdemKey}` : undefined,
-        entityCode: 'ENT-MAIN',
-        costCenter: 'EQUITY',
-        voucherDate: new Date().toISOString().slice(0, 10),
-        voucherType: 'Journal',
-        referenceType: 'PARTNER_EQUITY',
-        referenceId: partner.partnerId,
-        narration: `${isInfusion ? 'Capital Infusion' : 'Owner Drawings'} by ${partner.partnerName}: ${notes || ''}`,
-        createdBy: actor.userId,
-        approvedBy: actor.userId,
-        lines: isInfusion
-          ? [
-              { accountCode: '1010', debitAmount: amt, creditAmount: 0 },
-              { accountCode: '3001', partyType: 'PARTNER', partyId: partner.partnerId, debitAmount: 0, creditAmount: amt },
-            ]
-          : [
-              { accountCode: '3010', partyType: 'PARTNER', partyId: partner.partnerId, debitAmount: amt, creditAmount: 0 },
-              { accountCode: '1010', debitAmount: 0, creditAmount: amt },
-            ],
-      });
+    const isInfusion = actionType === 'CAPITAL_INFUSION';
+    const v = finance.postSystemVoucher({
+      entityCode: 'ENT-MAIN',
+      costCenter: 'EQUITY',
+      voucherDate: new Date().toISOString().slice(0, 10),
+      voucherType: 'Journal',
+      referenceType: 'PARTNER_EQUITY',
+      referenceId: partner.partnerId,
+      narration: `${isInfusion ? 'Capital Infusion' : 'Owner Drawings'} by ${partner.partnerName}: ${notes || ''}`,
+      createdBy: actor.userId,
+      approvedBy: actor.userId,
+      lines: isInfusion
+        ? [
+            { accountCode: '1010', debitAmount: amt, creditAmount: 0 },
+            { accountCode: '3001', partyType: 'PARTNER', partyId: partner.partnerId, debitAmount: 0, creditAmount: amt },
+          ]
+        : [
+            { accountCode: '3010', partyType: 'PARTNER', partyId: partner.partnerId, debitAmount: amt, creditAmount: 0 },
+            { accountCode: '1010', debitAmount: 0, creditAmount: amt },
+          ],
+    });
 
-      if (isInfusion) partner.capitalBalance = round2(partner.capitalBalance + amt);
-      else partner.drawingsYtd = round2(partner.drawingsYtd + amt);
-      return ok(res, { partner, voucher: v }, `Equity transaction posted (${v.voucherNo}).`, 201);
-    } catch (err) {
-      if (!hasContextDurableOrUncertainWrites(operationContextStorage.getStore())) {
-        finance.hydrateSnapshot(finSnap);
-      }
-      if (err instanceof FirestorePersistenceError) {
-        return fail(res, err.message, err.statusCode);
-      }
-      return fail(res, err instanceof Error ? err.message : 'Equity transaction failed.', 422);
-    }
+    if (isInfusion) partner.capitalBalance = round2(partner.capitalBalance + amt);
+    else partner.drawingsYtd = round2(partner.drawingsYtd + amt);
+    return ok(res, { partner, voucher: v }, `Equity transaction posted (${v.voucherNo}).`, 201);
   });
 
   app.post('/api/finance/franchises/:franchiseCode/settle', requireAuth, async (req: AuthedRequest, res) => {
@@ -3481,7 +3428,7 @@ export function registerFinanceRoutes(
             );
           }
 
-          const v = await finance.postSystemVoucherAtomic({
+          const v = finance.postSystemVoucher({
             entityCode: 'ENT-MAIN',
             costCenter: 'FRANCHISE',
             voucherDate: new Date().toISOString().slice(0, 10),
@@ -3574,7 +3521,7 @@ export function registerFinanceRoutes(
           const rule = finance.recurringRules.find((r) => r.ruleId === ruleId);
           if (!rule) throw Object.assign(new Error('Recurring rule not found.'), { statusCode: 404 });
 
-          const v = await finance.postSystemVoucherAtomic({
+          const v = finance.postSystemVoucher({
             entityCode: 'ENT-MAIN',
             costCenter: rule.costCenter,
             voucherDate: new Date().toISOString().slice(0, 10),
@@ -3641,7 +3588,7 @@ export function registerFinanceRoutes(
     }
   });
 
-  app.post('/api/finance/import/dry-run-and-commit', requireAuth, async (req: AuthedRequest, res) => {
+  app.post('/api/finance/import/dry-run-and-commit', requireAuth, (req: AuthedRequest, res) => {
     const actor = requireFinancePerm(req, res, 'finance_engine', 'FINANCIAL');
     if (!actor) return;
     const { importType, commit, rows } = req.body ?? {};
@@ -3649,107 +3596,84 @@ export function registerFinanceRoutes(
       return fail(res, 'At least one row is required for migration validation.', 422);
     }
 
-    const finSnap = fastCloneSnapshotValue(finance.exportSnapshot());
-    try {
-      let validRows = 0;
-      let failedRows = 0;
-      const importedVoucherNos: string[] = [];
-      const errors: string[] = [];
+    let validRows = 0;
+    let failedRows = 0;
+    const importedVoucherNos: string[] = [];
+    const errors: string[] = [];
 
-      for (let i = 0; i < rows.length; i++) {
-        const r = rows[i];
-        const drCode = String(r.debitAccountCode || '1001');
-        const crCode = String(r.creditAccountCode || '4001');
-        const amt = round2(Number(r.amount || 0));
-        const hasDr = finance.chartOfAccounts.some((a) => a.accountCode === drCode && !a.isGroup);
-        const hasCr = finance.chartOfAccounts.some((a) => a.accountCode === crCode && !a.isGroup);
-        if (!hasDr || !hasCr || amt <= 0) {
-          failedRows += 1;
-          errors.push(`Row ${i + 1}: Invalid accounts (${drCode}/${crCode}) or non-positive amount.`);
-        } else {
-          validRows += 1;
-          if (commit && failedRows === 0) {
-            const v = await finance.postSystemVoucherAtomic({
-              entityCode: 'ENT-MAIN',
-              costCenter: 'MIGRATION',
-              voucherDate: String(r.date || new Date().toISOString().slice(0, 10)),
-              voucherType: 'Journal',
-              referenceType: 'IMPORT_MIGRATION',
-              referenceId: String(importType || 'Opening Balances'),
-              narration: sanitizeText(String(r.narration || 'Imported Migration Row')),
-              createdBy: actor.userId,
-              approvedBy: actor.userId,
-              lines: [
-                { accountCode: drCode, debitAmount: amt, creditAmount: 0 },
-                { accountCode: crCode, debitAmount: 0, creditAmount: amt },
-              ],
-            });
-            importedVoucherNos.push(v.voucherNo);
-          }
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      const drCode = String(r.debitAccountCode || '1001');
+      const crCode = String(r.creditAccountCode || '4001');
+      const amt = round2(Number(r.amount || 0));
+      const hasDr = finance.chartOfAccounts.some((a) => a.accountCode === drCode && !a.isGroup);
+      const hasCr = finance.chartOfAccounts.some((a) => a.accountCode === crCode && !a.isGroup);
+      if (!hasDr || !hasCr || amt <= 0) {
+        failedRows += 1;
+        errors.push(`Row ${i + 1}: Invalid accounts (${drCode}/${crCode}) or non-positive amount.`);
+      } else {
+        validRows += 1;
+        if (commit && failedRows === 0) {
+          const v = finance.postSystemVoucher({
+            entityCode: 'ENT-MAIN',
+            costCenter: 'MIGRATION',
+            voucherDate: String(r.date || new Date().toISOString().slice(0, 10)),
+            voucherType: 'Journal',
+            referenceType: 'IMPORT_MIGRATION',
+            referenceId: String(importType || 'Opening Balances'),
+            narration: sanitizeText(String(r.narration || 'Imported Migration Row')),
+            createdBy: actor.userId,
+            approvedBy: actor.userId,
+            lines: [
+              { accountCode: drCode, debitAmount: amt, creditAmount: 0 },
+              { accountCode: crCode, debitAmount: 0, creditAmount: amt },
+            ],
+          });
+          importedVoucherNos.push(v.voucherNo);
         }
       }
-
-      const batch = {
-        batchId: finance.nextCode('IMP'),
-        importType: importType || 'Opening Balances',
-        totalRows: rows.length,
-        validRows,
-        failedRows,
-        status: (commit && failedRows === 0 ? 'Committed' : 'Dry-Run Validated') as 'Dry-Run Validated' | 'Committed',
-        importedVoucherNos,
-        createdBy: actor.userId,
-        createdAt: new Date().toISOString(),
-      };
-      finance.importBatches.unshift(batch);
-      return ok(res, { batch, errors }, commit ? `Migration batch ${batch.batchId} committed.` : `Dry-run validated ${validRows}/${rows.length} rows.`);
-    } catch (err) {
-      if (!hasContextDurableOrUncertainWrites(operationContextStorage.getStore())) {
-        finance.hydrateSnapshot(finSnap);
-      }
-      if (err instanceof FirestorePersistenceError) {
-        return fail(res, err.message, err.statusCode);
-      }
-      return fail(res, err instanceof Error ? err.message : 'Migration import failed.', 422);
     }
+
+    const batch = {
+      batchId: finance.nextCode('IMP'),
+      importType: importType || 'Opening Balances',
+      totalRows: rows.length,
+      validRows,
+      failedRows,
+      status: (commit && failedRows === 0 ? 'Committed' : 'Dry-Run Validated') as 'Dry-Run Validated' | 'Committed',
+      importedVoucherNos,
+      createdBy: actor.userId,
+      createdAt: new Date().toISOString(),
+    };
+    finance.importBatches.unshift(batch);
+    return ok(res, { batch, errors }, commit ? `Migration batch ${batch.batchId} committed.` : `Dry-run validated ${validRows}/${rows.length} rows.`);
   });
 
-  app.post('/api/finance/import/:batchId/rollback', requireAuth, async (req: AuthedRequest, res) => {
+  app.post('/api/finance/import/:batchId/rollback', requireAuth, (req: AuthedRequest, res) => {
     const actor = requireFinancePerm(req, res, 'finance_engine', 'FINANCIAL');
     if (!actor) return;
     const batch = finance.importBatches.find((b) => b.batchId === req.params.batchId);
     if (!batch || batch.status !== 'Committed') {
       return fail(res, 'Committed migration batch not found.', 404);
     }
-    const finSnap = fastCloneSnapshotValue(finance.exportSnapshot());
-    try {
-      for (const vNo of batch.importedVoucherNos) {
-        const orig = finance.vouchers.find((v) => v.voucherNo === vNo);
-        if (orig && orig.status === 'Posted') {
-          const rev = await finance.postSystemVoucherAtomic({
-            idempotencyKey: `import-rollback:${batch.batchId}:${orig.voucherNo}`,
-            entityCode: orig.entityCode,
-            voucherDate: new Date().toISOString().slice(0, 10),
-            voucherType: 'Reversal',
-            narration: `Migration Batch ${batch.batchId} Rollback of ${orig.voucherNo}`,
-            createdBy: actor.userId,
-            approvedBy: actor.userId,
-            lines: orig.lines.map((l) => ({ accountCode: l.accountCode, debitAmount: l.creditAmount, creditAmount: l.debitAmount })),
-          });
-          orig.status = 'Reversed';
-          orig.reversedVoucherNo = rev.voucherNo;
-        }
+    for (const vNo of batch.importedVoucherNos) {
+      const orig = finance.vouchers.find((v) => v.voucherNo === vNo);
+      if (orig && orig.status === 'Posted') {
+        const rev = finance.postSystemVoucher({
+          entityCode: orig.entityCode,
+          voucherDate: new Date().toISOString().slice(0, 10),
+          voucherType: 'Reversal',
+          narration: `Migration Batch ${batch.batchId} Rollback of ${orig.voucherNo}`,
+          createdBy: actor.userId,
+          approvedBy: actor.userId,
+          lines: orig.lines.map((l) => ({ accountCode: l.accountCode, debitAmount: l.creditAmount, creditAmount: l.debitAmount })),
+        });
+        orig.status = 'Reversed';
+        orig.reversedVoucherNo = rev.voucherNo;
       }
-      batch.status = 'Rolled Back';
-      return ok(res, batch, `Migration batch ${batch.batchId} rolled back via contra reversals.`);
-    } catch (err) {
-      if (!hasContextDurableOrUncertainWrites(operationContextStorage.getStore())) {
-        finance.hydrateSnapshot(finSnap);
-      }
-      if (err instanceof FirestorePersistenceError) {
-        return fail(res, err.message, err.statusCode);
-      }
-      return fail(res, err instanceof Error ? err.message : 'Migration rollback failed.', 422);
     }
+    batch.status = 'Rolled Back';
+    return ok(res, batch, `Migration batch ${batch.batchId} rolled back via contra reversals.`);
   });
 
   app.post('/api/finance/vault/ocr-intake', requireAuth, (req: AuthedRequest, res) => {
@@ -3810,7 +3734,7 @@ export function registerFinanceRoutes(
             throw Object.assign(new Error('Verified amount must be positive.'), { statusCode: 422 });
           }
 
-          const v = await finance.postSystemVoucherAtomic({
+          const v = finance.postSystemVoucher({
             entityCode: 'ENT-MAIN',
             costCenter: 'GENERAL',
             voucherDate: new Date().toISOString().slice(0, 10),
