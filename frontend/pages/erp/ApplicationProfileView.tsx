@@ -75,12 +75,9 @@ import { StatusText } from '../../components/StatusText';
 import { AmPmTimePicker } from '../../components/annapurna/AmPmTimePicker';
 import { formatCurrency } from '../../services/apiClient';
 import { formatAmountInWordsINR, formatDateIST, formatIndianMobile, formatTimeIST } from '../../services/formatters';
-import { flushSync } from 'react-dom';
-import { Hoin58ThermalReceipt } from '../../components/Hoin58ThermalReceipt';
-import {
-  triggerHoin58Print,
-  triggerIsolatedA4Print,
-} from '../../services/printAcknowledgement';
+import { useThermalPrint } from '../../hooks/useThermalPrint';
+import { THERMAL_RECEIPT_COMPANY } from '../../components/print/ThermalReceipt58';
+import { triggerIsolatedA4Print } from '../../services/printAcknowledgement';
 
 interface ApplicationProfileViewProps {
   applicationNo: string;
@@ -189,7 +186,7 @@ export const ApplicationProfileView: React.FC<ApplicationProfileViewProps> = ({
   const [catalogServices, setCatalogServices] = useState<ErpServiceItem[]>([]);
   const [printCopyLayout, setPrintCopyLayout] = useState<'dual' | 'single'>('dual');
   const [printingAck, setPrintingAck] = useState(false);
-  const [hoinAckMode, setHoinAckMode] = useState(false);
+  const { printThermalReceipt } = useThermalPrint();
   const { companyProfile, printSettings, paymentQrSettings, maxDiscountPercent } = useCompanyBranding();
 
   const onShowToastRef = useRef(onShowToast);
@@ -210,29 +207,6 @@ export const ApplicationProfileView: React.FC<ApplicationProfileViewProps> = ({
           );
         },
         onAfterPrint: () => {
-          setPrintingAck(false);
-        },
-      });
-    } finally {
-      setPrintingAck(false);
-    }
-  }, [printingAck]);
-
-  const handleHoinInvoicePrint = useCallback(async () => {
-    if (printingAck) return;
-    setPrintingAck(true);
-    flushSync(() => setHoinAckMode(true));
-    try {
-      await triggerHoin58Print({
-        onBlockedOrError: ({ reason, message }) => {
-          onShowToastRef.current(
-            reason === 'blocked' ? 'info' : 'error',
-            reason === 'blocked' ? 'Print Preview Blocked' : 'Print Failed',
-            message
-          );
-        },
-        onAfterPrint: () => {
-          setHoinAckMode(false);
           setPrintingAck(false);
         },
       });
@@ -678,11 +652,21 @@ export const ApplicationProfileView: React.FC<ApplicationProfileViewProps> = ({
       if (s.serviceCode) svcById.set(s.serviceCode, s);
     }
 
+    const scopedAppNo = String(app.applicationNo || '').trim();
+    const scopedPayments = (app.payments || []).filter(
+      (p) => String(p.applicationNo || '').trim() === scopedAppNo
+    );
+    const scopedRefunds = (app.refunds || []).filter(
+      (r) => String(r.applicationNo || '').trim() === scopedAppNo
+    );
+    const scopedCorrections = (app.paymentCorrections || []).filter(
+      (c) => String(c.applicationNo || '').trim() === scopedAppNo
+    );
     const ledgerState = computeApplicationPaymentState({
       application: app,
-      payments: app.payments || [],
-      refunds: app.refunds || [],
-      corrections: app.paymentCorrections || [],
+      payments: scopedPayments,
+      refunds: scopedRefunds,
+      corrections: scopedCorrections,
     });
     const paidAmount = ledgerState.netCollected;
     const pendingVerificationAmount = ledgerState.pendingVerificationAmount;
@@ -800,6 +784,84 @@ export const ApplicationProfileView: React.FC<ApplicationProfileViewProps> = ({
       amountInWords: formatAmountInWordsINR(wordsBase),
     };
   }, [app, catalogServices]);
+
+  const handleHoinInvoicePrint = useCallback(async () => {
+    if (printingAck || !app) return;
+    setPrintingAck(true);
+    const scopedAppNo = String(app.applicationNo || '').trim();
+    const scopedReceipts = (app.payments || []).filter(
+      (p) =>
+        String(p.applicationNo || '').trim() === scopedAppNo &&
+        p.verificationStatus !== 'Rejected' &&
+        !p.isVoided
+    );
+    const receiptNoSummary = scopedReceipts.map((p) => p.receiptNo).filter(Boolean).join(', ');
+    const paymentModesSummary =
+      Array.from(new Set(scopedReceipts.map((p) => p.paymentMethod).filter(Boolean))).join(', ') ||
+      'Cash';
+    try {
+      await printThermalReceipt(
+        {
+          type: 'INVOICE',
+          header: {
+            logoUrl: companyProfile.logoUrl,
+            name: THERMAL_RECEIPT_COMPANY.name,
+            address: THERMAL_RECEIPT_COMPANY.address,
+            phone: THERMAL_RECEIPT_COMPANY.phone,
+          },
+          docTitle: 'SERVICE INVOICE',
+          id: app.applicationNo,
+          receiptNo: receiptNoSummary || undefined,
+          date: app.submissionDate || app.createdAt,
+          status:
+            acknowledgementFinancials.balanceDue <= 0
+              ? 'PAID'
+              : acknowledgementFinancials.paidAmount > 0
+                ? 'PARTIAL / DUE'
+                : 'DUE',
+          customer: {
+            name: app.customerSnapshot.fullName,
+            mobile: app.customerSnapshot.mobile || undefined,
+            id: app.customerId || undefined,
+          },
+          items: acknowledgementFinancials.items.map((item) => ({
+            serviceId: item.serviceId || undefined,
+            name: item.name,
+            code: item.serviceCode || undefined,
+            version: item.appliedFormVersion ? `v${item.appliedFormVersion}` : undefined,
+            qty: Math.max(1, Number(item.quantity || 1)),
+            rate: Number(item.unitCharge || 0),
+          })),
+          totals: {
+            subtotal: Number(acknowledgementFinancials.subtotalAmount || 0),
+            discount: Number(acknowledgementFinancials.discountAmount || 0),
+            netPayable: Number(acknowledgementFinancials.netPayable || 0),
+            paid: Number(acknowledgementFinancials.paidAmount || 0),
+            balanceDue: Number(acknowledgementFinancials.balanceDue || 0),
+            paymentMode: paymentModesSummary,
+          },
+          duePromiseDate: app.promisedPaymentDate || null,
+          qrValue: app.applicationNo,
+          staffId: app.assignedStaffId || currentUser.userId,
+          issuedDate: app.submissionDate || app.createdAt,
+        },
+        {
+          onBlockedOrError: ({ reason, message }) => {
+            onShowToastRef.current(
+              reason === 'blocked' ? 'info' : 'error',
+              reason === 'blocked' ? 'Print Preview Blocked' : 'Print Failed',
+              message
+            );
+          },
+          onAfterPrint: () => {
+            setPrintingAck(false);
+          },
+        }
+      );
+    } finally {
+      setPrintingAck(false);
+    }
+  }, [app, acknowledgementFinancials, companyProfile.logoUrl, currentUser.userId, printThermalReceipt, printingAck]);
 
   const draftBillingValidation = useMemo(() => {
     const rawStr = discountValueInput.trim();
@@ -2887,7 +2949,10 @@ export const ApplicationProfileView: React.FC<ApplicationProfileViewProps> = ({
 
         {tab === 'print' && (() => {
           const linkedReceipts = (app.payments || []).filter(
-            (p) => p.verificationStatus !== 'Rejected' && !p.isVoided
+            (p) =>
+              String(p.applicationNo || '').trim() === String(app.applicationNo || '').trim() &&
+              p.verificationStatus !== 'Rejected' &&
+              !p.isVoided
           );
           const receiptNumbersSummary = linkedReceipts.map((p) => p.receiptNo).filter(Boolean).join(', ');
           const paymentModesSummary =
@@ -3250,45 +3315,6 @@ export const ApplicationProfileView: React.FC<ApplicationProfileViewProps> = ({
                 createPortal(
                   <div id="print-acknowledgement" aria-hidden="true">
                     {ackSheetContent}
-                  </div>,
-                  document.body
-                )}
-
-              {hoinAckMode &&
-                typeof document !== 'undefined' &&
-                createPortal(
-                  <div id="hoin-print-portal" className="thermal-print-root" aria-hidden="true">
-                    <Hoin58ThermalReceipt
-                      type="INVOICE"
-                      documentId={app.applicationNo}
-                      statusLabel={
-                        acknowledgementFinancials.balanceDue <= 0
-                          ? 'PAID'
-                          : acknowledgementFinancials.paidAmount > 0
-                            ? 'PARTIAL / DUE'
-                            : 'DUE'
-                      }
-                      date={app.submissionDate || app.createdAt}
-                      customerName={app.customerSnapshot.fullName}
-                      customerPhone={app.customerSnapshot.mobile || undefined}
-                      customerId={app.customerId || undefined}
-                      referenceNo={receiptNumbersSummary || undefined}
-                      services={acknowledgementFinancials.items.map((item) => ({
-                        name: item.name,
-                        code: item.serviceCode || undefined,
-                        qty: item.quantity,
-                        amount: Number(item.lineTotal || 0),
-                      }))}
-                      totalAmount={Number(acknowledgementFinancials.netPayable || 0)}
-                      discountAmount={Number(acknowledgementFinancials.discountAmount || 0)}
-                      paymentMode={paymentModesSummary || 'Cash'}
-                      paidAmount={Number(acknowledgementFinancials.paidAmount || 0)}
-                      balanceDue={Number(acknowledgementFinancials.balanceDue || 0)}
-                      duePromiseDate={app.promisedPaymentDate || null}
-                      staffId={app.assignedStaffId || currentUser.userId}
-                      issuedDate={app.submissionDate || app.createdAt}
-                      logoUrl={companyProfile.logoUrl}
-                    />
                   </div>,
                   document.body
                 )}

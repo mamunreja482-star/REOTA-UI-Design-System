@@ -37,15 +37,9 @@ import {
   AppointmentSettings,
   AppointmentSlotsResponse,
 } from '../../services/appointmentApi';
-import { flushSync } from 'react-dom';
-import {
-  triggerHoin58Print,
-  triggerIsolatedA4Print,
-} from '../../services/printAcknowledgement';
-import {
-  buildHoinAppointmentReceiptProps,
-  Hoin58ThermalReceipt,
-} from '../../components/Hoin58ThermalReceipt';
+import { triggerIsolatedA4Print } from '../../services/printAcknowledgement';
+import { buildThermalAppointmentReceiptProps } from '../../components/print/ThermalReceipt58';
+import { useThermalPrint } from '../../hooks/useThermalPrint';
 import { erpApi } from '../../services/erpApi';
 import { SecurityApiError } from '../../services/securityApi';
 import { extractFriendlyErrorMessage } from '../../services/firebase';
@@ -855,7 +849,7 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
   const [inspectTarget, setInspectTarget] = useState<AppointmentRecord | null>(null);
   const [inspectAuditLogs, setInspectAuditLogs] = useState<AppointmentAuditLogEntry[]>([]);
   const [inspectAuditLoading, setInspectAuditLoading] = useState(false);
-  const [inspectHoinMode, setInspectHoinMode] = useState(false);
+  const { printThermalReceipt } = useThermalPrint();
 
   // Admin / Manager Security Flags Modal
   const isAdminOrManager = currentUser.role === 'ADMIN' || currentUser.role === 'MANAGER';
@@ -3987,10 +3981,13 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
                 variant="outline"
                 size="sm"
                 onClick={() => {
-                  flushSync(() => setInspectHoinMode(true));
-                  void triggerHoin58Print({
-                    onAfterPrint: () => setInspectHoinMode(false),
+                  const receiptData = buildThermalAppointmentReceiptProps({
+                    record: inspectTarget,
+                    staffId: currentUser?.userId,
+                    servicesCatalog: activeServices,
                   });
+                  if (!receiptData) return;
+                  void printThermalReceipt(receiptData);
                 }}
                 icon={<Printer className="h-3.5 w-3.5" />}
               >
@@ -4019,23 +4016,6 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
                 </div>,
                 document.body
               )}
-            {inspectHoinMode &&
-              typeof document !== 'undefined' &&
-              (() => {
-                const hoinProps = buildHoinAppointmentReceiptProps({
-                  record: inspectTarget,
-                  staffId: currentUser?.userId,
-                  servicesCatalog: activeServices,
-                });
-                return hoinProps
-                  ? createPortal(
-                      <div id="hoin-print-portal" className="thermal-print-root" aria-hidden="true">
-                        <Hoin58ThermalReceipt {...hoinProps} />
-                      </div>,
-                      document.body
-                    )
-                  : null;
-              })()}
           </div>
         )}
       </Modal>

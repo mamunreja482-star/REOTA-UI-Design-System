@@ -64703,12 +64703,19 @@ function computeApplicationPaymentState(params) {
     refunds = [],
     corrections = []
   } = params;
-  const appNo = application.applicationNo;
-  const appPayments = payments.filter((p) => !p.applicationNo || p.applicationNo === appNo);
-  const appRefunds = refunds.filter((r) => !r.applicationNo || r.applicationNo === appNo);
-  const approvedCorrections = corrections.filter(
-    (c) => (!c.applicationNo || c.applicationNo === appNo) && c.status === "Approved"
-  );
+  const appNo = String(application.applicationNo || "").trim();
+  const appPayments = payments.filter((p) => {
+    const pAppNo = String(p.applicationNo || "").trim();
+    return appNo ? pAppNo === appNo : !pAppNo;
+  });
+  const appRefunds = refunds.filter((r) => {
+    const rAppNo = String(r.applicationNo || "").trim();
+    return appNo ? rAppNo === appNo : !rAppNo;
+  });
+  const approvedCorrections = corrections.filter((c) => {
+    const cAppNo = String(c.applicationNo || "").trim();
+    return (appNo ? cAppNo === appNo : !cAppNo) && c.status === "Approved";
+  });
   const subtotalPaise = toPaiseInt(
     application.subtotalAmount ?? application.serviceSnapshot?.customerChargeSnapshot ?? 0
   );
@@ -94262,22 +94269,22 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
       if (cleanRef && getCustomerReferenceNo(c).toUpperCase() === cleanRef) return true;
       return Boolean(record.mobile && c.mobile.slice(-10) === record.mobile.slice(-10));
     });
-    const resolvedCid = cleanCid || linkedCustomer?.customerId || "";
     const linkedApps = erp.applications.filter((appItem) => {
       const appNo = String(appItem.applicationNo || "").trim().toUpperCase();
+      if (!appNo) return false;
       if (cleanRef && appNo === cleanRef) return true;
-      if (cleanAptId && appNo === cleanAptId) return true;
-      return Boolean(resolvedCid && appItem.customerId.toUpperCase() === resolvedCid.toUpperCase());
+      return Boolean(cleanAptId && appNo === cleanAptId);
     });
     const appNos = new Set(linkedApps.map((a) => a.applicationNo.toUpperCase()));
     if (cleanRef) appNos.add(cleanRef);
+    if (cleanAptId) appNos.add(cleanAptId);
     const linkedPayments = erp.payments.filter((pmt) => {
       if (pmt.isVoided || pmt.isReversed) return false;
       if (pmt.verificationStatus === "Rejected" || pmt.verificationStatus === "Voided" || pmt.verificationStatus === "Reversed") {
         return false;
       }
-      if (appNos.has(String(pmt.applicationNo || "").toUpperCase())) return true;
-      return Boolean(resolvedCid && String(pmt.customerId || "").toUpperCase() === resolvedCid.toUpperCase());
+      const pmtAppNo = String(pmt.applicationNo || "").trim().toUpperCase();
+      return Boolean(pmtAppNo && appNos.has(pmtAppNo));
     });
     const estimatedFee = Number(
       record.totalFee ?? record.estimatedCharge ?? 0

@@ -3396,22 +3396,22 @@ export function registerAppointmentRoutes(
       if (cleanRef && getCustomerReferenceNo(c).toUpperCase() === cleanRef) return true;
       return Boolean(record.mobile && c.mobile.slice(-10) === record.mobile.slice(-10));
     });
-    const resolvedCid = cleanCid || linkedCustomer?.customerId || '';
     const linkedApps = erp.applications.filter((appItem) => {
       const appNo = String(appItem.applicationNo || '').trim().toUpperCase();
+      if (!appNo) return false;
       if (cleanRef && appNo === cleanRef) return true;
-      if (cleanAptId && appNo === cleanAptId) return true;
-      return Boolean(resolvedCid && appItem.customerId.toUpperCase() === resolvedCid.toUpperCase());
+      return Boolean(cleanAptId && appNo === cleanAptId);
     });
     const appNos = new Set(linkedApps.map((a) => a.applicationNo.toUpperCase()));
     if (cleanRef) appNos.add(cleanRef);
+    if (cleanAptId) appNos.add(cleanAptId);
     const linkedPayments = erp.payments.filter((pmt) => {
       if (pmt.isVoided || pmt.isReversed) return false;
       if (pmt.verificationStatus === 'Rejected' || pmt.verificationStatus === 'Voided' || pmt.verificationStatus === 'Reversed') {
         return false;
       }
-      if (appNos.has(String(pmt.applicationNo || '').toUpperCase())) return true;
-      return Boolean(resolvedCid && String(pmt.customerId || '').toUpperCase() === resolvedCid.toUpperCase());
+      const pmtAppNo = String(pmt.applicationNo || '').trim().toUpperCase();
+      return Boolean(pmtAppNo && appNos.has(pmtAppNo));
     });
     const estimatedFee = Number(
       record.totalFee ?? record.estimatedCharge ?? 0

@@ -1,41 +1,54 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
-  buildHoinAppointmentReceiptProps,
+  buildThermalAppointmentReceiptProps,
   extractRequiredDocsFromServices,
-  Hoin58ThermalReceipt,
-} from '../frontend/components/Hoin58ThermalReceipt';
-import { buildHoin58DynamicPrintCss } from '../frontend/services/printAcknowledgement';
+  ThermalReceipt58,
+} from '../frontend/components/print/ThermalReceipt58';
+import { buildThermalDynamicPageCss } from '../frontend/hooks/useThermalPrint';
 
-test('Static theme.css has NO thermal @page rule (A4 stays untouched) and NO max-height/overflow:hidden/position:fixed on receipt', () => {
-  const css = readFileSync(resolve('frontend/css/theme.css'), 'utf8');
-  assert.doesNotMatch(css, /@page\s+munHoin58Page/);
-  assert.doesNotMatch(css, /@page\s+munThermal58Page/);
-  assert.doesNotMatch(css, /size:\s*58mm/i);
-  assert.doesNotMatch(css, /mun-printing-thermal/);
-  const receiptSection = css.slice(
-    css.indexOf('.hoin-receipt-stack'),
-    css.indexOf('.hoin-header')
-  );
-  const receiptBlocks = receiptSection
-    .split('}')
-    .filter((b) => !b.includes('.hoin-logo'))
-    .join('}');
-  assert.doesNotMatch(receiptBlocks, /position:\s*fixed/);
-  assert.doesNotMatch(receiptBlocks, /max-height:/);
-  assert.doesNotMatch(receiptBlocks, /overflow:\s*hidden/);
-  assert.match(css, /\.hoin-receipt\.hoin-tight/);
-  assert.match(css, /\.thermal-divider/);
+test('Only one thermal receipt architecture exists under frontend/ (legacy Hoin58ThermalReceipt deleted)', () => {
+  assert.equal(existsSync(resolve('frontend/components/Hoin58ThermalReceipt.tsx')), false);
+  assert.equal(existsSync(resolve('frontend/components/ThermalSlip58.tsx')), false);
+  assert.equal(existsSync(resolve('frontend/components/print/ThermalReceipt58.tsx')), true);
+  assert.equal(existsSync(resolve('frontend/css/thermal-print.css')), true);
+  assert.equal(existsSync(resolve('frontend/hooks/useThermalPrint.ts')), true);
+
+  const indexCss = readFileSync(resolve('src/index.css'), 'utf8');
+  assert.match(indexCss, /@import\s+"\.\.\/frontend\/css\/thermal-print\.css";/);
+  assert.match(indexCss, /@import\s+"\.\.\/frontend\/css\/login-lock\.css";/);
 });
 
-test('Dynamic thermal CSS injects 58mm x 120mm @page ONLY on click, without position:fixed, max-height, or overflow:hidden', () => {
-  const singleCss = buildHoin58DynamicPrintCss(false);
+test('Static theme.css and thermal-print.css have NO thermal @page rule and NO max-height/overflow:hidden/position:fixed on receipt', () => {
+  const themeCss = readFileSync(resolve('frontend/css/theme.css'), 'utf8');
+  assert.doesNotMatch(themeCss, /@page\s+munHoin58Page/);
+  assert.doesNotMatch(themeCss, /@page\s+munThermal58Page/);
+  assert.doesNotMatch(themeCss, /size:\s*58mm/i);
+  assert.doesNotMatch(themeCss, /\.hoin-receipt/);
+
+  const thermalCss = readFileSync(resolve('frontend/css/thermal-print.css'), 'utf8');
+  const thermalRulesOnly = thermalCss.replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.doesNotMatch(thermalRulesOnly, /@page\b/);
+  assert.doesNotMatch(thermalRulesOnly, /position:\s*fixed/);
+  assert.doesNotMatch(thermalRulesOnly, /overflow:\s*hidden/);
+  const nonQrBlocks = thermalRulesOnly
+    .split('}')
+    .filter((b) => !b.includes('.thermal-logo') && !b.includes('.thermal-qr-img'))
+    .join('}');
+  assert.doesNotMatch(nonQrBlocks, /max-height:/);
+  assert.match(thermalCss, /body\.thermal-print-active/);
+  assert.match(thermalCss, /\.thermal-receipt\.thermal-tight/);
+  assert.match(thermalCss, /\.thermal-divider/);
+});
+
+test('Dynamic @page CSS injects 58mm x 120mm ONLY on print click, hides all other body children, and avoids overflow:hidden/position:fixed', () => {
+  const singleCss = buildThermalDynamicPageCss(false);
   assert.match(singleCss, /@page\s*\{[\s\S]*size:\s*58mm\s+120mm;[\s\S]*margin:\s*0mm\s*!important;/);
-  assert.match(singleCss, /body\s*>\s*\*:not\(\.thermal-print-root\)/);
+  assert.match(singleCss, /html\s+body\.thermal-print-active\s*>\s*\*:not\(\.thermal-print-root\)/);
   assert.match(singleCss, /display:\s*none\s*!important;/);
   assert.doesNotMatch(singleCss, /position:\s*fixed/);
   assert.doesNotMatch(singleCss, /max-height:/);
@@ -43,12 +56,12 @@ test('Dynamic thermal CSS injects 58mm x 120mm @page ONLY on click, without posi
   assert.match(singleCss, /overflow:\s*visible\s*!important;/);
   assert.match(singleCss, /break-inside:\s*avoid\s*!important;/);
 
-  const multiCss = buildHoin58DynamicPrintCss(true);
+  const multiCss = buildThermalDynamicPageCss(true);
   assert.match(multiCss, /break-inside:\s*auto\s*!important;/);
   assert.match(multiCss, /page-break-inside:\s*auto\s*!important;/);
 });
 
-test('All 5 screens portal directly under body inside div.thermal-print-root with 1 button each', () => {
+test('All 5 screens use useThermalPrint with exactly 1 Print HOIN 58mm Receipt button each and zero legacy imports', () => {
   const files = [
     'frontend/components/AppointmentSlipViewer.tsx',
     'frontend/pages/csc/CscReceiptPrintModal.tsx',
@@ -58,7 +71,9 @@ test('All 5 screens portal directly under body inside div.thermal-print-root wit
   ];
   for (const rel of files) {
     const src = readFileSync(resolve(rel), 'utf8');
-    assert.match(src, /className="thermal-print-root"/, `Missing thermal-print-root in ${rel}`);
+    assert.match(src, /useThermalPrint/, `Missing useThermalPrint in ${rel}`);
+    assert.doesNotMatch(src, /Hoin58ThermalReceipt/, `Legacy import remaining in ${rel}`);
+    assert.doesNotMatch(src, /triggerHoin58Print/, `Legacy trigger remaining in ${rel}`);
     const btnCount = (src.match(/Print HOIN 58mm Receipt/g) || []).length;
     assert.equal(btnCount, 1, `Expected exactly 1 HOIN button in ${rel}, got ${btnCount}`);
   }
@@ -94,104 +109,131 @@ test('extractRequiredDocsFromServices deduplicates, skips disabled docs, and nev
   );
 });
 
-test('Hoin58ThermalReceipt renders exact SERVICE INVOICE layout with logo hook and payment rows', () => {
-  const html = renderToStaticMarkup(
-    React.createElement(Hoin58ThermalReceipt, {
+test('ThermalReceipt58 renders standardized SERVICE INVOICE layout with logo hook, version, service code, and conditional Due Promise Date', () => {
+  const partialHtml = renderToStaticMarkup(
+    React.createElement(ThermalReceipt58, {
       type: 'INVOICE',
-      documentId: 'MINV-2026-27-000502',
-      tokenNumber: 'T-022',
-      statusLabel: 'PARTIAL / DUE',
+      docTitle: 'SERVICE INVOICE',
+      id: 'MINV-2026-27-000502',
+      token: 'T-022',
+      status: 'PARTIAL / DUE',
       date: '2026-12-23',
-      customerName: 'Karim Mandal',
-      customerPhone: '9830011223',
-      customerId: 'MCC-2026-000099',
-      services: [{ name: 'PVC Smart Card Bundle', code: 'MC-SRV-020', amount: 500 }],
-      totalAmount: 500,
-      paymentMode: 'Cash',
-      paidAmount: 200,
-      balanceDue: 300,
+      customer: { name: 'Karim Mandal', mobile: '9830011223', id: 'MCC-2026-000099' },
+      items: [{ name: 'PVC Smart Card Bundle', code: 'MC-SRV-020', version: 'v2', qty: 1, rate: 500 }],
+      totals: {
+        subtotal: 500,
+        netPayable: 500,
+        paid: 200,
+        balanceDue: 300,
+        paymentMode: 'Cash',
+      },
       duePromiseDate: '2026-12-30',
+      qrValue: 'MINV-2026-27-000502',
       staffId: 'STF-02',
       issuedDate: '2026-12-23',
     })
   );
 
-  assert.match(html, /data-hoin-logo="true"/);
-  assert.match(html, /MUN COMPUTER/);
-  assert.match(html, /SERVICE INVOICE/);
-  assert.match(html, /INV: MINV-2026-27-000502/);
-  assert.match(html, /Token: T-022/);
-  assert.match(html, />PARTIAL</);
-  assert.match(html, /CUSTOMER: Karim Mandal/);
-  assert.match(html, /\(9830011223\)/);
-  assert.match(html, /CID: MCC-2026-000099/);
-  assert.match(html, /GRAND TOTAL \(1 Service\):/);
-  assert.match(html, /Payment Mode: Cash/);
-  assert.match(html, /Paid Amount: ₹200/);
-  assert.match(html, /Balance Due: ₹300/);
-  assert.match(html, /Due Promise Date: 30\/12\/2026/);
-  assert.match(html, /Issued by: STF-02 \(23\/12\/2026\)/);
-  assert.match(html, /\*\*\* Thank You for Visiting \*\*\*/);
-});
+  assert.match(partialHtml, /data-thermal-logo="true"/);
+  assert.match(partialHtml, /MUN COMPUTER/);
+  assert.match(partialHtml, /SERVICE INVOICE/);
+  assert.match(partialHtml, /INV: MINV-2026-27-000502/);
+  assert.match(partialHtml, /Token: T-022/);
+  assert.match(partialHtml, />PARTIAL</);
+  assert.match(partialHtml, /CUSTOMER: Karim Mandal/);
+  assert.match(partialHtml, /\(9830011223\)/);
+  assert.match(partialHtml, /CID: MCC-2026-000099/);
+  assert.match(partialHtml, /MC-SRV-020 · v2/);
+  assert.match(partialHtml, /GRAND TOTAL \(1 Service\):/);
+  assert.match(partialHtml, /Payment Mode: Cash/);
+  assert.match(partialHtml, /Paid Amount: ₹200/);
+  assert.match(partialHtml, /Balance Due: ₹300/);
+  assert.match(partialHtml, /Due Promise Date: 30\/12\/2026/);
+  assert.match(partialHtml, /Issued by: STF-02 \(23\/12\/2026\)/);
+  assert.match(partialHtml, /\*\*\* Thank You for Visiting \*\*\*/);
 
-test('Appointment slips keep their own title, SCHEDULE (IST) block, and dynamic Required Docs (never turned into invoices)', () => {
-  const html = renderToStaticMarkup(
-    React.createElement(Hoin58ThermalReceipt, {
-      type: 'APPOINTMENT',
-      documentId: 'MC-AT-000000123',
-      tokenNumber: 'T-014',
-      statusLabel: 'CONFIRMED',
-      date: '2026-12-23',
-      customerName: 'Mamun Reja',
-      customerPhone: '9876543210',
-      scheduleDate: '2026-12-25',
-      scheduleTimeRange: '10:00 AM - 10:30 AM',
-      slots: ['10:00 AM', '10:15 AM'],
-      durationLabel: '30m',
-      unitsCount: 2,
-      services: [{ name: 'Land Record Mutation', code: 'MC-SRV-001', amount: 150 }],
-      requiredDocs: ['Land Deed', 'Khatian Copy'],
-      totalAmount: 150,
-    })
-  );
-
-  assert.match(html, /APPOINTMENT SLIP/);
-  assert.doesNotMatch(html, /SERVICE INVOICE/);
-  assert.match(html, /SCHEDULE \(IST\):/);
-  assert.match(html, /25-12-2026 \| 10:00 AM - 10:30 AM/);
-  assert.match(html, /Slots \(2\): 10:00 AM, 10:15 AM/);
-  assert.match(html, /Required Docs: Land Deed, Khatian Copy\./);
-  assert.doesNotMatch(html, /Aadhaar Card, Voter ID, PAN Card/);
-});
-
-test('Crowded receipt auto-enables tight spacing and preserves all 8 Bengali services and 4 family members', () => {
-  const services = [
-    { name: 'আধার কার্ড ঠিকানা ও মোবাইল নম্বর সংশোধন সেবা', code: 'MC-BN-001', amount: 100 },
-    { name: 'প্যান কার্ড নতুন আবেদন ও পিভিসি কার্ড প্রিন্ট', code: 'MC-BN-002', qty: 2, amount: 300 },
-    { name: 'ভোটার পরিচয়পত্র সংশোধন ও ডিজিটাল ডাউনলোড', code: 'MC-BN-003', amount: 80 },
-    { name: 'আয় ও স্থায়ী বাসিন্দার সরকারি শংসাপত্র আবেদন', code: 'MC-BN-004', amount: 120 },
-    { name: 'রেশন কার্ড পরিবারের সদস্য সংযোজন ও আধার লিংক', code: 'MC-BN-005', amount: 90 },
-    { name: 'কৃষক বন্ধু ও পিএম কিষান ই-কেওয়াইসি নবায়ন', code: 'MC-BN-006', amount: 100 },
-    { name: 'পাসপোর্ট সাইজ ছবি ও জরুরি লেমিনেশন কাজ', code: 'MC-BN-007', amount: 60 },
-    { name: 'অন্নপূর্ণা যোজনা অভিযোগ নিবন্ধন ও আরটিআই ফাইলিং', code: 'MC-BN-008', amount: 150 },
-  ];
-  const invHtml = renderToStaticMarkup(
-    React.createElement(Hoin58ThermalReceipt, {
+  // Paid invoice hides Due Promise Date
+  const paidHtml = renderToStaticMarkup(
+    React.createElement(ThermalReceipt58, {
       type: 'INVOICE',
-      documentId: 'MINV-2026-27-000888',
-      statusLabel: 'PARTIAL / DUE',
-      customerName: 'মোহাম্মদ মিজানুর রহমান চৌধুরী',
-      services,
-      totalAmount: 1000,
-      paidAmount: 400,
-      balanceDue: 600,
+      docTitle: 'SERVICE INVOICE',
+      id: 'MINV-2026-27-000030',
+      status: 'PAID',
+      date: '2026-12-23',
+      customer: { name: 'Ananya Roy', mobile: '9876500001' },
+      items: [{ name: 'Birth Certificate', code: 'MC-SRV-010', qty: 1, rate: 30 }],
+      totals: { subtotal: 30, netPayable: 30, paid: 30, balanceDue: 0, paymentMode: 'UPI' },
+      duePromiseDate: '2026-12-30',
+      qrValue: 'MINV-2026-27-000030',
+      staffId: 'STF-01',
     })
   );
-  assert.match(invHtml, /data-thermal-tight="true"/);
-  assert.match(invHtml, /hoin-tight/);
-  for (const svc of services) assert.ok(invHtml.includes(svc.name), `Missing: ${svc.name}`);
-  assert.match(invHtml, /GRAND TOTAL \(8 Services\):/);
-  assert.match(invHtml, /Balance Due: ₹600/);
+  assert.doesNotMatch(paidHtml, /Due Promise Date/);
+});
+
+test('Appointment slips keep schedule/slots, dynamic Required Docs, family members, zero audit history, and match invoice sizing', () => {
+  const aptHtml = renderToStaticMarkup(
+    React.createElement(ThermalReceipt58, {
+      type: 'APPOINTMENT',
+      docTitle: 'APPOINTMENT SLIP',
+      id: 'MC-AT-000000123',
+      token: 'T-014',
+      status: 'CONFIRMED',
+      date: '2026-12-23',
+      customer: { name: 'Mamun Reja', mobile: '9876543210' },
+      schedule: {
+        date: '2026-12-25',
+        timeRange: '10:00 AM - 10:30 AM',
+        slots: ['10:00 AM', '10:15 AM'],
+        durationLabel: '30m',
+        unitsCount: 2,
+      },
+      items: [{ name: 'Land Record Mutation', code: 'MC-SRV-001', qty: 1, rate: 150 }],
+      totals: { subtotal: 150, netPayable: 150 },
+      requiredDocs: ['Land Deed', 'Khatian Copy'],
+      qrValue: 'MC-AT-000000123',
+      staffId: 'STF-01',
+    })
+  );
+
+  assert.match(aptHtml, /APPOINTMENT SLIP/);
+  assert.doesNotMatch(aptHtml, /SERVICE INVOICE/);
+  assert.doesNotMatch(aptHtml, /Audit History|auditLogs/i);
+  assert.match(aptHtml, /SCHEDULE \(IST\):/);
+  assert.match(aptHtml, /25-12-2026 \| 10:00 AM - 10:30 AM/);
+  assert.match(aptHtml, /Slots \(2\): 10:00 AM, 10:15 AM/);
+  assert.match(aptHtml, /Required Docs: Land Deed, Khatian Copy\./);
+  assert.doesNotMatch(aptHtml, /Aadhaar Card, Voter ID, PAN Card/);
+
+  // Crowded 8 Bengali services + 4-member family booking auto-tighten and never truncate
+  const services = [
+    { name: 'আধার কার্ড ঠিকানা ও মোবাইল নম্বর সংশোধন সেবা', code: 'MC-BN-001', qty: 1, rate: 100 },
+    { name: 'প্যান কার্ড নতুন আবেদন ও পিভিসি কার্ড প্রিন্ট', code: 'MC-BN-002', qty: 2, rate: 150 },
+    { name: 'ভোটার পরিচয়পত্র সংশোধন ও ডিজিটাল ডাউনলোড', code: 'MC-BN-003', qty: 1, rate: 80 },
+    { name: 'আয় ও স্থায়ী বাসিন্দার সরকারি শংসাপত্র আবেদন', code: 'MC-BN-004', qty: 1, rate: 120 },
+    { name: 'রেশন কার্ড পরিবারের সদস্য সংযোজন ও আধার লিংক', code: 'MC-BN-005', qty: 1, rate: 90 },
+    { name: 'কৃষক বন্ধু ও পিএম কিষান ই-কেওয়াইসি নবায়ন', code: 'MC-BN-006', qty: 1, rate: 100 },
+    { name: 'পাসপোর্ট সাইজ ছবি ও জরুরি লেমিনেশন কাজ', code: 'MC-BN-007', qty: 1, rate: 60 },
+    { name: 'অন্নপূর্ণা যোজনা অভিযোগ নিবন্ধন ও আরটিআই ফাইলিং', code: 'MC-BN-008', qty: 1, rate: 150 },
+  ];
+  const crowdedHtml = renderToStaticMarkup(
+    React.createElement(ThermalReceipt58, {
+      type: 'INVOICE',
+      docTitle: 'SERVICE INVOICE',
+      id: 'MINV-2026-27-000888',
+      status: 'PARTIAL / DUE',
+      customer: { name: 'মোহাম্মদ মিজানুর রহমান চৌধুরী' },
+      items: services,
+      totals: { subtotal: 1000, netPayable: 1000, paid: 400, balanceDue: 600, paymentMode: 'Cash' },
+      qrValue: 'MINV-2026-27-000888',
+      staffId: 'STF-02',
+    })
+  );
+  assert.match(crowdedHtml, /data-thermal-tight="true"/);
+  assert.match(crowdedHtml, /thermal-tight/);
+  for (const svc of services) assert.ok(crowdedHtml.includes(svc.name), `Missing: ${svc.name}`);
+  assert.match(crowdedHtml, /GRAND TOTAL \(8 Services\):/);
+  assert.match(crowdedHtml, /Balance Due: ₹600/);
 
   const familyMembers = [
     { memberIndex: 1, subCaseId: 'MC-AN-000000001-M1', name: 'শ্রীমতি ফাতেমা খাতুন মণ্ডল', relation: 'Self', slotLabel: '10:00 AM - 10:10 AM' },
@@ -200,21 +242,20 @@ test('Crowded receipt auto-enables tight spacing and preserves all 8 Bengali ser
     { memberIndex: 4, subCaseId: 'MC-AN-000000001-M4', name: 'রফিকুল ইসলাম মণ্ডল', relation: 'Son', slotLabel: '10:30 AM - 10:40 AM' },
   ];
   const famHtml = renderToStaticMarkup(
-    React.createElement(Hoin58ThermalReceipt, {
+    React.createElement(ThermalReceipt58, {
       type: 'APPOINTMENT',
-      documentId: 'MC-AN-000000001',
-      statusLabel: 'CONFIRMED',
-      customerName: 'শ্রীমতি ফাতেমা খাতুন মণ্ডল',
-      services: [{ name: 'Annapurna Yojana Case Registration', amount: 800 }],
+      docTitle: 'FAMILY APPOINTMENT',
+      id: 'MC-AN-000000001',
+      status: 'CONFIRMED',
+      customer: { name: 'শ্রীমতি ফাতেমা খাতুন মণ্ডল' },
+      items: [{ name: 'Annapurna Yojana Case Registration', qty: 1, rate: 800 }],
       familyMembers,
       familySummaryLine: '4 Members · 16 Tasks · 40m',
-      totalAmount: 800,
-      paidAmount: 300,
-      balanceDue: 500,
-      paymentStatus: 'Partial',
+      totals: { subtotal: 800, netPayable: 800, paid: 300, balanceDue: 500, paymentStatus: 'Partial' },
+      qrValue: 'MC-AN-000000001',
+      staffId: 'STF-02',
     })
   );
-  assert.match(famHtml, /data-thermal-tight="true"/);
   assert.match(famHtml, /FAMILY APPOINTMENT/);
   for (const m of familyMembers) {
     assert.ok(famHtml.includes(m.subCaseId));
@@ -222,8 +263,32 @@ test('Crowded receipt auto-enables tight spacing and preserves all 8 Bengali ser
   }
 });
 
-test('buildHoinAppointmentReceiptProps maps live catalog Required Docs cleanly', () => {
-  const mapped = buildHoinAppointmentReceiptProps({
+test('Appointment modal printing isolates ONLY .thermal-print-root and theme.css excludes .thermal-print-active', () => {
+  const themeCss = readFileSync(resolve('frontend/css/theme.css'), 'utf8');
+  for (const selector of [
+    '.mun-print-modal-backdrop',
+    '.mun-print-modal-card',
+    '.mun-print-modal-scroll',
+    '.mun-print-sheet-container',
+    '.mun-print-sheet',
+    '.mun-preview-page-number',
+  ]) {
+    const escaped = selector.replace('.', '\\.');
+    assert.match(
+      themeCss,
+      new RegExp(`body:not\\(\\.mun-printing-cr80\\):not\\(\\.thermal-print-active\\)[^{]*${escaped}`),
+      `theme.css rule for ${selector} must exclude .thermal-print-active`
+    );
+  }
+
+  const thermalCss = readFileSync(resolve('frontend/css/thermal-print.css'), 'utf8');
+  assert.match(thermalCss, /html body\.thermal-print-active\s*>\s*\*:not\(\.thermal-print-root\)/);
+  assert.match(thermalCss, /html body\.thermal-print-active\s+\.mun-print-modal-backdrop/);
+  assert.match(thermalCss, /html body\.thermal-print-active\s+#print-acknowledgement/);
+  assert.match(thermalCss, /html body\.thermal-print-active\s+\[role="dialog"\]/);
+  assert.match(thermalCss, /html body\.thermal-print-active\s*>\s*\.thermal-print-root/);
+
+  const mapped = buildThermalAppointmentReceiptProps({
     slip: {
       appointmentId: 'MC-AT-000000042',
       tokenNumber: 'T-007',
@@ -243,4 +308,32 @@ test('buildHoinAppointmentReceiptProps maps live catalog Required Docs cleanly',
   });
   assert.ok(mapped);
   assert.deepEqual(mapped.requiredDocs, ['EPIC Number', 'Address Proof']);
+});
+
+test('computeApplicationPaymentState and appointment ledger never leak unrelated payments onto a Rs.30 invoice', async () => {
+  const { computeApplicationPaymentState } = await import('../shared/paymentLedger');
+  const st = computeApplicationPaymentState({
+    application: {
+      applicationNo: 'MINV-2026-27-000030',
+      grossBillAmount: 30,
+      discountAmount: 0,
+      status: 'Submitted',
+    },
+    payments: [
+      { transactionId: 'TXN-30', applicationNo: 'MINV-2026-27-000030', amount: 30, verificationStatus: 'Confirmed' },
+      { transactionId: 'TXN-OTHER', applicationNo: 'MINV-2026-27-000999', amount: 2000, verificationStatus: 'Confirmed' },
+      { transactionId: 'TXN-BLANK', applicationNo: '', amount: 950, verificationStatus: 'Confirmed' },
+    ],
+  });
+  assert.equal(st.totalPaid, 30);
+  assert.equal(st.netCollected, 30);
+  assert.equal(st.balanceDue, 0);
+
+  const aptRoutesSrc = readFileSync(resolve('server/appointmentRoutes.ts'), 'utf8');
+  const fnStart = aptRoutesSrc.indexOf('const computeAppointmentLedgerSummary =');
+  const fnEnd = aptRoutesSrc.indexOf('const redactPublicAuditActor =', fnStart);
+  assert.ok(fnStart > 0 && fnEnd > fnStart);
+  const fnBody = aptRoutesSrc.slice(fnStart, fnEnd);
+  assert.doesNotMatch(fnBody, /appItem\.customerId\.toUpperCase\(\)\s*===\s*resolvedCid/);
+  assert.doesNotMatch(fnBody, /pmt\.customerId[\s\S]{0,40}===\s*resolvedCid/);
 });

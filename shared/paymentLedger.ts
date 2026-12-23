@@ -192,12 +192,19 @@ export function computeApplicationPaymentState(params: {
     corrections = [],
   } = params;
 
-  const appNo = application.applicationNo;
-  const appPayments = payments.filter((p) => !p.applicationNo || p.applicationNo === appNo);
-  const appRefunds = refunds.filter((r) => !r.applicationNo || r.applicationNo === appNo);
-  const approvedCorrections = corrections.filter(
-    (c) => (!c.applicationNo || c.applicationNo === appNo) && c.status === 'Approved'
-  );
+  const appNo = String(application.applicationNo || '').trim();
+  const appPayments = payments.filter((p) => {
+    const pAppNo = String(p.applicationNo || '').trim();
+    return appNo ? pAppNo === appNo : !pAppNo;
+  });
+  const appRefunds = refunds.filter((r) => {
+    const rAppNo = String(r.applicationNo || '').trim();
+    return appNo ? rAppNo === appNo : !rAppNo;
+  });
+  const approvedCorrections = corrections.filter((c) => {
+    const cAppNo = String(c.applicationNo || '').trim();
+    return (appNo ? cAppNo === appNo : !cAppNo) && c.status === 'Approved';
+  });
 
   const subtotalPaise = toPaiseInt(
     application.subtotalAmount ?? application.serviceSnapshot?.customerChargeSnapshot ?? 0

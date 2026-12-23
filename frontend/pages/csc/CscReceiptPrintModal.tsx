@@ -1,17 +1,15 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { createPortal, flushSync } from 'react-dom';
+import { createPortal } from 'react-dom';
 import { Printer, X } from 'lucide-react';
 import { Button } from '../../components/Button';
 import { PrintDocumentFooter, ShopLogoContainer } from '../../components/PrintLayout';
 import { PaymentQrBox } from '../../components/PaymentQrBox';
-import { Hoin58ThermalReceipt } from '../../components/Hoin58ThermalReceipt';
+import { useThermalPrint } from '../../hooks/useThermalPrint';
+import { THERMAL_RECEIPT_COMPANY } from '../../components/print/ThermalReceipt58';
 import { useCompanyBranding } from '../../services/companyBranding';
 import { CscReceiptPayload } from '../../services/cscApi';
 import { formatAmountInWordsINR, formatDateIST, formatINR } from '../../services/formatters';
-import {
-  triggerHoin58Print,
-  triggerIsolatedA4Print,
-} from '../../services/printAcknowledgement';
+import { triggerIsolatedA4Print } from '../../services/printAcknowledgement';
 
 interface CscReceiptPrintModalProps {
   isOpen: boolean;
@@ -26,7 +24,7 @@ export const CscReceiptPrintModal: React.FC<CscReceiptPrintModalProps> = ({
 }) => {
   const { companyProfile, printSettings, paymentQrSettings } = useCompanyBranding();
   const [printing, setPrinting] = useState(false);
-  const [hoinMode, setHoinMode] = useState(false);
+  const { printThermalReceipt } = useThermalPrint();
   const [printFallbackMsg, setPrintFallbackMsg] = useState<string | null>(null);
 
   useEffect(() => {
@@ -54,24 +52,68 @@ export const CscReceiptPrintModal: React.FC<CscReceiptPrintModalProps> = ({
   }, [printing]);
 
   const handleHoinReceiptPrint = useCallback(async () => {
-    if (printing) return;
+    if (printing || !receiptPayload) return;
     setPrinting(true);
     setPrintFallbackMsg(null);
-    flushSync(() => setHoinMode(true));
+    const { receipt, orderSummary } = receiptPayload;
+    const totalAmount = Number(orderSummary.totalAmount || 0);
+    const discountAmount = Number(orderSummary.discountAmount || 0);
+    const balanceDue = Number(orderSummary.remainingDue || 0);
+    const paidAmount = Number(orderSummary.paidAmount ?? receipt.amount ?? 0);
+    const docId = receipt.receiptNumber || orderSummary.invoiceNo || orderSummary.orderId;
     try {
-      await triggerHoin58Print({
-        onBlockedOrError: ({ message }) => {
-          setPrintFallbackMsg(message);
+      await printThermalReceipt(
+        {
+          type: 'INVOICE',
+          header: {
+            logoUrl: companyProfile.logoUrl,
+            name: THERMAL_RECEIPT_COMPANY.name,
+            address: THERMAL_RECEIPT_COMPANY.address,
+            phone: THERMAL_RECEIPT_COMPANY.phone,
+          },
+          docTitle: 'SERVICE INVOICE',
+          id: docId,
+          receiptNo: receipt.receiptNumber || undefined,
+          date: receipt.paymentDate,
+          status: balanceDue <= 0 ? 'PAID' : paidAmount > 0 ? 'PARTIAL / DUE' : 'DUE',
+          customer: {
+            name: orderSummary.customerName,
+            mobile: orderSummary.mobile || undefined,
+            referenceNo: orderSummary.orderId || undefined,
+          },
+          items: orderSummary.items.map((item) => ({
+            name: item.name,
+            qty: Math.max(1, Number(item.qty || 1)),
+            rate:
+              Math.max(1, Number(item.qty || 1)) > 0
+                ? Number(item.total || 0) / Math.max(1, Number(item.qty || 1))
+                : Number(item.total || 0),
+          })),
+          totals: {
+            subtotal: Number(orderSummary.subtotalAmount ?? totalAmount + discountAmount),
+            discount: discountAmount,
+            netPayable: totalAmount,
+            paid: paidAmount,
+            balanceDue,
+            paymentMode: receipt.paymentMethod || 'Cash',
+          },
+          qrValue: docId,
+          staffId: receipt.operatorId || receipt.operatorName || 'Counter',
+          issuedDate: receipt.paymentDate,
         },
-        onAfterPrint: () => {
-          setHoinMode(false);
-          setPrinting(false);
-        },
-      });
+        {
+          onBlockedOrError: ({ message }) => {
+            setPrintFallbackMsg(message);
+          },
+          onAfterPrint: () => {
+            setPrinting(false);
+          },
+        }
+      );
     } finally {
       setPrinting(false);
     }
-  }, [printing]);
+  }, [companyProfile.logoUrl, printThermalReceipt, printing, receiptPayload]);
 
   if (!isOpen || !receiptPayload) return null;
 
@@ -363,34 +405,6 @@ export const CscReceiptPrintModal: React.FC<CscReceiptPrintModalProps> = ({
           </div>,
           document.body
         )}
-        {hoinMode &&
-          createPortal(
-            <div id="hoin-print-portal" className="thermal-print-root" aria-hidden="true">
-              <Hoin58ThermalReceipt
-                type="INVOICE"
-                documentId={receipt.receiptNumber || orderSummary.invoiceNo || orderSummary.orderId}
-                statusLabel={Number(orderSummary.remainingDue || 0) <= 0 ? 'PAID' : 'PARTIAL / DUE'}
-                date={receipt.paymentDate}
-                customerName={orderSummary.customerName}
-                customerPhone={orderSummary.mobile || undefined}
-                referenceNo={orderSummary.orderId || undefined}
-                services={orderSummary.items.map((item) => ({
-                  name: item.name,
-                  qty: item.qty,
-                  amount: Number(item.total || 0),
-                }))}
-                totalAmount={Number(orderSummary.totalAmount || 0)}
-                discountAmount={Number(orderSummary.discountAmount || 0)}
-                paymentMode={receipt.paymentMethod || 'Cash'}
-                paidAmount={Number(orderSummary.paidAmount ?? receipt.amount ?? 0)}
-                balanceDue={Number(orderSummary.remainingDue || 0)}
-                staffId={receipt.operatorId || receipt.operatorName || 'Counter'}
-                issuedDate={receipt.paymentDate}
-                logoUrl={effectiveLogoUrl}
-              />
-            </div>,
-            document.body
-          )}
       </>
     );
   }

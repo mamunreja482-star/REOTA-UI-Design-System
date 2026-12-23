@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
 @import "../frontend/css/theme.css";
+@import "../frontend/css/thermal-print.css";
 @import "../frontend/css/reota.css";
 @import "../frontend/css/login-lock.css";

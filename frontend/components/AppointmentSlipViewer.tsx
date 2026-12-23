@@ -1,5 +1,5 @@
 import React, { useCallback, useState } from 'react';
-import { createPortal, flushSync } from 'react-dom';
+import { createPortal } from 'react-dom';
 import {
   AlertCircle,
   Download,
@@ -20,14 +20,9 @@ import {
 } from '../services/formatters';
 import { Button } from './Button';
 import { AppointmentConfirmationSlipCard } from './AppointmentConfirmationSlipCard';
-import {
-  buildHoinAppointmentReceiptProps,
-  Hoin58ThermalReceipt,
-} from './Hoin58ThermalReceipt';
-import {
-  triggerHoin58Print,
-  triggerIsolatedA4Print,
-} from '../services/printAcknowledgement';
+import { buildThermalAppointmentReceiptProps } from './print/ThermalReceipt58';
+import { useThermalPrint } from '../hooks/useThermalPrint';
+import { triggerIsolatedA4Print } from '../services/printAcknowledgement';
 import { useOptionalServicesStore } from '../services/servicesStore';
 
 export interface AppointmentSlipViewerProps {
@@ -188,7 +183,7 @@ export const AppointmentSlipViewer: React.FC<AppointmentSlipViewerProps> = ({
   );
 
   const optionalServicesStore = useOptionalServicesStore();
-  const [hoinPrintMode, setHoinPrintMode] = useState(false);
+  const { printThermalReceipt } = useThermalPrint();
 
   const handlePrint = useCallback(() => {
     void triggerIsolatedA4Print({
@@ -198,11 +193,19 @@ export const AppointmentSlipViewer: React.FC<AppointmentSlipViewerProps> = ({
   }, []);
 
   const handleHoinPrint = useCallback(() => {
-    flushSync(() => setHoinPrintMode(true));
-    void triggerHoin58Print({
-      onAfterPrint: () => setHoinPrintMode(false),
+    if (!activeMatch) return;
+    const receiptData = buildThermalAppointmentReceiptProps({
+      slip: activeMatch.slip,
+      record: activeMatch.appointment,
+      expectedAppUrl,
+      paidAmount: activeMatch.ledger?.totalPaid,
+      balanceDue: activeMatch.ledger?.totalDue,
+      paymentStatus: activeMatch.ledger?.paymentStatus,
+      servicesCatalog: optionalServicesStore?.services,
     });
-  }, []);
+    if (!receiptData) return;
+    void printThermalReceipt(receiptData);
+  }, [activeMatch, expectedAppUrl, optionalServicesStore?.services, printThermalReceipt]);
 
   const handleDownloadPdf = useCallback(async () => {
     if (!activeMatch) return;
@@ -630,27 +633,6 @@ export const AppointmentSlipViewer: React.FC<AppointmentSlipViewerProps> = ({
               </div>,
               document.body
             )}
-          {hoinPrintMode &&
-            typeof document !== 'undefined' &&
-            (() => {
-              const hoinProps = buildHoinAppointmentReceiptProps({
-                slip: activeMatch.slip,
-                record: activeMatch.appointment,
-                expectedAppUrl,
-                paidAmount: activeMatch.ledger?.totalPaid,
-                balanceDue: activeMatch.ledger?.totalDue,
-                paymentStatus: activeMatch.ledger?.paymentStatus,
-                servicesCatalog: optionalServicesStore?.services,
-              });
-              return hoinProps
-                ? createPortal(
-                    <div id="hoin-print-portal" className="thermal-print-root" aria-hidden="true">
-                      <Hoin58ThermalReceipt {...hoinProps} />
-                    </div>,
-                    document.body
-                  )
-                : null;
-            })()}
         </div>
       )}
     </div>
