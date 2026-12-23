@@ -88,6 +88,7 @@ import {
   DEFAULT_OFFICE_START_TIME,
   DEFAULT_SLOT_DURATION_MINUTES,
 } from '../shared/appointmentHelpers.js';
+import type { AppointmentBlackout } from '../shared/appointmentHelpers.js';
 import type {
   CampaignRateAuditRecord,
   FeedbackRequestTokenDoc,
@@ -286,6 +287,7 @@ export interface ErpSnapshot {
   deletedApplicationNos?: string[];
   appointments?: AppointmentRecord[];
   appointmentSettings?: AppointmentSettings;
+  appointmentBlackouts?: AppointmentBlackout[];
   appointmentTokenSequences?: Record<string, number>;
   rewardCampaignSettings?: RewardCampaignSettings;
   scratchCards?: ScratchCardRecord[];
@@ -420,6 +422,7 @@ export class ErpStore {
     updatedAt: '2026-11-16T09:00:00.000Z',
     updatedBy: 'MC2627110001',
   };
+  public appointmentBlackouts: AppointmentBlackout[] = [];
   private appointmentTokenSequences: Record<string, number> = {};
   private appointmentMutex: Promise<void> = Promise.resolve();
 
@@ -1102,6 +1105,7 @@ export class ErpStore {
       deletedApplicationNos: Array.from(this.deletedApplicationNos),
       appointments: this.appointments,
       appointmentSettings: this.appointmentSettings,
+      appointmentBlackouts: this.appointmentBlackouts,
       appointmentTokenSequences: { ...this.appointmentTokenSequences },
       rewardCampaignSettings: this.rewardCampaignSettings,
       scratchCards: this.scratchCards,
@@ -1341,6 +1345,12 @@ export class ErpStore {
             ? snapshot.appointmentSettings.perServiceSettings
             : this.appointmentSettings.perServiceSettings,
       };
+    }
+    if (Array.isArray(snapshot.appointmentBlackouts)) {
+      this.appointmentBlackouts = snapshot.appointmentBlackouts.filter(
+        (b): b is AppointmentBlackout =>
+          Boolean(b && typeof b === 'object' && typeof b.id === 'string' && typeof b.date === 'string')
+      );
     }
     if (snapshot.rewardCampaignSettings && typeof snapshot.rewardCampaignSettings === 'object') {
       this.rewardCampaignSettings = {

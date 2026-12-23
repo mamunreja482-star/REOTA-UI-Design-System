@@ -30,12 +30,16 @@ import {
   PublicAppointmentServiceItem,
 } from '../services/appointmentApi';
 import { triggerIsolatedA4Print } from '../services/printAcknowledgement';
-import { buildThermalAppointmentReceiptProps } from '../components/print/ThermalReceipt58';
+import {
+  buildThermalAppointmentReceiptProps,
+  extractRequiredDocsFromServices,
+} from '../components/print/ThermalReceipt58';
 import { useThermalPrint } from '../hooks/useThermalPrint';
 import {
   AppointmentSlotSession,
   calculateCapacityUnits,
   DEFAULT_MAX_SERVICES_PER_APPOINTMENT,
+  MANDATORY_EARLY_ARRIVAL_NOTICE,
   PUBLIC_MAX_ADVANCE_BOOKING_DAYS,
   resolveBaseSlotMinutes,
   resolveMaxServicesPerAppointment,
@@ -48,6 +52,7 @@ import { ShopLogoContainer } from '../components/PrintLayout';
 import { AnnapurnaBookingBundleCard } from '../components/annapurna/AnnapurnaBookingBundleCard';
 import { subscribeAnnapurnaServiceConfig } from '../services/annapurnaFirestore';
 import {
+  ANNAPURNA_REQUIRED_DOCUMENTS,
   AnnapurnaServiceConfigDoc,
   computeAnnapurnaBundleTotals,
   createDefaultAnnapurnaServiceConfig,
@@ -1460,6 +1465,17 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
             <AppointmentConfirmationSlipCard
               slip={confirmedSlip}
               expectedAppUrl={expectedAppUrl}
+              requiredDocuments={extractRequiredDocsFromServices({
+                serviceRefs: (confirmedSlip.serviceItems || []).map((i) => ({
+                  serviceId: i.serviceId,
+                  serviceCode: i.serviceCode,
+                  name: i.serviceName,
+                })),
+                servicesCatalog: unifiedServices,
+                includeAnnapurnaDocs:
+                  Array.isArray(confirmedSlip.appliedServices) &&
+                  confirmedSlip.appliedServices.length > 0,
+              })}
             />
 
             {typeof document !== 'undefined' &&
@@ -1468,6 +1484,17 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                   <AppointmentConfirmationSlipCard
                     slip={confirmedSlip}
                     expectedAppUrl={expectedAppUrl}
+                    requiredDocuments={extractRequiredDocsFromServices({
+                      serviceRefs: (confirmedSlip.serviceItems || []).map((i) => ({
+                        serviceId: i.serviceId,
+                        serviceCode: i.serviceCode,
+                        name: i.serviceName,
+                      })),
+                      servicesCatalog: unifiedServices,
+                      includeAnnapurnaDocs:
+                        Array.isArray(confirmedSlip.appliedServices) &&
+                        confirmedSlip.appliedServices.length > 0,
+                    })}
                     className="mun-print-sheet"
                   />
                 </div>,
@@ -2045,6 +2072,15 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                       );
                       setSelectedSlotStart('');
                     }}
+                    bundlePrice={
+                      resolvedSelectedServices.find((s) =>
+                        isAnnapurnaServiceCandidate({
+                          serviceId: s.serviceId,
+                          serviceCode: s.serviceCode,
+                          name: s.name,
+                        })
+                      )?.fee
+                    }
                   />
                 )}
 
@@ -2347,8 +2383,11 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                                 <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 gap-2">
                                   {filteredSlots.map((slot) => {
                                     const isSelected = effectiveSlotStart === slot.slotStartTime;
+                                    const isBlockedSlot = Boolean(
+                                      slot.isBlocked || slot.availabilityReason === 'BLOCKED'
+                                    );
                                     const validation = validateSlotForCurrentSelection(slot.slotStartTime);
-                                    const isAvailable = Boolean(validation?.ok);
+                                    const isAvailable = Boolean(validation?.ok) && !isBlockedSlot;
                                     const spanEnd =
                                       slot.bookingEndTimeDisplay ||
                                       formatTimeIST(
@@ -2358,6 +2397,9 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                                       );
                                     const unavailableTooltip =
                                       slot.unavailableReason ||
+                                      (isBlockedSlot
+                                        ? slot.blockedReason || 'Blocked by operator leave rule'
+                                        : '') ||
                                       (validation && !validation.ok ? validation.message : '') ||
                                       (slot.status === 'PAST'
                                         ? 'Past time in IST'
@@ -2373,7 +2415,9 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                                             ? 'bg-[#0D2A6C] text-white border-blue-900 font-bold'
                                             : isAvailable
                                               ? 'bg-white text-[#0B132B] border-slate-300 hover:border-[#0D2A6C] hover:bg-[#0D2A6C]/5'
-                                              : 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed line-through'
+                                              : isBlockedSlot
+                                                ? 'bg-amber-50/70 text-amber-800/80 border-amber-200 cursor-not-allowed'
+                                                : 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed line-through'
                                         }`}
                                         title={
                                           isAvailable
@@ -2382,9 +2426,13 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                                         }
                                       >
                                         <div>{formatTimeIST(slot.slotStartTime)}</div>
-                                        {spanEnd && (
+                                        {isBlockedSlot ? (
+                                          <div className="text-[10px] font-sans font-semibold text-amber-800">
+                                            Blocked
+                                          </div>
+                                        ) : spanEnd ? (
                                           <div className="text-[10px] opacity-80">to {spanEnd}</div>
-                                        )}
+                                        ) : null}
                                       </button>
                                     );
                                   })}
@@ -2523,6 +2571,21 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                   </table>
                 </div>
 
+                {hasAnnapurnaSelected && (
+                  <div className="p-3 rounded-lg bg-amber-50 border border-amber-300 text-xs text-amber-950 space-y-1.5">
+                    <div className="font-bold uppercase tracking-wide text-[11px]">
+                      Required Documents — Annapurna Yojana
+                    </div>
+                    <ul className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 list-disc pl-4 text-[11px]">
+                      {ANNAPURNA_REQUIRED_DOCUMENTS.map((docLabel) => (
+                        <li key={docLabel} className="font-medium">
+                          {docLabel}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
                 {remarks.trim() && (
                   <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-700">
                     <span className="font-semibold text-slate-900">Remarks:</span> {remarks.trim()}
@@ -2581,6 +2644,28 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                     · Total Estimated Fee:{' '}
                     <strong className="font-mono">{formatINR(selectionTotals.totalFee)}</strong>
                   </div>
+                </div>
+
+                {hasAnnapurnaSelected && (
+                  <div className="p-3 rounded-lg bg-amber-50 border border-amber-300 text-xs text-amber-950 space-y-1.5">
+                    <div className="font-bold uppercase tracking-wide text-[11px]">
+                      Required Documents — Annapurna Yojana
+                    </div>
+                    <ul className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 list-disc pl-4 text-[11px]">
+                      {ANNAPURNA_REQUIRED_DOCUMENTS.map((docLabel) => (
+                        <li key={docLabel} className="font-medium">
+                          {docLabel}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                <div className="p-3 rounded-lg bg-slate-50 border border-slate-300 text-xs text-neutral-900">
+                  <span className="font-bold uppercase tracking-wide text-[10px] text-neutral-600 block mb-0.5">
+                    Important Instruction
+                  </span>
+                  <span className="font-semibold">{MANDATORY_EARLY_ARRIVAL_NOTICE}</span>
                 </div>
 
                 {bookingError && (

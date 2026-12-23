@@ -984,6 +984,7 @@ export interface AppointmentRecord {
     key: string;
     label: string;
     minutes: number;
+    fee?: number;
     locked: boolean;
     order: number;
   }>;
@@ -1084,7 +1085,9 @@ export interface AppointmentSlotInfo {
   dailyCapacity: number;
   appointmentId?: string;
   baseSlotStatus?: 'AVAILABLE' | 'BOOKED' | 'PAST' | 'CLOSED';
-  availabilityReason?: 'AVAILABLE' | 'SLOT_FULL' | 'DAY_FULL' | 'PAST' | 'CLOSED';
+  availabilityReason?: 'AVAILABLE' | 'SLOT_FULL' | 'DAY_FULL' | 'PAST' | 'CLOSED' | 'BLOCKED';
+  isBlocked?: boolean;
+  blockedReason?: string;
   unavailableReason?: string;
   slotAllocations?: Array<{ slotStartTime: string; units: number }>;
 }

@@ -61,7 +61,7 @@ const MAIN_SIDEBAR_ITEMS: Array<{
 }> = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, note: 'Existing ERP Dashboard (preserved unchanged in live app).' },
   { id: 'crm', label: 'Existing Customer CRM', icon: Users, note: 'Single Customer Master (MCC-YYYY-YY-NNNNNN). LPG reuses this master without duplicating registrations.' },
-  { id: 'operation', label: 'Operation', icon: Briefcase, note: 'Existing ERP Operations (Services, Appointments, Annapurna Yojana, Feedback & Rewards, WBSEDCL).' },
+  { id: 'operation', label: 'Operation', icon: Briefcase, note: 'Existing ERP Operations (Services, Appointments, Annapurna Yojana, Feedback & Rewards).' },
   { id: 'application', label: 'Application', icon: FileText, note: 'Existing ERP Application workflows and queues (preserved unchanged).' },
   { id: 'lpg', label: 'IndianOil LPG Management', icon: Flame, note: 'Standalone top-level module immediately AFTER Application. Includes AI Assistant as Sub-Tab 16.' },
   { id: 'reports', label: 'Reports', icon: BarChart3, note: 'Existing Reports & BI Center (BIZ_LPG_REPORT remains gated until Phase 5 approval).' },

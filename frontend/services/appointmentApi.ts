@@ -35,6 +35,7 @@ export interface AppointmentRecord extends BaseAppointmentRecord {
     key: string;
     label: string;
     minutes: number;
+    fee?: number;
     locked: boolean;
     order: number;
   }>;
@@ -115,6 +116,9 @@ export interface AppointmentSlotInfo extends BaseAppointmentSlotInfo {
   requiredUnits?: number;
   contiguousFit?: boolean;
   baseSlotStatus?: 'AVAILABLE' | 'BOOKED' | 'PAST' | 'CLOSED';
+  availabilityReason?: 'AVAILABLE' | 'SLOT_FULL' | 'DAY_FULL' | 'PAST' | 'CLOSED' | 'BLOCKED';
+  isBlocked?: boolean;
+  blockedReason?: string;
   unavailableReason?: string;
   slotAllocations?: Array<{ slotStartTime: string; units: number }>;
 }
@@ -130,9 +134,11 @@ export interface AppointmentConfirmationSlip extends BaseAppointmentConfirmation
     key: string;
     label: string;
     minutes: number;
+    fee?: number;
     locked: boolean;
     order: number;
   }>;
+  requiredDocuments?: string[];
   appliedMinutesPerPerson?: number;
   familyMemberCount?: number;
   totalMinutes?: number;

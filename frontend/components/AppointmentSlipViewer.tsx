@@ -20,7 +20,10 @@ import {
 } from '../services/formatters';
 import { Button } from './Button';
 import { AppointmentConfirmationSlipCard } from './AppointmentConfirmationSlipCard';
-import { buildThermalAppointmentReceiptProps } from './print/ThermalReceipt58';
+import {
+  buildThermalAppointmentReceiptProps,
+  extractRequiredDocsFromServices,
+} from './print/ThermalReceipt58';
 import { useThermalPrint } from '../hooks/useThermalPrint';
 import { triggerIsolatedA4Print } from '../services/printAcknowledgement';
 import { useOptionalServicesStore } from '../services/servicesStore';
@@ -580,6 +583,20 @@ export const AppointmentSlipViewer: React.FC<AppointmentSlipViewerProps> = ({
             slip={activeMatch.slip}
             expectedAppUrl={expectedAppUrl}
             showLegacyAuditDetail={mode === 'staff'}
+            paidAmount={activeMatch.ledger?.totalPaid}
+            balanceDue={activeMatch.ledger?.totalDue}
+            paymentStatus={activeMatch.ledger?.paymentStatus}
+            requiredDocuments={extractRequiredDocsFromServices({
+              serviceRefs: (activeMatch.slip.serviceItems || []).map((i) => ({
+                serviceId: i.serviceId,
+                serviceCode: i.serviceCode,
+                name: i.serviceName,
+              })),
+              servicesCatalog: optionalServicesStore?.services,
+              includeAnnapurnaDocs:
+                Array.isArray(activeMatch.slip.appliedServices) &&
+                activeMatch.slip.appliedServices.length > 0,
+            })}
           />
 
           {/* Staff-Only Linked Ledger Summary */}
@@ -628,6 +645,20 @@ export const AppointmentSlipViewer: React.FC<AppointmentSlipViewerProps> = ({
                   slip={activeMatch.slip}
                   expectedAppUrl={expectedAppUrl}
                   showLegacyAuditDetail={mode === 'staff'}
+                  paidAmount={activeMatch.ledger?.totalPaid}
+                  balanceDue={activeMatch.ledger?.totalDue}
+                  paymentStatus={activeMatch.ledger?.paymentStatus}
+                  requiredDocuments={extractRequiredDocsFromServices({
+                    serviceRefs: (activeMatch.slip.serviceItems || []).map((i) => ({
+                      serviceId: i.serviceId,
+                      serviceCode: i.serviceCode,
+                      name: i.serviceName,
+                    })),
+                    servicesCatalog: optionalServicesStore?.services,
+                    includeAnnapurnaDocs:
+                      Array.isArray(activeMatch.slip.appliedServices) &&
+                      activeMatch.slip.appliedServices.length > 0,
+                  })}
                   className="mun-print-sheet"
                 />
               </div>,

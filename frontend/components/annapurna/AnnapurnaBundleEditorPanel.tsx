@@ -47,6 +47,7 @@ export const AnnapurnaBundleEditorPanel: React.FC<AnnapurnaBundleEditorPanelProp
   const [newKey, setNewKey] = useState('');
   const [newLabel, setNewLabel] = useState('');
   const [newMinutes, setNewMinutes] = useState('10');
+  const [newFee, setNewFee] = useState('');
   const [newLocked, setNewLocked] = useState(true);
   const [keyManuallyEdited, setKeyManuallyEdited] = useState(false);
 
@@ -128,12 +129,20 @@ export const AnnapurnaBundleEditorPanel: React.FC<AnnapurnaBundleEditorPanelProp
       return;
     }
 
+    const rawFee = newFee.trim() === '' ? NaN : Number(newFee);
+    if (newFee.trim() !== '' && (!Number.isFinite(rawFee) || rawFee < 0 || rawFee > 1_000_000)) {
+      onShowToast('error', 'Invalid Fee', 'Fee must be a non-negative amount (₹0 or above).');
+      return;
+    }
+    const fee = Number.isFinite(rawFee) && rawFee >= 0 ? Math.round(rawFee * 100) / 100 : undefined;
+
     setServices((prev) => [
       ...prev,
       {
         key,
         label,
         minutes,
+        ...(fee !== undefined ? { fee } : {}),
         locked: newLocked,
         active: true,
         order: prev.length + 1,
@@ -142,6 +151,7 @@ export const AnnapurnaBundleEditorPanel: React.FC<AnnapurnaBundleEditorPanelProp
     setNewKey('');
     setNewLabel('');
     setNewMinutes('10');
+    setNewFee('');
     setNewLocked(true);
     setKeyManuallyEdited(false);
     setDirty(true);
@@ -199,14 +209,18 @@ export const AnnapurnaBundleEditorPanel: React.FC<AnnapurnaBundleEditorPanelProp
       .map((s) => s.trim())
       .filter(Boolean);
 
-    const payloadServices = services.map((s, idx) => ({
-      key: s.key.trim().toLowerCase(),
-      label: s.label.trim(),
-      minutes: Math.max(1, Math.round(Number(s.minutes || 1))),
-      locked: Boolean(s.locked),
-      active: s.active !== false,
-      order: idx + 1,
-    }));
+    const payloadServices = services.map((s, idx) => {
+      const hasFee = s.fee !== undefined && s.fee !== null && Number.isFinite(Number(s.fee)) && Number(s.fee) >= 0;
+      return {
+        key: s.key.trim().toLowerCase(),
+        label: s.label.trim(),
+        minutes: Math.max(1, Math.round(Number(s.minutes || 1))),
+        ...(hasFee ? { fee: Math.round(Number(s.fee) * 100) / 100 } : {}),
+        locked: Boolean(s.locked),
+        active: s.active !== false,
+        order: idx + 1,
+      };
+    });
 
     setSaving(true);
     try {
@@ -320,6 +334,7 @@ export const AnnapurnaBundleEditorPanel: React.FC<AnnapurnaBundleEditorPanelProp
                 <th className="py-2 px-3">Key</th>
                 <th className="py-2 px-3">Service Label</th>
                 <th className="py-2 px-3 w-24">Minutes</th>
+                <th className="py-2 px-3 w-24">Fee (₹)</th>
                 <th className="py-2 px-3 w-28">Lock</th>
                 <th className="py-2 px-3 w-24">Active</th>
                 <th className="py-2 px-3 w-20 text-right">Remove</th>
@@ -328,7 +343,7 @@ export const AnnapurnaBundleEditorPanel: React.FC<AnnapurnaBundleEditorPanelProp
             <tbody className="divide-y divide-slate-100">
               {services.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="py-5 text-center text-slate-400">
+                  <td colSpan={8} className="py-5 text-center text-slate-400">
                     No bundled services configured. Add one below before saving.
                   </td>
                 </tr>
@@ -387,6 +402,24 @@ export const AnnapurnaBundleEditorPanel: React.FC<AnnapurnaBundleEditorPanelProp
                       />
                     </td>
                     <td className="py-2 px-3">
+                      <input
+                        type="number"
+                        min={0}
+                        step="0.01"
+                        placeholder="—"
+                        value={svc.fee !== undefined ? svc.fee : ''}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          handleUpdateField(
+                            svc.key,
+                            'fee',
+                            val === '' ? undefined : Math.max(0, Number(val))
+                          );
+                        }}
+                        className="w-20 rounded-lg border border-slate-200 px-2 py-1.5 text-xs font-mono focus:border-[#2563EB] focus:outline-none"
+                      />
+                    </td>
+                    <td className="py-2 px-3">
                       <button
                         type="button"
                         onClick={() => handleUpdateField(svc.key, 'locked', !svc.locked)}
@@ -435,7 +468,7 @@ export const AnnapurnaBundleEditorPanel: React.FC<AnnapurnaBundleEditorPanelProp
           Add Bundled Service
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
-          <div className="sm:col-span-4">
+          <div className="sm:col-span-3">
             <label className="block text-[11px] text-slate-600 mb-0.5">Label</label>
             <input
               type="text"
@@ -462,15 +495,27 @@ export const AnnapurnaBundleEditorPanel: React.FC<AnnapurnaBundleEditorPanelProp
               className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono focus:border-[#2563EB] focus:outline-none"
             />
           </div>
-          <div className="sm:col-span-2">
-            <label className="block text-[11px] text-slate-600 mb-0.5">Minutes</label>
+          <div className="sm:col-span-1">
+            <label className="block text-[11px] text-slate-600 mb-0.5">Mins</label>
             <input
               type="number"
               min={1}
               max={480}
               value={newMinutes}
               onChange={(e) => setNewMinutes(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono focus:border-[#2563EB] focus:outline-none"
+              className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs font-mono focus:border-[#2563EB] focus:outline-none"
+            />
+          </div>
+          <div className="sm:col-span-2">
+            <label className="block text-[11px] text-slate-600 mb-0.5">Fee (₹, opt.)</label>
+            <input
+              type="number"
+              min={0}
+              step="0.01"
+              value={newFee}
+              onChange={(e) => setNewFee(e.target.value)}
+              placeholder="0.00"
+              className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs font-mono focus:border-[#2563EB] focus:outline-none"
             />
           </div>
           <div className="sm:col-span-1 flex items-center h-[30px]">

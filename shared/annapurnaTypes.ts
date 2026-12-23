@@ -874,10 +874,20 @@ export const MAX_BUNDLED_SERVICES = 30;
 export const MAX_FAMILY_MEMBER_COUNT = 25;
 export const DEFAULT_BUNDLED_SLOT_UNIT_MINUTES = 15;
 
+export const ANNAPURNA_REQUIRED_DOCUMENTS = [
+  'Self & Family Head Aadhaar Card',
+  'Ration Card',
+  'Voter Card',
+  'Latest Voter Slip',
+  'Registered Mobile Number',
+  'Valid Gmail ID',
+] as const;
+
 export interface BundledServiceItem {
   key: string;
   label: string;
   minutes: number;
+  fee?: number;
   locked: boolean;
   active: boolean;
   order: number;
@@ -898,6 +908,7 @@ export interface AppliedBundledServiceSnapshot {
   key: string;
   label: string;
   minutes: number;
+  fee?: number;
   locked: boolean;
   order: number;
 }
@@ -927,6 +938,8 @@ export interface AnnapurnaBundleComputation {
   totalSlots: number;
   totalTasks: number;
   slotUnitMinutes: number;
+  configuredFeeSum: number;
+  hasItemFees: boolean;
 }
 
 export function createDefaultAnnapurnaBundledServices(): BundledServiceItem[] {
@@ -999,11 +1012,14 @@ export function normalizeBundledServices(items: unknown): BundledServiceItem[] {
     if (!isValidBundledServiceKey(key) || seen.has(key) || !label || !Number.isFinite(minutes) || minutes < 1) {
       continue;
     }
+    const rawFee = raw.fee !== undefined && raw.fee !== null && raw.fee !== '' ? Number(raw.fee) : NaN;
+    const fee = Number.isFinite(rawFee) && rawFee >= 0 ? Math.round(rawFee * 100) / 100 : undefined;
     seen.add(key);
     normalized.push({
       key,
       label: label.slice(0, 120),
       minutes: Math.min(480, Math.max(1, minutes)),
+      ...(fee !== undefined ? { fee } : {}),
       locked: Boolean(raw.locked),
       active: raw.active !== false,
       order: Number.isFinite(Number(raw.order)) ? Math.round(Number(raw.order)) : i + 1,
@@ -1104,14 +1120,24 @@ export function computeAnnapurnaBundleTotals(params: {
     return optionalSet.has(item.key.toLowerCase());
   });
 
-  const appliedServices: AppliedBundledServiceSnapshot[] = appliedSource.map((item) => ({
-    key: item.key,
-    label: item.label,
-    minutes: Math.max(1, Math.round(Number(item.minutes || 1))),
-    locked: Boolean(item.locked),
-    order: item.order,
-  }));
+  const appliedServices: AppliedBundledServiceSnapshot[] = appliedSource.map((item) => {
+    const rawFee =
+      item.fee !== undefined && item.fee !== null ? Number(item.fee) : NaN;
+    const fee = Number.isFinite(rawFee) && rawFee >= 0 ? Math.round(rawFee * 100) / 100 : undefined;
+    return {
+      key: item.key,
+      label: item.label,
+      minutes: Math.max(1, Math.round(Number(item.minutes || 1))),
+      ...(fee !== undefined ? { fee } : {}),
+      locked: Boolean(item.locked),
+      order: item.order,
+    };
+  });
 
+  const hasItemFees = appliedServices.some((item) => typeof item.fee === 'number' && item.fee > 0);
+  const configuredFeeSum = Math.round(
+    appliedServices.reduce((sum, item) => sum + (typeof item.fee === 'number' ? item.fee : 0), 0) * 100
+  ) / 100;
   const minutesPerPerson = appliedServices.reduce((sum, item) => sum + item.minutes, 0);
   const totalMinutes = minutesPerPerson * familyMemberCount;
   const totalTasks = appliedServices.length * familyMemberCount;
@@ -1130,6 +1156,8 @@ export function computeAnnapurnaBundleTotals(params: {
     totalSlots,
     totalTasks,
     slotUnitMinutes,
+    configuredFeeSum,
+    hasItemFees,
   };
 }
 
@@ -1281,12 +1309,18 @@ export function validateAnnapurnaServiceConfigInput(input: unknown): {
     if (!Number.isFinite(minutes) || minutes < 1 || minutes > 480) {
       return { ok: false, error: `Service "${label}" minutes must be a whole number between 1 and 480.` };
     }
+    const rawFee = raw.fee !== undefined && raw.fee !== null && raw.fee !== '' ? Number(raw.fee) : NaN;
+    if (raw.fee !== undefined && raw.fee !== null && raw.fee !== '' && (!Number.isFinite(rawFee) || rawFee < 0 || rawFee > 1_000_000)) {
+      return { ok: false, error: `Service "${label}" fee must be a non-negative number.` };
+    }
+    const fee = Number.isFinite(rawFee) && rawFee >= 0 ? Math.round(rawFee * 100) / 100 : undefined;
     const order = Number.isFinite(Number(raw.order)) ? Math.round(Number(raw.order)) : i + 1;
     seenKeys.add(key);
     cleaned.push({
       key,
       label,
       minutes,
+      ...(fee !== undefined ? { fee } : {}),
       locked: Boolean(raw.locked),
       active: raw.active !== false,
       order,

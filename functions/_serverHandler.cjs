@@ -35890,6 +35890,860 @@ var import_node_fs = __toESM(require("node:fs"), 1);
 var import_node_module = require("node:module");
 var import_node_path = __toESM(require("node:path"), 1);
 
+// shared/appointmentHelpers.ts
+var DEFAULT_OFFICE_START_TIME = "09:30";
+var DEFAULT_OFFICE_END_TIME = "16:00";
+var DEFAULT_LUNCH_START_TIME = "13:00";
+var DEFAULT_LUNCH_END_TIME = "14:00";
+var DEFAULT_SLOT_DURATION_MINUTES = 15;
+var DEFAULT_MIN_ADVANCE_MINUTES = 30;
+var DEFAULT_MAX_CUSTOMERS_PER_SLOT = 1;
+var PUBLIC_MAX_ADVANCE_BOOKING_DAYS = 14;
+var DEFAULT_TRACKING_TOKEN_TTL_DAYS = 90;
+var DEFAULT_SLOT_SESSION_TTL_MS = 30 * 60 * 1e3;
+var APPOINTMENT_IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1e3;
+var MANDATORY_EARLY_ARRIVAL_NOTICE = "Please arrive at least 10 minutes before your scheduled appointment time.";
+function buildSlotCounterDocId(dateStr, slotStartTime) {
+  const cleanDate = String(dateStr || "").trim();
+  const cleanTime = String(normalizeTimeTo24h(slotStartTime) || slotStartTime || "").trim().replace(":", "");
+  return `${cleanDate}__${cleanTime}`;
+}
+function buildDayCounterDocId(dateStr) {
+  return `${String(dateStr || "").trim()}__DAY`;
+}
+function parse12hTimeTo24h(input) {
+  const clean = String(input || "").trim().replace(/\s*IST$/i, "").trim();
+  const m = /^(\d{1,2}):(\d{2})\s*(AM|PM)$/i.exec(clean);
+  if (!m) return null;
+  const hh12 = Number(m[1]);
+  const mm = Number(m[2]);
+  const meridiem = m[3].toUpperCase();
+  if (!Number.isInteger(hh12) || hh12 < 1 || hh12 > 12) return null;
+  if (!Number.isInteger(mm) || mm < 0 || mm > 59) return null;
+  let hh24 = hh12;
+  if (meridiem === "AM") {
+    hh24 = hh12 === 12 ? 0 : hh12;
+  } else {
+    hh24 = hh12 === 12 ? 12 : hh12 + 12;
+  }
+  return `${String(hh24).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
+}
+function normalizeTimeTo24h(input) {
+  const clean = String(input || "").trim().replace(/\s*IST$/i, "").trim();
+  if (!clean) return null;
+  if (/\b(AM|PM)\b/i.test(clean)) {
+    return parse12hTimeTo24h(clean);
+  }
+  const m = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(clean);
+  if (!m) return null;
+  const hh = Number(m[1]);
+  const mm = Number(m[2]);
+  return `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
+}
+function parseTimeToMinutes(hhmm) {
+  const normalized = normalizeTimeTo24h(hhmm);
+  if (!normalized) return NaN;
+  const [hhStr, mmStr] = normalized.split(":");
+  return Number(hhStr) * 60 + Number(mmStr);
+}
+function formatMinutesToHHMM(totalMinutes) {
+  const hh = Math.floor(totalMinutes / 60);
+  const mm = totalMinutes % 60;
+  return `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
+}
+function formatTime12h(hhmm) {
+  const total = parseTimeToMinutes(hhmm);
+  if (!Number.isFinite(total)) return hhmm;
+  const hh24 = Math.floor(total / 60) % 24;
+  const mm = total % 60;
+  const meridiem = hh24 >= 12 ? "PM" : "AM";
+  const hh12 = hh24 % 12 === 0 ? 12 : hh24 % 12;
+  return `${String(hh12).padStart(2, "0")}:${String(mm).padStart(2, "0")} ${meridiem}`;
+}
+function formatSlotRange12h(startHHMM, endHHMM) {
+  return `${formatTime12h(startHHMM)} - ${formatTime12h(endHHMM)}`;
+}
+function formatDateTime12hIST(input) {
+  if (!input) return "\u2014";
+  if (typeof input === "string") {
+    const trimmed = input.trim();
+    const preformatted = /^(\d{2}\/\d{2}\/\d{4}\s+\d{1,2}:\d{2}\s+(?:AM|PM))(?:\s+IST)?$/i.exec(
+      trimmed
+    );
+    if (preformatted) {
+      return `${preformatted[1].replace(/\b(am|pm)\b/i, (m) => m.toUpperCase())} IST`;
+    }
+  }
+  const date = typeof input === "string" ? new Date(input) : input;
+  if (Number.isNaN(date.getTime())) return String(input);
+  try {
+    const parts = new Intl.DateTimeFormat("en-GB", {
+      timeZone: "Asia/Kolkata",
+      day: "2-digit",
+      month: "2-digit",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false
+    }).formatToParts(date);
+    const day = parts.find((p) => p.type === "day")?.value ?? "01";
+    const month = parts.find((p) => p.type === "month")?.value ?? "01";
+    const year = parts.find((p) => p.type === "year")?.value ?? "2026";
+    let hh = Number(parts.find((p) => p.type === "hour")?.value ?? 0);
+    const mm = Number(parts.find((p) => p.type === "minute")?.value ?? 0);
+    if (hh === 24) hh = 0;
+    const time12 = formatTime12h(`${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`);
+    return `${day}/${month}/${year} ${time12} IST`;
+  } catch {
+    const ist = new Date(date.getTime() + 330 * 60 * 1e3);
+    const day = String(ist.getUTCDate()).padStart(2, "0");
+    const month = String(ist.getUTCMonth() + 1).padStart(2, "0");
+    const year = ist.getUTCFullYear();
+    const time12 = formatTime12h(
+      `${String(ist.getUTCHours()).padStart(2, "0")}:${String(ist.getUTCMinutes()).padStart(2, "0")}`
+    );
+    return `${day}/${month}/${year} ${time12} IST`;
+  }
+}
+function createSeededWbOfficialHolidays(actor = "SYSTEM") {
+  const now = "2026-01-01T00:00:00.000Z";
+  const list = [
+    // 2026 West Bengal Official Holidays
+    ["2026-01-12", "Swami Vivekananda Jayanti (WB)"],
+    ["2026-01-23", "Netaji Subhas Chandra Bose Jayanti & Saraswati Puja (WB)"],
+    ["2026-01-26", "Republic Day"],
+    ["2026-03-03", "Doljatra (Holi - WB)"],
+    ["2026-03-21", "Eid-ul-Fitr"],
+    ["2026-04-03", "Good Friday"],
+    ["2026-04-14", "Dr. B.R. Ambedkar Jayanti"],
+    ["2026-04-15", "Bengali New Year (Poila Boishakh - WB)"],
+    ["2026-05-01", "May Day & Buddha Purnima"],
+    ["2026-05-09", "Rabindra Jayanti (WB)"],
+    ["2026-05-28", "Eid-uz-Zoha (Bakrid)"],
+    ["2026-06-26", "Muharram"],
+    ["2026-08-15", "Independence Day"],
+    ["2026-10-02", "Mahatma Gandhi Jayanti"],
+    ["2026-10-18", "Durga Puja - Maha Saptami (WB)"],
+    ["2026-10-19", "Durga Puja - Maha Ashtami (WB)"],
+    ["2026-10-20", "Durga Puja - Maha Navami (WB)"],
+    ["2026-10-21", "Durga Puja - Vijaya Dashami (WB)"],
+    ["2026-10-25", "Lakshmi Puja (WB)"],
+    ["2026-11-08", "Kali Puja / Diwali (WB)"],
+    ["2026-11-15", "Chhath Puja & Birsa Munda Jayanti (WB)"],
+    ["2026-11-24", "Guru Nanak Jayanti"],
+    ["2026-12-25", "Christmas Day"],
+    // 2027 West Bengal Official Holidays
+    ["2027-01-12", "Swami Vivekananda Jayanti (WB)"],
+    ["2027-01-23", "Netaji Subhas Chandra Bose Jayanti (WB)"],
+    ["2027-01-26", "Republic Day"],
+    ["2027-02-11", "Saraswati Puja (WB)"],
+    ["2027-03-10", "Eid-ul-Fitr"],
+    ["2027-03-22", "Doljatra (Holi - WB)"],
+    ["2027-03-26", "Good Friday"],
+    ["2027-04-14", "Dr. B.R. Ambedkar Jayanti"],
+    ["2027-04-15", "Bengali New Year (Poila Boishakh - WB)"],
+    ["2027-05-01", "May Day"],
+    ["2027-05-09", "Rabindra Jayanti (WB)"],
+    ["2027-05-17", "Eid-uz-Zoha (Bakrid)"],
+    ["2027-08-15", "Independence Day"],
+    ["2027-10-02", "Mahatma Gandhi Jayanti"],
+    ["2027-10-07", "Durga Puja - Maha Saptami (WB)"],
+    ["2027-10-08", "Durga Puja - Maha Ashtami (WB)"],
+    ["2027-10-09", "Durga Puja - Maha Navami (WB)"],
+    ["2027-10-10", "Durga Puja - Vijaya Dashami (WB)"],
+    ["2027-10-29", "Kali Puja / Diwali (WB)"],
+    ["2027-12-25", "Christmas Day"]
+  ];
+  return list.map(([date, name]) => ({
+    holidayId: `HOL-WB-${date}`,
+    date,
+    name,
+    type: "OFFICIAL_WB",
+    isClosed: true,
+    createdBy: actor,
+    createdAt: now,
+    updatedAt: now
+  }));
+}
+function generateOperatingDaySlots(params) {
+  const startMin = parseTimeToMinutes(params.startTime);
+  const endMin = parseTimeToMinutes(params.endTime);
+  const dur = Math.max(5, Math.min(240, Math.round(Number(params.slotDurationMinutes) || 10)));
+  if (!Number.isFinite(startMin) || !Number.isFinite(endMin) || endMin <= startMin) {
+    return [];
+  }
+  const lunchEnabled = params.lunchBreakEnabled !== false;
+  const lunchStart = lunchEnabled ? parseTimeToMinutes(params.lunchStartTime || DEFAULT_LUNCH_START_TIME) : NaN;
+  const lunchEnd = lunchEnabled ? parseTimeToMinutes(params.lunchEndTime || DEFAULT_LUNCH_END_TIME) : NaN;
+  const hasValidLunch = lunchEnabled && Number.isFinite(lunchStart) && Number.isFinite(lunchEnd) && lunchEnd > lunchStart;
+  const slots = [];
+  let cursor = startMin;
+  while (cursor + dur <= endMin) {
+    const slotEnd = cursor + dur;
+    if (hasValidLunch && cursor < lunchEnd && slotEnd > lunchStart) {
+      cursor = Math.max(cursor + 1, lunchEnd);
+      continue;
+    }
+    const sStr = formatMinutesToHHMM(cursor);
+    const eStr = formatMinutesToHHMM(slotEnd);
+    const session = cursor < 12 * 60 ? "MORNING" : cursor >= 17 * 60 ? "EVENING" : "AFTERNOON";
+    slots.push({
+      slotStartTime: sStr,
+      slotEndTime: eStr,
+      label: formatSlotRange12h(sStr, eStr),
+      session
+    });
+    cursor = slotEnd;
+  }
+  return slots;
+}
+var MAX_AUTO_EXTEND_END_MINUTES = 23 * 60 + 45;
+var MAX_CUSTOMERS_PER_SLOT = 20;
+function resolveSlotCapMode(raw) {
+  if (raw === "AUTO_EXTEND_HOURS" || raw === "AUTO_PARALLEL_CAPACITY") {
+    return raw;
+  }
+  return "FIXED_HOURS";
+}
+function resolveDailyCapSlotPlan(params) {
+  const mode = resolveSlotCapMode(params.slotCapMode);
+  const baseMaxPerSlot = Math.max(
+    1,
+    Math.min(MAX_CUSTOMERS_PER_SLOT, Math.round(Number(params.maxCustomersPerSlot) || 1))
+  );
+  const targetDailyCap = Math.max(1, Math.trunc(Number(params.dailyCapacity) || 1));
+  const dur = Math.max(5, Math.min(240, Math.round(Number(params.slotDurationMinutes) || DEFAULT_SLOT_DURATION_MINUTES)));
+  const baseSlots = generateOperatingDaySlots({
+    startTime: params.startTime,
+    endTime: params.endTime,
+    slotDurationMinutes: dur,
+    lunchBreakEnabled: params.lunchBreakEnabled,
+    lunchStartTime: params.lunchStartTime,
+    lunchEndTime: params.lunchEndTime
+  });
+  let rawSlots = baseSlots;
+  let effectiveEndTime = normalizeTimeTo24h(params.endTime) || params.endTime;
+  let effectiveMaxCustomersPerSlot = baseMaxPerSlot;
+  const baseSupply = baseSlots.length * baseMaxPerSlot;
+  if (mode === "AUTO_PARALLEL_CAPACITY" && baseSlots.length > 0 && targetDailyCap > baseSupply) {
+    effectiveMaxCustomersPerSlot = Math.max(
+      baseMaxPerSlot,
+      Math.min(MAX_CUSTOMERS_PER_SLOT, Math.ceil(targetDailyCap / baseSlots.length))
+    );
+  } else if (mode === "AUTO_EXTEND_HOURS" && targetDailyCap > baseSupply) {
+    const startMin = parseTimeToMinutes(params.startTime);
+    const baseEndMin = parseTimeToMinutes(params.endTime);
+    if (Number.isFinite(startMin) && Number.isFinite(baseEndMin) && baseEndMin > startMin) {
+      const lunchEnabled = params.lunchBreakEnabled !== false;
+      const lunchStart = lunchEnabled ? parseTimeToMinutes(params.lunchStartTime || DEFAULT_LUNCH_START_TIME) : NaN;
+      const lunchEnd = lunchEnabled ? parseTimeToMinutes(params.lunchEndTime || DEFAULT_LUNCH_END_TIME) : NaN;
+      const hasValidLunch = lunchEnabled && Number.isFinite(lunchStart) && Number.isFinite(lunchEnd) && lunchEnd > lunchStart;
+      const extended = [...baseSlots];
+      const lastBaseEnd = baseSlots.length > 0 ? parseTimeToMinutes(baseSlots[baseSlots.length - 1].slotEndTime) : baseEndMin;
+      let cursor = Number.isFinite(lastBaseEnd) ? Math.max(lastBaseEnd, baseEndMin) : baseEndMin;
+      while (extended.length * baseMaxPerSlot < targetDailyCap && cursor + dur <= MAX_AUTO_EXTEND_END_MINUTES) {
+        const slotEnd = cursor + dur;
+        if (hasValidLunch && cursor < lunchEnd && slotEnd > lunchStart) {
+          cursor = Math.max(cursor + 1, lunchEnd);
+          continue;
+        }
+        const sStr = formatMinutesToHHMM(cursor);
+        const eStr = formatMinutesToHHMM(slotEnd);
+        const session = cursor < 12 * 60 ? "MORNING" : cursor >= 17 * 60 ? "EVENING" : "AFTERNOON";
+        extended.push({
+          slotStartTime: sStr,
+          slotEndTime: eStr,
+          label: formatSlotRange12h(sStr, eStr),
+          session
+        });
+        cursor = slotEnd;
+      }
+      rawSlots = extended;
+      if (extended.length > baseSlots.length) {
+        effectiveEndTime = extended[extended.length - 1].slotEndTime;
+      }
+    }
+  }
+  const slotUnitCapacity = rawSlots.length * effectiveMaxCustomersPerSlot;
+  return {
+    slotCapMode: mode,
+    baseSlots,
+    rawSlots,
+    baseSlotCount: baseSlots.length,
+    totalSlotCount: rawSlots.length,
+    extendedSlotsAdded: Math.max(0, rawSlots.length - baseSlots.length),
+    effectiveEndTime,
+    effectiveMaxCustomersPerSlot,
+    slotUnitCapacity,
+    shortfallUnits: Math.max(0, targetDailyCap - slotUnitCapacity)
+  };
+}
+function formatIsoDateDdMmYyyy(isoDate) {
+  const raw = String(isoDate || "").trim();
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
+  if (!match) return raw || "\u2014";
+  return `${match[3]}/${match[2]}/${match[1]}`;
+}
+function buildFollowUpSlotKey(dateIso, slotStartTime) {
+  const cleanDate = String(dateIso || "").trim();
+  const normalized = normalizeTimeTo24h(slotStartTime) || String(slotStartTime || "").trim();
+  return `${cleanDate}::${normalized}`;
+}
+function parseFollowUpSlotKey(rawKey2) {
+  const raw = String(rawKey2 || "").trim();
+  if (!raw) return null;
+  const match = /^(\d{4}-\d{2}-\d{2})(?:::|\||_)(\d{1,2}:\d{2}(?:\s*(?:AM|PM))?)$/i.exec(raw);
+  if (!match) return null;
+  const normalized = normalizeTimeTo24h(match[2]);
+  if (!normalized) return null;
+  return {
+    date: match[1],
+    slotStartTime: normalized
+  };
+}
+var DEFAULT_MAX_SERVICES_PER_APPOINTMENT = 4;
+var MIN_SERVICES_PER_APPOINTMENT = 1;
+var MAX_SERVICES_PER_APPOINTMENT = 20;
+var INACTIVE_APPOINTMENT_STATUSES = /* @__PURE__ */ new Set(["Cancelled", "Rescheduled"]);
+function clampMaxServicesPerAppointment(raw, fallback = DEFAULT_MAX_SERVICES_PER_APPOINTMENT) {
+  const num = Number(raw);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(
+    MIN_SERVICES_PER_APPOINTMENT,
+    Math.min(MAX_SERVICES_PER_APPOINTMENT, Math.trunc(num))
+  );
+}
+function resolveMaxServicesPerAppointment(settings) {
+  return clampMaxServicesPerAppointment(
+    settings?.maxServicesPerAppointment,
+    DEFAULT_MAX_SERVICES_PER_APPOINTMENT
+  );
+}
+function resolvePublicSlotsRequireOtp(settings) {
+  return settings?.publicSlotsRequireOtp !== false;
+}
+function resolveBaseSlotMinutes(settings) {
+  return Math.max(
+    5,
+    Math.min(120, Math.round(Number(settings?.slotDurationMinutes) || DEFAULT_SLOT_DURATION_MINUTES))
+  );
+}
+function resolveServiceDurationMinutes(serviceId, settings) {
+  const baseSlotMinutes = resolveBaseSlotMinutes(settings);
+  if (!serviceId) return baseSlotMinutes;
+  const perSvc = settings?.perServiceSettings?.[serviceId];
+  const rawDur = Number(perSvc?.slotDurationMinutes);
+  if (Number.isFinite(rawDur) && rawDur > 0) {
+    return Math.max(5, Math.min(240, Math.round(rawDur)));
+  }
+  return baseSlotMinutes;
+}
+function calculateCapacityUnits(durationMinutes, baseSlotMinutes) {
+  const base = Math.max(5, Math.round(Number(baseSlotMinutes) || DEFAULT_SLOT_DURATION_MINUTES));
+  const dur = Math.max(1, Math.round(Number(durationMinutes) || base));
+  return Math.max(1, Math.ceil(dur / base));
+}
+function mapParentStatusToServiceItemStatus(parentStatus) {
+  if (parentStatus === "Cancelled") return "Cancelled";
+  if (parentStatus === "Completed") return "Completed";
+  if (parentStatus === "In Progress" || parentStatus === "Serving") return "In Progress";
+  return "Pending";
+}
+function synthesizeAppointmentServiceItems(record, settings) {
+  if (Array.isArray(record.serviceItems) && record.serviceItems.length > 0) {
+    return record.serviceItems;
+  }
+  const durationSnapshot = typeof record.totalDurationMinutes === "number" && Number.isFinite(record.totalDurationMinutes) && record.totalDurationMinutes > 0 ? Math.round(record.totalDurationMinutes) : typeof record.slotDurationMinutes === "number" && Number.isFinite(record.slotDurationMinutes) && record.slotDurationMinutes > 0 ? Math.round(record.slotDurationMinutes) : resolveServiceDurationMinutes(record.serviceId, settings);
+  return [
+    {
+      itemId: "item-1",
+      serviceId: String(record.serviceId || ""),
+      serviceCode: String(record.serviceCode || ""),
+      serviceName: String(record.serviceName || ""),
+      categoryName: String(record.categoryName || ""),
+      feeSnapshot: Number(record.estimatedCharge || 0),
+      durationSnapshot,
+      capacityUnits: 1,
+      serviceStatus: mapParentStatusToServiceItemStatus(record.status)
+    }
+  ];
+}
+function getAppointmentCapacityUnits(record) {
+  if (record.status && INACTIVE_APPOINTMENT_STATUSES.has(record.status)) {
+    return 0;
+  }
+  if (Array.isArray(record.serviceItems) && record.serviceItems.length > 0) {
+    const activeItems = record.serviceItems.filter(
+      (item) => item && item.serviceStatus !== "Cancelled"
+    );
+    if (activeItems.length === 0) return 0;
+    return activeItems.reduce(
+      (sum, item) => sum + Math.max(1, Math.trunc(Number(item.capacityUnits) || 1)),
+      0
+    );
+  }
+  if (typeof record.totalCapacityUnits === "number" && Number.isFinite(record.totalCapacityUnits) && record.totalCapacityUnits > 0) {
+    return Math.trunc(record.totalCapacityUnits);
+  }
+  return 1;
+}
+function calculateDayBookedUnits(appointments, dateStr, excludeAppointmentId) {
+  let total = 0;
+  for (const a of appointments) {
+    if (!a || a.appointmentDate !== dateStr) continue;
+    if (excludeAppointmentId && a.appointmentId === excludeAppointmentId) continue;
+    total += getAppointmentCapacityUnits(a);
+  }
+  return total;
+}
+function formatCapacityConflictMessage(params) {
+  const used = Math.max(0, Math.trunc(Number(params.used) || 0));
+  const max = Math.max(1, Math.trunc(Number(params.max) || 1));
+  const required = Math.max(1, Math.trunc(Number(params.required) || 1));
+  const remaining = Math.max(0, max - used);
+  if (used >= max) {
+    return `${params.scopeLabel} is full (${used}/${max} booked, 0 remaining).`;
+  }
+  return `${params.scopeLabel} does not have enough capacity (${used}/${max} booked, ${remaining} remaining, ${required} required).`;
+}
+function buildContiguousSlotAllocations(params) {
+  const normalizedStart = normalizeTimeTo24h(params.startTime) || String(params.startTime || "").trim();
+  const units = Math.max(0, Math.trunc(Number(params.totalUnits) || 0));
+  if (!normalizedStart || units <= 0) return [];
+  if (units === 1) {
+    return [{ slotStartTime: normalizedStart, units: 1 }];
+  }
+  const slotList = Array.isArray(params.slots) ? params.slots : [];
+  if (slotList.length > 0) {
+    const startIdx = slotList.findIndex(
+      (s2) => (normalizeTimeTo24h(s2.slotStartTime) || s2.slotStartTime) === normalizedStart
+    );
+    if (startIdx >= 0) {
+      let contiguous = true;
+      const matched = [];
+      for (let offset = 0; offset < units; offset += 1) {
+        const current = slotList[startIdx + offset];
+        if (!current) {
+          contiguous = false;
+          break;
+        }
+        if (offset > 0) {
+          const prev = slotList[startIdx + offset - 1];
+          if (prev.slotEndTime !== current.slotStartTime) {
+            contiguous = false;
+            break;
+          }
+        }
+        matched.push({
+          slotStartTime: normalizeTimeTo24h(current.slotStartTime) || current.slotStartTime,
+          units: 1
+        });
+      }
+      if (contiguous && matched.length === units) {
+        return matched;
+      }
+    }
+  }
+  const startMin = parseTimeToMinutes(normalizedStart);
+  const stepMin = Math.max(
+    5,
+    Math.round(Number(params.baseSlotMinutes) || DEFAULT_SLOT_DURATION_MINUTES)
+  );
+  if (!Number.isFinite(startMin)) {
+    return [{ slotStartTime: normalizedStart, units }];
+  }
+  const allocations = [];
+  for (let offset = 0; offset < units; offset += 1) {
+    allocations.push({
+      slotStartTime: formatMinutesToHHMM(startMin + offset * stepMin),
+      units: 1
+    });
+  }
+  return allocations;
+}
+function deriveReservedSlots(allocations) {
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const alloc of allocations) {
+    const key = normalizeTimeTo24h(alloc.slotStartTime) || String(alloc.slotStartTime || "").trim();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(key);
+  }
+  return out;
+}
+function getAppointmentSlotAllocations(record, baseSlotMinutes, slots) {
+  const units = getAppointmentCapacityUnits(record);
+  if (units <= 0) return [];
+  if (Array.isArray(record.reservedSlots) && record.reservedSlots.length === units) {
+    const normalized = record.reservedSlots.map((s2) => normalizeTimeTo24h(String(s2 || ""))).filter((s2) => Boolean(s2));
+    const unique = Array.from(new Set(normalized));
+    if (unique.length === units) {
+      return unique.map((slotStartTime) => ({ slotStartTime, units: 1 }));
+    }
+  }
+  const startTime = String(record.slotStartTime || "").trim();
+  if (!startTime) return [];
+  return buildContiguousSlotAllocations({
+    startTime,
+    totalUnits: units,
+    baseSlotMinutes,
+    slots
+  });
+}
+function validateAppointmentSlotSelection(params) {
+  const { dayInfo } = params;
+  const allowPastSlotOverride = Boolean(params.allowPastSlotOverride);
+  let usedPastSlotOverride = false;
+  const requiredUnits = Math.max(1, Math.trunc(Number(params.requiredUnits) || 1));
+  const baseSlotMinutes = Math.max(
+    5,
+    Math.round(Number(params.baseSlotMinutes || dayInfo.slotDurationMinutes) || DEFAULT_SLOT_DURATION_MINUTES)
+  );
+  const requiredDurationMinutes = Math.max(
+    5,
+    Math.round(Number(params.requiredDurationMinutes) || requiredUnits * baseSlotMinutes)
+  );
+  const normalizedSlot = normalizeTimeTo24h(params.slotStartTime) || String(params.slotStartTime || "").trim();
+  const formattedDate = formatIsoDateDdMmYyyy(dayInfo.date);
+  if (dayInfo.bookingEnabled === false) {
+    return {
+      ok: false,
+      code: "BOOKING_DISABLED",
+      statusCode: 400,
+      message: params.serviceLabel ? `Appointment booking is currently disabled for ${params.serviceLabel}.` : "Appointment booking is currently disabled."
+    };
+  }
+  if (dayInfo.isPastDate) {
+    if (!allowPastSlotOverride) {
+      return {
+        ok: false,
+        code: "PAST_DATE",
+        statusCode: 400,
+        message: "Cannot book appointments for past dates."
+      };
+    }
+    usedPastSlotOverride = true;
+  }
+  if (dayInfo.isWorkingDay === false || dayInfo.isClosed) {
+    const customClosedMsg = typeof dayInfo.closedReason === "string" && dayInfo.closedReason.startsWith("Online booking is closed on this date.") ? dayInfo.closedReason : "Appointments are not available on this holiday. Please select another working day.";
+    return {
+      ok: false,
+      code: "DAY_CLOSED",
+      statusCode: 400,
+      message: customClosedMsg
+    };
+  }
+  if (dayInfo.isWithinWindow === false && !(allowPastSlotOverride && dayInfo.isPastDate)) {
+    const maxDays = Math.max(1, Math.trunc(Number(params.effectiveAdvanceDays) || 14));
+    return {
+      ok: false,
+      code: "OUTSIDE_WINDOW",
+      statusCode: 400,
+      message: `Appointments can only be booked up to ${maxDays} days in advance.`
+    };
+  }
+  const slotIndex = dayInfo.slots.findIndex(
+    (s2) => (normalizeTimeTo24h(s2.slotStartTime) || s2.slotStartTime) === normalizedSlot
+  );
+  if (slotIndex < 0) {
+    const slotMinVal = parseTimeToMinutes(normalizedSlot);
+    const lStart = parseTimeToMinutes(String(dayInfo.lunchStartTime || ""));
+    const lEnd = parseTimeToMinutes(String(dayInfo.lunchEndTime || ""));
+    if (dayInfo.lunchBreakEnabled && Number.isFinite(slotMinVal) && Number.isFinite(lStart) && Number.isFinite(lEnd) && slotMinVal >= lStart && slotMinVal < lEnd) {
+      return {
+        ok: false,
+        code: "LUNCH_BREAK",
+        statusCode: 400,
+        message: `Appointments cannot be booked during the lunch break (${dayInfo.lunchStartTimeDisplay || dayInfo.lunchStartTime} - ${dayInfo.lunchEndTimeDisplay || dayInfo.lunchEndTime}).`
+      };
+    }
+    return {
+      ok: false,
+      code: "SLOT_NOT_FOUND",
+      statusCode: 400,
+      message: "Selected time slot does not exist on center schedule."
+    };
+  }
+  const startSlot = dayInfo.slots[slotIndex];
+  if (startSlot.status === "PAST") {
+    if (!allowPastSlotOverride) {
+      return {
+        ok: false,
+        code: "SLOT_PAST",
+        statusCode: 400,
+        message: "Selected time slot has already passed or is within the minimum advance booking cutoff. Choose an upcoming slot."
+      };
+    }
+    usedPastSlotOverride = true;
+  }
+  if (startSlot.isBlocked || startSlot.availabilityReason === "BLOCKED") {
+    const reasonSuffix = startSlot.blockedReason ? ` (${startSlot.blockedReason})` : "";
+    return {
+      ok: false,
+      code: "DAY_CLOSED",
+      statusCode: 400,
+      message: `Selected time slot is blocked and unavailable for booking${reasonSuffix}.`
+    };
+  }
+  if (startSlot.status === "CLOSED") {
+    return {
+      ok: false,
+      code: "DAY_CLOSED",
+      statusCode: 400,
+      message: "Selected time slot is closed for booking."
+    };
+  }
+  const dayMax = Math.max(1, Math.trunc(Number(dayInfo.dailyCapacity) || 1));
+  const dayUsed = Math.max(
+    0,
+    Math.trunc(
+      Number.isFinite(Number(dayInfo.bookedCount)) ? Number(dayInfo.bookedCount) : dayMax - Number(dayInfo.remainingCapacity || 0)
+    )
+  );
+  const dayRemaining = Math.max(0, dayMax - dayUsed);
+  if (dayRemaining < requiredUnits) {
+    return {
+      ok: false,
+      code: "DAY_FULL",
+      statusCode: 409,
+      message: formatCapacityConflictMessage({
+        scopeLabel: `Daily capacity for ${formattedDate}`,
+        used: dayUsed,
+        max: dayMax,
+        required: requiredUnits
+      })
+    };
+  }
+  const defaultSlotMax = Math.max(1, Math.trunc(Number(dayInfo.maxCustomersPerSlot) || 1));
+  const slotAllocations = [];
+  for (let offset = 0; offset < requiredUnits; offset += 1) {
+    const check2 = dayInfo.slots[slotIndex + offset];
+    if (!check2) {
+      return {
+        ok: false,
+        code: "CONTIGUOUS_UNAVAILABLE",
+        statusCode: 409,
+        message: `Selected time slot cannot fit ${requiredDurationMinutes} continuous minutes (${requiredUnits} unit${requiredUnits === 1 ? "" : "s"}) before closing time. Please pick an earlier slot.`
+      };
+    }
+    if (offset > 0) {
+      const prev = dayInfo.slots[slotIndex + offset - 1];
+      if (prev.slotEndTime !== check2.slotStartTime) {
+        return {
+          ok: false,
+          code: "CONTIGUOUS_UNAVAILABLE",
+          statusCode: 409,
+          message: `Selected time slot cannot fit ${requiredDurationMinutes} continuous minutes (${requiredUnits} unit${requiredUnits === 1 ? "" : "s"}) without crossing a break. Please pick another slot.`
+        };
+      }
+    }
+    if (check2.isBlocked || check2.availabilityReason === "BLOCKED") {
+      const reasonSuffix = check2.blockedReason ? ` (${check2.blockedReason})` : "";
+      return {
+        ok: false,
+        code: "CONTIGUOUS_UNAVAILABLE",
+        statusCode: 409,
+        message: `Selected time slot cannot fit ${requiredDurationMinutes} continuous minutes (${requiredUnits} unit${requiredUnits === 1 ? "" : "s"}) because ${formatTime12h(check2.slotStartTime)} IST is blocked${reasonSuffix}.`
+      };
+    }
+    const rawStatus = check2.baseSlotStatus ?? check2.status;
+    if (rawStatus === "CLOSED") {
+      return {
+        ok: false,
+        code: "CONTIGUOUS_UNAVAILABLE",
+        statusCode: 409,
+        message: `Selected time slot cannot fit ${requiredDurationMinutes} continuous minutes (${requiredUnits} unit${requiredUnits === 1 ? "" : "s"}) because ${formatTime12h(check2.slotStartTime)} IST is closed.`
+      };
+    }
+    if (rawStatus === "PAST") {
+      if (!allowPastSlotOverride) {
+        return {
+          ok: false,
+          code: "CONTIGUOUS_UNAVAILABLE",
+          statusCode: 409,
+          message: `Selected time slot cannot fit ${requiredDurationMinutes} continuous minutes (${requiredUnits} unit${requiredUnits === 1 ? "" : "s"}) because ${formatTime12h(check2.slotStartTime)} IST is unavailable.`
+        };
+      }
+      usedPastSlotOverride = true;
+    }
+    const slotMax = Math.max(1, Math.trunc(Number(check2.maxCustomersPerSlot || defaultSlotMax)));
+    const slotUsed = Math.max(0, Math.trunc(Number(check2.bookedCount || 0)));
+    if (slotUsed + 1 > slotMax) {
+      const label = formatTime12h(check2.slotStartTime);
+      return {
+        ok: false,
+        code: "SLOT_FULL",
+        statusCode: 409,
+        message: formatCapacityConflictMessage({
+          scopeLabel: offset === 0 ? `Selected slot (${label} IST)` : `Required consecutive slot (${label} IST)`,
+          used: slotUsed,
+          max: slotMax,
+          required: 1
+        })
+      };
+    }
+    slotAllocations.push({
+      slotStartTime: normalizeTimeTo24h(check2.slotStartTime) || check2.slotStartTime,
+      units: 1
+    });
+  }
+  const startMin = parseTimeToMinutes(startSlot.slotStartTime);
+  const lastAllocSlot = dayInfo.slots[slotIndex + requiredUnits - 1];
+  const bookingEndTime = lastAllocSlot?.slotEndTime || (Number.isFinite(startMin) ? formatMinutesToHHMM(startMin + requiredUnits * baseSlotMinutes) : startSlot.slotEndTime);
+  return {
+    ok: true,
+    slotIndex,
+    slot: startSlot,
+    bookingEndTime,
+    requiredDurationMinutes,
+    requiredUnits,
+    slotAllocations,
+    ...usedPastSlotOverride ? { usedPastSlotOverride: true } : {}
+  };
+}
+var APPOINTMENT_BLACKOUTS_COLLECTION = "appointment_blackouts";
+function doTimeRangesOverlap(startA, endA, startB, endB) {
+  const aStart = parseTimeToMinutes(startA);
+  const aEnd = parseTimeToMinutes(endA);
+  const bStart = parseTimeToMinutes(startB);
+  const bEnd = parseTimeToMinutes(endB);
+  if (!Number.isFinite(aStart) || !Number.isFinite(aEnd) || !Number.isFinite(bStart) || !Number.isFinite(bEnd)) {
+    return false;
+  }
+  return aStart < bEnd && aEnd > bStart;
+}
+function sortBlackoutsChronologically(blackouts) {
+  return [...blackouts].sort((a, b) => {
+    const dateCmp = String(a.date || "").localeCompare(String(b.date || ""));
+    if (dateCmp !== 0) return dateCmp;
+    if (a.blockType !== b.blockType) {
+      return a.blockType === "FULL_DAY" ? -1 : 1;
+    }
+    return String(a.startTime || "").localeCompare(String(b.startTime || ""));
+  });
+}
+function getActiveBlackoutsForDate(blackouts, dateStr) {
+  if (!Array.isArray(blackouts) || !dateStr) return [];
+  return sortBlackoutsChronologically(
+    blackouts.filter((b) => b && b.isActive === true && b.date === dateStr)
+  );
+}
+function formatBlackoutClosedMessage(blackout) {
+  const cleanReason = String(blackout.reason || "").trim();
+  return cleanReason ? `Online booking is closed on this date. ${cleanReason}` : "Online booking is closed on this date.";
+}
+function formatBlackoutTimeRangeDisplay(blackout) {
+  if (blackout.blockType === "FULL_DAY") return "Full Day Closed";
+  const s2 = blackout.startTime ? formatTime12h(blackout.startTime) : "";
+  const e = blackout.endTime ? formatTime12h(blackout.endTime) : "";
+  return s2 && e ? `${s2} \u2013 ${e} IST` : "Specific Time Range";
+}
+function findOverlappingBlackout(existingBlackouts, candidate) {
+  const sameDay = getActiveBlackoutsForDate(existingBlackouts, candidate.date);
+  for (const existing of sameDay) {
+    if (existing.blockType === "FULL_DAY" || candidate.blockType === "FULL_DAY") {
+      return existing;
+    }
+    if (existing.startTime && existing.endTime && candidate.startTime && candidate.endTime && doTimeRangesOverlap(
+      candidate.startTime,
+      candidate.endTime,
+      existing.startTime,
+      existing.endTime
+    )) {
+      return existing;
+    }
+  }
+  return null;
+}
+function validateAppointmentBlackoutInput(input, todayIst, existingBlackouts = []) {
+  const date = String(input.date || "").trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    return { ok: false, message: "Please select a valid date (YYYY-MM-DD)." };
+  }
+  if (todayIst && date < todayIst) {
+    return { ok: false, message: "Cannot add a block rule for a past date." };
+  }
+  const blockType = input.blockType === "FULL_DAY" ? "FULL_DAY" : "PARTIAL_DAY";
+  const reason = String(input.reason || "").trim().slice(0, 200);
+  let startTime;
+  let endTime;
+  if (blockType === "PARTIAL_DAY") {
+    const normStart = normalizeTimeTo24h(String(input.startTime || "").trim());
+    const normEnd = normalizeTimeTo24h(String(input.endTime || "").trim());
+    if (!normStart || !normEnd) {
+      return {
+        ok: false,
+        message: "Start Time and End Time (HH:mm IST) are required for a specific time range block."
+      };
+    }
+    const startMin = parseTimeToMinutes(normStart);
+    const endMin = parseTimeToMinutes(normEnd);
+    if (!Number.isFinite(startMin) || !Number.isFinite(endMin) || endMin <= startMin) {
+      return { ok: false, message: "End Time must be later than Start Time (IST)." };
+    }
+    startTime = normStart;
+    endTime = normEnd;
+  }
+  const normalized = {
+    date,
+    blockType,
+    ...blockType === "PARTIAL_DAY" ? { startTime, endTime } : {},
+    ...reason ? { reason } : {}
+  };
+  const overlap = findOverlappingBlackout(existingBlackouts, normalized);
+  if (overlap) {
+    const conflictDesc = overlap.blockType === "FULL_DAY" ? "a Full Day block already exists" : `it overlaps with an existing block (${formatBlackoutTimeRangeDisplay(overlap)})`;
+    return {
+      ok: false,
+      message: `Duplicate or overlapping block on ${formatIsoDateDdMmYyyy(date)}: ${conflictDesc}.`
+    };
+  }
+  return { ok: true, normalized };
+}
+function filterSlotsWithBlackouts(slots, dateStr, blackouts) {
+  const dayRules = getActiveBlackoutsForDate(blackouts, dateStr);
+  const fullDayBlackout = dayRules.find((b) => b.blockType === "FULL_DAY") || null;
+  if (fullDayBlackout) {
+    return {
+      fullDayBlackout,
+      partialBlackouts: [],
+      slots: []
+    };
+  }
+  const partialBlackouts = dayRules.filter(
+    (b) => b.blockType === "PARTIAL_DAY" && Boolean(b.startTime) && Boolean(b.endTime)
+  );
+  if (partialBlackouts.length === 0) {
+    return { fullDayBlackout: null, partialBlackouts: [], slots };
+  }
+  const mapped = slots.map((slot) => {
+    const matchingRule = partialBlackouts.find(
+      (rule) => doTimeRangesOverlap(
+        slot.slotStartTime,
+        slot.slotEndTime,
+        rule.startTime,
+        rule.endTime
+      )
+    );
+    if (!matchingRule) return slot;
+    const reasonText = matchingRule.reason?.trim() ? matchingRule.reason.trim() : `Blocked ${formatBlackoutTimeRangeDisplay(matchingRule)}`;
+    return {
+      ...slot,
+      status: "CLOSED",
+      availabilityReason: "BLOCKED",
+      isBlocked: true,
+      blockedReason: reasonText,
+      unavailableReason: `Blocked (${formatBlackoutTimeRangeDisplay(matchingRule)})${matchingRule.reason?.trim() ? ` \u2014 ${matchingRule.reason.trim()}` : ""}`
+    };
+  });
+  return {
+    fullDayBlackout: null,
+    partialBlackouts,
+    slots: mapped
+  };
+}
+
 // shared/photoPolicy.ts
 var TARGET_FIREBASE_STORAGE_BUCKET = "appmuncomputerorg.firebasestorage.app";
 var MAX_CUSTOMER_PHOTO_BYTES = 5 * 1024 * 1024;
@@ -39907,699 +40761,6 @@ function buildWbsedclApplicationSnapshot(params) {
   };
 }
 
-// shared/appointmentHelpers.ts
-var DEFAULT_OFFICE_START_TIME = "09:30";
-var DEFAULT_OFFICE_END_TIME = "16:00";
-var DEFAULT_LUNCH_START_TIME = "13:00";
-var DEFAULT_LUNCH_END_TIME = "14:00";
-var DEFAULT_SLOT_DURATION_MINUTES = 15;
-var DEFAULT_MIN_ADVANCE_MINUTES = 30;
-var DEFAULT_MAX_CUSTOMERS_PER_SLOT = 1;
-var PUBLIC_MAX_ADVANCE_BOOKING_DAYS = 14;
-var DEFAULT_TRACKING_TOKEN_TTL_DAYS = 90;
-var DEFAULT_SLOT_SESSION_TTL_MS = 30 * 60 * 1e3;
-var APPOINTMENT_IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1e3;
-function buildSlotCounterDocId(dateStr, slotStartTime) {
-  const cleanDate = String(dateStr || "").trim();
-  const cleanTime = String(normalizeTimeTo24h(slotStartTime) || slotStartTime || "").trim().replace(":", "");
-  return `${cleanDate}__${cleanTime}`;
-}
-function buildDayCounterDocId(dateStr) {
-  return `${String(dateStr || "").trim()}__DAY`;
-}
-function parse12hTimeTo24h(input) {
-  const clean = String(input || "").trim().replace(/\s*IST$/i, "").trim();
-  const m = /^(\d{1,2}):(\d{2})\s*(AM|PM)$/i.exec(clean);
-  if (!m) return null;
-  const hh12 = Number(m[1]);
-  const mm = Number(m[2]);
-  const meridiem = m[3].toUpperCase();
-  if (!Number.isInteger(hh12) || hh12 < 1 || hh12 > 12) return null;
-  if (!Number.isInteger(mm) || mm < 0 || mm > 59) return null;
-  let hh24 = hh12;
-  if (meridiem === "AM") {
-    hh24 = hh12 === 12 ? 0 : hh12;
-  } else {
-    hh24 = hh12 === 12 ? 12 : hh12 + 12;
-  }
-  return `${String(hh24).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
-}
-function normalizeTimeTo24h(input) {
-  const clean = String(input || "").trim().replace(/\s*IST$/i, "").trim();
-  if (!clean) return null;
-  if (/\b(AM|PM)\b/i.test(clean)) {
-    return parse12hTimeTo24h(clean);
-  }
-  const m = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(clean);
-  if (!m) return null;
-  const hh = Number(m[1]);
-  const mm = Number(m[2]);
-  return `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
-}
-function parseTimeToMinutes(hhmm) {
-  const normalized = normalizeTimeTo24h(hhmm);
-  if (!normalized) return NaN;
-  const [hhStr, mmStr] = normalized.split(":");
-  return Number(hhStr) * 60 + Number(mmStr);
-}
-function formatMinutesToHHMM(totalMinutes) {
-  const hh = Math.floor(totalMinutes / 60);
-  const mm = totalMinutes % 60;
-  return `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
-}
-function formatTime12h(hhmm) {
-  const total = parseTimeToMinutes(hhmm);
-  if (!Number.isFinite(total)) return hhmm;
-  const hh24 = Math.floor(total / 60) % 24;
-  const mm = total % 60;
-  const meridiem = hh24 >= 12 ? "PM" : "AM";
-  const hh12 = hh24 % 12 === 0 ? 12 : hh24 % 12;
-  return `${String(hh12).padStart(2, "0")}:${String(mm).padStart(2, "0")} ${meridiem}`;
-}
-function formatSlotRange12h(startHHMM, endHHMM) {
-  return `${formatTime12h(startHHMM)} - ${formatTime12h(endHHMM)}`;
-}
-function formatDateTime12hIST(input) {
-  if (!input) return "\u2014";
-  if (typeof input === "string") {
-    const trimmed = input.trim();
-    const preformatted = /^(\d{2}\/\d{2}\/\d{4}\s+\d{1,2}:\d{2}\s+(?:AM|PM))(?:\s+IST)?$/i.exec(
-      trimmed
-    );
-    if (preformatted) {
-      return `${preformatted[1].replace(/\b(am|pm)\b/i, (m) => m.toUpperCase())} IST`;
-    }
-  }
-  const date = typeof input === "string" ? new Date(input) : input;
-  if (Number.isNaN(date.getTime())) return String(input);
-  try {
-    const parts = new Intl.DateTimeFormat("en-GB", {
-      timeZone: "Asia/Kolkata",
-      day: "2-digit",
-      month: "2-digit",
-      year: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-      hour12: false
-    }).formatToParts(date);
-    const day = parts.find((p) => p.type === "day")?.value ?? "01";
-    const month = parts.find((p) => p.type === "month")?.value ?? "01";
-    const year = parts.find((p) => p.type === "year")?.value ?? "2026";
-    let hh = Number(parts.find((p) => p.type === "hour")?.value ?? 0);
-    const mm = Number(parts.find((p) => p.type === "minute")?.value ?? 0);
-    if (hh === 24) hh = 0;
-    const time12 = formatTime12h(`${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`);
-    return `${day}/${month}/${year} ${time12} IST`;
-  } catch {
-    const ist = new Date(date.getTime() + 330 * 60 * 1e3);
-    const day = String(ist.getUTCDate()).padStart(2, "0");
-    const month = String(ist.getUTCMonth() + 1).padStart(2, "0");
-    const year = ist.getUTCFullYear();
-    const time12 = formatTime12h(
-      `${String(ist.getUTCHours()).padStart(2, "0")}:${String(ist.getUTCMinutes()).padStart(2, "0")}`
-    );
-    return `${day}/${month}/${year} ${time12} IST`;
-  }
-}
-function createSeededWbOfficialHolidays(actor = "SYSTEM") {
-  const now = "2026-01-01T00:00:00.000Z";
-  const list = [
-    // 2026 West Bengal Official Holidays
-    ["2026-01-12", "Swami Vivekananda Jayanti (WB)"],
-    ["2026-01-23", "Netaji Subhas Chandra Bose Jayanti & Saraswati Puja (WB)"],
-    ["2026-01-26", "Republic Day"],
-    ["2026-03-03", "Doljatra (Holi - WB)"],
-    ["2026-03-21", "Eid-ul-Fitr"],
-    ["2026-04-03", "Good Friday"],
-    ["2026-04-14", "Dr. B.R. Ambedkar Jayanti"],
-    ["2026-04-15", "Bengali New Year (Poila Boishakh - WB)"],
-    ["2026-05-01", "May Day & Buddha Purnima"],
-    ["2026-05-09", "Rabindra Jayanti (WB)"],
-    ["2026-05-28", "Eid-uz-Zoha (Bakrid)"],
-    ["2026-06-26", "Muharram"],
-    ["2026-08-15", "Independence Day"],
-    ["2026-10-02", "Mahatma Gandhi Jayanti"],
-    ["2026-10-18", "Durga Puja - Maha Saptami (WB)"],
-    ["2026-10-19", "Durga Puja - Maha Ashtami (WB)"],
-    ["2026-10-20", "Durga Puja - Maha Navami (WB)"],
-    ["2026-10-21", "Durga Puja - Vijaya Dashami (WB)"],
-    ["2026-10-25", "Lakshmi Puja (WB)"],
-    ["2026-11-08", "Kali Puja / Diwali (WB)"],
-    ["2026-11-15", "Chhath Puja & Birsa Munda Jayanti (WB)"],
-    ["2026-11-24", "Guru Nanak Jayanti"],
-    ["2026-12-25", "Christmas Day"],
-    // 2027 West Bengal Official Holidays
-    ["2027-01-12", "Swami Vivekananda Jayanti (WB)"],
-    ["2027-01-23", "Netaji Subhas Chandra Bose Jayanti (WB)"],
-    ["2027-01-26", "Republic Day"],
-    ["2027-02-11", "Saraswati Puja (WB)"],
-    ["2027-03-10", "Eid-ul-Fitr"],
-    ["2027-03-22", "Doljatra (Holi - WB)"],
-    ["2027-03-26", "Good Friday"],
-    ["2027-04-14", "Dr. B.R. Ambedkar Jayanti"],
-    ["2027-04-15", "Bengali New Year (Poila Boishakh - WB)"],
-    ["2027-05-01", "May Day"],
-    ["2027-05-09", "Rabindra Jayanti (WB)"],
-    ["2027-05-17", "Eid-uz-Zoha (Bakrid)"],
-    ["2027-08-15", "Independence Day"],
-    ["2027-10-02", "Mahatma Gandhi Jayanti"],
-    ["2027-10-07", "Durga Puja - Maha Saptami (WB)"],
-    ["2027-10-08", "Durga Puja - Maha Ashtami (WB)"],
-    ["2027-10-09", "Durga Puja - Maha Navami (WB)"],
-    ["2027-10-10", "Durga Puja - Vijaya Dashami (WB)"],
-    ["2027-10-29", "Kali Puja / Diwali (WB)"],
-    ["2027-12-25", "Christmas Day"]
-  ];
-  return list.map(([date, name]) => ({
-    holidayId: `HOL-WB-${date}`,
-    date,
-    name,
-    type: "OFFICIAL_WB",
-    isClosed: true,
-    createdBy: actor,
-    createdAt: now,
-    updatedAt: now
-  }));
-}
-function generateOperatingDaySlots(params) {
-  const startMin = parseTimeToMinutes(params.startTime);
-  const endMin = parseTimeToMinutes(params.endTime);
-  const dur = Math.max(5, Math.min(240, Math.round(Number(params.slotDurationMinutes) || 10)));
-  if (!Number.isFinite(startMin) || !Number.isFinite(endMin) || endMin <= startMin) {
-    return [];
-  }
-  const lunchEnabled = params.lunchBreakEnabled !== false;
-  const lunchStart = lunchEnabled ? parseTimeToMinutes(params.lunchStartTime || DEFAULT_LUNCH_START_TIME) : NaN;
-  const lunchEnd = lunchEnabled ? parseTimeToMinutes(params.lunchEndTime || DEFAULT_LUNCH_END_TIME) : NaN;
-  const hasValidLunch = lunchEnabled && Number.isFinite(lunchStart) && Number.isFinite(lunchEnd) && lunchEnd > lunchStart;
-  const slots = [];
-  let cursor = startMin;
-  while (cursor + dur <= endMin) {
-    const slotEnd = cursor + dur;
-    if (hasValidLunch && cursor < lunchEnd && slotEnd > lunchStart) {
-      cursor = Math.max(cursor + 1, lunchEnd);
-      continue;
-    }
-    const sStr = formatMinutesToHHMM(cursor);
-    const eStr = formatMinutesToHHMM(slotEnd);
-    const session = cursor < 12 * 60 ? "MORNING" : cursor >= 17 * 60 ? "EVENING" : "AFTERNOON";
-    slots.push({
-      slotStartTime: sStr,
-      slotEndTime: eStr,
-      label: formatSlotRange12h(sStr, eStr),
-      session
-    });
-    cursor = slotEnd;
-  }
-  return slots;
-}
-var MAX_AUTO_EXTEND_END_MINUTES = 23 * 60 + 45;
-var MAX_CUSTOMERS_PER_SLOT = 20;
-function resolveSlotCapMode(raw) {
-  if (raw === "AUTO_EXTEND_HOURS" || raw === "AUTO_PARALLEL_CAPACITY") {
-    return raw;
-  }
-  return "FIXED_HOURS";
-}
-function resolveDailyCapSlotPlan(params) {
-  const mode = resolveSlotCapMode(params.slotCapMode);
-  const baseMaxPerSlot = Math.max(
-    1,
-    Math.min(MAX_CUSTOMERS_PER_SLOT, Math.round(Number(params.maxCustomersPerSlot) || 1))
-  );
-  const targetDailyCap = Math.max(1, Math.trunc(Number(params.dailyCapacity) || 1));
-  const dur = Math.max(5, Math.min(240, Math.round(Number(params.slotDurationMinutes) || DEFAULT_SLOT_DURATION_MINUTES)));
-  const baseSlots = generateOperatingDaySlots({
-    startTime: params.startTime,
-    endTime: params.endTime,
-    slotDurationMinutes: dur,
-    lunchBreakEnabled: params.lunchBreakEnabled,
-    lunchStartTime: params.lunchStartTime,
-    lunchEndTime: params.lunchEndTime
-  });
-  let rawSlots = baseSlots;
-  let effectiveEndTime = normalizeTimeTo24h(params.endTime) || params.endTime;
-  let effectiveMaxCustomersPerSlot = baseMaxPerSlot;
-  const baseSupply = baseSlots.length * baseMaxPerSlot;
-  if (mode === "AUTO_PARALLEL_CAPACITY" && baseSlots.length > 0 && targetDailyCap > baseSupply) {
-    effectiveMaxCustomersPerSlot = Math.max(
-      baseMaxPerSlot,
-      Math.min(MAX_CUSTOMERS_PER_SLOT, Math.ceil(targetDailyCap / baseSlots.length))
-    );
-  } else if (mode === "AUTO_EXTEND_HOURS" && targetDailyCap > baseSupply) {
-    const startMin = parseTimeToMinutes(params.startTime);
-    const baseEndMin = parseTimeToMinutes(params.endTime);
-    if (Number.isFinite(startMin) && Number.isFinite(baseEndMin) && baseEndMin > startMin) {
-      const lunchEnabled = params.lunchBreakEnabled !== false;
-      const lunchStart = lunchEnabled ? parseTimeToMinutes(params.lunchStartTime || DEFAULT_LUNCH_START_TIME) : NaN;
-      const lunchEnd = lunchEnabled ? parseTimeToMinutes(params.lunchEndTime || DEFAULT_LUNCH_END_TIME) : NaN;
-      const hasValidLunch = lunchEnabled && Number.isFinite(lunchStart) && Number.isFinite(lunchEnd) && lunchEnd > lunchStart;
-      const extended = [...baseSlots];
-      const lastBaseEnd = baseSlots.length > 0 ? parseTimeToMinutes(baseSlots[baseSlots.length - 1].slotEndTime) : baseEndMin;
-      let cursor = Number.isFinite(lastBaseEnd) ? Math.max(lastBaseEnd, baseEndMin) : baseEndMin;
-      while (extended.length * baseMaxPerSlot < targetDailyCap && cursor + dur <= MAX_AUTO_EXTEND_END_MINUTES) {
-        const slotEnd = cursor + dur;
-        if (hasValidLunch && cursor < lunchEnd && slotEnd > lunchStart) {
-          cursor = Math.max(cursor + 1, lunchEnd);
-          continue;
-        }
-        const sStr = formatMinutesToHHMM(cursor);
-        const eStr = formatMinutesToHHMM(slotEnd);
-        const session = cursor < 12 * 60 ? "MORNING" : cursor >= 17 * 60 ? "EVENING" : "AFTERNOON";
-        extended.push({
-          slotStartTime: sStr,
-          slotEndTime: eStr,
-          label: formatSlotRange12h(sStr, eStr),
-          session
-        });
-        cursor = slotEnd;
-      }
-      rawSlots = extended;
-      if (extended.length > baseSlots.length) {
-        effectiveEndTime = extended[extended.length - 1].slotEndTime;
-      }
-    }
-  }
-  const slotUnitCapacity = rawSlots.length * effectiveMaxCustomersPerSlot;
-  return {
-    slotCapMode: mode,
-    baseSlots,
-    rawSlots,
-    baseSlotCount: baseSlots.length,
-    totalSlotCount: rawSlots.length,
-    extendedSlotsAdded: Math.max(0, rawSlots.length - baseSlots.length),
-    effectiveEndTime,
-    effectiveMaxCustomersPerSlot,
-    slotUnitCapacity,
-    shortfallUnits: Math.max(0, targetDailyCap - slotUnitCapacity)
-  };
-}
-function formatIsoDateDdMmYyyy(isoDate) {
-  const raw = String(isoDate || "").trim();
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
-  if (!match) return raw || "\u2014";
-  return `${match[3]}/${match[2]}/${match[1]}`;
-}
-function buildFollowUpSlotKey(dateIso, slotStartTime) {
-  const cleanDate = String(dateIso || "").trim();
-  const normalized = normalizeTimeTo24h(slotStartTime) || String(slotStartTime || "").trim();
-  return `${cleanDate}::${normalized}`;
-}
-function parseFollowUpSlotKey(rawKey2) {
-  const raw = String(rawKey2 || "").trim();
-  if (!raw) return null;
-  const match = /^(\d{4}-\d{2}-\d{2})(?:::|\||_)(\d{1,2}:\d{2}(?:\s*(?:AM|PM))?)$/i.exec(raw);
-  if (!match) return null;
-  const normalized = normalizeTimeTo24h(match[2]);
-  if (!normalized) return null;
-  return {
-    date: match[1],
-    slotStartTime: normalized
-  };
-}
-var DEFAULT_MAX_SERVICES_PER_APPOINTMENT = 4;
-var MIN_SERVICES_PER_APPOINTMENT = 1;
-var MAX_SERVICES_PER_APPOINTMENT = 20;
-var INACTIVE_APPOINTMENT_STATUSES = /* @__PURE__ */ new Set(["Cancelled", "Rescheduled"]);
-function clampMaxServicesPerAppointment(raw, fallback = DEFAULT_MAX_SERVICES_PER_APPOINTMENT) {
-  const num = Number(raw);
-  if (!Number.isFinite(num)) return fallback;
-  return Math.max(
-    MIN_SERVICES_PER_APPOINTMENT,
-    Math.min(MAX_SERVICES_PER_APPOINTMENT, Math.trunc(num))
-  );
-}
-function resolveMaxServicesPerAppointment(settings) {
-  return clampMaxServicesPerAppointment(
-    settings?.maxServicesPerAppointment,
-    DEFAULT_MAX_SERVICES_PER_APPOINTMENT
-  );
-}
-function resolvePublicSlotsRequireOtp(settings) {
-  return settings?.publicSlotsRequireOtp !== false;
-}
-function resolveBaseSlotMinutes(settings) {
-  return Math.max(
-    5,
-    Math.min(120, Math.round(Number(settings?.slotDurationMinutes) || DEFAULT_SLOT_DURATION_MINUTES))
-  );
-}
-function resolveServiceDurationMinutes(serviceId, settings) {
-  const baseSlotMinutes = resolveBaseSlotMinutes(settings);
-  if (!serviceId) return baseSlotMinutes;
-  const perSvc = settings?.perServiceSettings?.[serviceId];
-  const rawDur = Number(perSvc?.slotDurationMinutes);
-  if (Number.isFinite(rawDur) && rawDur > 0) {
-    return Math.max(5, Math.min(240, Math.round(rawDur)));
-  }
-  return baseSlotMinutes;
-}
-function calculateCapacityUnits(durationMinutes, baseSlotMinutes) {
-  const base = Math.max(5, Math.round(Number(baseSlotMinutes) || DEFAULT_SLOT_DURATION_MINUTES));
-  const dur = Math.max(1, Math.round(Number(durationMinutes) || base));
-  return Math.max(1, Math.ceil(dur / base));
-}
-function mapParentStatusToServiceItemStatus(parentStatus) {
-  if (parentStatus === "Cancelled") return "Cancelled";
-  if (parentStatus === "Completed") return "Completed";
-  if (parentStatus === "In Progress" || parentStatus === "Serving") return "In Progress";
-  return "Pending";
-}
-function synthesizeAppointmentServiceItems(record, settings) {
-  if (Array.isArray(record.serviceItems) && record.serviceItems.length > 0) {
-    return record.serviceItems;
-  }
-  const durationSnapshot = typeof record.totalDurationMinutes === "number" && Number.isFinite(record.totalDurationMinutes) && record.totalDurationMinutes > 0 ? Math.round(record.totalDurationMinutes) : typeof record.slotDurationMinutes === "number" && Number.isFinite(record.slotDurationMinutes) && record.slotDurationMinutes > 0 ? Math.round(record.slotDurationMinutes) : resolveServiceDurationMinutes(record.serviceId, settings);
-  return [
-    {
-      itemId: "item-1",
-      serviceId: String(record.serviceId || ""),
-      serviceCode: String(record.serviceCode || ""),
-      serviceName: String(record.serviceName || ""),
-      categoryName: String(record.categoryName || ""),
-      feeSnapshot: Number(record.estimatedCharge || 0),
-      durationSnapshot,
-      capacityUnits: 1,
-      serviceStatus: mapParentStatusToServiceItemStatus(record.status)
-    }
-  ];
-}
-function getAppointmentCapacityUnits(record) {
-  if (record.status && INACTIVE_APPOINTMENT_STATUSES.has(record.status)) {
-    return 0;
-  }
-  if (Array.isArray(record.serviceItems) && record.serviceItems.length > 0) {
-    const activeItems = record.serviceItems.filter(
-      (item) => item && item.serviceStatus !== "Cancelled"
-    );
-    if (activeItems.length === 0) return 0;
-    return activeItems.reduce(
-      (sum, item) => sum + Math.max(1, Math.trunc(Number(item.capacityUnits) || 1)),
-      0
-    );
-  }
-  if (typeof record.totalCapacityUnits === "number" && Number.isFinite(record.totalCapacityUnits) && record.totalCapacityUnits > 0) {
-    return Math.trunc(record.totalCapacityUnits);
-  }
-  return 1;
-}
-function calculateDayBookedUnits(appointments, dateStr, excludeAppointmentId) {
-  let total = 0;
-  for (const a of appointments) {
-    if (!a || a.appointmentDate !== dateStr) continue;
-    if (excludeAppointmentId && a.appointmentId === excludeAppointmentId) continue;
-    total += getAppointmentCapacityUnits(a);
-  }
-  return total;
-}
-function formatCapacityConflictMessage(params) {
-  const used = Math.max(0, Math.trunc(Number(params.used) || 0));
-  const max = Math.max(1, Math.trunc(Number(params.max) || 1));
-  const required = Math.max(1, Math.trunc(Number(params.required) || 1));
-  const remaining = Math.max(0, max - used);
-  if (used >= max) {
-    return `${params.scopeLabel} is full (${used}/${max} booked, 0 remaining).`;
-  }
-  return `${params.scopeLabel} does not have enough capacity (${used}/${max} booked, ${remaining} remaining, ${required} required).`;
-}
-function buildContiguousSlotAllocations(params) {
-  const normalizedStart = normalizeTimeTo24h(params.startTime) || String(params.startTime || "").trim();
-  const units = Math.max(0, Math.trunc(Number(params.totalUnits) || 0));
-  if (!normalizedStart || units <= 0) return [];
-  if (units === 1) {
-    return [{ slotStartTime: normalizedStart, units: 1 }];
-  }
-  const slotList = Array.isArray(params.slots) ? params.slots : [];
-  if (slotList.length > 0) {
-    const startIdx = slotList.findIndex(
-      (s2) => (normalizeTimeTo24h(s2.slotStartTime) || s2.slotStartTime) === normalizedStart
-    );
-    if (startIdx >= 0) {
-      let contiguous = true;
-      const matched = [];
-      for (let offset = 0; offset < units; offset += 1) {
-        const current = slotList[startIdx + offset];
-        if (!current) {
-          contiguous = false;
-          break;
-        }
-        if (offset > 0) {
-          const prev = slotList[startIdx + offset - 1];
-          if (prev.slotEndTime !== current.slotStartTime) {
-            contiguous = false;
-            break;
-          }
-        }
-        matched.push({
-          slotStartTime: normalizeTimeTo24h(current.slotStartTime) || current.slotStartTime,
-          units: 1
-        });
-      }
-      if (contiguous && matched.length === units) {
-        return matched;
-      }
-    }
-  }
-  const startMin = parseTimeToMinutes(normalizedStart);
-  const stepMin = Math.max(
-    5,
-    Math.round(Number(params.baseSlotMinutes) || DEFAULT_SLOT_DURATION_MINUTES)
-  );
-  if (!Number.isFinite(startMin)) {
-    return [{ slotStartTime: normalizedStart, units }];
-  }
-  const allocations = [];
-  for (let offset = 0; offset < units; offset += 1) {
-    allocations.push({
-      slotStartTime: formatMinutesToHHMM(startMin + offset * stepMin),
-      units: 1
-    });
-  }
-  return allocations;
-}
-function deriveReservedSlots(allocations) {
-  const out = [];
-  const seen = /* @__PURE__ */ new Set();
-  for (const alloc of allocations) {
-    const key = normalizeTimeTo24h(alloc.slotStartTime) || String(alloc.slotStartTime || "").trim();
-    if (!key || seen.has(key)) continue;
-    seen.add(key);
-    out.push(key);
-  }
-  return out;
-}
-function getAppointmentSlotAllocations(record, baseSlotMinutes, slots) {
-  const units = getAppointmentCapacityUnits(record);
-  if (units <= 0) return [];
-  if (Array.isArray(record.reservedSlots) && record.reservedSlots.length === units) {
-    const normalized = record.reservedSlots.map((s2) => normalizeTimeTo24h(String(s2 || ""))).filter((s2) => Boolean(s2));
-    const unique = Array.from(new Set(normalized));
-    if (unique.length === units) {
-      return unique.map((slotStartTime) => ({ slotStartTime, units: 1 }));
-    }
-  }
-  const startTime = String(record.slotStartTime || "").trim();
-  if (!startTime) return [];
-  return buildContiguousSlotAllocations({
-    startTime,
-    totalUnits: units,
-    baseSlotMinutes,
-    slots
-  });
-}
-function validateAppointmentSlotSelection(params) {
-  const { dayInfo } = params;
-  const allowPastSlotOverride = Boolean(params.allowPastSlotOverride);
-  let usedPastSlotOverride = false;
-  const requiredUnits = Math.max(1, Math.trunc(Number(params.requiredUnits) || 1));
-  const baseSlotMinutes = Math.max(
-    5,
-    Math.round(Number(params.baseSlotMinutes || dayInfo.slotDurationMinutes) || DEFAULT_SLOT_DURATION_MINUTES)
-  );
-  const requiredDurationMinutes = Math.max(
-    5,
-    Math.round(Number(params.requiredDurationMinutes) || requiredUnits * baseSlotMinutes)
-  );
-  const normalizedSlot = normalizeTimeTo24h(params.slotStartTime) || String(params.slotStartTime || "").trim();
-  const formattedDate = formatIsoDateDdMmYyyy(dayInfo.date);
-  if (dayInfo.bookingEnabled === false) {
-    return {
-      ok: false,
-      code: "BOOKING_DISABLED",
-      statusCode: 400,
-      message: params.serviceLabel ? `Appointment booking is currently disabled for ${params.serviceLabel}.` : "Appointment booking is currently disabled."
-    };
-  }
-  if (dayInfo.isPastDate) {
-    if (!allowPastSlotOverride) {
-      return {
-        ok: false,
-        code: "PAST_DATE",
-        statusCode: 400,
-        message: "Cannot book appointments for past dates."
-      };
-    }
-    usedPastSlotOverride = true;
-  }
-  if (dayInfo.isWorkingDay === false || dayInfo.isClosed) {
-    return {
-      ok: false,
-      code: "DAY_CLOSED",
-      statusCode: 400,
-      message: "Appointments are not available on this holiday. Please select another working day."
-    };
-  }
-  if (dayInfo.isWithinWindow === false && !(allowPastSlotOverride && dayInfo.isPastDate)) {
-    const maxDays = Math.max(1, Math.trunc(Number(params.effectiveAdvanceDays) || 14));
-    return {
-      ok: false,
-      code: "OUTSIDE_WINDOW",
-      statusCode: 400,
-      message: `Appointments can only be booked up to ${maxDays} days in advance.`
-    };
-  }
-  const slotIndex = dayInfo.slots.findIndex(
-    (s2) => (normalizeTimeTo24h(s2.slotStartTime) || s2.slotStartTime) === normalizedSlot
-  );
-  if (slotIndex < 0) {
-    const slotMinVal = parseTimeToMinutes(normalizedSlot);
-    const lStart = parseTimeToMinutes(String(dayInfo.lunchStartTime || ""));
-    const lEnd = parseTimeToMinutes(String(dayInfo.lunchEndTime || ""));
-    if (dayInfo.lunchBreakEnabled && Number.isFinite(slotMinVal) && Number.isFinite(lStart) && Number.isFinite(lEnd) && slotMinVal >= lStart && slotMinVal < lEnd) {
-      return {
-        ok: false,
-        code: "LUNCH_BREAK",
-        statusCode: 400,
-        message: `Appointments cannot be booked during the lunch break (${dayInfo.lunchStartTimeDisplay || dayInfo.lunchStartTime} - ${dayInfo.lunchEndTimeDisplay || dayInfo.lunchEndTime}).`
-      };
-    }
-    return {
-      ok: false,
-      code: "SLOT_NOT_FOUND",
-      statusCode: 400,
-      message: "Selected time slot does not exist on center schedule."
-    };
-  }
-  const startSlot = dayInfo.slots[slotIndex];
-  if (startSlot.status === "PAST") {
-    if (!allowPastSlotOverride) {
-      return {
-        ok: false,
-        code: "SLOT_PAST",
-        statusCode: 400,
-        message: "Selected time slot has already passed or is within the minimum advance booking cutoff. Choose an upcoming slot."
-      };
-    }
-    usedPastSlotOverride = true;
-  }
-  if (startSlot.status === "CLOSED") {
-    return {
-      ok: false,
-      code: "DAY_CLOSED",
-      statusCode: 400,
-      message: "Selected time slot is closed for booking."
-    };
-  }
-  const dayMax = Math.max(1, Math.trunc(Number(dayInfo.dailyCapacity) || 1));
-  const dayUsed = Math.max(
-    0,
-    Math.trunc(
-      Number.isFinite(Number(dayInfo.bookedCount)) ? Number(dayInfo.bookedCount) : dayMax - Number(dayInfo.remainingCapacity || 0)
-    )
-  );
-  const dayRemaining = Math.max(0, dayMax - dayUsed);
-  if (dayRemaining < requiredUnits) {
-    return {
-      ok: false,
-      code: "DAY_FULL",
-      statusCode: 409,
-      message: formatCapacityConflictMessage({
-        scopeLabel: `Daily capacity for ${formattedDate}`,
-        used: dayUsed,
-        max: dayMax,
-        required: requiredUnits
-      })
-    };
-  }
-  const defaultSlotMax = Math.max(1, Math.trunc(Number(dayInfo.maxCustomersPerSlot) || 1));
-  const slotAllocations = [];
-  for (let offset = 0; offset < requiredUnits; offset += 1) {
-    const check2 = dayInfo.slots[slotIndex + offset];
-    if (!check2) {
-      return {
-        ok: false,
-        code: "CONTIGUOUS_UNAVAILABLE",
-        statusCode: 409,
-        message: `Selected time slot cannot fit ${requiredDurationMinutes} continuous minutes (${requiredUnits} unit${requiredUnits === 1 ? "" : "s"}) before closing time. Please pick an earlier slot.`
-      };
-    }
-    if (offset > 0) {
-      const prev = dayInfo.slots[slotIndex + offset - 1];
-      if (prev.slotEndTime !== check2.slotStartTime) {
-        return {
-          ok: false,
-          code: "CONTIGUOUS_UNAVAILABLE",
-          statusCode: 409,
-          message: `Selected time slot cannot fit ${requiredDurationMinutes} continuous minutes (${requiredUnits} unit${requiredUnits === 1 ? "" : "s"}) without crossing a break. Please pick another slot.`
-        };
-      }
-    }
-    const rawStatus = check2.baseSlotStatus ?? check2.status;
-    if (rawStatus === "CLOSED") {
-      return {
-        ok: false,
-        code: "CONTIGUOUS_UNAVAILABLE",
-        statusCode: 409,
-        message: `Selected time slot cannot fit ${requiredDurationMinutes} continuous minutes (${requiredUnits} unit${requiredUnits === 1 ? "" : "s"}) because ${formatTime12h(check2.slotStartTime)} IST is closed.`
-      };
-    }
-    if (rawStatus === "PAST") {
-      if (!allowPastSlotOverride) {
-        return {
-          ok: false,
-          code: "CONTIGUOUS_UNAVAILABLE",
-          statusCode: 409,
-          message: `Selected time slot cannot fit ${requiredDurationMinutes} continuous minutes (${requiredUnits} unit${requiredUnits === 1 ? "" : "s"}) because ${formatTime12h(check2.slotStartTime)} IST is unavailable.`
-        };
-      }
-      usedPastSlotOverride = true;
-    }
-    const slotMax = Math.max(1, Math.trunc(Number(check2.maxCustomersPerSlot || defaultSlotMax)));
-    const slotUsed = Math.max(0, Math.trunc(Number(check2.bookedCount || 0)));
-    if (slotUsed + 1 > slotMax) {
-      const label = formatTime12h(check2.slotStartTime);
-      return {
-        ok: false,
-        code: "SLOT_FULL",
-        statusCode: 409,
-        message: formatCapacityConflictMessage({
-          scopeLabel: offset === 0 ? `Selected slot (${label} IST)` : `Required consecutive slot (${label} IST)`,
-          used: slotUsed,
-          max: slotMax,
-          required: 1
-        })
-      };
-    }
-    slotAllocations.push({
-      slotStartTime: normalizeTimeTo24h(check2.slotStartTime) || check2.slotStartTime,
-      units: 1
-    });
-  }
-  const startMin = parseTimeToMinutes(startSlot.slotStartTime);
-  const lastAllocSlot = dayInfo.slots[slotIndex + requiredUnits - 1];
-  const bookingEndTime = lastAllocSlot?.slotEndTime || (Number.isFinite(startMin) ? formatMinutesToHHMM(startMin + requiredUnits * baseSlotMinutes) : startSlot.slotEndTime);
-  return {
-    ok: true,
-    slotIndex,
-    slot: startSlot,
-    bookingEndTime,
-    requiredDurationMinutes,
-    requiredUnits,
-    slotAllocations,
-    ...usedPastSlotOverride ? { usedPastSlotOverride: true } : {}
-  };
-}
-
 // server/erpStore.ts
 var DEFAULT_CONSENT_DEFINITIONS = [
   { category: "SMS_CONSENT", label: "SMS Message Consent" },
@@ -40769,6 +40930,7 @@ var ErpStore = class {
       updatedAt: "2026-11-16T09:00:00.000Z",
       updatedBy: "MC2627110001"
     };
+    this.appointmentBlackouts = [];
     this.appointmentTokenSequences = {};
     this.appointmentMutex = Promise.resolve();
     this.rewardCampaignSettings = createDefaultRewardCampaignSettings();
@@ -41322,6 +41484,7 @@ var ErpStore = class {
       deletedApplicationNos: Array.from(this.deletedApplicationNos),
       appointments: this.appointments,
       appointmentSettings: this.appointmentSettings,
+      appointmentBlackouts: this.appointmentBlackouts,
       appointmentTokenSequences: { ...this.appointmentTokenSequences },
       rewardCampaignSettings: this.rewardCampaignSettings,
       scratchCards: this.scratchCards,
@@ -41525,6 +41688,11 @@ var ErpStore = class {
         holidays: Array.isArray(snapshot.appointmentSettings.holidays) && snapshot.appointmentSettings.holidays.length > 0 ? snapshot.appointmentSettings.holidays : this.appointmentSettings.holidays,
         perServiceSettings: snapshot.appointmentSettings.perServiceSettings && typeof snapshot.appointmentSettings.perServiceSettings === "object" ? snapshot.appointmentSettings.perServiceSettings : this.appointmentSettings.perServiceSettings
       };
+    }
+    if (Array.isArray(snapshot.appointmentBlackouts)) {
+      this.appointmentBlackouts = snapshot.appointmentBlackouts.filter(
+        (b) => Boolean(b && typeof b === "object" && typeof b.id === "string" && typeof b.date === "string")
+      );
     }
     if (snapshot.rewardCampaignSettings && typeof snapshot.rewardCampaignSettings === "object") {
       this.rewardCampaignSettings = {
@@ -45212,6 +45380,111 @@ async function syncAppointmentSettingsToFirebase(settings) {
     );
   } catch (err) {
     throw formatAdminFirestoreError("settings/appointmentSettings", err);
+  }
+}
+function normalizeFirestoreTimestampToIso(raw) {
+  if (!raw) return (/* @__PURE__ */ new Date()).toISOString();
+  if (typeof raw === "string") return raw;
+  if (raw instanceof Date) return raw.toISOString();
+  if (typeof raw === "object" && raw !== null && "toDate" in raw && typeof raw.toDate === "function") {
+    try {
+      return raw.toDate().toISOString();
+    } catch {
+      return (/* @__PURE__ */ new Date()).toISOString();
+    }
+  }
+  return (/* @__PURE__ */ new Date()).toISOString();
+}
+function mapBlackoutDoc(id, data) {
+  return {
+    id,
+    date: String(data.date || "").trim(),
+    blockType: data.blockType === "FULL_DAY" ? "FULL_DAY" : "PARTIAL_DAY",
+    ...data.startTime ? { startTime: String(data.startTime).trim() } : {},
+    ...data.endTime ? { endTime: String(data.endTime).trim() } : {},
+    ...data.reason ? { reason: String(data.reason).trim() } : {},
+    isActive: data.isActive !== false,
+    createdBy: String(data.createdBy || "Admin").trim(),
+    createdAt: normalizeFirestoreTimestampToIso(data.createdAt)
+  };
+}
+async function syncAppointmentBlackoutToFirebase(blackout) {
+  if (!blackout || !blackout.id || isTestRuntimeWithoutEmulator()) return;
+  const firestore = await requireAdminFirestore("appointment blackout write");
+  const createdDate = blackout.createdAt ? new Date(blackout.createdAt) : /* @__PURE__ */ new Date();
+  const safeTimestamp = Number.isNaN(createdDate.getTime()) ? /* @__PURE__ */ new Date() : createdDate;
+  try {
+    await firestore.collection(APPOINTMENT_BLACKOUTS_COLLECTION).doc(blackout.id).set(
+      stripUndefinedDeep({
+        id: blackout.id,
+        date: blackout.date,
+        blockType: blackout.blockType,
+        ...blackout.blockType === "PARTIAL_DAY" ? { startTime: blackout.startTime, endTime: blackout.endTime } : {},
+        ...blackout.reason ? { reason: blackout.reason } : {},
+        isActive: blackout.isActive !== false,
+        createdBy: blackout.createdBy,
+        createdAt: safeTimestamp
+      }),
+      { merge: true }
+    );
+  } catch (err) {
+    throw formatAdminFirestoreError(`${APPOINTMENT_BLACKOUTS_COLLECTION}/${blackout.id}`, err);
+  }
+}
+async function deleteAppointmentBlackoutFromFirebase(id) {
+  const cleanId = String(id || "").trim();
+  if (!cleanId || isTestRuntimeWithoutEmulator()) return;
+  const firestore = await requireAdminFirestore("appointment blackout delete");
+  try {
+    await firestore.collection(APPOINTMENT_BLACKOUTS_COLLECTION).doc(cleanId).delete();
+  } catch (err) {
+    throw formatAdminFirestoreError(`${APPOINTMENT_BLACKOUTS_COLLECTION}/${cleanId}`, err);
+  }
+}
+async function hydrateAppointmentBlackoutsFromFirebase(target) {
+  if (isTestRuntimeWithoutEmulator()) return;
+  await preloadFirebaseAdminModules();
+  const { enabled, firestore } = ensureFirebaseAdminInitialized();
+  if (!enabled || !firestore) return;
+  try {
+    const snap = await firestore.collection(APPOINTMENT_BLACKOUTS_COLLECTION).where("isActive", "==", true).limit(500).get();
+    const loaded = [];
+    snap.forEach((docSnap) => {
+      const raw = docSnap.data();
+      if (!raw || typeof raw !== "object") return;
+      const mapped = mapBlackoutDoc(docSnap.id, raw);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(mapped.date)) loaded.push(mapped);
+    });
+    if (loaded.length > 0 || snap.empty) {
+      target.appointmentBlackouts = sortBlackoutsChronologically(loaded);
+    }
+  } catch (err) {
+    console.error(
+      "[Firestore Appointment Blackouts Hydration Error]",
+      formatAdminFirestoreError(`${APPOINTMENT_BLACKOUTS_COLLECTION} hydrate`, err).message
+    );
+  }
+}
+async function fetchAppointmentBlackoutsForDateFromFirebase(dateStr) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr) || isTestRuntimeWithoutEmulator()) return null;
+  await preloadFirebaseAdminModules();
+  const { enabled, firestore } = ensureFirebaseAdminInitialized();
+  if (!enabled || !firestore) return null;
+  try {
+    const snap = await firestore.collection(APPOINTMENT_BLACKOUTS_COLLECTION).where("date", "==", dateStr).where("isActive", "==", true).limit(100).get();
+    const rows = [];
+    snap.forEach((docSnap) => {
+      const raw = docSnap.data();
+      if (!raw || typeof raw !== "object") return;
+      rows.push(mapBlackoutDoc(docSnap.id, raw));
+    });
+    return sortBlackoutsChronologically(rows);
+  } catch (err) {
+    console.error(
+      "[Firestore Appointment Blackouts Date Query Error]",
+      formatAdminFirestoreError(`${APPOINTMENT_BLACKOUTS_COLLECTION}?date=${dateStr}`, err).message
+    );
+    return null;
   }
 }
 var phase03IntegrationsInFlight = /* @__PURE__ */ new WeakMap();
@@ -84554,6 +84827,14 @@ var ANNAPURNA_SERVICE_CONFIG_NAME = "Annapurna Yojana Case Registration";
 var MAX_BUNDLED_SERVICES = 30;
 var MAX_FAMILY_MEMBER_COUNT = 25;
 var DEFAULT_BUNDLED_SLOT_UNIT_MINUTES = 15;
+var ANNAPURNA_REQUIRED_DOCUMENTS = [
+  "Self & Family Head Aadhaar Card",
+  "Ration Card",
+  "Voter Card",
+  "Latest Voter Slip",
+  "Registered Mobile Number",
+  "Valid Gmail ID"
+];
 function createDefaultAnnapurnaBundledServices() {
   return [
     { key: "rti_filing", label: "RTI Filing", minutes: 15, locked: true, active: true, order: 1 },
@@ -84606,11 +84887,14 @@ function normalizeBundledServices(items) {
     if (!isValidBundledServiceKey(key) || seen.has(key) || !label || !Number.isFinite(minutes) || minutes < 1) {
       continue;
     }
+    const rawFee = raw.fee !== void 0 && raw.fee !== null && raw.fee !== "" ? Number(raw.fee) : NaN;
+    const fee = Number.isFinite(rawFee) && rawFee >= 0 ? Math.round(rawFee * 100) / 100 : void 0;
     seen.add(key);
     normalized.push({
       key,
       label: label.slice(0, 120),
       minutes: Math.min(480, Math.max(1, minutes)),
+      ...fee !== void 0 ? { fee } : {},
       locked: Boolean(raw.locked),
       active: raw.active !== false,
       order: Number.isFinite(Number(raw.order)) ? Math.round(Number(raw.order)) : i + 1
@@ -84668,13 +84952,22 @@ function computeAnnapurnaBundleTotals(params) {
     if (optionalSet === null) return true;
     return optionalSet.has(item.key.toLowerCase());
   });
-  const appliedServices = appliedSource.map((item) => ({
-    key: item.key,
-    label: item.label,
-    minutes: Math.max(1, Math.round(Number(item.minutes || 1))),
-    locked: Boolean(item.locked),
-    order: item.order
-  }));
+  const appliedServices = appliedSource.map((item) => {
+    const rawFee = item.fee !== void 0 && item.fee !== null ? Number(item.fee) : NaN;
+    const fee = Number.isFinite(rawFee) && rawFee >= 0 ? Math.round(rawFee * 100) / 100 : void 0;
+    return {
+      key: item.key,
+      label: item.label,
+      minutes: Math.max(1, Math.round(Number(item.minutes || 1))),
+      ...fee !== void 0 ? { fee } : {},
+      locked: Boolean(item.locked),
+      order: item.order
+    };
+  });
+  const hasItemFees = appliedServices.some((item) => typeof item.fee === "number" && item.fee > 0);
+  const configuredFeeSum = Math.round(
+    appliedServices.reduce((sum, item) => sum + (typeof item.fee === "number" ? item.fee : 0), 0) * 100
+  ) / 100;
   const minutesPerPerson = appliedServices.reduce((sum, item) => sum + item.minutes, 0);
   const totalMinutes = minutesPerPerson * familyMemberCount;
   const totalTasks = appliedServices.length * familyMemberCount;
@@ -84691,7 +84984,9 @@ function computeAnnapurnaBundleTotals(params) {
     totalMinutes,
     totalSlots,
     totalTasks,
-    slotUnitMinutes
+    slotUnitMinutes,
+    configuredFeeSum,
+    hasItemFees
   };
 }
 function validateAnnapurnaBookingTotals(params) {
@@ -84793,12 +85088,18 @@ function validateAnnapurnaServiceConfigInput(input) {
     if (!Number.isFinite(minutes) || minutes < 1 || minutes > 480) {
       return { ok: false, error: `Service "${label}" minutes must be a whole number between 1 and 480.` };
     }
+    const rawFee = raw.fee !== void 0 && raw.fee !== null && raw.fee !== "" ? Number(raw.fee) : NaN;
+    if (raw.fee !== void 0 && raw.fee !== null && raw.fee !== "" && (!Number.isFinite(rawFee) || rawFee < 0 || rawFee > 1e6)) {
+      return { ok: false, error: `Service "${label}" fee must be a non-negative number.` };
+    }
+    const fee = Number.isFinite(rawFee) && rawFee >= 0 ? Math.round(rawFee * 100) / 100 : void 0;
     const order = Number.isFinite(Number(raw.order)) ? Math.round(Number(raw.order)) : i + 1;
     seenKeys.add(key);
     cleaned.push({
       key,
       label,
       minutes,
+      ...fee !== void 0 ? { fee } : {},
       locked: Boolean(raw.locked),
       active: raw.active !== false,
       order
@@ -91997,10 +92298,17 @@ function buildConfirmationSlip(record, p3) {
       signatureUrl: cp.signatureUrl
     },
     instructions: [
-      `Arrive 10 minutes before your scheduled time (${formatTime12h(record.slotStartTime)} IST / ${formatSlotRange12h(record.slotStartTime, record.slotEndTime)}).`,
+      MANDATORY_EARLY_ARRIVAL_NOTICE,
       "Carry original identity proof and supporting service documents.",
       `Present Appointment ID (${record.appointmentId}) or Token (${record.tokenNumber}) at the MUN COMPUTER counter.`
-    ]
+    ],
+    ...Array.isArray(record.appliedServices) && record.appliedServices.length > 0 || serviceItems.some(
+      (item) => isAnnapurnaServiceCandidate({
+        serviceId: item.serviceId,
+        serviceCode: item.serviceCode,
+        name: item.serviceName
+      })
+    ) ? { requiredDocuments: [...ANNAPURNA_REQUIRED_DOCUMENTS] } : {}
   };
 }
 function buildPublicConfirmationSlip(record, p3, options) {
@@ -92064,7 +92372,8 @@ function buildPublicConfirmationSlip(record, p3, options) {
     trackingTokenExpiresAt: record.trackingTokenExpiresAt || null,
     auditHistory: full.auditHistory,
     company: full.company,
-    instructions: full.instructions
+    instructions: full.instructions,
+    ...Array.isArray(full.requiredDocuments) ? { requiredDocuments: full.requiredDocuments } : {}
   };
 }
 function resolveEffectiveDaySchedule(settings, dateStr, serviceId) {
@@ -92279,12 +92588,17 @@ function generateSlotsForDate(erp, dateStr, now = /* @__PURE__ */ new Date(), se
       ...slotBookings[0] ? { appointmentId: slotBookings[0].appointmentId } : {}
     };
   });
+  const blackoutFiltered = filterSlotsWithBlackouts(slots, dateStr, erp.appointmentBlackouts);
+  const fullDayBlackout = blackoutFiltered.fullDayBlackout;
+  const effectiveIsClosed = eff.isClosed || Boolean(fullDayBlackout);
+  const effectiveClosedReason = fullDayBlackout ? formatBlackoutClosedMessage(fullDayBlackout) : eff.closedReason;
+  const effectiveSlots = fullDayBlackout ? [] : blackoutFiltered.slots;
   let nextAvailableWorkingDate = null;
   let nextAvailableSlot = null;
   if (includeNextLookup) {
-    const hasOpenToday = eff.bookingEnabled && eff.isWorkingDay && !eff.isClosed && isWithinWindow && remainingCapacity > 0 && slots.some((s2) => s2.status === "AVAILABLE");
+    const hasOpenToday = eff.bookingEnabled && eff.isWorkingDay && !effectiveIsClosed && isWithinWindow && remainingCapacity > 0 && effectiveSlots.some((s2) => s2.status === "AVAILABLE");
     if (hasOpenToday) {
-      const firstOpen = slots.find((s2) => s2.status === "AVAILABLE");
+      const firstOpen = effectiveSlots.find((s2) => s2.status === "AVAILABLE");
       nextAvailableWorkingDate = dateStr;
       nextAvailableSlot = firstOpen ? firstOpen.label : null;
     } else {
@@ -92303,11 +92617,14 @@ function generateSlotsForDate(erp, dateStr, now = /* @__PURE__ */ new Date(), se
   return {
     date: dateStr,
     isWorkingDay: eff.isWorkingDay,
-    isClosed: eff.isClosed,
+    isClosed: effectiveIsClosed,
     isHoliday: eff.isHoliday,
     isSpecialWorkingDay: eff.isSpecialWorkingDay,
-    closedReason: eff.closedReason,
+    isBlackoutClosed: Boolean(fullDayBlackout),
+    closedReason: effectiveClosedReason,
     holidayInfo: eff.holidayInfo,
+    blackoutInfo: fullDayBlackout,
+    partialBlackouts: blackoutFiltered.partialBlackouts,
     bookingEnabled: eff.bookingEnabled,
     isPastDate,
     isWithinWindow,
@@ -92329,14 +92646,14 @@ function generateSlotsForDate(erp, dateStr, now = /* @__PURE__ */ new Date(), se
     slotCapMode: eff.slotCapMode,
     baseSlotCount: eff.baseSlotCount,
     totalSlotCount: eff.totalSlotCount,
-    availableSlotsCount: slots.filter((s2) => s2.status === "AVAILABLE").length,
-    pastSlotsCount: slots.filter((s2) => s2.status === "PAST").length,
+    availableSlotsCount: effectiveSlots.filter((s2) => s2.status === "AVAILABLE").length,
+    pastSlotsCount: effectiveSlots.filter((s2) => s2.status === "PAST").length,
     extendedSlotsAdded: eff.extendedSlotsAdded,
     slotUnitCapacity: eff.slotUnitCapacity,
     shortfallUnits: eff.shortfallUnits,
     minAdvanceBookingMinutes: eff.minAdvanceBookingMinutes,
     ...includeNextLookup ? { nextAvailableWorkingDate, nextAvailableSlot } : {},
-    slots
+    slots: effectiveSlots
   };
 }
 function getNextAvailableDates(erp, startDate, now = /* @__PURE__ */ new Date(), serviceId, opts) {
@@ -92432,11 +92749,24 @@ async function generateAppointmentSlipPdfBuffer(record, p3, options) {
       { width: colW - 24 }
     );
     doc.font("Helvetica").fontSize(9.5).fillColor("#334155").text(slip.bookingSource, rightColX + 12, detailsTop + 40, { width: colW - 24 });
+    const appliedBundle = Array.isArray(slip.appliedServices) && slip.appliedServices.length > 0 ? slip.appliedServices : Array.isArray(record.appliedServices) && record.appliedServices.length > 0 ? record.appliedServices : null;
+    const hasAnnapurnaPdf = Boolean(appliedBundle && appliedBundle.length > 0) || serviceItems.some(
+      (item) => isAnnapurnaServiceCandidate({
+        serviceId: item.serviceId,
+        serviceCode: item.serviceCode,
+        name: item.serviceName
+      })
+    );
+    const pdfPaid = options?.paidAmount !== void 0 && Number.isFinite(options.paidAmount) ? Math.max(0, options.paidAmount) : void 0;
+    const pdfDue = options?.balanceDue !== void 0 && Number.isFinite(options.balanceDue) ? Math.max(0, options.balanceDue) : pdfPaid !== void 0 ? Math.max(0, totalFee - pdfPaid) : totalFee;
     const svcTop = detailsTop + boxH + 14;
     const rowH = 19;
-    const svcBoxH = 34 + Math.max(1, serviceItems.length) * rowH;
+    const bundleRowH = 13;
+    const bundleBlockH = appliedBundle ? 20 + appliedBundle.length * bundleRowH : 0;
+    const totalsBlockH = pdfPaid !== void 0 ? 44 : 30;
+    const svcBoxH = 34 + Math.max(1, serviceItems.length) * rowH + bundleBlockH + totalsBlockH;
     doc.roundedRect(40, svcTop, 515, svcBoxH, 5).strokeColor("#cbd5e1").lineWidth(0.8).stroke();
-    doc.font("Helvetica-Bold").fontSize(9).fillColor("#1e293b").text(`Services (${serviceItems.length})`, 52, svcTop + 10);
+    doc.font("Helvetica-Bold").fontSize(9).fillColor("#1e293b").text(`Service / Amount (${serviceItems.length})`, 52, svcTop + 10);
     doc.font("Helvetica-Bold").fontSize(9).fillColor("#0f172a").text(
       `${totalDuration} min \xB7 ${totalUnits} unit${totalUnits === 1 ? "" : "s"} \xB7 Rs. ${totalFee.toFixed(2)}`,
       220,
@@ -92446,9 +92776,15 @@ async function generateAppointmentSlipPdfBuffer(record, p3, options) {
     doc.moveTo(52, svcTop + 26).lineTo(543, svcTop + 26).strokeColor("#e2e8f0").lineWidth(0.7).stroke();
     let sy = svcTop + 33;
     serviceItems.forEach((item, idx) => {
+      const isBundleItem = isAnnapurnaServiceCandidate({
+        serviceId: item.serviceId,
+        serviceCode: item.serviceCode,
+        name: item.serviceName
+      }) || serviceItems.length === 1 && idx === 0 && Boolean(appliedBundle);
       const codePart = item.serviceCode ? ` (${item.serviceCode})` : "";
-      doc.font("Helvetica-Bold").fontSize(9).fillColor("#0f172a").text(`${idx + 1}. ${item.serviceName}${codePart}`, 52, sy, { width: 365 });
-      doc.font("Helvetica").fontSize(9).fillColor("#334155").text(
+      const bundleTag = isBundleItem ? " [BUNDLE]" : "";
+      doc.font("Helvetica-Bold").fontSize(9).fillColor("#0f172a").text(`${idx + 1}. ${item.serviceName}${bundleTag}${codePart}`, 52, sy, { width: 365 });
+      doc.font("Helvetica-Bold").fontSize(9).fillColor("#0f172a").text(
         `${item.durationSnapshot}m \xB7 Rs. ${Number(item.feeSnapshot || 0).toFixed(2)}`,
         420,
         sy,
@@ -92456,14 +92792,69 @@ async function generateAppointmentSlipPdfBuffer(record, p3, options) {
       );
       sy += rowH;
     });
-    const qrTop = svcTop + svcBoxH + 18;
-    const qrBoxW = 152;
-    const qrBoxH = 140;
+    if (appliedBundle && appliedBundle.length > 0) {
+      doc.font("Helvetica-Bold").fontSize(7.5).fillColor("#0A2E8A").text("Included Bundled Services:", 62, sy + 2, { width: 360 });
+      sy += 14;
+      for (const bs of appliedBundle) {
+        const hasFee = typeof bs.fee === "number" && Number.isFinite(bs.fee) && bs.fee > 0;
+        doc.font("Helvetica").fontSize(7.8).fillColor("#334155").text(`\u2022 ${bs.label} (${bs.minutes}m${bs.locked ? ", locked" : ""})`, 66, sy, { width: 360 });
+        doc.font("Helvetica").fontSize(7.8).fillColor("#0f172a").text(hasFee ? `Rs. ${Number(bs.fee).toFixed(2)}` : "Included", 430, sy, {
+          width: 113,
+          align: "right"
+        });
+        sy += bundleRowH;
+      }
+      sy += 4;
+    }
+    doc.moveTo(52, sy + 2).lineTo(543, sy + 2).strokeColor("#cbd5e1").lineWidth(0.7).stroke();
+    sy += 7;
+    doc.font("Helvetica-Bold").fontSize(8.5).fillColor("#0f172a").text("Total Amount", 52, sy, { width: 300 });
+    doc.font("Helvetica-Bold").fontSize(8.5).fillColor("#0f172a").text(`Rs. ${totalFee.toFixed(2)}`, 420, sy, { width: 123, align: "right" });
+    sy += 13;
+    if (pdfPaid !== void 0) {
+      doc.font("Helvetica").fontSize(8.2).fillColor("#065f46").text(
+        `Paid Amount${options?.paymentStatusLabel ? ` (${options.paymentStatusLabel})` : ""}`,
+        52,
+        sy,
+        { width: 300 }
+      );
+      doc.font("Helvetica-Bold").fontSize(8.2).fillColor("#065f46").text(`Rs. ${pdfPaid.toFixed(2)}`, 420, sy, { width: 123, align: "right" });
+      sy += 13;
+    }
+    doc.font("Helvetica-Bold").fontSize(8.5).fillColor("#0f172a").text("Due Amount", 52, sy, { width: 300 });
+    doc.font("Helvetica-Bold").fontSize(8.5).fillColor("#0f172a").text(`Rs. ${pdfDue.toFixed(2)}`, 420, sy, { width: 123, align: "right" });
+    let nextY = svcTop + svcBoxH + 10;
+    if (hasAnnapurnaPdf) {
+      const docsBoxH = 60;
+      doc.roundedRect(40, nextY, 515, docsBoxH, 5).fillAndStroke("#fffbeb", "#fcd34d");
+      doc.font("Helvetica-Bold").fontSize(8.2).fillColor("#78350f").text("REQUIRED DOCUMENTS \u2014 ANNAPURNA YOJANA", 52, nextY + 8, { width: 490 });
+      const colLeft = ANNAPURNA_REQUIRED_DOCUMENTS.slice(0, 3);
+      const colRight = ANNAPURNA_REQUIRED_DOCUMENTS.slice(3);
+      let dy = nextY + 22;
+      for (let i = 0; i < Math.max(colLeft.length, colRight.length); i += 1) {
+        if (colLeft[i]) {
+          doc.font("Helvetica").fontSize(8).fillColor("#78350f").text(`\u2022 ${colLeft[i]}`, 52, dy, { width: 240 });
+        }
+        if (colRight[i]) {
+          doc.font("Helvetica").fontSize(8).fillColor("#78350f").text(`\u2022 ${colRight[i]}`, 300, dy, { width: 240 });
+        }
+        dy += 11;
+      }
+      nextY += docsBoxH + 10;
+    }
+    const noticeBoxH = 30;
+    doc.roundedRect(40, nextY, 515, noticeBoxH, 4).fillAndStroke("#f8fafc", "#0f172a");
+    doc.font("Helvetica-Bold").fontSize(7.5).fillColor("#334155").text("IMPORTANT INSTRUCTION:", 52, nextY + 6, { width: 490 });
+    doc.font("Helvetica-Bold").fontSize(8.5).fillColor("#0f172a").text(MANDATORY_EARLY_ARRIVAL_NOTICE, 52, nextY + 16, { width: 490 });
+    nextY += noticeBoxH + 12;
+    const qrTop = nextY;
+    const qrBoxW = 136;
+    const qrBoxH = 122;
     const qrBoxX = (595 - qrBoxW) / 2;
     doc.roundedRect(qrBoxX, qrTop, qrBoxW, qrBoxH, 5).fillAndStroke("#f8fafc", "#cbd5e1");
-    doc.image(qrBuffer, qrBoxX + 22, qrTop + 10, { width: 108, height: 108 });
-    doc.font("Helvetica-Bold").fontSize(8).fillColor("#334155").text(slip.appointmentId, qrBoxX + 6, qrTop + 123, { width: qrBoxW - 12, align: "center" });
-    const auditTop = qrTop + qrBoxH + 22;
+    doc.image(qrBuffer, qrBoxX + 22, qrTop + 8, { width: 92, height: 92 });
+    doc.font("Helvetica-Bold").fontSize(7.8).fillColor("#334155").text(slip.appointmentId, qrBoxX + 6, qrTop + 105, { width: qrBoxW - 12, align: "center" });
+    const auditTop = qrTop + qrBoxH + 16;
     doc.moveTo(40, auditTop).lineTo(555, auditTop).strokeColor("#cbd5e1").lineWidth(0.8).stroke();
     doc.font("Helvetica-Bold").fontSize(9.5).fillColor("#0f172a").text(`Audit History (${slip.bookingSource})`, 40, auditTop + 10);
     const auditEntries = Array.isArray(slip.auditHistory) && slip.auditHistory.length > 0 ? slip.auditHistory.slice(-8) : [
@@ -92476,6 +92867,10 @@ async function generateAppointmentSlipPdfBuffer(record, p3, options) {
     ];
     let ay = auditTop + 28;
     for (const ev of auditEntries) {
+      if (ay > 780) {
+        doc.addPage();
+        ay = 48;
+      }
       const desc = `${ev.action}${ev.actorUserId ? ` by ${ev.actorUserId}` : ""}${ev.notes ? ` \u2014 ${ev.notes}` : ""}`;
       doc.font("Helvetica").fontSize(8.2).fillColor("#334155").text(desc, 40, ay, { width: 380 });
       doc.font("Helvetica").fontSize(8).fillColor("#64748b").text(formatDateTime12hIST(ev.at), 425, ay, { width: 130, align: "right" });
@@ -92504,6 +92899,12 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
       }
     }
     return annapurnaStoreRef?.serviceConfig || createDefaultAnnapurnaServiceConfig();
+  };
+  const refreshBlackoutsForDate = async (dateStr) => {
+    const fresh = await fetchAppointmentBlackoutsForDateFromFirebase(dateStr);
+    if (!fresh) return;
+    const others = (erp.appointmentBlackouts || []).filter((b) => b.date !== dateStr);
+    erp.appointmentBlackouts = sortBlackoutsChronologically([...others, ...fresh]);
   };
   const parseOptionalBundleKeys = (raw) => {
     if (raw === void 0 || raw === null || raw === "") return void 0;
@@ -93578,6 +93979,7 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
         baseSlotMinutes
       );
     }, 0) : 1;
+    await refreshBlackoutsForDate(requestedDate);
     const slotInfo = generateSlotsForDate(
       erp,
       requestedDate,
@@ -93827,6 +94229,7 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
     const totalCapacityUnits = serviceItems.reduce((sum, item) => sum + item.capacityUnits, 0);
     const computedTotalTasks = annapurnaBundleSnap ? annapurnaBundleSnap.totalTasks + resolvedServices.filter((svc) => !isAnnapurnaServiceCandidate(svc)).length : void 0;
     const atomicResult = await erp.runAppointmentAtomic(async () => {
+      await refreshBlackoutsForDate(appointmentDate);
       const dayInfo = generateSlotsForDate(erp, appointmentDate, /* @__PURE__ */ new Date(), service.serviceId, true, void 0, {
         maxAdvanceDaysCap: PUBLIC_MAX_ADVANCE_BOOKING_DAYS
       });
@@ -94517,7 +94920,9 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
         publicMasked: true,
         trackingToken: null,
         maskCustomerName: true,
-        paymentStatusLabel: ledger.paymentStatus
+        paymentStatusLabel: ledger.paymentStatus,
+        paidAmount: ledger.totalPaid,
+        balanceDue: ledger.totalDue
       });
       res.setHeader("Content-Type", "application/pdf");
       res.setHeader(
@@ -94992,6 +95397,155 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
     onPersistRuntime?.();
     return ok4(res, { settings: updated }, "Appointment settings saved.");
   });
+  app.get("/api/public/appointments/blackouts", async (req, res) => {
+    const date = sanitizeText(String(req.query.date || "")).trim();
+    if (!isValidIsoDate(date)) {
+      return fail4(res, "Invalid date format. Use YYYY-MM-DD.", 400);
+    }
+    await refreshBlackoutsForDate(date);
+    const rules = getActiveBlackoutsForDate(erp.appointmentBlackouts, date).map((b) => ({
+      id: b.id,
+      date: b.date,
+      blockType: b.blockType,
+      ...b.startTime ? { startTime: b.startTime } : {},
+      ...b.endTime ? { endTime: b.endTime } : {},
+      ...b.reason ? { reason: b.reason } : {},
+      isActive: true,
+      createdBy: "",
+      createdAt: b.createdAt
+    }));
+    return ok4(res, rules);
+  });
+  app.get("/api/appointments/blackouts", requireAuth, async (req, res) => {
+    const actor = req.authUser;
+    if (!securityStore.hasPermission(actor, "appointments", "VIEW") && !securityStore.hasPermission(actor, "settings", "VIEW")) {
+      return fail4(res, "Forbidden: Missing appointments.VIEW or settings.VIEW permission.", 403);
+    }
+    await hydrateAppointmentBlackoutsFromFirebase(erp);
+    const fromDateRaw = sanitizeText(String(req.query.fromDate || "")).trim();
+    const fromDate = isValidIsoDate(fromDateRaw) ? fromDateRaw : getTodayIstDate(/* @__PURE__ */ new Date());
+    const upcoming = sortBlackoutsChronologically(
+      (erp.appointmentBlackouts || []).filter((b) => b.isActive && b.date >= fromDate)
+    );
+    return ok4(res, upcoming);
+  });
+  app.post("/api/appointments/blackouts", requireAuth, async (req, res) => {
+    const actor = req.authUser;
+    if (actor.role !== "ADMIN" && !securityStore.hasPermission(actor, "settings", "EDIT") && !securityStore.hasPermission(actor, "appointments", "APPROVE")) {
+      return fail4(res, "Forbidden: Only Admin or authorized managers can add blackout rules.", 403);
+    }
+    const rawDate = sanitizeText(String(req.body?.date || "")).trim();
+    if (isValidIsoDate(rawDate)) {
+      await refreshBlackoutsForDate(rawDate);
+    }
+    const todayIst = getTodayIstDate(/* @__PURE__ */ new Date());
+    const validation = validateAppointmentBlackoutInput(
+      {
+        date: rawDate,
+        blockType: req.body?.blockType === "FULL_DAY" ? "FULL_DAY" : "PARTIAL_DAY",
+        startTime: typeof req.body?.startTime === "string" ? req.body.startTime : void 0,
+        endTime: typeof req.body?.endTime === "string" ? req.body.endTime : void 0,
+        reason: typeof req.body?.reason === "string" ? sanitizeText(req.body.reason) : void 0
+      },
+      todayIst,
+      erp.appointmentBlackouts || []
+    );
+    if (!validation.ok) {
+      const isConflict = /duplicate or overlapping/i.test(validation.message);
+      return fail4(res, validation.message, isConflict ? 409 : 400);
+    }
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    const blackout = {
+      id: `blk_${import_node_crypto16.default.randomBytes(6).toString("hex")}`,
+      date: validation.normalized.date,
+      blockType: validation.normalized.blockType,
+      ...validation.normalized.blockType === "PARTIAL_DAY" ? {
+        startTime: validation.normalized.startTime,
+        endTime: validation.normalized.endTime
+      } : {},
+      ...validation.normalized.reason ? { reason: validation.normalized.reason } : {},
+      isActive: true,
+      createdBy: sanitizeText(actor.fullName || actor.userId || "Admin"),
+      createdAt: nowIso
+    };
+    const prevList = erp.appointmentBlackouts;
+    erp.appointmentBlackouts = sortBlackoutsChronologically([...erp.appointmentBlackouts || [], blackout]);
+    try {
+      await runCoordinatorProtectedDirectWrite({
+        collection: APPOINTMENT_BLACKOUTS_COLLECTION,
+        docId: blackout.id,
+        label: `${APPOINTMENT_BLACKOUTS_COLLECTION}/${blackout.id}`,
+        rawBody: req.body,
+        writeFn: () => syncAppointmentBlackoutToFirebase(blackout)
+      });
+    } catch (err) {
+      const opCtx = operationContextStorage.getStore();
+      if (!hasContextDurableOrUncertainWrites(opCtx) && !isFirestoreTimeoutError(err)) {
+        erp.appointmentBlackouts = prevList;
+      }
+      const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
+      return fail4(
+        res,
+        err instanceof Error ? err.message : "Unable to save blackout rule to Cloud Firestore.",
+        status
+      );
+    }
+    securityStore.addSecurityLog({
+      actorUserId: actor.userId,
+      eventType: "SENSITIVE_ACTION",
+      result: "SUCCESS",
+      ipAddress: getClientIp(req),
+      deviceInfo: String(req.headers["user-agent"] || "Web"),
+      summary: `Added appointment blackout rule ${blackout.id} on ${blackout.date} (${blackout.blockType}${blackout.startTime && blackout.endTime ? ` ${blackout.startTime}-${blackout.endTime}` : ""}).`
+    });
+    onPersistRuntime?.();
+    return ok4(res, blackout, "Block rule added.", 201);
+  });
+  app.delete("/api/appointments/blackouts/:id", requireAuth, async (req, res) => {
+    const actor = req.authUser;
+    if (actor.role !== "ADMIN" && !securityStore.hasPermission(actor, "settings", "EDIT") && !securityStore.hasPermission(actor, "appointments", "APPROVE")) {
+      return fail4(res, "Forbidden: Only Admin or authorized managers can delete blackout rules.", 403);
+    }
+    const cleanId = sanitizeText(String(req.params.id || "")).trim();
+    if (!cleanId) {
+      return fail4(res, "Blackout rule ID is required.", 400);
+    }
+    const existing = (erp.appointmentBlackouts || []).find((b) => b.id === cleanId);
+    const prevList = erp.appointmentBlackouts;
+    erp.appointmentBlackouts = (erp.appointmentBlackouts || []).filter((b) => b.id !== cleanId);
+    try {
+      await runCoordinatorProtectedDirectWrite({
+        collection: APPOINTMENT_BLACKOUTS_COLLECTION,
+        docId: cleanId,
+        label: `${APPOINTMENT_BLACKOUTS_COLLECTION}/${cleanId}`,
+        rawBody: { id: cleanId },
+        writeFn: () => deleteAppointmentBlackoutFromFirebase(cleanId)
+      });
+    } catch (err) {
+      const opCtx = operationContextStorage.getStore();
+      if (!hasContextDurableOrUncertainWrites(opCtx) && !isFirestoreTimeoutError(err)) {
+        erp.appointmentBlackouts = prevList;
+      }
+      const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
+      return fail4(
+        res,
+        err instanceof Error ? err.message : "Unable to delete blackout rule from Cloud Firestore.",
+        status
+      );
+    }
+    if (existing) {
+      securityStore.addSecurityLog({
+        actorUserId: actor.userId,
+        eventType: "SENSITIVE_ACTION",
+        result: "SUCCESS",
+        ipAddress: getClientIp(req),
+        deviceInfo: String(req.headers["user-agent"] || "Web"),
+        summary: `Deleted appointment blackout rule ${cleanId} (${existing.date} ${existing.blockType}).`
+      });
+    }
+    onPersistRuntime?.();
+    return ok4(res, { id: cleanId, deleted: true }, "Block rule deleted.");
+  });
   app.put("/api/appointments/services/:serviceId/settings", requireAuth, async (req, res) => {
     const actor = req.authUser;
     if (!securityStore.hasPermission(actor, "appointments", "APPROVE") && !securityStore.hasPermission(actor, "settings", "EDIT")) {
@@ -95325,7 +95879,7 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
     onPersistRuntime?.();
     return ok4(res, { removed, holidays: list }, "Holiday removed from calendar.");
   });
-  app.get("/api/appointments/slots", requireAuth, (req, res) => {
+  app.get("/api/appointments/slots", requireAuth, async (req, res) => {
     const actor = req.authUser;
     if (actor.role !== "CUSTOMER" && !securityStore.hasPermission(actor, "appointments", "VIEW")) {
       return fail4(res, `Forbidden: ${actor.role} lacks appointments.VIEW permission.`, 403);
@@ -95384,6 +95938,7 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
         baseSlotMinutes
       );
     }, 0) : 1;
+    await refreshBlackoutsForDate(requestedDate);
     const slotInfo = generateSlotsForDate(
       erp,
       requestedDate,
@@ -95700,6 +96255,7 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
     const totalCapacityUnits = serviceItems.reduce((sum, item) => sum + item.capacityUnits, 0);
     const computedTotalTasks = annapurnaBundleSnap ? annapurnaBundleSnap.totalTasks + resolvedServices.filter((svc) => !isAnnapurnaServiceCandidate(svc)).length : void 0;
     const atomicRes = await erp.runAppointmentAtomic(async () => {
+      await refreshBlackoutsForDate(appointmentDate);
       const dayInfo = generateSlotsForDate(erp, appointmentDate, /* @__PURE__ */ new Date(), service.serviceId, true, void 0, {
         ignoreAdvanceWindow: true
       });
@@ -96585,6 +97141,7 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
           errorMessage: `Cannot reschedule a ${record2.status} appointment.`
         };
       }
+      await refreshBlackoutsForDate(newDate);
       const dayInfo = generateSlotsForDate(erp, newDate, /* @__PURE__ */ new Date(), record2.serviceId, true, void 0, {
         ignoreAdvanceWindow: true,
         excludeAppointmentId: record2.appointmentId
@@ -96595,7 +97152,7 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
       if ((dayInfo.isClosed || !dayInfo.isWorkingDay) && !capacityOverride) {
         return {
           errorStatus: 400,
-          errorMessage: dayInfo.isHoliday ? `Appointments are not available on this holiday (${dayInfo.closedReason || "Closed"}). Please select another working day.` : "Target date is outside center working days."
+          errorMessage: dayInfo.isBlackoutClosed ? dayInfo.closedReason || "Online booking is closed on this date." : dayInfo.isHoliday ? `Appointments are not available on this holiday (${dayInfo.closedReason || "Closed"}). Please select another working day.` : "Target date is outside center working days."
         };
       }
       const matchingSlot = dayInfo.slots.find((s2) => s2.slotStartTime === newSlotStart);
@@ -97163,7 +97720,12 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
       return fail4(res, "Appointment not found.", 404);
     }
     try {
-      const pdfBuf = await generateAppointmentSlipPdfBuffer(record, p3);
+      const ledger = computeAppointmentLedgerSummary(record);
+      const pdfBuf = await generateAppointmentSlipPdfBuffer(record, p3, {
+        paymentStatusLabel: ledger.paymentStatus,
+        paidAmount: ledger.totalPaid,
+        balanceDue: ledger.totalDue
+      });
       res.setHeader("Content-Type", "application/pdf");
       res.setHeader(
         "Content-Disposition",
@@ -98205,7 +98767,12 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
       return fail4(res, "Forbidden: You can only download slips for your own appointments.", 403);
     }
     try {
-      const pdfBuf = await generateAppointmentSlipPdfBuffer(record, p3);
+      const ledger = computeAppointmentLedgerSummary(record);
+      const pdfBuf = await generateAppointmentSlipPdfBuffer(record, p3, {
+        paymentStatusLabel: ledger.paymentStatus,
+        paidAmount: ledger.totalPaid,
+        balanceDue: ledger.totalDue
+      });
       res.setHeader("Content-Type", "application/pdf");
       res.setHeader("Content-Disposition", `attachment; filename="MUN_Appointment_${record.appointmentId}.pdf"`);
       return res.status(200).send(pdfBuf);

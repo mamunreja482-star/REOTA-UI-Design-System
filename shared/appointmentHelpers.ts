@@ -45,6 +45,8 @@ export const PUBLIC_MAX_ADVANCE_BOOKING_DAYS = 14;
 export const DEFAULT_TRACKING_TOKEN_TTL_DAYS = 90;
 export const DEFAULT_SLOT_SESSION_TTL_MS = 30 * 60 * 1000;
 export const APPOINTMENT_IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000;
+export const MANDATORY_EARLY_ARRIVAL_NOTICE =
+  'Please arrive at least 10 minutes before your scheduled appointment time.' as const;
 export type AppointmentSlotSession = 'MORNING' | 'AFTERNOON' | 'EVENING';
 
 export function buildSlotCounterDocId(dateStr: string, slotStartTime: string): string {
@@ -687,6 +689,9 @@ export interface SlotLikeForValidation {
   bookedCount: number;
   maxCustomersPerSlot?: number;
   remainingSlotCapacity?: number;
+  isBlocked?: boolean;
+  blockedReason?: string;
+  availabilityReason?: 'AVAILABLE' | 'SLOT_FULL' | 'DAY_FULL' | 'PAST' | 'CLOSED' | 'BLOCKED';
 }
 
 export interface DayScheduleLikeForValidation {
@@ -695,6 +700,7 @@ export interface DayScheduleLikeForValidation {
   isPastDate?: boolean;
   isWorkingDay?: boolean;
   isClosed?: boolean;
+  closedReason?: string | null;
   isWithinWindow?: boolean;
   dailyCapacity: number;
   bookedCount: number;
@@ -925,11 +931,16 @@ export function validateAppointmentSlotSelection(params: {
     usedPastSlotOverride = true;
   }
   if (dayInfo.isWorkingDay === false || dayInfo.isClosed) {
+    const customClosedMsg =
+      typeof dayInfo.closedReason === 'string' &&
+      dayInfo.closedReason.startsWith('Online booking is closed on this date.')
+        ? dayInfo.closedReason
+        : 'Appointments are not available on this holiday. Please select another working day.';
     return {
       ok: false,
       code: 'DAY_CLOSED',
       statusCode: 400,
-      message: 'Appointments are not available on this holiday. Please select another working day.',
+      message: customClosedMsg,
     };
   }
   if (dayInfo.isWithinWindow === false && !(allowPastSlotOverride && dayInfo.isPastDate)) {
@@ -984,6 +995,15 @@ export function validateAppointmentSlotSelection(params: {
       };
     }
     usedPastSlotOverride = true;
+  }
+  if (startSlot.isBlocked || startSlot.availabilityReason === 'BLOCKED') {
+    const reasonSuffix = startSlot.blockedReason ? ` (${startSlot.blockedReason})` : '';
+    return {
+      ok: false,
+      code: 'DAY_CLOSED',
+      statusCode: 400,
+      message: `Selected time slot is blocked and unavailable for booking${reasonSuffix}.`,
+    };
   }
   if (startSlot.status === 'CLOSED') {
     return {
@@ -1040,6 +1060,15 @@ export function validateAppointmentSlotSelection(params: {
           message: `Selected time slot cannot fit ${requiredDurationMinutes} continuous minutes (${requiredUnits} unit${requiredUnits === 1 ? '' : 's'}) without crossing a break. Please pick another slot.`,
         };
       }
+    }
+    if (check.isBlocked || check.availabilityReason === 'BLOCKED') {
+      const reasonSuffix = check.blockedReason ? ` (${check.blockedReason})` : '';
+      return {
+        ok: false,
+        code: 'CONTIGUOUS_UNAVAILABLE',
+        statusCode: 409,
+        message: `Selected time slot cannot fit ${requiredDurationMinutes} continuous minutes (${requiredUnits} unit${requiredUnits === 1 ? '' : 's'}) because ${formatTime12h(check.slotStartTime)} IST is blocked${reasonSuffix}.`,
+      };
     }
     const rawStatus = check.baseSlotStatus ?? check.status;
     if (rawStatus === 'CLOSED') {
@@ -1105,6 +1134,273 @@ export function validateAppointmentSlotSelection(params: {
     ...(usedPastSlotOverride ? { usedPastSlotOverride: true } : {}),
   };
 }
+
+// ---------------------------------------------------------------------------
+// Date-Specific Blackout & Partial-Day Leave Blocker (IST)
+// ---------------------------------------------------------------------------
+
+export const APPOINTMENT_BLACKOUTS_COLLECTION = 'appointment_blackouts';
+
+export type AppointmentBlackoutBlockType = 'FULL_DAY' | 'PARTIAL_DAY';
+
+export interface AppointmentBlackout {
+  id: string;
+  /** Calendar date in IST formatted as YYYY-MM-DD */
+  date: string;
+  blockType: AppointmentBlackoutBlockType;
+  /** 24-hour HH:mm (IST), required when blockType === 'PARTIAL_DAY' */
+  startTime?: string;
+  /** 24-hour HH:mm (IST), required when blockType === 'PARTIAL_DAY' */
+  endTime?: string;
+  /** Optional operator/admin reason (e.g., "Personal work", "Bank visit", "Holiday") */
+  reason?: string;
+  isActive: boolean;
+  /** Name or user ID of the admin who created the rule */
+  createdBy: string;
+  /** ISO-8601 timestamp string (Firestore persists native Timestamp and converts on read) */
+  createdAt: string;
+}
+
+export interface CreateAppointmentBlackoutInput {
+  date: string;
+  blockType: AppointmentBlackoutBlockType;
+  startTime?: string;
+  endTime?: string;
+  reason?: string;
+}
+
+/**
+ * Exact half-open interval overlap check in minutes since midnight (IST):
+ * `[startA, endA)` overlaps `[startB, endB)` iff `startA < endB && endA > startB`.
+ * Back-to-back windows (e.g., 10:00–11:00 and 11:00–12:00) do NOT overlap.
+ */
+export function doTimeRangesOverlap(
+  startA: string,
+  endA: string,
+  startB: string,
+  endB: string
+): boolean {
+  const aStart = parseTimeToMinutes(startA);
+  const aEnd = parseTimeToMinutes(endA);
+  const bStart = parseTimeToMinutes(startB);
+  const bEnd = parseTimeToMinutes(endB);
+  if (
+    !Number.isFinite(aStart) ||
+    !Number.isFinite(aEnd) ||
+    !Number.isFinite(bStart) ||
+    !Number.isFinite(bEnd)
+  ) {
+    return false;
+  }
+  return aStart < bEnd && aEnd > bStart;
+}
+
+export function sortBlackoutsChronologically(
+  blackouts: AppointmentBlackout[]
+): AppointmentBlackout[] {
+  return [...blackouts].sort((a, b) => {
+    const dateCmp = String(a.date || '').localeCompare(String(b.date || ''));
+    if (dateCmp !== 0) return dateCmp;
+    if (a.blockType !== b.blockType) {
+      return a.blockType === 'FULL_DAY' ? -1 : 1;
+    }
+    return String(a.startTime || '').localeCompare(String(b.startTime || ''));
+  });
+}
+
+export function getActiveBlackoutsForDate(
+  blackouts: AppointmentBlackout[] | undefined | null,
+  dateStr: string
+): AppointmentBlackout[] {
+  if (!Array.isArray(blackouts) || !dateStr) return [];
+  return sortBlackoutsChronologically(
+    blackouts.filter((b) => b && b.isActive === true && b.date === dateStr)
+  );
+}
+
+export function findFullDayBlackout(
+  blackouts: AppointmentBlackout[] | undefined | null,
+  dateStr: string
+): AppointmentBlackout | null {
+  const dayRules = getActiveBlackoutsForDate(blackouts, dateStr);
+  return dayRules.find((b) => b.blockType === 'FULL_DAY') || null;
+}
+
+export function formatBlackoutClosedMessage(blackout: AppointmentBlackout): string {
+  const cleanReason = String(blackout.reason || '').trim();
+  return cleanReason
+    ? `Online booking is closed on this date. ${cleanReason}`
+    : 'Online booking is closed on this date.';
+}
+
+export function formatBlackoutTimeRangeDisplay(blackout: AppointmentBlackout): string {
+  if (blackout.blockType === 'FULL_DAY') return 'Full Day Closed';
+  const s = blackout.startTime ? formatTime12h(blackout.startTime) : '';
+  const e = blackout.endTime ? formatTime12h(blackout.endTime) : '';
+  return s && e ? `${s} – ${e} IST` : 'Specific Time Range';
+}
+
+export function findOverlappingBlackout(
+  existingBlackouts: AppointmentBlackout[],
+  candidate: CreateAppointmentBlackoutInput
+): AppointmentBlackout | null {
+  const sameDay = getActiveBlackoutsForDate(existingBlackouts, candidate.date);
+  for (const existing of sameDay) {
+    if (existing.blockType === 'FULL_DAY' || candidate.blockType === 'FULL_DAY') {
+      return existing;
+    }
+    if (
+      existing.startTime &&
+      existing.endTime &&
+      candidate.startTime &&
+      candidate.endTime &&
+      doTimeRangesOverlap(
+        candidate.startTime,
+        candidate.endTime,
+        existing.startTime,
+        existing.endTime
+      )
+    ) {
+      return existing;
+    }
+  }
+  return null;
+}
+
+export function validateAppointmentBlackoutInput(
+  input: CreateAppointmentBlackoutInput,
+  todayIst: string,
+  existingBlackouts: AppointmentBlackout[] = []
+): { ok: true; normalized: CreateAppointmentBlackoutInput } | { ok: false; message: string } {
+  const date = String(input.date || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    return { ok: false, message: 'Please select a valid date (YYYY-MM-DD).' };
+  }
+  if (todayIst && date < todayIst) {
+    return { ok: false, message: 'Cannot add a block rule for a past date.' };
+  }
+
+  const blockType: AppointmentBlackoutBlockType =
+    input.blockType === 'FULL_DAY' ? 'FULL_DAY' : 'PARTIAL_DAY';
+  const reason = String(input.reason || '').trim().slice(0, 200);
+
+  let startTime: string | undefined;
+  let endTime: string | undefined;
+  if (blockType === 'PARTIAL_DAY') {
+    const normStart = normalizeTimeTo24h(String(input.startTime || '').trim());
+    const normEnd = normalizeTimeTo24h(String(input.endTime || '').trim());
+    if (!normStart || !normEnd) {
+      return {
+        ok: false,
+        message: 'Start Time and End Time (HH:mm IST) are required for a specific time range block.',
+      };
+    }
+    const startMin = parseTimeToMinutes(normStart);
+    const endMin = parseTimeToMinutes(normEnd);
+    if (!Number.isFinite(startMin) || !Number.isFinite(endMin) || endMin <= startMin) {
+      return { ok: false, message: 'End Time must be later than Start Time (IST).' };
+    }
+    startTime = normStart;
+    endTime = normEnd;
+  }
+
+  const normalized: CreateAppointmentBlackoutInput = {
+    date,
+    blockType,
+    ...(blockType === 'PARTIAL_DAY' ? { startTime, endTime } : {}),
+    ...(reason ? { reason } : {}),
+  };
+
+  const overlap = findOverlappingBlackout(existingBlackouts, normalized);
+  if (overlap) {
+    const conflictDesc =
+      overlap.blockType === 'FULL_DAY'
+        ? 'a Full Day block already exists'
+        : `it overlaps with an existing block (${formatBlackoutTimeRangeDisplay(overlap)})`;
+    return {
+      ok: false,
+      message: `Duplicate or overlapping block on ${formatIsoDateDdMmYyyy(date)}: ${conflictDesc}.`,
+    };
+  }
+
+  return { ok: true, normalized };
+}
+
+/**
+ * Applies active date-specific blackout rules to generated slots using exact IST
+ * interval overlap math (`slotStart < blockEnd && slotEnd > blockStart`).
+ * - If an active FULL_DAY blackout exists, returns `fullDayBlackout` and marks `slots` empty.
+ * - Otherwise marks every overlapping slot with `isBlocked: true`, `blockedReason`,
+ *   `status: 'CLOSED'`, and `availabilityReason: 'BLOCKED'`.
+ */
+export function filterSlotsWithBlackouts<
+  T extends {
+    slotStartTime: string;
+    slotEndTime: string;
+    status: 'AVAILABLE' | 'BOOKED' | 'PAST' | 'CLOSED';
+    availabilityReason?: 'AVAILABLE' | 'SLOT_FULL' | 'DAY_FULL' | 'PAST' | 'CLOSED' | 'BLOCKED';
+    isBlocked?: boolean;
+    blockedReason?: string;
+    unavailableReason?: string;
+  },
+>(
+  slots: T[],
+  dateStr: string,
+  blackouts: AppointmentBlackout[] | undefined | null
+): {
+  fullDayBlackout: AppointmentBlackout | null;
+  partialBlackouts: AppointmentBlackout[];
+  slots: T[];
+} {
+  const dayRules = getActiveBlackoutsForDate(blackouts, dateStr);
+  const fullDayBlackout = dayRules.find((b) => b.blockType === 'FULL_DAY') || null;
+  if (fullDayBlackout) {
+    return {
+      fullDayBlackout,
+      partialBlackouts: [],
+      slots: [],
+    };
+  }
+
+  const partialBlackouts = dayRules.filter(
+    (b) => b.blockType === 'PARTIAL_DAY' && Boolean(b.startTime) && Boolean(b.endTime)
+  );
+  if (partialBlackouts.length === 0) {
+    return { fullDayBlackout: null, partialBlackouts: [], slots };
+  }
+
+  const mapped = slots.map((slot) => {
+    const matchingRule = partialBlackouts.find((rule) =>
+      doTimeRangesOverlap(
+        slot.slotStartTime,
+        slot.slotEndTime,
+        rule.startTime!,
+        rule.endTime!
+      )
+    );
+    if (!matchingRule) return slot;
+    const reasonText = matchingRule.reason?.trim()
+      ? matchingRule.reason.trim()
+      : `Blocked ${formatBlackoutTimeRangeDisplay(matchingRule)}`;
+    return {
+      ...slot,
+      status: 'CLOSED' as const,
+      availabilityReason: 'BLOCKED' as const,
+      isBlocked: true,
+      blockedReason: reasonText,
+      unavailableReason: `Blocked (${formatBlackoutTimeRangeDisplay(matchingRule)})${
+        matchingRule.reason?.trim() ? ` — ${matchingRule.reason.trim()}` : ''
+      }`,
+    };
+  });
+
+  return {
+    fullDayBlackout: null,
+    partialBlackouts,
+    slots: mapped,
+  };
+}
+
 
 
 

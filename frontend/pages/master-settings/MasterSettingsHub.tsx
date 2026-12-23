@@ -730,6 +730,7 @@ export const MasterSettingsHub: React.FC<MasterSettingsHubProps> = ({
             userLanguage={overview.userLanguage}
             documentCounters={overview.documentCounters}
             isAdmin={isAdmin}
+            currentUserName={currentUser.fullName || currentUser.userId}
             onChangeLanguage={onChangeLanguage}
             onSaveGlobal={(cfg) => setPendingGlobalSave(cfg)}
             onRefresh={loadAll}

@@ -22,6 +22,11 @@ import type {
 } from '../shared/rewardsTypes.js';
 import type { AnnapurnaCaseRecord } from '../shared/annapurnaTypes.js';
 import {
+  APPOINTMENT_BLACKOUTS_COLLECTION,
+  sortBlackoutsChronologically,
+  type AppointmentBlackout,
+} from '../shared/appointmentHelpers.js';
+import {
   applyPermanentOtpConsentLockToCustomer,
   isCustomerOtpConsentLocked,
 } from './erpStore.js';
@@ -4169,6 +4174,135 @@ export async function hydrateAppointmentSettingsFromFirebase(target: {
     };
   } catch (err) {
     console.error('[Firestore Appointment Settings Hydration Error]', formatAdminFirestoreError('appointment settings hydrate', err).message);
+  }
+}
+
+function normalizeFirestoreTimestampToIso(raw: unknown): string {
+  if (!raw) return new Date().toISOString();
+  if (typeof raw === 'string') return raw;
+  if (raw instanceof Date) return raw.toISOString();
+  if (typeof raw === 'object' && raw !== null && 'toDate' in raw && typeof (raw as { toDate?: unknown }).toDate === 'function') {
+    try {
+      return (raw as { toDate: () => Date }).toDate().toISOString();
+    } catch {
+      return new Date().toISOString();
+    }
+  }
+  return new Date().toISOString();
+}
+
+function mapBlackoutDoc(id: string, data: Record<string, unknown>): AppointmentBlackout {
+  return {
+    id,
+    date: String(data.date || '').trim(),
+    blockType: data.blockType === 'FULL_DAY' ? 'FULL_DAY' : 'PARTIAL_DAY',
+    ...(data.startTime ? { startTime: String(data.startTime).trim() } : {}),
+    ...(data.endTime ? { endTime: String(data.endTime).trim() } : {}),
+    ...(data.reason ? { reason: String(data.reason).trim() } : {}),
+    isActive: data.isActive !== false,
+    createdBy: String(data.createdBy || 'Admin').trim(),
+    createdAt: normalizeFirestoreTimestampToIso(data.createdAt),
+  };
+}
+
+export async function syncAppointmentBlackoutToFirebase(blackout: AppointmentBlackout): Promise<void> {
+  if (!blackout || !blackout.id || isTestRuntimeWithoutEmulator()) return;
+  const firestore = await requireAdminFirestore('appointment blackout write');
+  const createdDate = blackout.createdAt ? new Date(blackout.createdAt) : new Date();
+  const safeTimestamp = Number.isNaN(createdDate.getTime()) ? new Date() : createdDate;
+  try {
+    await firestore
+      .collection(APPOINTMENT_BLACKOUTS_COLLECTION)
+      .doc(blackout.id)
+      .set(
+        stripUndefinedDeep({
+          id: blackout.id,
+          date: blackout.date,
+          blockType: blackout.blockType,
+          ...(blackout.blockType === 'PARTIAL_DAY'
+            ? { startTime: blackout.startTime, endTime: blackout.endTime }
+            : {}),
+          ...(blackout.reason ? { reason: blackout.reason } : {}),
+          isActive: blackout.isActive !== false,
+          createdBy: blackout.createdBy,
+          createdAt: safeTimestamp,
+        }),
+        { merge: true }
+      );
+  } catch (err) {
+    throw formatAdminFirestoreError(`${APPOINTMENT_BLACKOUTS_COLLECTION}/${blackout.id}`, err);
+  }
+}
+
+export async function deleteAppointmentBlackoutFromFirebase(id: string): Promise<void> {
+  const cleanId = String(id || '').trim();
+  if (!cleanId || isTestRuntimeWithoutEmulator()) return;
+  const firestore = await requireAdminFirestore('appointment blackout delete');
+  try {
+    await firestore.collection(APPOINTMENT_BLACKOUTS_COLLECTION).doc(cleanId).delete();
+  } catch (err) {
+    throw formatAdminFirestoreError(`${APPOINTMENT_BLACKOUTS_COLLECTION}/${cleanId}`, err);
+  }
+}
+
+export async function hydrateAppointmentBlackoutsFromFirebase(target: {
+  appointmentBlackouts: AppointmentBlackout[];
+}): Promise<void> {
+  if (isTestRuntimeWithoutEmulator()) return;
+  await preloadFirebaseAdminModules();
+  const { enabled, firestore } = ensureFirebaseAdminInitialized();
+  if (!enabled || !firestore) return;
+  try {
+    const snap = await firestore
+      .collection(APPOINTMENT_BLACKOUTS_COLLECTION)
+      .where('isActive', '==', true)
+      .limit(500)
+      .get();
+    const loaded: AppointmentBlackout[] = [];
+    snap.forEach((docSnap) => {
+      const raw = docSnap.data() as Record<string, unknown> | undefined;
+      if (!raw || typeof raw !== 'object') return;
+      const mapped = mapBlackoutDoc(docSnap.id, raw);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(mapped.date)) loaded.push(mapped);
+    });
+    if (loaded.length > 0 || snap.empty) {
+      target.appointmentBlackouts = sortBlackoutsChronologically(loaded);
+    }
+  } catch (err) {
+    console.error(
+      '[Firestore Appointment Blackouts Hydration Error]',
+      formatAdminFirestoreError(`${APPOINTMENT_BLACKOUTS_COLLECTION} hydrate`, err).message
+    );
+  }
+}
+
+export async function fetchAppointmentBlackoutsForDateFromFirebase(
+  dateStr: string
+): Promise<AppointmentBlackout[] | null> {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr) || isTestRuntimeWithoutEmulator()) return null;
+  await preloadFirebaseAdminModules();
+  const { enabled, firestore } = ensureFirebaseAdminInitialized();
+  if (!enabled || !firestore) return null;
+  try {
+    const snap = await firestore
+      .collection(APPOINTMENT_BLACKOUTS_COLLECTION)
+      .where('date', '==', dateStr)
+      .where('isActive', '==', true)
+      .limit(100)
+      .get();
+    const rows: AppointmentBlackout[] = [];
+    snap.forEach((docSnap) => {
+      const raw = docSnap.data() as Record<string, unknown> | undefined;
+      if (!raw || typeof raw !== 'object') return;
+      rows.push(mapBlackoutDoc(docSnap.id, raw));
+    });
+    return sortBlackoutsChronologically(rows);
+  } catch (err) {
+    console.error(
+      '[Firestore Appointment Blackouts Date Query Error]',
+      formatAdminFirestoreError(`${APPOINTMENT_BLACKOUTS_COLLECTION}?date=${dateStr}`, err).message
+    );
+    return null;
   }
 }
 

@@ -153,16 +153,6 @@ export const SIDEBAR_NAV_ITEMS: NavItemConfig[] = [
     ],
   },
   {
-    id: 'wbsedcl-billing',
-    label: 'WBSEDCL Bill Payment',
-    group: 'Operations',
-    description: 'WBSEDCL electricity bill collection, charge slab lookup & Admin slab maintenance.',
-    phaseStatus: 'Phase 03 Active',
-    mysqlTables: ['transactions'],
-    apiEndpoints: ['GET /api/wbsedcl/slabs', 'POST /api/wbsedcl/slabs', 'PUT /api/wbsedcl/slabs/:slabId', 'PATCH /api/wbsedcl/slabs/:slabId/disable', 'POST /api/wbsedcl/pay'],
-    requiredPermission: 'transactions.VIEW',
-  },
-  {
     id: 'indianoil-lpg',
     label: 'IndianOil LPG Management',
     group: 'Operations',

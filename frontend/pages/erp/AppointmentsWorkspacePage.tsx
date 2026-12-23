@@ -38,7 +38,10 @@ import {
   AppointmentSlotsResponse,
 } from '../../services/appointmentApi';
 import { triggerIsolatedA4Print } from '../../services/printAcknowledgement';
-import { buildThermalAppointmentReceiptProps } from '../../components/print/ThermalReceipt58';
+import {
+  buildThermalAppointmentReceiptProps,
+  extractRequiredDocsFromServices,
+} from '../../components/print/ThermalReceipt58';
 import { useThermalPrint } from '../../hooks/useThermalPrint';
 import { erpApi } from '../../services/erpApi';
 import { SecurityApiError } from '../../services/securityApi';
@@ -91,6 +94,7 @@ import {
   deriveReservedSlots,
   formatSlotRange12h,
   formatTime12h,
+  MANDATORY_EARLY_ARRIVAL_NOTICE,
   MAX_CUSTOMERS_PER_SLOT,
   resolveBaseSlotMinutes,
   resolveDailyCapSlotPlan,
@@ -2605,6 +2609,14 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
                       );
                       setCreateForm((prev) => ({ ...prev, slotStartTime: '' }));
                     }}
+                    bundlePrice={(() => {
+                      const annId = createForm.serviceIds.find((id) => {
+                        const s = activeServices.find((x) => x.serviceId === id);
+                        return isAnnapurnaServiceCandidate(s || { serviceId: id });
+                      });
+                      const annSvc = annId ? activeServices.find((x) => x.serviceId === annId) : undefined;
+                      return annSvc ? resolveServicePrice(annSvc) : undefined;
+                    })()}
                     compact
                   />
                 </div>
@@ -2969,17 +2981,22 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
                                     : slot.bookingEndTime || slot.slotEndTime
                                 )
                               : slot.label;
+                          const isBlockedSlot = Boolean(
+                            slot.isBlocked || slot.availabilityReason === 'BLOCKED'
+                          );
                           const capLabel = isAvailable
                             ? createSelectionTotals.requiredUnits > 1
                               ? `${createSelectionTotals.requiredUnits} slots open`
                               : `${booked}/${cap} available`
-                            : rawStatus === 'CLOSED'
-                              ? 'Closed'
-                              : rawStatus === 'PAST'
-                                ? 'Past'
-                                : isBlockedBySpan
-                                  ? `Need ${createSelectionTotals.requiredUnits} free`
-                                  : `${booked}/${cap} full`;
+                            : isBlockedSlot
+                              ? 'Blocked'
+                              : rawStatus === 'CLOSED'
+                                ? 'Closed'
+                                : rawStatus === 'PAST'
+                                  ? 'Past'
+                                  : isBlockedBySpan
+                                    ? `Need ${createSelectionTotals.requiredUnits} free`
+                                    : `${booked}/${cap} full`;
 
                           return (
                             <button
@@ -3208,6 +3225,10 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
             </div>
           )}
 
+          <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-[#070D1F] border border-slate-200 dark:border-slate-700 text-[11px] text-neutral-800 dark:text-slate-200">
+            <span className="font-semibold">Important Notice:</span> {MANDATORY_EARLY_ARRIVAL_NOTICE}
+          </div>
+
           <div className="flex justify-end gap-2 pt-2">
             <Button
               type="button"
@@ -3267,6 +3288,14 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
                         );
                         setEditForm((prev) => ({ ...prev, slotStartTime: '' }));
                       }}
+                      bundlePrice={(() => {
+                        const annId = editForm.serviceIds.find((id) => {
+                          const s = activeServices.find((x) => x.serviceId === id);
+                          return isAnnapurnaServiceCandidate(s || { serviceId: id });
+                        });
+                        const annSvc = annId ? activeServices.find((x) => x.serviceId === annId) : undefined;
+                        return annSvc ? resolveServicePrice(annSvc) : undefined;
+                      })()}
                       compact
                     />
                   </div>
@@ -3961,6 +3990,17 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
               auditLogs={inspectAuditLogs}
               auditLoading={inspectAuditLoading}
               showLegacyAuditDetail
+              requiredDocuments={extractRequiredDocsFromServices({
+                serviceRefs: synthesizeAppointmentServiceItems(inspectTarget).map((i) => ({
+                  serviceId: i.serviceId,
+                  serviceCode: i.serviceCode,
+                  name: i.serviceName,
+                })),
+                servicesCatalog: activeServices,
+                includeAnnapurnaDocs:
+                  Array.isArray(inspectTarget.appliedServices) &&
+                  inspectTarget.appliedServices.length > 0,
+              })}
             />
 
             <div className="flex justify-end gap-2 print:hidden flex-wrap">
@@ -4011,6 +4051,17 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
                     auditLogs={inspectAuditLogs}
                     auditLoading={inspectAuditLoading}
                     showLegacyAuditDetail
+                    requiredDocuments={extractRequiredDocsFromServices({
+                      serviceRefs: synthesizeAppointmentServiceItems(inspectTarget).map((i) => ({
+                        serviceId: i.serviceId,
+                        serviceCode: i.serviceCode,
+                        name: i.serviceName,
+                      })),
+                      servicesCatalog: activeServices,
+                      includeAnnapurnaDocs:
+                        Array.isArray(inspectTarget.appliedServices) &&
+                        inspectTarget.appliedServices.length > 0,
+                    })}
                     className="mun-print-sheet"
                   />
                 </div>,

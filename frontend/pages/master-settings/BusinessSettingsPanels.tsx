@@ -20,6 +20,7 @@ import { Button } from '../../components/Button';
 import { MobileNumberInput } from '../../components/MobileNumberInput';
 import { StatusText } from '../../components/StatusText';
 import { AmPmTimePicker } from '../../components/annapurna/AmPmTimePicker';
+import { AppointmentBlackoutsPanel } from '../../components/booking/AppointmentBlackoutsPanel';
 import { formatINR, formatDateIST, getTodayIsoIST } from '../../services/formatters';
 import { securityRequest } from '../../services/securityApi';
 import { appointmentApi, AppointmentSettings } from '../../services/appointmentApi';
@@ -580,6 +581,7 @@ export const GlobalLocalizationPanel: React.FC<{
   userLanguage: LanguageCode;
   documentCounters: DocumentCounterSnapshot[];
   isAdmin: boolean;
+  currentUserName?: string;
   onChangeLanguage: (lang: LanguageCode) => void;
   onSaveGlobal: (cfg: GlobalConfiguration) => void;
   onRefresh: () => void;
@@ -590,6 +592,7 @@ export const GlobalLocalizationPanel: React.FC<{
   userLanguage,
   documentCounters,
   isAdmin,
+  currentUserName,
   onChangeLanguage,
   onSaveGlobal,
   onRefresh,
@@ -1155,6 +1158,12 @@ export const GlobalLocalizationPanel: React.FC<{
                   })}
                 </div>
               </div>
+
+              <AppointmentBlackoutsPanel
+                isAdmin={isAdmin}
+                currentUserName={currentUserName}
+                onShowToast={onShowToast}
+              />
             </div>
           )}
         </div>

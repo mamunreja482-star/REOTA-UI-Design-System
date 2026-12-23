@@ -9,8 +9,13 @@ import {
   AppointmentServiceItem,
   formatSlotRange12h,
   formatTime12h,
+  MANDATORY_EARLY_ARRIVAL_NOTICE,
   synthesizeAppointmentServiceItems,
 } from '../../shared/appointmentHelpers';
+import {
+  ANNAPURNA_REQUIRED_DOCUMENTS,
+  isAnnapurnaServiceCandidate,
+} from '../../shared/annapurnaTypes';
 import { ShopLogoContainer } from './PrintLayout';
 import {
   formatAppointmentDateDDMMYYYY,
@@ -49,6 +54,10 @@ export interface AppointmentConfirmationSlipCardProps {
   expectedAppUrl?: string;
   qrPayloadOverride?: string | null;
   showLegacyAuditDetail?: boolean;
+  paidAmount?: number;
+  balanceDue?: number;
+  paymentStatus?: string;
+  requiredDocuments?: string[];
   className?: string;
 }
 
@@ -91,6 +100,10 @@ export const AppointmentConfirmationSlipCard: React.FC<AppointmentConfirmationSl
   expectedAppUrl,
   qrPayloadOverride,
   showLegacyAuditDetail = false,
+  paidAmount,
+  balanceDue,
+  paymentStatus,
+  requiredDocuments,
   className = '',
 }) => {
   const appointmentId = slip?.appointmentId || record?.appointmentId || '';
@@ -167,6 +180,67 @@ export const AppointmentConfirmationSlipCard: React.FC<AppointmentConfirmationSl
     record?.capacityOverrideReason ||
     (slip as { pastSlotOverrideReason?: string | null } | null | undefined)?.pastSlotOverrideReason ||
     '';
+
+  const snapServices =
+    Array.isArray(slip?.appliedServices) && slip.appliedServices.length > 0
+      ? slip.appliedServices
+      : Array.isArray(record?.appliedServices) && record.appliedServices.length > 0
+        ? record.appliedServices
+        : null;
+
+  const hasAnnapurnaBundle =
+    Boolean(snapServices && snapServices.length > 0) ||
+    serviceItems.some((item) =>
+      isAnnapurnaServiceCandidate({
+        serviceId: item.serviceId,
+        serviceCode: item.serviceCode,
+        name: item.serviceName,
+      })
+    ) ||
+    (Array.isArray(slip?.familyMembers)
+      ? slip.familyMembers.some((m) =>
+          (m.services || []).some((s) =>
+            isAnnapurnaServiceCandidate({
+              serviceId: s.serviceId,
+              serviceCode: s.serviceCode,
+              name: s.name,
+            })
+          )
+        )
+      : false);
+
+  const resolvedRequiredDocs: string[] = (() => {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    const pushDoc = (raw: string | null | undefined) => {
+      const clean = String(raw || '').trim();
+      if (!clean) return;
+      const key = clean.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      out.push(clean);
+    };
+    if (Array.isArray(requiredDocuments)) {
+      for (const d of requiredDocuments) pushDoc(d);
+    }
+    if (Array.isArray(slip?.requiredDocuments)) {
+      for (const d of slip.requiredDocuments) pushDoc(d);
+    }
+    if (hasAnnapurnaBundle) {
+      for (const d of ANNAPURNA_REQUIRED_DOCUMENTS) pushDoc(d);
+    }
+    return out;
+  })();
+
+  const resolvedPaidAmount =
+    paidAmount !== undefined && Number.isFinite(paidAmount) ? Math.max(0, paidAmount) : undefined;
+  const resolvedBalanceDue =
+    balanceDue !== undefined && Number.isFinite(balanceDue)
+      ? Math.max(0, balanceDue)
+      : resolvedPaidAmount !== undefined
+        ? Math.max(0, totalFee - resolvedPaidAmount)
+        : undefined;
+  const resolvedPaymentStatus = paymentStatus || slip?.paymentStatus || undefined;
 
   const effectiveQrRaw = qrPayloadOverride || slip?.qrPayload || record?.qrPayload || '';
   const [qrDataUrl, setQrDataUrl] = useState('');
@@ -345,52 +419,66 @@ export const AppointmentConfirmationSlipCard: React.FC<AppointmentConfirmationSl
           </div>
         </div>
 
-        {/* Services Box */}
+        {/* Service / Amount Box */}
         <div className="p-3 rounded-lg border border-slate-200 bg-white space-y-2 print-avoid-break">
           <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-slate-200">
-            <span className="font-bold text-neutral-800">Services ({totalServices})</span>
+            <span className="font-bold uppercase tracking-wide text-neutral-900">
+              Service / Amount ({totalServices})
+            </span>
             <span className="font-mono font-bold text-neutral-950 tabular-nums">
               {totalDurationMinutes} min · {totalCapacityUnits} unit
               {totalCapacityUnits === 1 ? '' : 's'} · {formatINR(totalFee)}
             </span>
           </div>
           <div className="divide-y divide-neutral-100">
-            {serviceItems.map((item, idx) => (
-              <div
-                key={item.itemId || `${item.serviceId || item.serviceCode}-${idx}`}
-                className="py-1.5 flex items-center justify-between gap-3"
-              >
-                <span className="font-semibold text-neutral-900 min-w-0">
-                  {idx + 1}. {item.serviceName}{' '}
-                  {item.serviceCode && (
-                    <span className="font-mono text-[10px] font-normal text-neutral-500">
-                      ({item.serviceCode})
+            {serviceItems.map((item, idx) => {
+              const isAnnItem =
+                isAnnapurnaServiceCandidate({
+                  serviceId: item.serviceId,
+                  serviceCode: item.serviceCode,
+                  name: item.serviceName,
+                }) || (serviceItems.length === 1 && idx === 0 && Boolean(snapServices));
+              return (
+                <div
+                  key={item.itemId || `${item.serviceId || item.serviceCode}-${idx}`}
+                  className="py-1.5 flex items-start justify-between gap-3"
+                >
+                  <div className="min-w-0">
+                    <span className="font-semibold text-neutral-900">
+                      {idx + 1}. {item.serviceName}{' '}
+                      {isAnnItem && (
+                        <span className="ml-1 inline-block px-1.5 py-0.5 rounded bg-blue-50 border border-blue-200 font-mono text-[9px] font-bold uppercase text-[#0A2E8A]">
+                          Bundle
+                        </span>
+                      )}{' '}
+                      {item.serviceCode && (
+                        <span className="font-mono text-[10px] font-normal text-neutral-500">
+                          ({item.serviceCode})
+                        </span>
+                      )}
                     </span>
-                  )}
-                </span>
-                <span className="font-mono text-[11px] text-neutral-700 tabular-nums shrink-0">
-                  {item.durationSnapshot}m · {formatINR(Number(item.feeSnapshot || 0))}
-                </span>
-              </div>
-            ))}
+                    <div className="font-mono text-[10px] text-neutral-500 mt-0.5">
+                      Duration: {item.durationSnapshot}m
+                    </div>
+                  </div>
+                  <span className="font-mono font-bold text-[11px] text-neutral-950 tabular-nums shrink-0">
+                    {formatINR(Number(item.feeSnapshot || 0))}
+                  </span>
+                </div>
+              );
+            })}
           </div>
           {(() => {
-            const snapServices =
-              (Array.isArray(slip?.appliedServices) && slip.appliedServices.length > 0
-                ? slip.appliedServices
-                : Array.isArray(record?.appliedServices) && record.appliedServices.length > 0
-                  ? record.appliedServices
-                  : null);
             if (!snapServices) return null;
             const snapVer = slip?.configVersion ?? record?.configVersion;
             const snapMinPerPerson = slip?.appliedMinutesPerPerson ?? record?.appliedMinutesPerPerson;
             const snapMembers = slip?.familyMemberCount ?? record?.familyMemberCount ?? 1;
             const snapTasks = slip?.totalTasks ?? record?.totalTasks ?? snapServices.length * snapMembers;
             return (
-              <div className="mt-2 pt-2 border-t border-slate-200 bg-slate-50/70 rounded-md p-2.5 space-y-1">
+              <div className="mt-2 pt-2 border-t border-slate-200 bg-slate-50/70 rounded-md p-2.5 space-y-1.5">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono text-neutral-700">
                   <span className="font-bold uppercase tracking-wide text-[#0A2E8A]">
-                    Bundled Services Snapshot{snapVer ? ` · v${snapVer}` : ''}
+                    Included Bundled Services{snapVer ? ` · v${snapVer}` : ''}
                   </span>
                   <span>
                     {snapMinPerPerson ? `${snapMinPerPerson}m/person · ` : ''}
@@ -398,19 +486,52 @@ export const AppointmentConfirmationSlipCard: React.FC<AppointmentConfirmationSl
                     {snapTasks === 1 ? '' : 's'}
                   </span>
                 </div>
-                <div className="flex flex-wrap gap-1.5 text-[10px] text-neutral-800">
-                  {snapServices.map((bs) => (
-                    <span
-                      key={bs.key}
-                      className="px-2 py-0.5 rounded bg-white border border-slate-200 font-mono"
-                    >
-                      {bs.label} ({bs.minutes}m{bs.locked ? ', locked' : ''})
-                    </span>
-                  ))}
+                <div className="divide-y divide-slate-200/70 border border-slate-200 rounded bg-white">
+                  {snapServices.map((bs) => {
+                    const hasFee = typeof bs.fee === 'number' && Number.isFinite(bs.fee) && bs.fee > 0;
+                    return (
+                      <div
+                        key={bs.key}
+                        className="px-2.5 py-1 flex items-center justify-between gap-2 text-[10px] text-neutral-800"
+                      >
+                        <span className="font-medium min-w-0">
+                          • {bs.label}{' '}
+                          <span className="font-mono text-neutral-500">
+                            ({bs.minutes}m{bs.locked ? ', locked' : ''})
+                          </span>
+                        </span>
+                        <span className="font-mono font-semibold text-neutral-900 tabular-nums shrink-0">
+                          {hasFee ? formatINR(bs.fee!) : 'Included'}
+                        </span>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             );
           })()}
+
+          {/* Synced Totals Summary */}
+          <div className="mt-2 pt-2 border-t border-slate-300 space-y-1 text-xs font-mono">
+            <div className="flex items-center justify-between font-bold text-neutral-950">
+              <span className="font-sans">Total Amount</span>
+              <span className="tabular-nums">{formatINR(totalFee)}</span>
+            </div>
+            {resolvedPaidAmount !== undefined && (
+              <div className="flex items-center justify-between text-emerald-800">
+                <span className="font-sans">
+                  Paid Amount{resolvedPaymentStatus ? ` (${resolvedPaymentStatus})` : ''}
+                </span>
+                <span className="tabular-nums">{formatINR(resolvedPaidAmount)}</span>
+              </div>
+            )}
+            <div className="flex items-center justify-between font-bold text-neutral-950">
+              <span className="font-sans">Due Amount</span>
+              <span className="tabular-nums">
+                {formatINR(resolvedBalanceDue ?? totalFee)}
+              </span>
+            </div>
+          </div>
           {(() => {
             const members =
               Array.isArray(slip?.familyMembers) && slip.familyMembers.length > 0
@@ -469,6 +590,30 @@ export const AppointmentConfirmationSlipCard: React.FC<AppointmentConfirmationSl
               </div>
             );
           })()}
+        </div>
+
+        {/* Required Documents (Dynamic + Automatic Annapurna Yojana Bundle Docs) */}
+        {resolvedRequiredDocs.length > 0 && (
+          <div className="p-3 rounded-lg border border-amber-300 bg-amber-50/70 space-y-1.5 print-avoid-break">
+            <div className="font-bold uppercase tracking-wide text-[11px] text-amber-950">
+              Required Documents{hasAnnapurnaBundle ? ' — Annapurna Yojana' : ''}
+            </div>
+            <ul className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 list-disc pl-4 text-[11px] text-amber-950">
+              {resolvedRequiredDocs.map((docLabel) => (
+                <li key={docLabel} className="font-medium">
+                  {docLabel}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {/* Mandatory 10-Minute Early Arrival Notice (ALL Appointments) */}
+        <div className="p-3 rounded-lg border border-neutral-900 bg-slate-50 text-xs text-neutral-950 print-avoid-break">
+          <div className="font-bold uppercase tracking-wide text-[10px] text-neutral-700 mb-0.5">
+            Important Instruction
+          </div>
+          <p className="font-semibold">{MANDATORY_EARLY_ARRIVAL_NOTICE}</p>
         </div>
 
         {/* Centered QR Code Box */}

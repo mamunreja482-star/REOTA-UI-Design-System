@@ -3,8 +3,13 @@ import QRCode from 'qrcode';
 import {
   formatSlotRange12h,
   formatTime12h,
+  MANDATORY_EARLY_ARRIVAL_NOTICE,
   synthesizeAppointmentServiceItems,
 } from '../../../shared/appointmentHelpers';
+import {
+  ANNAPURNA_REQUIRED_DOCUMENTS,
+  isAnnapurnaServiceCandidate,
+} from '../../../shared/annapurnaTypes';
 import { BRAND, resolveBrandLogoUrl } from '../../assets/brand';
 import type {
   AppointmentConfirmationSlip,
@@ -28,8 +33,7 @@ export const THERMAL_RECEIPT_COMPANY = {
   phone: '+91 8101352105',
 } as const;
 
-export const THERMAL_APPOINTMENT_ARRIVAL_NOTE =
-  'Please arrive 10 minutes before your scheduled time.';
+export const THERMAL_APPOINTMENT_ARRIVAL_NOTE = MANDATORY_EARLY_ARRIVAL_NOTICE;
 
 export const THERMAL_INVOICE_FOOTER_NOTE =
   'Please verify your receipt details before leaving the counter. Digital service charges are non-refundable once processed.';
@@ -65,6 +69,13 @@ export interface ThermalReceiptCustomer {
   referenceNo?: string;
 }
 
+export interface ThermalReceiptBundleItem {
+  label: string;
+  minutes?: number;
+  fee?: number;
+  locked?: boolean;
+}
+
 export interface ThermalReceiptItem {
   serviceId?: string;
   name: string;
@@ -73,6 +84,7 @@ export interface ThermalReceiptItem {
   qty: number;
   rate: number;
   sublabel?: string;
+  bundleItems?: ThermalReceiptBundleItem[];
   requiredDocuments?: Array<string | ThermalRequiredDocLike>;
 }
 
@@ -163,9 +175,8 @@ function formatSlashDate(input?: string | Date | null): string {
 
 function formatINRCompact(value: number): string {
   const safe = Number.isFinite(value) ? value : 0;
-  const isWhole = Math.abs(safe - Math.round(safe)) < 0.005;
   return `₹${safe.toLocaleString('en-IN', {
-    minimumFractionDigits: isWhole ? 0 : 2,
+    minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   })}`;
 }
@@ -185,11 +196,13 @@ export function extractRequiredDocsFromServices(params: {
   serviceRefs: Array<{
     serviceId?: string;
     serviceCode?: string;
+    name?: string;
     requiredDocuments?: Array<string | ThermalRequiredDocLike> | null;
   }>;
   servicesCatalog?: ThermalServiceCatalogEntry[] | null;
+  includeAnnapurnaDocs?: boolean;
 }): string[] {
-  const { serviceRefs, servicesCatalog } = params;
+  const { serviceRefs, servicesCatalog, includeAnnapurnaDocs } = params;
   const byKey = new Map<string, ThermalServiceCatalogEntry>();
   if (Array.isArray(servicesCatalog)) {
     for (const svc of servicesCatalog) {
@@ -211,16 +224,43 @@ export function extractRequiredDocsFromServices(params: {
     docs.push(label);
   };
 
+  let isAnnapurnaBundle = Boolean(includeAnnapurnaDocs);
   for (const ref of serviceRefs || []) {
+    if (
+      !isAnnapurnaBundle &&
+      isAnnapurnaServiceCandidate({
+        serviceId: ref.serviceId,
+        serviceCode: ref.serviceCode,
+        name: ref.name,
+      })
+    ) {
+      isAnnapurnaBundle = true;
+    }
     if (Array.isArray(ref.requiredDocuments)) {
       for (const d of ref.requiredDocuments) pushDoc(d);
     }
     const idKey = String(ref.serviceId || '').trim().toLowerCase();
     const codeKey = String(ref.serviceCode || '').trim().toLowerCase();
     const catalogMatch = (idKey && byKey.get(idKey)) || (codeKey && byKey.get(codeKey)) || undefined;
-    if (catalogMatch && Array.isArray(catalogMatch.requiredDocuments)) {
-      for (const d of catalogMatch.requiredDocuments) pushDoc(d);
+    if (catalogMatch) {
+      if (
+        !isAnnapurnaBundle &&
+        isAnnapurnaServiceCandidate({
+          serviceId: catalogMatch.serviceId || (catalogMatch.id !== undefined ? String(catalogMatch.id) : undefined),
+          serviceCode: catalogMatch.serviceCode || catalogMatch.service_code,
+          name: catalogMatch.name,
+        })
+      ) {
+        isAnnapurnaBundle = true;
+      }
+      if (Array.isArray(catalogMatch.requiredDocuments)) {
+        for (const d of catalogMatch.requiredDocuments) pushDoc(d);
+      }
     }
+  }
+
+  if (isAnnapurnaBundle) {
+    for (const d of ANNAPURNA_REQUIRED_DOCUMENTS) pushDoc(d);
   }
 
   return docs;
@@ -305,13 +345,48 @@ export function buildThermalAppointmentReceiptProps(params: {
             },
           ];
 
-  const items: ThermalReceiptItem[] = serviceItems.map((item) => ({
-    serviceId: item.serviceId || undefined,
-    name: item.serviceName || 'Service',
-    code: item.serviceCode || undefined,
-    qty: 1,
-    rate: Number(item.feeSnapshot || 0),
-  }));
+  const appliedBundleServices =
+    Array.isArray(slip?.appliedServices) && slip.appliedServices.length > 0
+      ? slip.appliedServices
+      : Array.isArray(record?.appliedServices) && record.appliedServices.length > 0
+        ? record.appliedServices
+        : [];
+  const hasAnnapurnaBundle =
+    appliedBundleServices.length > 0 ||
+    serviceItems.some((item) =>
+      isAnnapurnaServiceCandidate({
+        serviceId: item.serviceId,
+        serviceCode: item.serviceCode,
+        name: item.serviceName,
+      })
+    );
+
+  const mappedBundleItems: ThermalReceiptBundleItem[] | undefined =
+    appliedBundleServices.length > 0
+      ? appliedBundleServices.map((bs) => ({
+          label: bs.label,
+          minutes: bs.minutes,
+          fee: bs.fee,
+          locked: bs.locked,
+        }))
+      : undefined;
+
+  const items: ThermalReceiptItem[] = serviceItems.map((item, idx) => {
+    const isAnnItem =
+      isAnnapurnaServiceCandidate({
+        serviceId: item.serviceId,
+        serviceCode: item.serviceCode,
+        name: item.serviceName,
+      }) || (serviceItems.length === 1 && idx === 0 && Boolean(mappedBundleItems));
+    return {
+      serviceId: item.serviceId || undefined,
+      name: item.serviceName || 'Service',
+      code: item.serviceCode || undefined,
+      qty: 1,
+      rate: Number(item.feeSnapshot || 0),
+      ...(isAnnItem && mappedBundleItems ? { bundleItems: mappedBundleItems } : {}),
+    };
+  });
 
   const rawSlots =
     Array.isArray(slip?.reservedSlots) && slip.reservedSlots.length > 0
@@ -373,10 +448,12 @@ export function buildThermalAppointmentReceiptProps(params: {
   const docRefs: Array<{
     serviceId?: string;
     serviceCode?: string;
+    name?: string;
     requiredDocuments?: Array<string | ThermalRequiredDocLike> | null;
   }> = serviceItems.map((i) => ({
     serviceId: i.serviceId,
     serviceCode: i.serviceCode,
+    name: i.serviceName,
     requiredDocuments: (i as { requiredDocuments?: Array<string | ThermalRequiredDocLike> })
       .requiredDocuments,
   }));
@@ -385,12 +462,14 @@ export function buildThermalAppointmentReceiptProps(params: {
       docRefs.push({
         serviceId: s.serviceId,
         serviceCode: s.serviceCode,
+        name: s.name,
       });
     }
   }
   const requiredDocs = extractRequiredDocsFromServices({
     serviceRefs: docRefs,
     servicesCatalog,
+    includeAnnapurnaDocs: hasAnnapurnaBundle,
   });
 
   const bookedAt = slip?.bookedAt || record?.createdAt || src.appointmentDate || new Date();
@@ -563,6 +642,7 @@ export const ThermalReceipt58: React.FC<ThermalReceipt58Props> = ({
         label: `M${m.memberIndex}: ${m.name}${m.relation ? ` (${m.relation})` : ''}`,
         sublabel: [m.subCaseId, m.servicesSummary, m.slotLabel].filter(Boolean).join(' | '),
         amount: undefined as number | undefined,
+        bundleItems: undefined as ThermalReceiptBundleItem[] | undefined,
       }));
     }
     return items.map((item, idx) => {
@@ -577,6 +657,7 @@ export const ThermalReceipt58: React.FC<ThermalReceipt58Props> = ({
         label: `${idx + 1}. ${qty > 1 ? `${qty}x ` : ''}${item.name}`,
         sublabel,
         amount: Number.isFinite(lineTotal) ? lineTotal : undefined,
+        bundleItems: item.bundleItems,
       };
     });
   }, [isAppointment, isFamily, familyMembers, items]);
@@ -714,7 +795,7 @@ export const ThermalReceipt58: React.FC<ThermalReceipt58Props> = ({
           <>
             <hr className="thermal-divider" />
             <div className="thermal-flex-row thermal-bold thermal-col-header">
-              <span>{isAppointment && isFamily ? 'MEMBER / SLOT' : 'SERVICE'}</span>
+              <span>{isAppointment && isFamily ? 'MEMBER / SLOT' : 'SERVICE / AMOUNT'}</span>
               <span className="thermal-nowrap">{isAppointment && isFamily ? '' : 'AMT'}</span>
             </div>
 
@@ -728,6 +809,25 @@ export const ThermalReceipt58: React.FC<ThermalReceipt58Props> = ({
                     )}
                   </div>
                   {item.sublabel && <div className="thermal-service-code">{item.sublabel}</div>}
+                  {item.bundleItems && item.bundleItems.length > 0 && (
+                    <div className="thermal-service-code thermal-bundle-items">
+                      {item.bundleItems.map((bi, bIdx) => {
+                        const hasFee =
+                          typeof bi.fee === 'number' && Number.isFinite(bi.fee) && bi.fee > 0;
+                        return (
+                          <div key={`${bi.label}-${bIdx}`} className="thermal-flex-between-top">
+                            <span className="thermal-wrap-text">
+                              • {bi.label}
+                              {bi.minutes ? ` (${bi.minutes}m)` : ''}
+                            </span>
+                            {hasFee && (
+                              <span className="thermal-nowrap">{formatINRCompact(bi.fee!)}</span>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               ))}
             </div>

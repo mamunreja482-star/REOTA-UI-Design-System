@@ -150,9 +150,6 @@ const ApplicationsWorkspacePage = lazy(() =>
 const BillsReceiptsPage = lazy(() =>
   import('./pages/erp/BillsReceiptsPage').then((m) => ({ default: m.BillsReceiptsPage }))
 );
-const WbsedclBillingPage = lazy(() =>
-  import('./pages/erp/WbsedclBillingPage').then((m) => ({ default: m.WbsedclBillingPage }))
-);
 const FinancialLedgerPage = lazy(() =>
   import('./pages/erp/FinancialLedgerPage').then((m) => ({ default: m.FinancialLedgerPage }))
 );
@@ -407,6 +404,22 @@ function resolveSystemRouteFromLocation(): SystemRouteMatch | null {
       .toLowerCase();
     const hashTab = (window.location.hash || '').replace(/^#/, '').trim().toLowerCase();
     const requestedSub = tabParam || hashTab;
+
+    const isRemovedWbsedclPath =
+      pathname === '/wbsedcl' ||
+      pathname.startsWith('/wbsedcl/') ||
+      pathname === '/wbsedcl-billing' ||
+      pathname.startsWith('/wbsedcl-billing/') ||
+      pathname === '/operations/wbsedcl' ||
+      pathname.startsWith('/operations/wbsedcl/') ||
+      pathname === '/operations/wbsedcl-billing' ||
+      pathname.startsWith('/operations/wbsedcl-billing/') ||
+      pageParam === 'wbsedcl' ||
+      pageParam === 'wbsedcl-billing';
+
+    if (isRemovedWbsedclPath) {
+      return { page: 'dashboard', redirectTo: '/dashboard' };
+    }
 
     const isLegacyFeedbackPath =
       pathname === '/feedback' ||
@@ -2636,8 +2649,6 @@ export function MunComputerApp() {
             onShowToast={showToast}
           />
         );
-      case 'wbsedcl-billing':
-        return <WbsedclBillingPage currentUser={user} onShowToast={showToast} />;
       case 'transactions':
       case 'cashbook':
       case 'expenses':

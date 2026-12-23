@@ -8,6 +8,7 @@ import { Phase03Store } from './phase03Store.js';
 import { ErpStore } from './erpStore.js';
 import type { AnnapurnaStore } from './annapurnaStore.js';
 import {
+  ANNAPURNA_REQUIRED_DOCUMENTS,
   ANNAPURNA_SERVICE_CONFIG_ID,
   AnnapurnaServiceConfigDoc,
   SERVICE_CONFIGS_COLLECTION,
@@ -42,13 +43,17 @@ import {
 import {
   assertRequiredAdminFirestoreWrite,
   buildAuthoritativeAuthPersistenceError,
+  deleteAppointmentBlackoutFromFirebase,
+  fetchAppointmentBlackoutsForDateFromFirebase,
   FirestorePersistenceError,
   getFirebaseAdminFirestore,
+  hydrateAppointmentBlackoutsFromFirebase,
   hydratePhase03IntegrationsFromFirebase,
   isAuthoritativeFirestoreRequired,
   isTestRuntimeWithoutEmulator,
   sanitizeKey,
   stripUndefinedDeep,
+  syncAppointmentBlackoutToFirebase,
   syncAppointmentSettingsToFirebase,
   syncAppointmentToFirebase,
   syncNotificationToFirebase,
@@ -74,8 +79,10 @@ import {
   resolveConfiguredAppBaseUrl,
 } from '../shared/appointmentQr.js';
 import {
+  AppointmentBlackout,
   AppointmentHolidayRecord,
   AppointmentServiceItem,
+  APPOINTMENT_BLACKOUTS_COLLECTION,
   DEFAULT_LUNCH_END_TIME,
   DEFAULT_LUNCH_START_TIME,
   DEFAULT_OFFICE_END_TIME,
@@ -90,17 +97,23 @@ import {
   calculateCapacityUnits,
   calculateDayBookedUnits,
   deriveReservedSlots,
+  filterSlotsWithBlackouts,
+  formatBlackoutClosedMessage,
   formatCapacityConflictMessage,
   formatDateTime12hIST,
   formatMinutesToHHMM,
   formatSlotRange12h,
   formatTime12h,
   generateOperatingDaySlots,
+  getActiveBlackoutsForDate,
   getAppointmentCapacityUnits,
   getAppointmentSlotAllocations,
+  MANDATORY_EARLY_ARRIVAL_NOTICE,
   normalizeTimeTo24h,
   parseTimeToMinutes,
   resolveBaseSlotMinutes,
+  sortBlackoutsChronologically,
+  validateAppointmentBlackoutInput,
   resolveDailyCapSlotPlan,
   resolveMaxServicesPerAppointment,
   resolvePublicSlotsRequireOtp,
@@ -554,10 +567,20 @@ function buildConfirmationSlip(
       signatureUrl: cp.signatureUrl,
     },
     instructions: [
-      `Arrive 10 minutes before your scheduled time (${formatTime12h(record.slotStartTime)} IST / ${formatSlotRange12h(record.slotStartTime, record.slotEndTime)}).`,
+      MANDATORY_EARLY_ARRIVAL_NOTICE,
       'Carry original identity proof and supporting service documents.',
       `Present Appointment ID (${record.appointmentId}) or Token (${record.tokenNumber}) at the MUN COMPUTER counter.`,
     ],
+    ...((Array.isArray(record.appliedServices) && record.appliedServices.length > 0) ||
+    serviceItems.some((item) =>
+      isAnnapurnaServiceCandidate({
+        serviceId: item.serviceId,
+        serviceCode: item.serviceCode,
+        name: item.serviceName,
+      })
+    )
+      ? { requiredDocuments: [...ANNAPURNA_REQUIRED_DOCUMENTS] }
+      : {}),
   };
 }
 
@@ -633,6 +656,9 @@ function buildPublicConfirmationSlip(
     auditHistory: full.auditHistory,
     company: full.company,
     instructions: full.instructions,
+    ...(Array.isArray((full as { requiredDocuments?: string[] }).requiredDocuments)
+      ? { requiredDocuments: (full as { requiredDocuments?: string[] }).requiredDocuments }
+      : {}),
   };
 }
 
@@ -832,8 +858,11 @@ export function generateSlotsForDate(
   isClosed: boolean;
   isHoliday: boolean;
   isSpecialWorkingDay: boolean;
+  isBlackoutClosed?: boolean;
   closedReason: string | null;
   holidayInfo: AppointmentHolidayRecord | null;
+  blackoutInfo?: AppointmentBlackout | null;
+  partialBlackouts?: AppointmentBlackout[];
   bookingEnabled: boolean;
   isPastDate: boolean;
   isWithinWindow: boolean;
@@ -947,18 +976,26 @@ export function generateSlotsForDate(
     };
   });
 
+  const blackoutFiltered = filterSlotsWithBlackouts(slots, dateStr, erp.appointmentBlackouts);
+  const fullDayBlackout = blackoutFiltered.fullDayBlackout;
+  const effectiveIsClosed = eff.isClosed || Boolean(fullDayBlackout);
+  const effectiveClosedReason = fullDayBlackout
+    ? formatBlackoutClosedMessage(fullDayBlackout)
+    : eff.closedReason;
+  const effectiveSlots = fullDayBlackout ? [] : blackoutFiltered.slots;
+
   let nextAvailableWorkingDate: string | null = null;
   let nextAvailableSlot: string | null = null;
   if (includeNextLookup) {
     const hasOpenToday =
       eff.bookingEnabled &&
       eff.isWorkingDay &&
-      !eff.isClosed &&
+      !effectiveIsClosed &&
       isWithinWindow &&
       remainingCapacity > 0 &&
-      slots.some((s) => s.status === 'AVAILABLE');
+      effectiveSlots.some((s) => s.status === 'AVAILABLE');
     if (hasOpenToday) {
-      const firstOpen = slots.find((s) => s.status === 'AVAILABLE');
+      const firstOpen = effectiveSlots.find((s) => s.status === 'AVAILABLE');
       nextAvailableWorkingDate = dateStr;
       nextAvailableSlot = firstOpen ? firstOpen.label : null;
     } else {
@@ -978,11 +1015,14 @@ export function generateSlotsForDate(
   return {
     date: dateStr,
     isWorkingDay: eff.isWorkingDay,
-    isClosed: eff.isClosed,
+    isClosed: effectiveIsClosed,
     isHoliday: eff.isHoliday,
     isSpecialWorkingDay: eff.isSpecialWorkingDay,
-    closedReason: eff.closedReason,
+    isBlackoutClosed: Boolean(fullDayBlackout),
+    closedReason: effectiveClosedReason,
     holidayInfo: eff.holidayInfo,
+    blackoutInfo: fullDayBlackout,
+    partialBlackouts: blackoutFiltered.partialBlackouts,
     bookingEnabled: eff.bookingEnabled,
     isPastDate,
     isWithinWindow,
@@ -1004,14 +1044,14 @@ export function generateSlotsForDate(
     slotCapMode: eff.slotCapMode,
     baseSlotCount: eff.baseSlotCount,
     totalSlotCount: eff.totalSlotCount,
-    availableSlotsCount: slots.filter((s) => s.status === 'AVAILABLE').length,
-    pastSlotsCount: slots.filter((s) => s.status === 'PAST').length,
+    availableSlotsCount: effectiveSlots.filter((s) => s.status === 'AVAILABLE').length,
+    pastSlotsCount: effectiveSlots.filter((s) => s.status === 'PAST').length,
     extendedSlotsAdded: eff.extendedSlotsAdded,
     slotUnitCapacity: eff.slotUnitCapacity,
     shortfallUnits: eff.shortfallUnits,
     minAdvanceBookingMinutes: eff.minAdvanceBookingMinutes,
     ...(includeNextLookup ? { nextAvailableWorkingDate, nextAvailableSlot } : {}),
-    slots,
+    slots: effectiveSlots,
   };
 }
 
@@ -1052,6 +1092,8 @@ async function generateAppointmentSlipPdfBuffer(
     trackingToken?: string | null;
     maskCustomerName?: boolean;
     paymentStatusLabel?: string;
+    paidAmount?: number;
+    balanceDue?: number;
   }
 ): Promise<Buffer> {
   const { default: PDFDocument } = await import('pdfkit');
@@ -1216,17 +1258,46 @@ async function generateAppointmentSlipPdfBuffer(
       .fillColor('#334155')
       .text(slip.bookingSource, rightColX + 12, detailsTop + 40, { width: colW - 24 });
 
-    // Services Box
+    // Service / Amount Box
+    const appliedBundle =
+      Array.isArray(slip.appliedServices) && slip.appliedServices.length > 0
+        ? slip.appliedServices
+        : Array.isArray(record.appliedServices) && record.appliedServices.length > 0
+          ? record.appliedServices
+          : null;
+    const hasAnnapurnaPdf =
+      Boolean(appliedBundle && appliedBundle.length > 0) ||
+      serviceItems.some((item) =>
+        isAnnapurnaServiceCandidate({
+          serviceId: item.serviceId,
+          serviceCode: item.serviceCode,
+          name: item.serviceName,
+        })
+      );
+    const pdfPaid =
+      options?.paidAmount !== undefined && Number.isFinite(options.paidAmount)
+        ? Math.max(0, options.paidAmount)
+        : undefined;
+    const pdfDue =
+      options?.balanceDue !== undefined && Number.isFinite(options.balanceDue)
+        ? Math.max(0, options.balanceDue)
+        : pdfPaid !== undefined
+          ? Math.max(0, totalFee - pdfPaid)
+          : totalFee;
+
     const svcTop = detailsTop + boxH + 14;
     const rowH = 19;
-    const svcBoxH = 34 + Math.max(1, serviceItems.length) * rowH;
+    const bundleRowH = 13;
+    const bundleBlockH = appliedBundle ? 20 + appliedBundle.length * bundleRowH : 0;
+    const totalsBlockH = pdfPaid !== undefined ? 44 : 30;
+    const svcBoxH = 34 + Math.max(1, serviceItems.length) * rowH + bundleBlockH + totalsBlockH;
     doc.roundedRect(40, svcTop, 515, svcBoxH, 5).strokeColor('#cbd5e1').lineWidth(0.8).stroke();
 
     doc
       .font('Helvetica-Bold')
       .fontSize(9)
       .fillColor('#1e293b')
-      .text(`Services (${serviceItems.length})`, 52, svcTop + 10);
+      .text(`Service / Amount (${serviceItems.length})`, 52, svcTop + 10);
     doc
       .font('Helvetica-Bold')
       .fontSize(9)
@@ -1246,16 +1317,23 @@ async function generateAppointmentSlipPdfBuffer(
 
     let sy = svcTop + 33;
     serviceItems.forEach((item, idx) => {
+      const isBundleItem =
+        isAnnapurnaServiceCandidate({
+          serviceId: item.serviceId,
+          serviceCode: item.serviceCode,
+          name: item.serviceName,
+        }) || (serviceItems.length === 1 && idx === 0 && Boolean(appliedBundle));
       const codePart = item.serviceCode ? ` (${item.serviceCode})` : '';
+      const bundleTag = isBundleItem ? ' [BUNDLE]' : '';
       doc
         .font('Helvetica-Bold')
         .fontSize(9)
         .fillColor('#0f172a')
-        .text(`${idx + 1}. ${item.serviceName}${codePart}`, 52, sy, { width: 365 });
+        .text(`${idx + 1}. ${item.serviceName}${bundleTag}${codePart}`, 52, sy, { width: 365 });
       doc
-        .font('Helvetica')
+        .font('Helvetica-Bold')
         .fontSize(9)
-        .fillColor('#334155')
+        .fillColor('#0f172a')
         .text(
           `${item.durationSnapshot}m · Rs. ${Number(item.feeSnapshot || 0).toFixed(2)}`,
           420,
@@ -1265,23 +1343,146 @@ async function generateAppointmentSlipPdfBuffer(
       sy += rowH;
     });
 
+    if (appliedBundle && appliedBundle.length > 0) {
+      doc
+        .font('Helvetica-Bold')
+        .fontSize(7.5)
+        .fillColor('#0A2E8A')
+        .text('Included Bundled Services:', 62, sy + 2, { width: 360 });
+      sy += 14;
+      for (const bs of appliedBundle) {
+        const hasFee = typeof bs.fee === 'number' && Number.isFinite(bs.fee) && bs.fee > 0;
+        doc
+          .font('Helvetica')
+          .fontSize(7.8)
+          .fillColor('#334155')
+          .text(`• ${bs.label} (${bs.minutes}m${bs.locked ? ', locked' : ''})`, 66, sy, { width: 360 });
+        doc
+          .font('Helvetica')
+          .fontSize(7.8)
+          .fillColor('#0f172a')
+          .text(hasFee ? `Rs. ${Number(bs.fee).toFixed(2)}` : 'Included', 430, sy, {
+            width: 113,
+            align: 'right',
+          });
+        sy += bundleRowH;
+      }
+      sy += 4;
+    }
+
+    // Synced Totals Footer inside Service / Amount box
+    doc.moveTo(52, sy + 2).lineTo(543, sy + 2).strokeColor('#cbd5e1').lineWidth(0.7).stroke();
+    sy += 7;
+    doc
+      .font('Helvetica-Bold')
+      .fontSize(8.5)
+      .fillColor('#0f172a')
+      .text('Total Amount', 52, sy, { width: 300 });
+    doc
+      .font('Helvetica-Bold')
+      .fontSize(8.5)
+      .fillColor('#0f172a')
+      .text(`Rs. ${totalFee.toFixed(2)}`, 420, sy, { width: 123, align: 'right' });
+    sy += 13;
+    if (pdfPaid !== undefined) {
+      doc
+        .font('Helvetica')
+        .fontSize(8.2)
+        .fillColor('#065f46')
+        .text(
+          `Paid Amount${options?.paymentStatusLabel ? ` (${options.paymentStatusLabel})` : ''}`,
+          52,
+          sy,
+          { width: 300 }
+        );
+      doc
+        .font('Helvetica-Bold')
+        .fontSize(8.2)
+        .fillColor('#065f46')
+        .text(`Rs. ${pdfPaid.toFixed(2)}`, 420, sy, { width: 123, align: 'right' });
+      sy += 13;
+    }
+    doc
+      .font('Helvetica-Bold')
+      .fontSize(8.5)
+      .fillColor('#0f172a')
+      .text('Due Amount', 52, sy, { width: 300 });
+    doc
+      .font('Helvetica-Bold')
+      .fontSize(8.5)
+      .fillColor('#0f172a')
+      .text(`Rs. ${pdfDue.toFixed(2)}`, 420, sy, { width: 123, align: 'right' });
+
+    let nextY = svcTop + svcBoxH + 10;
+
+    // Automatic Required Documents Box for Annapurna Yojana Bundle
+    if (hasAnnapurnaPdf) {
+      const docsBoxH = 60;
+      doc
+        .roundedRect(40, nextY, 515, docsBoxH, 5)
+        .fillAndStroke('#fffbeb', '#fcd34d');
+      doc
+        .font('Helvetica-Bold')
+        .fontSize(8.2)
+        .fillColor('#78350f')
+        .text('REQUIRED DOCUMENTS — ANNAPURNA YOJANA', 52, nextY + 8, { width: 490 });
+      const colLeft = ANNAPURNA_REQUIRED_DOCUMENTS.slice(0, 3);
+      const colRight = ANNAPURNA_REQUIRED_DOCUMENTS.slice(3);
+      let dy = nextY + 22;
+      for (let i = 0; i < Math.max(colLeft.length, colRight.length); i += 1) {
+        if (colLeft[i]) {
+          doc
+            .font('Helvetica')
+            .fontSize(8)
+            .fillColor('#78350f')
+            .text(`• ${colLeft[i]}`, 52, dy, { width: 240 });
+        }
+        if (colRight[i]) {
+          doc
+            .font('Helvetica')
+            .fontSize(8)
+            .fillColor('#78350f')
+            .text(`• ${colRight[i]}`, 300, dy, { width: 240 });
+        }
+        dy += 11;
+      }
+      nextY += docsBoxH + 10;
+    }
+
+    // Mandatory 10-Minute Early Arrival Notice (ALL Appointments)
+    const noticeBoxH = 30;
+    doc
+      .roundedRect(40, nextY, 515, noticeBoxH, 4)
+      .fillAndStroke('#f8fafc', '#0f172a');
+    doc
+      .font('Helvetica-Bold')
+      .fontSize(7.5)
+      .fillColor('#334155')
+      .text('IMPORTANT INSTRUCTION:', 52, nextY + 6, { width: 490 });
+    doc
+      .font('Helvetica-Bold')
+      .fontSize(8.5)
+      .fillColor('#0f172a')
+      .text(MANDATORY_EARLY_ARRIVAL_NOTICE, 52, nextY + 16, { width: 490 });
+    nextY += noticeBoxH + 12;
+
     // Centered QR Code Box
-    const qrTop = svcTop + svcBoxH + 18;
-    const qrBoxW = 152;
-    const qrBoxH = 140;
+    const qrTop = nextY;
+    const qrBoxW = 136;
+    const qrBoxH = 122;
     const qrBoxX = (595 - qrBoxW) / 2;
     doc
       .roundedRect(qrBoxX, qrTop, qrBoxW, qrBoxH, 5)
       .fillAndStroke('#f8fafc', '#cbd5e1');
-    doc.image(qrBuffer, qrBoxX + 22, qrTop + 10, { width: 108, height: 108 });
+    doc.image(qrBuffer, qrBoxX + 22, qrTop + 8, { width: 92, height: 92 });
     doc
       .font('Helvetica-Bold')
-      .fontSize(8)
+      .fontSize(7.8)
       .fillColor('#334155')
-      .text(slip.appointmentId, qrBoxX + 6, qrTop + 123, { width: qrBoxW - 12, align: 'center' });
+      .text(slip.appointmentId, qrBoxX + 6, qrTop + 105, { width: qrBoxW - 12, align: 'center' });
 
     // Footer: Audit History
-    const auditTop = qrTop + qrBoxH + 22;
+    const auditTop = qrTop + qrBoxH + 16;
     doc.moveTo(40, auditTop).lineTo(555, auditTop).strokeColor('#cbd5e1').lineWidth(0.8).stroke();
     doc
       .font('Helvetica-Bold')
@@ -1303,6 +1504,10 @@ async function generateAppointmentSlipPdfBuffer(
 
     let ay = auditTop + 28;
     for (const ev of auditEntries) {
+      if (ay > 780) {
+        doc.addPage();
+        ay = 48;
+      }
       const desc = `${ev.action}${ev.actorUserId ? ` by ${ev.actorUserId}` : ''}${ev.notes ? ` — ${ev.notes}` : ''}`;
       doc
         .font('Helvetica')
@@ -1358,6 +1563,12 @@ export function registerAppointmentRoutes(
       }
     }
     return annapurnaStoreRef?.serviceConfig || createDefaultAnnapurnaServiceConfig();
+  };
+  const refreshBlackoutsForDate = async (dateStr: string): Promise<void> => {
+    const fresh = await fetchAppointmentBlackoutsForDateFromFirebase(dateStr);
+    if (!fresh) return;
+    const others = (erp.appointmentBlackouts || []).filter((b) => b.date !== dateStr);
+    erp.appointmentBlackouts = sortBlackoutsChronologically([...others, ...fresh]);
   };
   const parseOptionalBundleKeys = (raw: unknown): string[] | undefined => {
     if (raw === undefined || raw === null || raw === '') return undefined;
@@ -2602,6 +2813,7 @@ export function registerAppointmentRoutes(
           }, 0)
         : 1;
 
+    await refreshBlackoutsForDate(requestedDate);
     const slotInfo = generateSlotsForDate(
       erp,
       requestedDate,
@@ -2903,6 +3115,7 @@ export function registerAppointmentRoutes(
       : undefined;
 
     const atomicResult = await erp.runAppointmentAtomic(async () => {
+      await refreshBlackoutsForDate(appointmentDate);
       const dayInfo = generateSlotsForDate(erp, appointmentDate, new Date(), service.serviceId, true, undefined, {
         maxAdvanceDaysCap: PUBLIC_MAX_ADVANCE_BOOKING_DAYS,
       });
@@ -3690,6 +3903,8 @@ export function registerAppointmentRoutes(
         trackingToken: null,
         maskCustomerName: true,
         paymentStatusLabel: ledger.paymentStatus,
+        paidAmount: ledger.totalPaid,
+        balanceDue: ledger.totalDue,
       });
       res.setHeader('Content-Type', 'application/pdf');
       res.setHeader(
@@ -4294,6 +4509,184 @@ export function registerAppointmentRoutes(
     return ok(res, { settings: updated }, 'Appointment settings saved.');
   });
 
+  // --- Date-Specific Blackout & Partial-Day Leave Blocker Routes ---
+
+  app.get('/api/public/appointments/blackouts', async (req, res) => {
+    const date = sanitizeText(String(req.query.date || '')).trim();
+    if (!isValidIsoDate(date)) {
+      return fail(res, 'Invalid date format. Use YYYY-MM-DD.', 400);
+    }
+    await refreshBlackoutsForDate(date);
+    const rules = getActiveBlackoutsForDate(erp.appointmentBlackouts, date).map((b) => ({
+      id: b.id,
+      date: b.date,
+      blockType: b.blockType,
+      ...(b.startTime ? { startTime: b.startTime } : {}),
+      ...(b.endTime ? { endTime: b.endTime } : {}),
+      ...(b.reason ? { reason: b.reason } : {}),
+      isActive: true,
+      createdBy: '',
+      createdAt: b.createdAt,
+    }));
+    return ok(res, rules);
+  });
+
+  app.get('/api/appointments/blackouts', requireAuth, async (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (
+      !securityStore.hasPermission(actor, 'appointments', 'VIEW') &&
+      !securityStore.hasPermission(actor, 'settings', 'VIEW')
+    ) {
+      return fail(res, 'Forbidden: Missing appointments.VIEW or settings.VIEW permission.', 403);
+    }
+    await hydrateAppointmentBlackoutsFromFirebase(erp);
+    const fromDateRaw = sanitizeText(String(req.query.fromDate || '')).trim();
+    const fromDate = isValidIsoDate(fromDateRaw) ? fromDateRaw : getTodayIstDate(new Date());
+    const upcoming = sortBlackoutsChronologically(
+      (erp.appointmentBlackouts || []).filter((b) => b.isActive && b.date >= fromDate)
+    );
+    return ok(res, upcoming);
+  });
+
+  app.post('/api/appointments/blackouts', requireAuth, async (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (
+      actor.role !== 'ADMIN' &&
+      !securityStore.hasPermission(actor, 'settings', 'EDIT') &&
+      !securityStore.hasPermission(actor, 'appointments', 'APPROVE')
+    ) {
+      return fail(res, 'Forbidden: Only Admin or authorized managers can add blackout rules.', 403);
+    }
+    const rawDate = sanitizeText(String(req.body?.date || '')).trim();
+    if (isValidIsoDate(rawDate)) {
+      await refreshBlackoutsForDate(rawDate);
+    }
+    const todayIst = getTodayIstDate(new Date());
+    const validation = validateAppointmentBlackoutInput(
+      {
+        date: rawDate,
+        blockType: req.body?.blockType === 'FULL_DAY' ? 'FULL_DAY' : 'PARTIAL_DAY',
+        startTime: typeof req.body?.startTime === 'string' ? req.body.startTime : undefined,
+        endTime: typeof req.body?.endTime === 'string' ? req.body.endTime : undefined,
+        reason: typeof req.body?.reason === 'string' ? sanitizeText(req.body.reason) : undefined,
+      },
+      todayIst,
+      erp.appointmentBlackouts || []
+    );
+    if (!validation.ok) {
+      const isConflict = /duplicate or overlapping/i.test(validation.message);
+      return fail(res, validation.message, isConflict ? 409 : 400);
+    }
+
+    const nowIso = new Date().toISOString();
+    const blackout: AppointmentBlackout = {
+      id: `blk_${crypto.randomBytes(6).toString('hex')}`,
+      date: validation.normalized.date,
+      blockType: validation.normalized.blockType,
+      ...(validation.normalized.blockType === 'PARTIAL_DAY'
+        ? {
+            startTime: validation.normalized.startTime,
+            endTime: validation.normalized.endTime,
+          }
+        : {}),
+      ...(validation.normalized.reason ? { reason: validation.normalized.reason } : {}),
+      isActive: true,
+      createdBy: sanitizeText(actor.fullName || actor.userId || 'Admin'),
+      createdAt: nowIso,
+    };
+
+    const prevList = erp.appointmentBlackouts;
+    erp.appointmentBlackouts = sortBlackoutsChronologically([...(erp.appointmentBlackouts || []), blackout]);
+
+    try {
+      await runCoordinatorProtectedDirectWrite({
+        collection: APPOINTMENT_BLACKOUTS_COLLECTION,
+        docId: blackout.id,
+        label: `${APPOINTMENT_BLACKOUTS_COLLECTION}/${blackout.id}`,
+        rawBody: req.body,
+        writeFn: () => syncAppointmentBlackoutToFirebase(blackout),
+      });
+    } catch (err) {
+      const opCtx = operationContextStorage.getStore();
+      if (!hasContextDurableOrUncertainWrites(opCtx) && !isFirestoreTimeoutError(err)) {
+        erp.appointmentBlackouts = prevList;
+      }
+      const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
+      return fail(
+        res,
+        err instanceof Error ? err.message : 'Unable to save blackout rule to Cloud Firestore.',
+        status
+      );
+    }
+
+    securityStore.addSecurityLog({
+      actorUserId: actor.userId,
+      eventType: 'SENSITIVE_ACTION',
+      result: 'SUCCESS',
+      ipAddress: getClientIp(req),
+      deviceInfo: String(req.headers['user-agent'] || 'Web'),
+      summary: `Added appointment blackout rule ${blackout.id} on ${blackout.date} (${blackout.blockType}${
+        blackout.startTime && blackout.endTime ? ` ${blackout.startTime}-${blackout.endTime}` : ''
+      }).`,
+    });
+
+    onPersistRuntime?.();
+    return ok(res, blackout, 'Block rule added.', 201);
+  });
+
+  app.delete('/api/appointments/blackouts/:id', requireAuth, async (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (
+      actor.role !== 'ADMIN' &&
+      !securityStore.hasPermission(actor, 'settings', 'EDIT') &&
+      !securityStore.hasPermission(actor, 'appointments', 'APPROVE')
+    ) {
+      return fail(res, 'Forbidden: Only Admin or authorized managers can delete blackout rules.', 403);
+    }
+    const cleanId = sanitizeText(String(req.params.id || '')).trim();
+    if (!cleanId) {
+      return fail(res, 'Blackout rule ID is required.', 400);
+    }
+    const existing = (erp.appointmentBlackouts || []).find((b) => b.id === cleanId);
+    const prevList = erp.appointmentBlackouts;
+    erp.appointmentBlackouts = (erp.appointmentBlackouts || []).filter((b) => b.id !== cleanId);
+
+    try {
+      await runCoordinatorProtectedDirectWrite({
+        collection: APPOINTMENT_BLACKOUTS_COLLECTION,
+        docId: cleanId,
+        label: `${APPOINTMENT_BLACKOUTS_COLLECTION}/${cleanId}`,
+        rawBody: { id: cleanId },
+        writeFn: () => deleteAppointmentBlackoutFromFirebase(cleanId),
+      });
+    } catch (err) {
+      const opCtx = operationContextStorage.getStore();
+      if (!hasContextDurableOrUncertainWrites(opCtx) && !isFirestoreTimeoutError(err)) {
+        erp.appointmentBlackouts = prevList;
+      }
+      const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
+      return fail(
+        res,
+        err instanceof Error ? err.message : 'Unable to delete blackout rule from Cloud Firestore.',
+        status
+      );
+    }
+
+    if (existing) {
+      securityStore.addSecurityLog({
+        actorUserId: actor.userId,
+        eventType: 'SENSITIVE_ACTION',
+        result: 'SUCCESS',
+        ipAddress: getClientIp(req),
+        deviceInfo: String(req.headers['user-agent'] || 'Web'),
+        summary: `Deleted appointment blackout rule ${cleanId} (${existing.date} ${existing.blockType}).`,
+      });
+    }
+
+    onPersistRuntime?.();
+    return ok(res, { id: cleanId, deleted: true }, 'Block rule deleted.');
+  });
+
   app.put('/api/appointments/services/:serviceId/settings', requireAuth, async (req: AuthedRequest, res) => {
     const actor = req.authUser!;
     if (
@@ -4729,7 +5122,7 @@ export function registerAppointmentRoutes(
     return ok(res, { removed, holidays: list }, 'Holiday removed from calendar.');
   });
 
-  app.get('/api/appointments/slots', requireAuth, (req: AuthedRequest, res) => {
+  app.get('/api/appointments/slots', requireAuth, async (req: AuthedRequest, res) => {
     const actor = req.authUser!;
     if (actor.role !== 'CUSTOMER' && !securityStore.hasPermission(actor, 'appointments' as ModuleKey, 'VIEW')) {
       return fail(res, `Forbidden: ${actor.role} lacks appointments.VIEW permission.`, 403);
@@ -4815,6 +5208,7 @@ export function registerAppointmentRoutes(
           }, 0)
         : 1;
 
+    await refreshBlackoutsForDate(requestedDate);
     const slotInfo = generateSlotsForDate(
       erp,
       requestedDate,
@@ -5215,6 +5609,7 @@ export function registerAppointmentRoutes(
       : undefined;
 
     const atomicRes = await erp.runAppointmentAtomic(async () => {
+      await refreshBlackoutsForDate(appointmentDate);
       const dayInfo = generateSlotsForDate(erp, appointmentDate, new Date(), service.serviceId, true, undefined, {
         ignoreAdvanceWindow: true,
       });
@@ -6264,6 +6659,7 @@ export function registerAppointmentRoutes(
         };
       }
 
+      await refreshBlackoutsForDate(newDate);
       const dayInfo = generateSlotsForDate(erp, newDate, new Date(), record.serviceId, true, undefined, {
         ignoreAdvanceWindow: true,
         excludeAppointmentId: record.appointmentId,
@@ -6274,9 +6670,11 @@ export function registerAppointmentRoutes(
       if ((dayInfo.isClosed || !dayInfo.isWorkingDay) && !capacityOverride) {
         return {
           errorStatus: 400,
-          errorMessage: dayInfo.isHoliday
-            ? `Appointments are not available on this holiday (${dayInfo.closedReason || 'Closed'}). Please select another working day.`
-            : 'Target date is outside center working days.',
+          errorMessage: dayInfo.isBlackoutClosed
+            ? dayInfo.closedReason || 'Online booking is closed on this date.'
+            : dayInfo.isHoliday
+              ? `Appointments are not available on this holiday (${dayInfo.closedReason || 'Closed'}). Please select another working day.`
+              : 'Target date is outside center working days.',
         };
       }
 
@@ -6894,7 +7292,12 @@ export function registerAppointmentRoutes(
       return fail(res, 'Appointment not found.', 404);
     }
     try {
-      const pdfBuf = await generateAppointmentSlipPdfBuffer(record, p3);
+      const ledger = computeAppointmentLedgerSummary(record);
+      const pdfBuf = await generateAppointmentSlipPdfBuffer(record, p3, {
+        paymentStatusLabel: ledger.paymentStatus,
+        paidAmount: ledger.totalPaid,
+        balanceDue: ledger.totalDue,
+      });
       res.setHeader('Content-Type', 'application/pdf');
       res.setHeader(
         'Content-Disposition',
@@ -8066,7 +8469,12 @@ export function registerAppointmentRoutes(
       return fail(res, 'Forbidden: You can only download slips for your own appointments.', 403);
     }
     try {
-      const pdfBuf = await generateAppointmentSlipPdfBuffer(record, p3);
+      const ledger = computeAppointmentLedgerSummary(record);
+      const pdfBuf = await generateAppointmentSlipPdfBuffer(record, p3, {
+        paymentStatusLabel: ledger.paymentStatus,
+        paidAmount: ledger.totalPaid,
+        balanceDue: ledger.totalDue,
+      });
       res.setHeader('Content-Type', 'application/pdf');
       res.setHeader('Content-Disposition', `attachment; filename="MUN_Appointment_${record.appointmentId}.pdf"`);
       return res.status(200).send(pdfBuf);

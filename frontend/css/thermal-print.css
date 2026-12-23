@@ -217,6 +217,10 @@
   word-break: break-all;
 }
 
+.thermal-bundle-items {
+  padding-left: 12px;
+}
+
 .thermal-total-row {
   font-size: 9.5px;
   margin: 2px 0;

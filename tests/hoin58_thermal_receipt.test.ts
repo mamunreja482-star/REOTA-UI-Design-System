@@ -9,6 +9,9 @@ import {
   extractRequiredDocsFromServices,
   ThermalReceipt58,
 } from '../frontend/components/print/ThermalReceipt58';
+import { AppointmentConfirmationSlipCard } from '../frontend/components/AppointmentConfirmationSlipCard';
+import { ANNAPURNA_REQUIRED_DOCUMENTS } from '../shared/annapurnaTypes';
+import { MANDATORY_EARLY_ARRIVAL_NOTICE } from '../shared/appointmentHelpers';
 import { buildThermalDynamicPageCss } from '../frontend/hooks/useThermalPrint';
 
 test('Only one thermal receipt architecture exists under frontend/ (legacy Hoin58ThermalReceipt deleted)', () => {
@@ -337,3 +340,102 @@ test('computeApplicationPaymentState and appointment ledger never leak unrelated
   assert.doesNotMatch(fnBody, /appItem\.customerId\.toUpperCase\(\)\s*===\s*resolvedCid/);
   assert.doesNotMatch(fnBody, /pmt\.customerId[\s\S]{0,40}===\s*resolvedCid/);
 });
+
+test('Annapurna bundle shows itemized services/fees, all 6 required docs, and 10-min early arrival notice on 58mm thermal and A4 slip cards', () => {
+  const annapurnaSlip = {
+    appointmentId: 'MC-AT-000000777',
+    tokenNumber: 'T-021',
+    status: 'Confirmed',
+    appointmentDate: '2026-12-29',
+    slotStartTime: '10:00',
+    slotEndTime: '10:45',
+    reservedSlots: ['10:00', '10:15', '10:30'],
+    customerName: 'Rina Begum',
+    mobile: '9876543210',
+    serviceName: 'Annapurna Yojana Application',
+    serviceCode: 'ANN-01',
+    totalFee: 150,
+    estimatedCharge: 150,
+    totalDurationMinutes: 45,
+    totalCapacityUnits: 3,
+    appliedServices: [
+      { key: 'rti_filing', label: 'RTI Filing', minutes: 15, locked: true, fee: 50 },
+      { key: 'cmo_complaint', label: 'CMO Complaint', minutes: 10, locked: true, fee: 40 },
+      { key: 'mla_complaint', label: 'MLA Complaint', minutes: 10, locked: true, fee: 30 },
+      { key: 'cpgrams_complaint', label: 'CPGRAMS Complaint', minutes: 10, locked: true, fee: 30 },
+    ],
+    company: { companyName: 'MUN COMPUTER', address: 'Mamudpur', mobile: '+91 8101352105' },
+    qrPayload: '/?trackAppointment=MC-AT-000000777',
+  };
+
+  // 58mm thermal receipt
+  const thermalProps = buildThermalAppointmentReceiptProps({
+    slip: annapurnaSlip as never,
+    paidAmount: 50,
+    balanceDue: 100,
+    paymentStatus: 'PARTIAL',
+  });
+  assert.ok(thermalProps);
+  assert.equal(thermalProps.requiredDocs?.length, ANNAPURNA_REQUIRED_DOCUMENTS.length);
+  for (const doc of ANNAPURNA_REQUIRED_DOCUMENTS) {
+    assert.ok(thermalProps.requiredDocs?.includes(doc), `Thermal props missing doc: ${doc}`);
+  }
+  const thermalHtml = renderToStaticMarkup(React.createElement(ThermalReceipt58, thermalProps));
+  assert.match(thermalHtml, /SERVICE \/ AMOUNT/);
+  assert.match(thermalHtml, /RTI Filing/);
+  assert.match(thermalHtml, /₹50\.00/);
+  assert.match(thermalHtml, /₹150\.00/);
+  assert.match(thermalHtml, /₹100\.00/);
+  assert.ok(thermalHtml.includes(MANDATORY_EARLY_ARRIVAL_NOTICE));
+  const escapeHtml = (s: string) => s.replace(/&/g, '&amp;');
+  for (const doc of ANNAPURNA_REQUIRED_DOCUMENTS) {
+    assert.ok(thermalHtml.includes(escapeHtml(doc)), `Thermal HTML missing doc: ${doc}`);
+  }
+
+  // A4 confirmation slip card
+  const a4Html = renderToStaticMarkup(
+    React.createElement(AppointmentConfirmationSlipCard, {
+      slip: annapurnaSlip as never,
+      paidAmount: 50,
+      balanceDue: 100,
+      paymentStatus: 'PARTIAL',
+    })
+  );
+  assert.match(a4Html, /Service \/ Amount/);
+  assert.match(a4Html, /Included Bundled Services/);
+  assert.match(a4Html, /RTI Filing/);
+  assert.match(a4Html, /₹150\.00/);
+  assert.match(a4Html, /₹50\.00/);
+  assert.match(a4Html, /₹100\.00/);
+  assert.match(a4Html, /Paid Amount/);
+  assert.match(a4Html, /Due Amount/);
+  assert.ok(a4Html.includes(MANDATORY_EARLY_ARRIVAL_NOTICE));
+  for (const doc of ANNAPURNA_REQUIRED_DOCUMENTS) {
+    assert.ok(a4Html.includes(escapeHtml(doc)), `A4 HTML missing doc: ${doc}`);
+  }
+
+  // Non-Annapurna unknown service still shows mandatory arrival notice & NO hardcoded docs
+  const genericHtml = renderToStaticMarkup(
+    React.createElement(AppointmentConfirmationSlipCard, {
+      slip: {
+        appointmentId: 'MC-AT-000000778',
+        tokenNumber: 'T-022',
+        status: 'Confirmed',
+        appointmentDate: '2026-12-29',
+        slotStartTime: '12:00',
+        slotEndTime: '12:15',
+        customerName: 'Arjun Roy',
+        serviceName: 'Generic Print Service',
+        serviceCode: 'GEN-01',
+        totalFee: 40,
+        estimatedCharge: 40,
+        company: { companyName: 'MUN COMPUTER', address: 'Mamudpur', mobile: '+91 8101352105' },
+        qrPayload: '/?trackAppointment=MC-AT-000000778',
+      } as never,
+    })
+  );
+  assert.ok(genericHtml.includes(MANDATORY_EARLY_ARRIVAL_NOTICE));
+  assert.doesNotMatch(genericHtml, /Required Documents/);
+  assert.match(genericHtml, /₹40\.00/);
+});
+
