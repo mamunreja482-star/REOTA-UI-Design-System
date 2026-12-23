@@ -5,10 +5,6 @@ import {
   formatTime12h,
   synthesizeAppointmentServiceItems,
 } from '../../shared/appointmentHelpers';
-import {
-  ThermalLineItemInput,
-  planThermalSlipPages,
-} from '../../shared/thermalSlipPlanner';
 import { BRAND, resolveBrandLogoUrl } from '../assets/brand';
 import type {
   AppointmentConfirmationSlip,
@@ -22,6 +18,11 @@ import { resolveQrTargetUrl } from './AppointmentConfirmationSlipCard';
 
 export const HOIN_RECEIPT_COMPANY = {
   name: 'MUN COMPUTER',
+  addressLines: [
+    'Village Mamudpur (Chowmatha More),',
+    'P.O. Juginda, P.S. Domkal,',
+    'Murshidabad, WB - 742406',
+  ],
   address:
     'Village Mamudpur (Chowmatha More), P.O. Juginda, P.S. Domkal, Murshidabad, WB - 742406',
   mobile: '+91 8101352105',
@@ -471,7 +472,6 @@ export const Hoin58ThermalReceipt: React.FC<Hoin58ThermalReceiptProps> = ({
   const effectiveQr = String(qrValue || documentId || '').trim();
   const { qr, state: qrState } = useHoinQr(effectiveQr);
   const [logoError, setLogoError] = useState(false);
-
   const effectiveLogo = resolveBrandLogoUrl(logoUrl, BRAND.logoPath);
   useEffect(() => {
     setLogoError(false);
@@ -524,13 +524,14 @@ export const Hoin58ThermalReceipt: React.FC<Hoin58ThermalReceiptProps> = ({
     [requiredDocs]
   );
 
-  // Convert family member rows or service line items into planner rows without dropping anything.
-  const plannerItems = useMemo<ThermalLineItemInput[]>(() => {
+  // Convert family member rows or service line items into a single continuous list without dropping anything.
+  const displayItems = useMemo(() => {
     if (type === 'APPOINTMENT' && isFamily && familyMembers) {
       return familyMembers.map((m) => ({
         key: m.subCaseId || `M${m.memberIndex}`,
         label: `M${m.memberIndex}: ${m.name}${m.relation ? ` (${m.relation})` : ''}`,
         sublabel: [m.subCaseId, m.servicesSummary, m.slotLabel].filter(Boolean).join(' | '),
+        amount: undefined as number | undefined,
       }));
     }
     return services.map((svc, idx) => ({
@@ -541,331 +542,241 @@ export const Hoin58ThermalReceipt: React.FC<Hoin58ThermalReceiptProps> = ({
     }));
   }, [type, isFamily, familyMembers, services]);
 
-  const extraMetaLines = useMemo(() => {
-    const lines: string[] = [];
-    if (customerId) lines.push(`CID: ${customerId}`);
-    if (referenceNo) lines.push(`REF: ${referenceNo}`);
-    if (type === 'APPOINTMENT') {
-      if (scheduleDateDash || scheduleTimeRange) {
-        lines.push(`SCHEDULE (IST): ${scheduleDateDash}${scheduleDateDash && scheduleTimeRange ? ' | ' : ''}${scheduleTimeRange || ''}`);
-      }
-      if (slots && slots.length > 0) {
-        lines.push(`Slots (${slots.length}): ${slots.join(', ')}`);
-      }
-      if (familySummaryLine) lines.push(familySummaryLine);
+  const estimatedTextChars = useMemo(() => {
+    let chars = (customerName || '').length;
+    for (const item of displayItems) {
+      chars += (item.label || '').length + (item.sublabel || '').length;
     }
-    return lines;
-  }, [customerId, referenceNo, type, scheduleDateDash, scheduleTimeRange, slots, familySummaryLine]);
+    return chars;
+  }, [customerName, displayItems]);
 
-  const footerNoteLines = useMemo(() => {
-    const lines: string[] = [];
-    if (type === 'APPOINTMENT') {
-      lines.push(HOIN_APPOINTMENT_ARRIVAL_NOTE);
-      if (cleanRequiredDocs.length > 0) {
-        lines.push(`Required Docs: ${cleanRequiredDocs.join(', ')}.`);
-      }
-    } else {
-      if (!isPaidInvoice) {
-        lines.push(`Payment Mode: ${paymentMode}`);
-        lines.push(`Due Promise Date: ${duePromiseDate ? formatSlashDate(duePromiseDate) : '—'}`);
-      }
-      lines.push(HOIN_INVOICE_FOOTER_NOTE);
-    }
-    return lines;
-  }, [type, cleanRequiredDocs, isPaidInvoice, paymentMode, duePromiseDate]);
-
-  const plan = useMemo(
-    () =>
-      planThermalSlipPages({
-        items: plannerItems,
-        customerName: `${customerName}${customerPhone ? ` (${customerPhone})` : ''}`,
-        extraMetaLines,
-        footerNoteLines,
-        hasDiscount: discountAmount > 0 || (resolvedPaid !== undefined && type === 'APPOINTMENT'),
-      }),
-    [
-      plannerItems,
-      customerName,
-      customerPhone,
-      extraMetaLines,
-      footerNoteLines,
-      discountAmount,
-      resolvedPaid,
-      type,
-    ]
-  );
-
+  const useTightSpacing =
+    displayItems.length > 5 ||
+    (isFamily && (familyMembers?.length || 0) > 2) ||
+    cleanRequiredDocs.length > 3 ||
+    estimatedTextChars > 240;
+  const qrPx = useTightSpacing ? 40 : 48;
   const serviceCount = services.length;
   const serviceUnitLabel = serviceCount === 1 ? '1 Service' : `${serviceCount} Services`;
   const effectiveUnits = unitsCount ?? Math.max(1, serviceCount);
   const footerActorLabel = type === 'APPOINTMENT' ? 'Booked by' : 'Issued by';
   const idPrefix = type === 'APPOINTMENT' ? 'ID' : 'INV';
+  const displayPaymentStatus =
+    type === 'INVOICE'
+      ? isPaidInvoice
+        ? 'PAID'
+        : normalizedStatus.includes('PARTIAL') || (resolvedPaid ?? 0) > 0
+          ? 'PARTIAL'
+          : displayBadge
+      : displayBadge;
 
   return (
     <div
       className="hoin-receipt-stack"
       data-hoin-receipt="true"
       data-hoin-type={type}
-      data-thermal-max-length="100mm"
-      data-thermal-density={plan.density}
-      data-thermal-pages={plan.pages.length}
+      data-thermal-size="58mmx120mm"
+      data-thermal-tight={useTightSpacing ? 'true' : 'false'}
       data-qr-box="true"
       data-qr-state={qrState}
     >
-      {plan.pages.map((page) => {
-        const isCompact = page.density === 'compact';
-        const qrPx = page.qrSizeMm <= 14 ? 44 : 52;
-        return (
-          <div
-            key={page.pageIndex}
-            className={`hoin-receipt hoin-receipt-page${isCompact ? ' hoin-compact' : ''}`}
-            data-thermal-page={page.pageIndex}
-            data-thermal-total-pages={page.totalPages}
-          >
-            {page.showHeaderMeta ? (
-              <>
-                {/* 1. Centered Monochrome Header */}
-                <div className="hoin-header">
-                  {!logoError && effectiveLogo ? (
-                    <img
-                      src={effectiveLogo}
-                      alt="MUN COMPUTER Logo"
-                      className="hoin-logo"
-                      referrerPolicy="no-referrer"
-                      onError={() => setLogoError(true)}
-                    />
-                  ) : (
-                    <svg viewBox="0 0 36 36" className="hoin-logo" aria-hidden="true">
-                      <rect x="2" y="2" width="32" height="32" rx="4" fill="#000000" />
-                      <path
-                        d="M8 25V11h4.2l5.8 8.2L23.8 11H28v14h-4v-7.5L18 25l-6-7.5V25H8z"
-                        fill="#FFFFFF"
-                      />
-                    </svg>
-                  )}
-                  <div className="hoin-brand-name">{companyName}</div>
-                  <div className="hoin-address">{companyAddress}</div>
-                  <div className="hoin-mobile">Mob: {companyMobile}</div>
-                </div>
+      <div
+        className={`hoin-receipt hoin-receipt-page print-thermal-58${useTightSpacing ? ' hoin-tight' : ''}`}
+      >
+        <hr className="thermal-divider" />
 
-                <div className="hoin-dashed-sep" />
-
-                {/* 2. Title Box */}
-                <div className="hoin-title-box">
-                  {type === 'APPOINTMENT'
-                    ? isFamily
-                      ? 'FAMILY APPOINTMENT'
-                      : 'APPOINTMENT SLIP'
-                    : 'SERVICE INVOICE'}
-                  {page.totalPages > 1 ? ` (${page.pageIndex}/${page.totalPages})` : ''}
-                </div>
-
-                {/* 3. Metadata Rows */}
-                <div className="hoin-meta-block">
-                  <div className="hoin-break-all">
-                    {idPrefix}: {documentId}
-                  </div>
-                  <div className="hoin-flex-row">
-                    <span>Token: {tokenNumber || '—'}</span>
-                    <span className="hoin-status-badge">{displayBadge}</span>
-                  </div>
-                  <div>Date: {dateSlash}</div>
-                </div>
-
-                <div className="hoin-dashed-sep" />
-
-                {/* 4. Customer Block */}
-                <div className="hoin-customer-block">
-                  <div className="hoin-wrap-text">
-                    CUSTOMER: {customerName}
-                    {customerPhone ? ` (${customerPhone})` : ''}
-                  </div>
-                  {customerId && <div className="hoin-break-all">CID: {customerId}</div>}
-                  {referenceNo && <div className="hoin-break-all">REF: {referenceNo}</div>}
-                </div>
-
-                {/* 5. Conditional Schedule Block (Appointment Slip only) */}
-                {type === 'APPOINTMENT' &&
-                  (scheduleDateDash || scheduleTimeRange || (slots && slots.length > 0)) && (
-                    <>
-                      <div className="hoin-dashed-sep" />
-                      <div className="hoin-schedule-block">
-                        <div className="hoin-bold">SCHEDULE (IST):</div>
-                        <div>
-                          {scheduleDateDash}
-                          {scheduleDateDash && scheduleTimeRange ? ' | ' : ''}
-                          {scheduleTimeRange || ''}
-                        </div>
-                        {slots && slots.length > 0 && (
-                          <div className="hoin-wrap-text">
-                            Slots ({slots.length}): {slots.join(', ')}
-                          </div>
-                        )}
-                        {familySummaryLine && (
-                          <div className="hoin-bold hoin-wrap-text">{familySummaryLine}</div>
-                        )}
-                      </div>
-                    </>
-                  )}
-              </>
-            ) : (
-              <div className="hoin-cont-header">
-                <span className="hoin-bold hoin-break-all">
-                  {companyName} · {documentId}
-                </span>
-                <span className="hoin-bold hoin-nowrap">
-                  {page.pageIndex}/{page.totalPages}
-                </span>
-              </div>
-            )}
-
-            {/* 6. Service / Family Member Table */}
-            {page.items.length > 0 && (
-              <>
-                <div className="hoin-table-header">
-                  <span>{type === 'APPOINTMENT' && isFamily ? 'MEMBER / SLOT' : 'SERVICE'}</span>
-                  <span className="hoin-nowrap">
-                    {type === 'APPOINTMENT' && isFamily ? '' : 'AMT'}
-                  </span>
-                </div>
-
-                <div className="hoin-table-body">
-                  {page.items.map((item, idx) => (
-                    <div key={item.key || idx} className="hoin-service-row">
-                      <div className="hoin-flex-between-top">
-                        <span className="hoin-service-name">{item.label}</span>
-                        {item.amount !== undefined && (
-                          <span className="hoin-service-amt">
-                            {formatINRCompact(item.amount)}
-                          </span>
-                        )}
-                      </div>
-                      {item.sublabel && <div className="hoin-service-code">{item.sublabel}</div>}
-                    </div>
-                  ))}
-                </div>
-              </>
-            )}
-
-            {!page.isLastPage && (
-              <div className="hoin-cont-footer">
-                Cont. on slip {page.pageIndex + 1}/{page.totalPages} →
-              </div>
-            )}
-
-            {/* 7. Totals & Payment Summary (always on final slip) */}
-            {page.showTotals && (
-              <>
-                <div className="hoin-solid-sep" />
-                {page.totalPages > 1 && (
-                  <div className="hoin-flex-row hoin-bold hoin-meta-block">
-                    <span>Token: {tokenNumber || '—'}</span>
-                    <span>{dateSlash}</span>
-                  </div>
-                )}
-
-                {type === 'APPOINTMENT' ? (
-                  <div className="hoin-totals-block">
-                    <div className="hoin-flex-between-top hoin-bold hoin-total-row">
-                      <span>
-                        TOTAL ({durationLabel || `${effectiveUnits * 15}m`} | {effectiveUnits}{' '}
-                        {effectiveUnits === 1 ? 'unit' : 'units'}):
-                      </span>
-                      <span className="hoin-nowrap">{formatINRCompact(totalAmount)}</span>
-                    </div>
-                    {resolvedPaid !== undefined && (
-                      <div className="hoin-flex-row">
-                        <span>Paid{paymentStatus ? ` (${paymentStatus})` : ''}</span>
-                        <span className="hoin-nowrap">{formatINRCompact(resolvedPaid)}</span>
-                      </div>
-                    )}
-                    {resolvedDue !== undefined && (
-                      <div className="hoin-flex-row hoin-bold">
-                        <span>Balance Due</span>
-                        <span className="hoin-nowrap">{formatINRCompact(resolvedDue)}</span>
-                      </div>
-                    )}
-                    <div className="hoin-dashed-sep" />
-                    <div className="hoin-instructions">
-                      <div className="hoin-bold hoin-center">IMPORTANT INSTRUCTIONS</div>
-                      <div>{HOIN_APPOINTMENT_ARRIVAL_NOTE}</div>
-                      {cleanRequiredDocs.length > 0 && (
-                        <div>Required Docs: {cleanRequiredDocs.join(', ')}.</div>
-                      )}
-                    </div>
-                  </div>
-                ) : (
-                  <div className="hoin-totals-block">
-                    {discountAmount > 0 && (
-                      <div className="hoin-flex-row">
-                        <span>Discount:</span>
-                        <span className="hoin-nowrap">-{formatINRCompact(discountAmount)}</span>
-                      </div>
-                    )}
-                    <div className="hoin-flex-between-top hoin-bold hoin-total-row">
-                      <span>GRAND TOTAL ({serviceUnitLabel}):</span>
-                      <span className="hoin-nowrap">{formatINRCompact(totalAmount)}</span>
-                    </div>
-
-                    {isPaidInvoice ? (
-                      <div className="hoin-payment-line">
-                        Payment: {paymentMode} | Status: PAID
-                      </div>
-                    ) : (
-                      <div className="hoin-partial-rows">
-                        <div className="hoin-flex-row">
-                          <span>Payment Mode</span>
-                          <span className="hoin-nowrap">{paymentMode}</span>
-                        </div>
-                        <div className="hoin-flex-row">
-                          <span>Paid Amount</span>
-                          <span className="hoin-nowrap">{formatINRCompact(resolvedPaid ?? 0)}</span>
-                        </div>
-                        <div className="hoin-flex-row hoin-bold">
-                          <span>Balance Due</span>
-                          <span className="hoin-nowrap">{formatINRCompact(resolvedDue ?? 0)}</span>
-                        </div>
-                        <div className="hoin-flex-row">
-                          <span>Due Promise Date</span>
-                          <span className="hoin-nowrap">
-                            {duePromiseDate ? formatSlashDate(duePromiseDate) : '—'}
-                          </span>
-                        </div>
-                      </div>
-                    )}
-
-                    <div className="hoin-dashed-sep" />
-                    <div className="hoin-note">{HOIN_INVOICE_FOOTER_NOTE}</div>
-                  </div>
-                )}
-              </>
-            )}
-
-            {/* 8. Footer & Scannable QR Code (always on final slip) */}
-            {page.showQr && (
-              <>
-                <div className="hoin-dashed-sep" />
-                <div className="hoin-footer">
-                  {qrState === 'ready' && qr && (
-                    <img
-                      src={qr}
-                      alt="Verification QR"
-                      className={qrPx <= 44 ? 'hoin-qr-img hoin-qr-compact' : 'hoin-qr-img'}
-                      width={qrPx}
-                      height={qrPx}
-                    />
-                  )}
-                  <div className="hoin-qr-id">{documentId}</div>
-                  <div className="hoin-issued-by">
-                    {footerActorLabel}: {staffId || 'Counter'} ({issuedDateSlash})
-                  </div>
-                  <div className="hoin-thanks">*** Thank You for Visiting ***</div>
-                </div>
-              </>
-            )}
+        {/* 1. Centered Monochrome Header (Logo + Address + Mobile) */}
+        <div className="hoin-header">
+          {!logoError && effectiveLogo ? (
+            <img
+              src={effectiveLogo}
+              alt="MUN COMPUTER Logo"
+              className="hoin-logo"
+              data-hoin-logo="true"
+              referrerPolicy="no-referrer"
+              onError={() => setLogoError(true)}
+            />
+          ) : (
+            <svg viewBox="0 0 36 36" className="hoin-logo" data-hoin-logo="true" aria-hidden="true">
+              <rect x="2" y="2" width="32" height="32" rx="4" fill="#000000" />
+              <path
+                d="M8 25V11h4.2l5.8 8.2L23.8 11H28v14h-4v-7.5L18 25l-6-7.5V25H8z"
+                fill="#FFFFFF"
+              />
+            </svg>
+          )}
+          <div className="hoin-brand-name">{companyName}</div>
+          <div className="hoin-address">
+            {companyAddress === HOIN_RECEIPT_COMPANY.address
+              ? HOIN_RECEIPT_COMPANY.addressLines.map((line, i) => <div key={i}>{line}</div>)
+              : companyAddress}
           </div>
-        );
-      })}
+          <div className="hoin-mobile">Mob: {companyMobile}</div>
+        </div>
+
+        <hr className="thermal-divider" />
+
+        {/* 2. Title & Metadata Rows */}
+        <div className="hoin-bold hoin-center hoin-receipt-title">
+          {type === 'APPOINTMENT'
+            ? isFamily
+              ? 'FAMILY APPOINTMENT'
+              : 'APPOINTMENT SLIP'
+            : 'SERVICE INVOICE'}
+        </div>
+
+        <div className="hoin-meta-block">
+          <div className="hoin-break-all">
+            {idPrefix}: {documentId}
+          </div>
+          <div className="hoin-flex-row">
+            <span>Token: {tokenNumber || '—'}</span>
+            <span className="hoin-bold">{displayPaymentStatus}</span>
+          </div>
+          <div>Date: {dateSlash}</div>
+        </div>
+
+        <hr className="thermal-divider" />
+
+        {/* 3. Customer Block */}
+        <div className="hoin-customer-block">
+          <div className="hoin-wrap-text">CUSTOMER: {customerName}</div>
+          {customerPhone && <div>({customerPhone})</div>}
+          {customerId && <div className="hoin-break-all">CID: {customerId}</div>}
+          {referenceNo && <div className="hoin-break-all">REF: {referenceNo}</div>}
+        </div>
+
+        {/* 4. Conditional Schedule Block (Appointment Slip only) */}
+        {type === 'APPOINTMENT' &&
+          (scheduleDateDash || scheduleTimeRange || (slots && slots.length > 0)) && (
+            <>
+              <hr className="thermal-divider" />
+              <div className="hoin-schedule-block">
+                <div className="hoin-bold">SCHEDULE (IST):</div>
+                <div>
+                  {scheduleDateDash}
+                  {scheduleDateDash && scheduleTimeRange ? ' | ' : ''}
+                  {scheduleTimeRange || ''}
+                </div>
+                {slots && slots.length > 0 && (
+                  <div className="hoin-wrap-text">
+                    Slots ({slots.length}): {slots.join(', ')}
+                  </div>
+                )}
+                {familySummaryLine && (
+                  <div className="hoin-bold hoin-wrap-text">{familySummaryLine}</div>
+                )}
+              </div>
+            </>
+          )}
+
+        {/* 5. Service / Family Member Table */}
+        {displayItems.length > 0 && (
+          <>
+            <hr className="thermal-divider" />
+            <div className="hoin-flex-row hoin-bold hoin-col-header">
+              <span>{type === 'APPOINTMENT' && isFamily ? 'MEMBER / SLOT' : 'SERVICE'}</span>
+              <span className="hoin-nowrap">
+                {type === 'APPOINTMENT' && isFamily ? '' : 'AMT'}
+              </span>
+            </div>
+
+            <div className="hoin-table-body">
+              {displayItems.map((item, idx) => (
+                <div key={item.key || idx} className="hoin-service-row">
+                  <div className="hoin-flex-between-top">
+                    <span className="hoin-service-name">{item.label}</span>
+                    {item.amount !== undefined && (
+                      <span className="hoin-service-amt">{formatINRCompact(item.amount)}</span>
+                    )}
+                  </div>
+                  {item.sublabel && <div className="hoin-service-code">{item.sublabel}</div>}
+                </div>
+              ))}
+            </div>
+          </>
+        )}
+
+        {/* 6. Totals & Payment Summary */}
+        <hr className="thermal-divider" />
+
+        {type === 'APPOINTMENT' ? (
+          <div className="hoin-totals-block">
+            <div className="hoin-flex-between-top hoin-bold hoin-total-row">
+              <span>
+                TOTAL ({durationLabel || `${effectiveUnits * 15}m`} | {effectiveUnits}{' '}
+                {effectiveUnits === 1 ? 'unit' : 'units'}):
+              </span>
+              <span className="hoin-nowrap">{formatINRCompact(totalAmount)}</span>
+            </div>
+            {resolvedPaid !== undefined && (
+              <div className="hoin-flex-row">
+                <span>Paid{paymentStatus ? ` (${paymentStatus})` : ''}</span>
+                <span className="hoin-nowrap">{formatINRCompact(resolvedPaid)}</span>
+              </div>
+            )}
+            {resolvedDue !== undefined && (
+              <div className="hoin-flex-row hoin-bold">
+                <span>Balance Due</span>
+                <span className="hoin-nowrap">{formatINRCompact(resolvedDue)}</span>
+              </div>
+            )}
+            <hr className="thermal-divider" />
+            <div className="hoin-instructions">
+              <div className="hoin-bold hoin-center">IMPORTANT INSTRUCTIONS</div>
+              <div>{HOIN_APPOINTMENT_ARRIVAL_NOTE}</div>
+              {cleanRequiredDocs.length > 0 && (
+                <div>Required Docs: {cleanRequiredDocs.join(', ')}.</div>
+              )}
+            </div>
+          </div>
+        ) : (
+          <div className="hoin-totals-block">
+            {discountAmount > 0 && (
+              <div className="hoin-flex-row">
+                <span>Discount:</span>
+                <span className="hoin-nowrap">-{formatINRCompact(discountAmount)}</span>
+              </div>
+            )}
+            <div className="hoin-flex-between-top hoin-bold hoin-total-row">
+              <span>GRAND TOTAL ({serviceUnitLabel}):</span>
+              <span className="hoin-nowrap">{formatINRCompact(totalAmount)}</span>
+            </div>
+            <div className="hoin-partial-rows">
+              <div>Payment Mode: {paymentMode}</div>
+              <div>
+                Paid Amount: {formatINRCompact(resolvedPaid ?? (isPaidInvoice ? totalAmount : 0))}
+              </div>
+              <div className="hoin-bold">Balance Due: {formatINRCompact(resolvedDue ?? 0)}</div>
+              <div>Due Promise Date: {duePromiseDate ? formatSlashDate(duePromiseDate) : '—'}</div>
+            </div>
+
+            <hr className="thermal-divider" />
+            <div className="hoin-note">{HOIN_INVOICE_FOOTER_NOTE}</div>
+          </div>
+        )}
+
+        {/* 7. Footer */}
+        <hr className="thermal-divider" />
+        <div className="hoin-footer">
+          {qrState === 'ready' && qr && (
+            <img
+              src={qr}
+              alt="Verification QR"
+              className="hoin-qr-img"
+              data-hoin-qr="true"
+              width={qrPx}
+              height={qrPx}
+            />
+          )}
+          <div className="hoin-qr-id">{documentId}</div>
+          <div className="hoin-issued-by">
+            {footerActorLabel}: {staffId || 'Counter'} ({issuedDateSlash})
+          </div>
+          <div className="hoin-thanks">*** Thank You for Visiting ***</div>
+        </div>
+        <hr className="thermal-divider" />
+      </div>
     </div>
   );
 };

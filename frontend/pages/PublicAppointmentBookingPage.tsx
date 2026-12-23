@@ -1486,7 +1486,7 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                 });
                 return hoinProps
                   ? createPortal(
-                      <div id="hoin-print-portal" aria-hidden="true">
+                      <div id="hoin-print-portal" className="thermal-print-root" aria-hidden="true">
                         <Hoin58ThermalReceipt {...hoinProps} />
                       </div>,
                       document.body

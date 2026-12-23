@@ -3257,7 +3257,7 @@ export const ApplicationProfileView: React.FC<ApplicationProfileViewProps> = ({
               {hoinAckMode &&
                 typeof document !== 'undefined' &&
                 createPortal(
-                  <div id="hoin-print-portal" aria-hidden="true">
+                  <div id="hoin-print-portal" className="thermal-print-root" aria-hidden="true">
                     <Hoin58ThermalReceipt
                       type="INVOICE"
                       documentId={app.applicationNo}

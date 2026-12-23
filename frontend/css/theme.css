@@ -50,7 +50,8 @@
 
 #print-acknowledgement,
 #print-csc-receipt,
-#hoin-print-portal {
+#hoin-print-portal,
+.thermal-print-root {
   display: none;
 }
 
@@ -83,17 +84,6 @@
   }
 }
 
-/* Dedicated HOIN POS 58 (58mm x 100mm max per page / 48mm printable width) */
-@page munHoin58Page {
-  size: 58mm 100mm;
-  margin: 0mm;
-  @bottom-left {
-    content: none;
-  }
-  @bottom-right {
-    content: none;
-  }
-}
 
 @media print {
   html,
@@ -358,149 +348,82 @@
     break-inside: avoid !important;
     page-break-inside: avoid !important;
   }
-
-  /* Strict HOIN POS 58 (58mm roll / 48mm printable width) Isolated Thermal Receipt Mode */
-  html:has(body.mun-printing-hoin58),
-  body.mun-printing-hoin58 {
-    width: 58mm !important;
-    max-width: 58mm !important;
-    height: auto !important;
-    margin: 0 !important;
-    padding: 0 !important;
-    background: #ffffff !important;
-    color: #000000 !important;
-    page: munHoin58Page;
-    overflow: visible !important;
-  }
-  body.mun-printing-hoin58 > *:not(#hoin-print-portal) {
-    display: none !important;
-  }
-  #hoin-print-portal {
-    page: munHoin58Page;
-    display: block !important;
-    position: static !important;
-    inset: auto !important;
-    width: 58mm !important;
-    max-width: 58mm !important;
-    margin: 0 !important;
-    padding: 0 !important;
-    background: #ffffff !important;
-    color: #000000 !important;
-    overflow: visible !important;
-  }
-  body.mun-printing-hoin58 .hoin-receipt-stack {
-    width: 48mm !important;
-    max-width: 48mm !important;
-    margin: 0 auto !important;
-    padding: 0 !important;
-    overflow: visible !important;
-  }
-  body.mun-printing-hoin58 .hoin-receipt,
-  body.mun-printing-hoin58 .hoin-receipt-page {
-    page: munHoin58Page;
-    display: block !important;
-    width: 48mm !important;
-    max-width: 48mm !important;
-    max-height: 96mm !important;
-    padding: 2mm 1mm !important;
-    margin: 0 auto !important;
-    box-sizing: border-box !important;
-    background: #ffffff !important;
-    color: #000000 !important;
-    font-family: "Courier New", Courier, monospace !important;
-    font-size: 9.5px !important;
-    font-weight: 600 !important;
-    line-height: 1.25 !important;
-    overflow: visible !important;
-    break-inside: avoid !important;
-    page-break-inside: avoid !important;
-    break-after: page !important;
-    page-break-after: always !important;
-    -webkit-print-color-adjust: exact !important;
-    print-color-adjust: exact !important;
-  }
-  body.mun-printing-hoin58 .hoin-receipt-page:last-child {
-    break-after: auto !important;
-    page-break-after: auto !important;
-  }
-  body.mun-printing-hoin58 .hoin-receipt.hoin-compact {
-    font-size: 7.5px !important;
-    line-height: 1.15 !important;
-    padding: 1.2mm 1mm !important;
-  }
-  body.mun-printing-hoin58 .hoin-receipt * {
-    color: #000000 !important;
-    background: transparent !important;
-    box-sizing: border-box !important;
-    -webkit-print-color-adjust: exact !important;
-    print-color-adjust: exact !important;
-  }
 }
 
-/* Shared HOIN POS 58 receipt layout (preview & print) */
+/* Shared HOIN POS 58 receipt layout (preview & dynamically-injected print mode).
+ * NOTE: @page and html/body thermal print CSS are injected ONLY while printing
+ * via triggerHoin58Print() and removed immediately after printing so A4 stays unchanged.
+ * No position: fixed, no max-height, and no overflow: hidden on the receipt.
+ */
 .hoin-receipt-stack {
   width: 48mm;
   max-width: 48mm;
   margin: 0 auto;
 }
+.print-thermal-58,
 .hoin-receipt {
   width: 48mm;
   max-width: 48mm;
-  max-height: 96mm;
-  padding: 2mm 1mm;
   margin: 0 auto;
+  padding: 2mm 2mm 1mm 2mm;
   box-sizing: border-box;
   background: #ffffff;
   color: #000000;
   font-family: "Courier New", Courier, monospace;
   font-size: 9.5px;
-  font-weight: 600;
-  line-height: 1.25;
+  font-weight: 700;
+  line-height: 1.2;
 }
-.hoin-receipt.hoin-compact {
-  font-size: 7.5px;
-  line-height: 1.15;
-  padding: 1.2mm 1mm;
+.hoin-receipt.hoin-tight {
+  padding: 1mm 1.5mm;
+  font-size: 8px;
+  line-height: 1.12;
 }
-.hoin-compact .hoin-brand-name {
+.hoin-tight .hoin-logo {
+  max-height: 16px;
+  margin-bottom: 1px;
+}
+.hoin-tight .hoin-brand-name {
   font-size: 10.5px;
 }
-.hoin-compact .hoin-title-box {
-  font-size: 9px;
-  padding: 1.5px 2px;
+.hoin-tight .hoin-address,
+.hoin-tight .hoin-mobile,
+.hoin-tight .hoin-meta-block,
+.hoin-tight .hoin-customer-block,
+.hoin-tight .hoin-schedule-block,
+.hoin-tight .hoin-totals-block,
+.hoin-tight .hoin-partial-rows {
+  font-size: 7.4px;
+  line-height: 1.1;
+}
+.hoin-tight .hoin-service-row {
+  padding: 0.4px 0;
+}
+.hoin-tight .thermal-divider,
+.hoin-tight hr {
+  margin: 1px 0;
+}
+.hoin-tight .hoin-qr-img {
+  width: 40px;
+  height: 40px;
+  margin: 1px auto;
+}
+.thermal-divider,
+.print-thermal-58 hr {
+  border: none;
+  border-top: 1px dashed #000000;
   margin: 2px 0;
 }
-.hoin-compact .hoin-meta-block,
-.hoin-compact .hoin-customer-block,
-.hoin-compact .hoin-schedule-block,
-.hoin-compact .hoin-totals-block {
-  font-size: 7.5px;
-  line-height: 1.16;
-}
-.hoin-compact .hoin-service-row {
-  padding: 0.75px 0;
-}
-.hoin-cont-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 3px;
-  border-bottom: 1px dashed #000000;
-  padding-bottom: 2px;
-  margin-bottom: 2px;
-  font-size: 8px;
-}
-.hoin-cont-footer {
-  border-top: 1px dashed #000000;
-  margin-top: 3px;
-  padding-top: 2px;
-  text-align: center;
-  font-size: 8px;
-  font-weight: 700;
-}
 .hoin-qr-compact {
-  width: 44px;
-  height: 44px;
+  width: 40px;
+  height: 40px;
+}
+.hoin-receipt-title {
+  font-size: 10.5px;
+  letter-spacing: 0.3px;
+}
+.hoin-col-header {
+  font-size: 8.8px;
 }
 .hoin-header {
   text-align: center;
@@ -664,8 +587,8 @@
   margin-top: 3px;
 }
 .hoin-qr-img {
-  width: 52px;
-  height: 52px;
+  width: 48px;
+  height: 48px;
   margin: 2px auto;
   display: block;
   image-rendering: pixelated;
