@@ -1,5 +1,6 @@
 import {
   attemptServerSessionRefresh,
+  getAuthToken,
   securityRequest,
   setAuthToken,
   setCsrfToken,
@@ -360,15 +361,21 @@ async function downloadQaBinary(
       body: JSON.stringify({ language }),
     });
 
+  const requestAuthToken = getAuthToken();
   let res = await sendOnce();
   if (res.status === 401) {
-    const refreshed = await attemptServerSessionRefresh();
-    if (refreshed) {
-      res = await sendOnce();
-      if (res.status === 401 && wasLastRefreshFromCache()) {
-        const forcedRefresh = await attemptServerSessionRefresh({ force: true });
-        if (forcedRefresh) {
-          res = await sendOnce();
+    const initialJson = await res.clone().json().catch(() => null);
+    const displacedOnFirst =
+      typeof initialJson?.message === 'string' && /logged in elsewhere/i.test(initialJson.message);
+    if (!displacedOnFirst) {
+      const refreshed = await attemptServerSessionRefresh();
+      if (refreshed) {
+        res = await sendOnce();
+        if (res.status === 401 && wasLastRefreshFromCache()) {
+          const forcedRefresh = await attemptServerSessionRefresh({ force: true });
+          if (forcedRefresh) {
+            res = await sendOnce();
+          }
         }
       }
     }
@@ -381,7 +388,17 @@ async function downloadQaBinary(
       json,
       `Download failed (${res.status})`
     );
-    if (res.status === 401 && !wasLastRefreshFailureTransient()) {
+    const currentAuthToken = getAuthToken();
+    const isStaleRequestToken =
+      Boolean(requestAuthToken) &&
+      Boolean(currentAuthToken) &&
+      currentAuthToken !== requestAuthToken;
+    const displaced = /logged in elsewhere/i.test(details.message || '');
+    if (
+      res.status === 401 &&
+      !isStaleRequestToken &&
+      (displaced || !wasLastRefreshFailureTransient())
+    ) {
       setAuthToken(null);
       setCsrfToken(null);
       if (typeof window !== 'undefined') {

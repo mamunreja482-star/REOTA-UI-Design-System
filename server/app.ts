@@ -228,6 +228,8 @@ export interface CreateAppOptions {
     remotePasswordHash?: string;
     remotePasswordAlgo?: string;
     remotePasswordHistory?: string[];
+    remoteActiveSessionId?: string;
+    remoteSessionVersion?: number;
   }>;
 }
 
@@ -1688,11 +1690,22 @@ export function createApp(
 
   const VALID_ROLES: RoleName[] = ['ADMIN', 'MANAGER', 'STAFF'];
 
+  const extractSealedSessionVersion = (rawToken: string): number | undefined => {
+    if (!rawToken.startsWith('sess1.')) return undefined;
+    try {
+      const enc = Buffer.from(rawToken.slice(6), 'base64url').toString('utf8');
+      const parsed = JSON.parse(decryptSensitiveField(enc)) as { sv?: number };
+      return typeof parsed.sv === 'number' && Number.isFinite(parsed.sv) ? Math.floor(parsed.sv) : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+
   const evaluateSessionToken = (
     req: Request,
     rawToken: string
   ):
-    | { ok: true; user: ServerUser; session: ServerSession }
+    | { ok: true; user: ServerUser; session: ServerSession; sealedSv?: number }
     | { ok: false; status: number; message: string } => {
     const tokenHash = sha256(rawToken);
     let session = store.sessions.get(tokenHash);
@@ -1729,7 +1742,10 @@ export function createApp(
         };
         sealedMcp = parsed.mcp;
         sealedPca = parsed.pca;
-        sealedSv = typeof parsed.sv === 'number' ? parsed.sv : undefined;
+        sealedSv =
+          typeof parsed.sv === 'number' && Number.isFinite(parsed.sv)
+            ? Math.floor(parsed.sv)
+            : undefined;
         if (!session) {
           const storeUser = parsed.u ? store.findUserByUserId(parsed.u) : undefined;
           const resolvedRole: RoleName | undefined = storeUser
@@ -1814,13 +1830,20 @@ export function createApp(
       return { ok: false, status: 403, message: 'Forbidden: Only the single designated Root ADMIN may hold ADMIN sessions.' };
     }
 
-    // Enforce strict single-session policy per user (including ADMIN):
-    // reject any older session displaced by a newer login.
-    const displacedByActiveId = Boolean(user.activeSessionId && session.id !== user.activeSessionId);
-    const displacedByVersion =
-      typeof user.sessionVersion === 'number' &&
-      (typeof sealedSv !== 'number' || sealedSv !== user.sessionVersion);
-    if (displacedByActiveId || displacedByVersion) {
+    // Enforce single-session policy per user (including ADMIN) without falsely revoking
+    // the active session on missing sealedSv, duplicate mounts, token refreshes, or when
+    // a strictly newer session hits a warm/stale server instance.
+    const currentVersion =
+      typeof user.sessionVersion === 'number' && Number.isFinite(user.sessionVersion)
+        ? Math.floor(user.sessionVersion)
+        : undefined;
+    const isSameActiveSession = Boolean(user.activeSessionId && session.id === user.activeSessionId);
+    const hasStrictlyOlderVersion =
+      typeof sealedSv === 'number' && currentVersion !== undefined && sealedSv < currentVersion;
+    const hasStrictlyNewerVersion =
+      typeof sealedSv === 'number' && currentVersion !== undefined && sealedSv > currentVersion;
+
+    if (hasStrictlyOlderVersion) {
       session.status = 'REVOKED';
       session.revokedReason = 'LOGGED_IN_ELSEWHERE';
       store.revokedTokenHashes.add(tokenHash);
@@ -1830,6 +1853,57 @@ export function createApp(
         status: 401,
         message: 'You were signed out because your account logged in elsewhere.',
       };
+    }
+
+    if (hasStrictlyNewerVersion) {
+      user.sessionVersion = sealedSv;
+      user.activeSessionId = session.id;
+    } else if (user.activeSessionId && !isSameActiveSession) {
+      const trackedActiveSession = Array.from(store.sessions.values()).find(
+        (s) =>
+          s.userId === user.userId &&
+          s.id === user.activeSessionId &&
+          s.status === 'ACTIVE'
+      );
+      if (trackedActiveSession) {
+        const incomingCreatedMs = Date.parse(session.createdAt || '');
+        const activeCreatedMs = Date.parse(trackedActiveSession.createdAt || '');
+        const incomingIsSuccessor = session.rotatedFromSessionId === trackedActiveSession.id;
+        const incomingIsPredecessor = trackedActiveSession.rotatedFromSessionId === session.id;
+        if (incomingIsSuccessor) {
+          user.activeSessionId = session.id;
+        } else if (incomingIsPredecessor) {
+          session.status = 'REVOKED';
+          session.revokedReason = 'LOGGED_IN_ELSEWHERE';
+          store.revokedTokenHashes.add(tokenHash);
+          store.revokedTokenHashes.add(session.tokenHash);
+          return {
+            ok: false,
+            status: 401,
+            message: 'You were signed out because your account logged in elsewhere.',
+          };
+        } else if (Number.isFinite(incomingCreatedMs) && Number.isFinite(activeCreatedMs)) {
+          if (incomingCreatedMs > activeCreatedMs) {
+            // Newer login hit a stale instance before in-memory user state caught up
+            user.activeSessionId = session.id;
+          } else if (activeCreatedMs > incomingCreatedMs) {
+            session.status = 'REVOKED';
+            session.revokedReason = 'LOGGED_IN_ELSEWHERE';
+            store.revokedTokenHashes.add(tokenHash);
+            store.revokedTokenHashes.add(session.tokenHash);
+            return {
+              ok: false,
+              status: 401,
+              message: 'You were signed out because your account logged in elsewhere.',
+            };
+          }
+        }
+      }
+      // If trackedActiveSession is not in local memory (cold start / eviction / cross-instance),
+      // defer displacement authority to Firestore verification instead of falsely revoking.
+    } else if (!user.activeSessionId && currentVersion === undefined && typeof sealedSv === 'number') {
+      user.sessionVersion = sealedSv;
+      user.activeSessionId = session.id;
     }
 
     // Propagate server-signed password-change clearance across cold starts / serverless instances
@@ -1889,7 +1963,7 @@ export function createApp(
     // Always bind session role to authoritative backend user role (never trust stale token role)
     session.role = user.role;
 
-    return { ok: true, user, session };
+    return { ok: true, user, session, sealedSv };
   };
 
   const resolveSessionFromRequest = (
@@ -2024,19 +2098,39 @@ export function createApp(
       const lastChecked = remoteSessionCheckAt.get(session.tokenHash) ?? 0;
       if (options.verifyRemoteSession || forceRemoteCheck || Date.now() - lastChecked > 3000) {
         try {
+          const sealedSv = extractSealedSessionVersion(rawToken);
           const remote = options.verifyRemoteSession
             ? await options.verifyRemoteSession(session.tokenHash, user.userId)
-            : await verifyActiveSessionInFirebase(session.tokenHash, user.userId, session.deviceId);
+            : await verifyActiveSessionInFirebase(
+                session.tokenHash,
+                user.userId,
+                session.deviceId,
+                { sessionId: session.id, sessionVersion: sealedSv }
+              );
           remoteSessionCheckAt.set(session.tokenHash, Date.now());
           if (remote.checked) {
             if (!remote.valid) {
               session.status = 'REVOKED';
+              if (remote.reason && /logged in elsewhere/i.test(remote.reason)) {
+                session.revokedReason = 'LOGGED_IN_ELSEWHERE';
+              }
               store.revokedTokenHashes.add(session.tokenHash);
               store.revokedTokenHashes.add(sha256(rawToken));
               return apiError(res, remote.reason || 'Session has been invalidated.', 401, {
                 code: ['SESSION_INVALID'],
                 rejectionReason: ['SESSION_INVALID'],
               });
+            }
+            if (
+              typeof remote.remoteSessionVersion === 'number' &&
+              Number.isFinite(remote.remoteSessionVersion) &&
+              (typeof user.sessionVersion !== 'number' ||
+                remote.remoteSessionVersion > user.sessionVersion)
+            ) {
+              user.sessionVersion = Math.floor(remote.remoteSessionVersion);
+              if (typeof remote.remoteActiveSessionId === 'string' && remote.remoteActiveSessionId.trim()) {
+                user.activeSessionId = remote.remoteActiveSessionId.trim();
+              }
             }
             if (remote.remoteRole && !store.isProtectedCoreUser(user)) {
               user.role = remote.remoteRole;
@@ -3485,7 +3579,7 @@ export function createApp(
     try {
       await assertRequiredAdminFirestoreWrite(`auth_users/${target.userId} change-password`, () =>
         Promise.all([
-          syncUserRecordToFirebase(target),
+          syncUserRecordToFirebase(target, { syncSessionState: !revokeCurrentSession }),
           ...sessionsToSync.map((sess) => syncSessionRecordToFirebase(sess)),
         ])
       );

@@ -173,6 +173,8 @@ export interface AuthRoutesDeps {
     remotePasswordHash?: string;
     remotePasswordAlgo?: string;
     remotePasswordHistory?: string[];
+    remoteActiveSessionId?: string;
+    remoteSessionVersion?: number;
   }>;
   syncUserPasswordHistory?: (user: ServerUser) => void;
 }
@@ -1754,7 +1756,7 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
         await assertRequiredAdminFirestoreWrite(`verify-sms-otp session ${session.id}`, async () => {
           await consumeAuthChallengeInFirebase(prevChallengeSnap.id);
           await Promise.all([
-            syncUserRecordToFirebase(user),
+            syncUserRecordToFirebase(user, { syncSessionState: true }),
             syncSessionRecordToFirebase(session),
             ...evictedSessions.map((s) => syncSessionRecordToFirebase(s)),
           ]);
@@ -2642,7 +2644,10 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
     const nowMs = Date.now();
     const remainingTtlMs = Math.max(1000, currentSession.maxAllowedExpiresAt - nowMs);
     const rotatedSessionId = generateToken(12);
-    const rotatedSessionVersion = typeof actor.sessionVersion === 'number' ? actor.sessionVersion : 1;
+    const rotatedSessionVersion =
+      (typeof actor.sessionVersion === 'number' && Number.isFinite(actor.sessionVersion)
+        ? Math.floor(actor.sessionVersion)
+        : 0) + 1;
     actor.activeSessionId = rotatedSessionId;
     actor.sessionVersion = rotatedSessionVersion;
     const reauthenticatedUntil = nowMs + 10 * 60_000;
@@ -2681,7 +2686,7 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
     try {
       await assertRequiredAdminFirestoreWrite(`reauthenticate ${rotatedSession.id}`, () =>
         Promise.all([
-          syncUserRecordToFirebase(actor),
+          syncUserRecordToFirebase(actor, { syncSessionState: true }),
           syncSessionRecordToFirebase(currentSession),
           syncSessionRecordToFirebase(rotatedSession),
         ])
@@ -2786,6 +2791,19 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
     return apiSuccess(res, { loggedOut: true }, 'Session invalidated.');
   });
 
+  const extractSealedSessionVersion = (rawToken: string): number | undefined => {
+    if (!rawToken.startsWith('sess1.')) return undefined;
+    try {
+      const enc = Buffer.from(rawToken.slice(6), 'base64url').toString('utf8');
+      const parsed = JSON.parse(decryptSensitiveField(enc)) as { sv?: number };
+      return typeof parsed.sv === 'number' && Number.isFinite(parsed.sv)
+        ? Math.floor(parsed.sv)
+        : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+
   // Non-failing bootstrap probe for initial SPA hydration (never emits 401 on unauthenticated boot)
   app.get('/api/auth/session-status', async (req, res) => {
     try {
@@ -2869,9 +2887,15 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
       }
 
       try {
+        const sealedSv = extractSealedSessionVersion(rawToken);
         const remote =
           verifyRemoteSess === verifyActiveSessionInFirebase
-            ? await verifyActiveSessionInFirebase(session.tokenHash, user.userId, session.deviceId)
+            ? await verifyActiveSessionInFirebase(
+                session.tokenHash,
+                user.userId,
+                session.deviceId,
+                { sessionId: session.id, sessionVersion: sealedSv }
+              )
             : await verifyRemoteSess(session.tokenHash, user.userId);
         if (remote.checked) {
           let invalidated = !remote.valid;
@@ -2893,12 +2917,26 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
           }
           if (invalidated) {
             session.status = 'REVOKED';
+            if (/logged in elsewhere/i.test(invalidReason)) {
+              session.revokedReason = 'LOGGED_IN_ELSEWHERE';
+            }
             store.revokedTokenHashes.add(session.tokenHash);
             store.revokedTokenHashes.add(sha256(rawToken));
             if (resolved.source === 'cookie' || cookies['mun_session']) {
               clearSessionCookies(res);
             }
             return apiSuccess(res, unauthenticatedPayload(reasonCode), invalidReason);
+          }
+          if (
+            typeof remote.remoteSessionVersion === 'number' &&
+            Number.isFinite(remote.remoteSessionVersion) &&
+            (typeof user.sessionVersion !== 'number' ||
+              remote.remoteSessionVersion > user.sessionVersion)
+          ) {
+            user.sessionVersion = Math.floor(remote.remoteSessionVersion);
+            if (typeof remote.remoteActiveSessionId === 'string' && remote.remoteActiveSessionId.trim()) {
+              user.activeSessionId = remote.remoteActiveSessionId.trim();
+            }
           }
           if (remote.remoteRole && !store.isProtectedCoreUser(user)) {
             user.role = remote.remoteRole;
@@ -3070,9 +3108,15 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
       }
 
       try {
+        const sealedSv = extractSealedSessionVersion(rawToken);
         const remote =
           verifyRemoteSess === verifyActiveSessionInFirebase
-            ? await verifyActiveSessionInFirebase(session.tokenHash, user.userId, session.deviceId)
+            ? await verifyActiveSessionInFirebase(
+                session.tokenHash,
+                user.userId,
+                session.deviceId,
+                { sessionId: session.id, sessionVersion: sealedSv }
+              )
             : await verifyRemoteSess(session.tokenHash, user.userId);
         if (remote.checked) {
           let invalidated = !remote.valid;
@@ -3087,10 +3131,24 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
           }
           if (invalidated) {
             session.status = 'REVOKED';
+            if (/logged in elsewhere/i.test(invalidReason)) {
+              session.revokedReason = 'LOGGED_IN_ELSEWHERE';
+            }
             store.revokedTokenHashes.add(session.tokenHash);
             store.revokedTokenHashes.add(sha256(rawToken));
             clearSessionCookies(res);
             return apiError(res, invalidReason, 401);
+          }
+          if (
+            typeof remote.remoteSessionVersion === 'number' &&
+            Number.isFinite(remote.remoteSessionVersion) &&
+            (typeof user.sessionVersion !== 'number' ||
+              remote.remoteSessionVersion > user.sessionVersion)
+          ) {
+            user.sessionVersion = Math.floor(remote.remoteSessionVersion);
+            if (typeof remote.remoteActiveSessionId === 'string' && remote.remoteActiveSessionId.trim()) {
+              user.activeSessionId = remote.remoteActiveSessionId.trim();
+            }
           }
           if (remote.remoteRole && !store.isProtectedCoreUser(user)) {
             user.role = remote.remoteRole;

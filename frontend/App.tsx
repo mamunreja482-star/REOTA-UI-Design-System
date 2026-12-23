@@ -977,6 +977,7 @@ export function MunComputerApp() {
 
     const handleAuthExpired = (evt?: Event) => {
       if (!active) return;
+      if (!currentUserRef.current) return;
       const reasonMsg =
         evt instanceof CustomEvent && typeof evt.detail === 'string' ? evt.detail : '';
       const loggedInElsewhere = /logged in elsewhere/i.test(reasonMsg);
@@ -987,8 +988,12 @@ export function MunComputerApp() {
       clearCustomerLocalCache();
       void clearBrowserRuntimeSnapshot();
       wipeSensitiveUiState();
-      authChannelRef.current?.postMessage({ type: 'LOGOUT' });
-      emitCrossTabAuthEvent('LOGOUT');
+      // Do NOT broadcast LOGOUT when this tab was displaced by a newer login elsewhere;
+      // otherwise this stale tab immediately signs out the newer valid admin tab/preview.
+      if (!loggedInElsewhere) {
+        authChannelRef.current?.postMessage({ type: 'LOGOUT' });
+        emitCrossTabAuthEvent('LOGOUT');
+      }
       setCsrfToken(null);
       setAuthToken(null);
       setCurrentUser(null);
@@ -1066,6 +1071,7 @@ export function MunComputerApp() {
         if (parsed?.type === 'LOGOUT') {
           clearLocalSessionState();
         } else if (parsed?.type === 'LOGIN') {
+          setAuthToken(null);
           hydrateServerSession(true);
         }
       } catch {
@@ -1099,6 +1105,7 @@ export function MunComputerApp() {
         if (evt.data?.type === 'LOGOUT') {
           clearLocalSessionState();
         } else if (evt.data?.type === 'LOGIN') {
+          setAuthToken(null);
           hydrateServerSession(true);
         } else if (evt.data?.type === 'REFRESHED') {
           markCrossTabSessionRefreshed(evt.data.at, evt.data.csrfToken);

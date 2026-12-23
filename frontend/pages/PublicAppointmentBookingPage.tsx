@@ -68,6 +68,7 @@ import {
 } from '../../shared/slotBookingEngine';
 import { FamilyMemberSlotPanel } from '../components/booking/FamilyMemberSlotPanel';
 import { ConsecutiveSlotGrid } from '../components/booking/ConsecutiveSlotGrid';
+import { ReadOnlySlotPreviewCard } from '../components/booking/ReadOnlySlotPreviewCard';
 import {
   subscribeAllServiceConfigs,
   subscribeDailySlots,
@@ -1706,6 +1707,7 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
 
             {/* STEP 1: MOBILE NO & OTP LOGIN + APPLICANT FULL NAME */}
             {currentStep === 1 && (
+              <>
               <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-5">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <h2 className="text-sm font-bold text-[#0B132B] flex items-center gap-2">
@@ -1923,6 +1925,8 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                   </Button>
                 </div>
               </section>
+              <ReadOnlySlotPreviewCard />
+              </>
             )}
 
             {/* STEP 2: SELECT SERVICES (Multi-select 1 to 4) */}

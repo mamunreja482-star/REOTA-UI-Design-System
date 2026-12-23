@@ -109,15 +109,22 @@ export function registerUnifiedServicesRoutes(
 
   // GET /api/slots?date=YYYY-MM-DD -> live slot availability
   app.get('/api/slots', (req: AuthedRequest, res: Response) => {
+    const user = resolveOptionalUser(req);
+    const isStaff = Boolean(user && ['ADMIN', 'MANAGER', 'STAFF', 'AUDITOR'].includes(user.role));
     const rawDate = typeof req.query.date === 'string' ? req.query.date.trim() : '';
     const date = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : getTodayIstDate();
     const serviceId =
       typeof req.query.serviceId === 'string' ? req.query.serviceId.trim() || undefined : undefined;
     const result = generateSlotsForDate(erp, date, new Date(), serviceId, true);
+    const sanitizedSlots = isStaff
+      ? result.slots
+      : result.slots.map(({ appointmentId: _omit, ...publicSlot }) => publicSlot);
+    const availableSlots = sanitizedSlots.filter((s) => s.status === 'AVAILABLE');
     return ok(res, {
       ...result,
-      availableSlots: result.slots.filter((s) => s.status === 'AVAILABLE'),
-      availableCount: result.slots.filter((s) => s.status === 'AVAILABLE').length,
+      slots: sanitizedSlots,
+      availableSlots,
+      availableCount: availableSlots.length,
     });
   });
 }

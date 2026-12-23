@@ -555,6 +555,7 @@ export async function securityRequest<T>(
   };
 
   const executeSingleRequest = async (): Promise<ApiResponseEnvelope<T>> => {
+    const requestAuthToken = getAuthToken();
     try {
       response = await executeFetch();
     } catch (err) {
@@ -665,8 +666,14 @@ export async function securityRequest<T>(
         });
       }
 
+      const currentAuthToken = getAuthToken();
+      const isStaleRequestToken =
+        Boolean(requestAuthToken) &&
+        Boolean(currentAuthToken) &&
+        currentAuthToken !== requestAuthToken;
       if (
         response.status === 401 &&
+        !isStaleRequestToken &&
         (isDisplacedSession || (shouldAttemptSessionRefresh && !lastRefreshFailureTransient))
       ) {
         setAuthToken(null);

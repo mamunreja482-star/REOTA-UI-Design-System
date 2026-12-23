@@ -1657,7 +1657,7 @@ export function toFirestoreChallengeDocId(prefix: 'ac' | 'oc', rawId: string): s
 
 export async function syncUserRecordToFirebase(
   user: ServerUser,
-  opts?: { allowTotpReset?: boolean }
+  opts?: { allowTotpReset?: boolean; syncSessionState?: boolean }
 ): Promise<void> {
   if (!isFirebaseAdminActive() && !isAuthoritativeFirestoreRequired()) return;
   const firestore = await requireAdminFirestore('auth user write');
@@ -1665,6 +1665,7 @@ export async function syncUserRecordToFirebase(
   const normalizedUserId = normalizeAuthUserId(user.userId) || String(user.userId || '').trim();
   const safeId = sanitizeKey(normalizedUserId);
   const allowTotpReset = Boolean(opts?.allowTotpReset);
+  const syncSessionState = Boolean(opts?.syncSessionState);
   const rawSecret = typeof user.totpSecretEncrypted === 'string' ? user.totpSecretEncrypted.trim() : '';
   const hasNonEmptySecret = rawSecret.length > 0;
 
@@ -1723,6 +1724,12 @@ export async function syncUserRecordToFirebase(
     customPermissions: user.customPermissions || {},
     customRoleCode: user.customRoleCode || '',
     firebaseUid: user.firebaseUid || '',
+    ...(syncSessionState && typeof user.activeSessionId === 'string' && user.activeSessionId.trim()
+      ? { activeSessionId: user.activeSessionId.trim() }
+      : {}),
+    ...(syncSessionState && typeof user.sessionVersion === 'number' && Number.isFinite(user.sessionVersion)
+      ? { sessionVersion: Math.floor(user.sessionVersion) }
+      : {}),
   };
 
   const authUsersCol = firestore.collection('auth_users');
@@ -1863,6 +1870,9 @@ export async function syncSessionRecordToFirebase(session: ServerSession): Promi
     expiresAt: session.expiresAt,
     maxAllowedExpiresAt: session.maxAllowedExpiresAt,
     reauthenticatedUntil: session.reauthenticatedUntil ?? null,
+    ...(typeof session.revokedReason === 'string' && session.revokedReason.trim()
+      ? { revokedReason: session.revokedReason.trim() }
+      : {}),
   };
 
   try {
@@ -2660,6 +2670,28 @@ function applyFirestoreUserRecord(
     if (recUpdatedIso) {
       existing.updatedAt = recUpdatedIso;
     }
+    {
+      const recSv =
+        typeof rec.sessionVersion === 'number' && Number.isFinite(rec.sessionVersion)
+          ? Math.floor(rec.sessionVersion)
+          : undefined;
+      const curSv =
+        typeof existing.sessionVersion === 'number' && Number.isFinite(existing.sessionVersion)
+          ? Math.floor(existing.sessionVersion)
+          : undefined;
+      const recSid =
+        typeof rec.activeSessionId === 'string' && rec.activeSessionId.trim()
+          ? rec.activeSessionId.trim()
+          : undefined;
+      if (recSv !== undefined && (curSv === undefined || recSv > curSv)) {
+        existing.sessionVersion = recSv;
+        if (recSid) existing.activeSessionId = recSid;
+      } else if (recSv !== undefined && curSv === recSv && recSid && !existing.activeSessionId) {
+        existing.activeSessionId = recSid;
+      } else if (recSv === undefined && curSv === undefined && recSid && !existing.activeSessionId) {
+        existing.activeSessionId = recSid;
+      }
+    }
     if (
       !canOverwritePassword &&
       existingIsSeed &&
@@ -2851,6 +2883,12 @@ function applyFirestoreUserRecord(
       recoveryCodeHashes: Array.isArray(rec.recoveryCodeHashes)
         ? rec.recoveryCodeHashes
         : undefined,
+      ...(typeof rec.activeSessionId === 'string' && rec.activeSessionId.trim()
+        ? { activeSessionId: rec.activeSessionId.trim() }
+        : {}),
+      ...(typeof rec.sessionVersion === 'number' && Number.isFinite(rec.sessionVersion)
+        ? { sessionVersion: Math.floor(rec.sessionVersion) }
+        : {}),
     };
     target.users.push(pushed);
     return pushed;
@@ -3358,7 +3396,8 @@ export async function hydrateAuthStateFromFirebase(
 export async function verifyActiveSessionInFirebase(
   tokenHash: string,
   userId: string,
-  deviceId?: string
+  deviceId?: string,
+  sessionMeta?: { sessionId?: string; sessionVersion?: number }
 ): Promise<{
   checked: boolean;
   valid: boolean;
@@ -3374,6 +3413,8 @@ export async function verifyActiveSessionInFirebase(
   remotePasswordHash?: string;
   remotePasswordAlgo?: string;
   remotePasswordHistory?: string[];
+  remoteActiveSessionId?: string;
+  remoteSessionVersion?: number;
 }> {
   if (!getFirestoreTestAdapter()) {
     await preloadFirebaseAdminModules();
@@ -3427,7 +3468,11 @@ export async function verifyActiveSessionInFirebase(
     return { checked: true, valid: false, reason: 'Session device binding mismatch.' };
   }
   if (sess.status !== 'ACTIVE' || (typeof sess.expiresAt === 'number' && sess.expiresAt <= Date.now())) {
-    return { checked: true, valid: false, reason: 'Session has been invalidated.' };
+    const reason =
+      sess.revokedReason === 'LOGGED_IN_ELSEWHERE'
+        ? 'You were signed out because your account logged in elsewhere.'
+        : 'Session has been invalidated.';
+    return { checked: true, valid: false, reason };
   }
 
   let resolvedUserData: Partial<ServerUser> | undefined = primaryUserSnap.exists
@@ -3470,6 +3515,29 @@ export async function verifyActiveSessionInFirebase(
       normalizedMustChange === false &&
       u.passwordMigrationRequired !== true &&
       (u.passwordChanged === true || u.isFirstLogin !== true);
+    const remoteActiveSessionId =
+      typeof u.activeSessionId === 'string' && u.activeSessionId.trim()
+        ? u.activeSessionId.trim()
+        : undefined;
+    const remoteSessionVersion =
+      typeof u.sessionVersion === 'number' && Number.isFinite(u.sessionVersion)
+        ? Math.floor(u.sessionVersion)
+        : undefined;
+    if (
+      typeof sessionMeta?.sessionVersion === 'number' &&
+      typeof remoteSessionVersion === 'number' &&
+      sessionMeta.sessionVersion < remoteSessionVersion
+    ) {
+      return {
+        checked: true,
+        valid: false,
+        reason: 'You were signed out because your account logged in elsewhere.',
+        remoteRole: u.role,
+        remoteStatus: u.status,
+        remoteActiveSessionId,
+        remoteSessionVersion,
+      };
+    }
     return {
       checked: true,
       valid: true,
@@ -3505,6 +3573,8 @@ export async function verifyActiveSessionInFirebase(
       remotePasswordHistory: Array.isArray(u.passwordHistory)
         ? u.passwordHistory.filter((h): h is string => typeof h === 'string' && h.trim().length > 0).slice(0, 10)
         : undefined,
+      remoteActiveSessionId,
+      remoteSessionVersion,
     };
   }
   return { checked: true, valid: true };
