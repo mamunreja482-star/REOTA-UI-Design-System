@@ -82,8 +82,8 @@ async function withServer(
 
 test('Step 3 — CU, AP, AT, GR, FD remain enabled (alongside Step 4 & Step 5) and future prefixes remain off', () => {
   const enabled = REF_PREFIX_REGISTRY.filter((e) => e.useNewReference).map((e) => e.prefix).sort();
-  assert.deepEqual(enabled, ['AN', 'AP', 'AT', 'CN', 'CO', 'CR', 'CU', 'FD', 'GR', 'PC', 'PO', 'RA', 'RC', 'RF', 'TX']);
-  assert.equal(REF_PREFIX_REGISTRY.length, 31);
+  assert.deepEqual(enabled, ['AN', 'AP', 'AT', 'CN', 'CO', 'CR', 'CU', 'FD', 'GR', 'LP', 'PC', 'PO', 'RA', 'RC', 'RF', 'TX']);
+  assert.equal(REF_PREFIX_REGISTRY.length, 32);
 });
 
 test('Step 3 — old-number and new-number dual-format search, customer helpers, and ID card filenames', () => {

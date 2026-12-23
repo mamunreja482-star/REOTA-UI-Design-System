@@ -1,5 +1,5 @@
 import React, { useCallback, useState } from 'react';
-import { createPortal } from 'react-dom';
+import { createPortal, flushSync } from 'react-dom';
 import {
   AlertCircle,
   Download,
@@ -20,7 +20,15 @@ import {
 } from '../services/formatters';
 import { Button } from './Button';
 import { AppointmentConfirmationSlipCard } from './AppointmentConfirmationSlipCard';
-import { triggerIsolatedA4Print } from '../services/printAcknowledgement';
+import {
+  buildHoinAppointmentReceiptProps,
+  Hoin58ThermalReceipt,
+} from './Hoin58ThermalReceipt';
+import {
+  triggerHoin58Print,
+  triggerIsolatedA4Print,
+} from '../services/printAcknowledgement';
+import { useOptionalServicesStore } from '../services/servicesStore';
 
 export interface AppointmentSlipViewerProps {
   mode: 'public' | 'staff';
@@ -179,10 +187,20 @@ export const AppointmentSlipViewer: React.FC<AppointmentSlipViewerProps> = ({
     [mode, staffField, staffQuery, publicMethod, appointmentId, trackingToken, mobile]
   );
 
+  const optionalServicesStore = useOptionalServicesStore();
+  const [hoinPrintMode, setHoinPrintMode] = useState(false);
+
   const handlePrint = useCallback(() => {
     void triggerIsolatedA4Print({
       containerId: 'print-acknowledgement',
       bodyClass: 'mun-printing-acknowledgement',
+    });
+  }, []);
+
+  const handleHoinPrint = useCallback(() => {
+    flushSync(() => setHoinPrintMode(true));
+    void triggerHoin58Print({
+      onAfterPrint: () => setHoinPrintMode(false),
     });
   }, []);
 
@@ -482,6 +500,15 @@ export const AppointmentSlipViewer: React.FC<AppointmentSlipViewerProps> = ({
               </Button>
               <Button
                 type="button"
+                variant="outline"
+                size="sm"
+                onClick={handleHoinPrint}
+                icon={<Printer className="h-3.5 w-3.5" />}
+              >
+                Print HOIN 58mm Receipt
+              </Button>
+              <Button
+                type="button"
                 variant="primary"
                 size="sm"
                 loading={downloadingPdf}
@@ -603,6 +630,27 @@ export const AppointmentSlipViewer: React.FC<AppointmentSlipViewerProps> = ({
               </div>,
               document.body
             )}
+          {hoinPrintMode &&
+            typeof document !== 'undefined' &&
+            (() => {
+              const hoinProps = buildHoinAppointmentReceiptProps({
+                slip: activeMatch.slip,
+                record: activeMatch.appointment,
+                expectedAppUrl,
+                paidAmount: activeMatch.ledger?.totalPaid,
+                balanceDue: activeMatch.ledger?.totalDue,
+                paymentStatus: activeMatch.ledger?.paymentStatus,
+                servicesCatalog: optionalServicesStore?.services,
+              });
+              return hoinProps
+                ? createPortal(
+                    <div id="hoin-print-portal" aria-hidden="true">
+                      <Hoin58ThermalReceipt {...hoinProps} />
+                    </div>,
+                    document.body
+                  )
+                : null;
+            })()}
         </div>
       )}
     </div>

@@ -75,7 +75,12 @@ import { StatusText } from '../../components/StatusText';
 import { AmPmTimePicker } from '../../components/annapurna/AmPmTimePicker';
 import { formatCurrency } from '../../services/apiClient';
 import { formatAmountInWordsINR, formatDateIST, formatIndianMobile, formatTimeIST } from '../../services/formatters';
-import { triggerIsolatedA4Print } from '../../services/printAcknowledgement';
+import { flushSync } from 'react-dom';
+import { Hoin58ThermalReceipt } from '../../components/Hoin58ThermalReceipt';
+import {
+  triggerHoin58Print,
+  triggerIsolatedA4Print,
+} from '../../services/printAcknowledgement';
 
 interface ApplicationProfileViewProps {
   applicationNo: string;
@@ -184,6 +189,7 @@ export const ApplicationProfileView: React.FC<ApplicationProfileViewProps> = ({
   const [catalogServices, setCatalogServices] = useState<ErpServiceItem[]>([]);
   const [printCopyLayout, setPrintCopyLayout] = useState<'dual' | 'single'>('dual');
   const [printingAck, setPrintingAck] = useState(false);
+  const [hoinAckMode, setHoinAckMode] = useState(false);
   const { companyProfile, printSettings, paymentQrSettings, maxDiscountPercent } = useCompanyBranding();
 
   const onShowToastRef = useRef(onShowToast);
@@ -204,6 +210,29 @@ export const ApplicationProfileView: React.FC<ApplicationProfileViewProps> = ({
           );
         },
         onAfterPrint: () => {
+          setPrintingAck(false);
+        },
+      });
+    } finally {
+      setPrintingAck(false);
+    }
+  }, [printingAck]);
+
+  const handleHoinInvoicePrint = useCallback(async () => {
+    if (printingAck) return;
+    setPrintingAck(true);
+    flushSync(() => setHoinAckMode(true));
+    try {
+      await triggerHoin58Print({
+        onBlockedOrError: ({ reason, message }) => {
+          onShowToastRef.current(
+            reason === 'blocked' ? 'info' : 'error',
+            reason === 'blocked' ? 'Print Preview Blocked' : 'Print Failed',
+            message
+          );
+        },
+        onAfterPrint: () => {
+          setHoinAckMode(false);
           setPrintingAck(false);
         },
       });
@@ -3192,16 +3221,27 @@ export const ApplicationProfileView: React.FC<ApplicationProfileViewProps> = ({
                     Single Detailed Copy
                   </button>
                 </div>
-                <Button
-                  size="sm"
-                  variant="primary"
-                  loading={printingAck}
-                  disabled={printingAck}
-                  onClick={() => void handlePrintAcknowledgement()}
-                  icon={<Printer className="h-3.5 w-3.5" />}
-                >
-                  Print A4 Acknowledgement
-                </Button>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={printingAck}
+                    onClick={() => void handleHoinInvoicePrint()}
+                    icon={<Printer className="h-3.5 w-3.5" />}
+                  >
+                    Print HOIN 58mm Receipt
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    loading={printingAck}
+                    disabled={printingAck}
+                    onClick={() => void handlePrintAcknowledgement()}
+                    icon={<Printer className="h-3.5 w-3.5" />}
+                  >
+                    Print A4 Acknowledgement
+                  </Button>
+                </div>
               </div>
 
               {ackSheetContent}
@@ -3214,7 +3254,46 @@ export const ApplicationProfileView: React.FC<ApplicationProfileViewProps> = ({
                   document.body
                 )}
 
-              <div className="flex justify-end no-print">
+              {hoinAckMode &&
+                typeof document !== 'undefined' &&
+                createPortal(
+                  <div id="hoin-print-portal" aria-hidden="true">
+                    <Hoin58ThermalReceipt
+                      type="INVOICE"
+                      documentId={app.applicationNo}
+                      statusLabel={
+                        acknowledgementFinancials.balanceDue <= 0
+                          ? 'PAID'
+                          : acknowledgementFinancials.paidAmount > 0
+                            ? 'PARTIAL / DUE'
+                            : 'DUE'
+                      }
+                      date={app.submissionDate || app.createdAt}
+                      customerName={app.customerSnapshot.fullName}
+                      customerPhone={app.customerSnapshot.mobile || undefined}
+                      customerId={app.customerId || undefined}
+                      referenceNo={receiptNumbersSummary || undefined}
+                      services={acknowledgementFinancials.items.map((item) => ({
+                        name: item.name,
+                        code: item.serviceCode || undefined,
+                        qty: item.quantity,
+                        amount: Number(item.lineTotal || 0),
+                      }))}
+                      totalAmount={Number(acknowledgementFinancials.netPayable || 0)}
+                      discountAmount={Number(acknowledgementFinancials.discountAmount || 0)}
+                      paymentMode={paymentModesSummary || 'Cash'}
+                      paidAmount={Number(acknowledgementFinancials.paidAmount || 0)}
+                      balanceDue={Number(acknowledgementFinancials.balanceDue || 0)}
+                      duePromiseDate={app.promisedPaymentDate || null}
+                      staffId={app.assignedStaffId || currentUser.userId}
+                      issuedDate={app.submissionDate || app.createdAt}
+                      logoUrl={companyProfile.logoUrl}
+                    />
+                  </div>,
+                  document.body
+                )}
+
+              <div className="flex justify-end gap-2 no-print flex-wrap">
                 <Button
                   size="sm"
                   variant="primary"

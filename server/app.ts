@@ -5237,7 +5237,7 @@ export function createApp(
   // ==========================================================================
   // INDIANOIL LPG MANAGEMENT MODULE (SINGLE CRM MASTER, 19 SUB-TABS)
   // ==========================================================================
-  registerLpgRoutes(app, lpgStore, erpStore, requireAuth);
+  registerLpgRoutes(app, lpgStore, erpStore, requireAuth, phase03Store);
 
   // ==========================================================================
   // PHASE 08: ENTERPRISE SECURITY, BACKUP, DISASTER RECOVERY & DATA PROTECTION

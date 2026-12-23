@@ -6,6 +6,7 @@ export interface PrintFallbackReason {
 export interface IsolatedA4PrintOptions {
   containerId: string;
   bodyClass: string;
+  extraBodyClasses?: string[];
   assetTimeoutMs?: number;
   onBlockedOrError?: (info: PrintFallbackReason) => void;
   onAfterPrint?: () => void;
@@ -91,6 +92,7 @@ export const waitForPrintAssetsReady = async (
 export const triggerIsolatedA4Print = async ({
   containerId,
   bodyClass,
+  extraBodyClasses = [],
   assetTimeoutMs = 4000,
   onBlockedOrError,
   onAfterPrint,
@@ -119,7 +121,7 @@ export const triggerIsolatedA4Print = async ({
   const cleanup = () => {
     if (cleaned) return;
     cleaned = true;
-    document.body.classList.remove(bodyClass);
+    document.body.classList.remove(bodyClass, ...extraBodyClasses);
     window.removeEventListener('beforeprint', onBeforePrint);
     window.removeEventListener('afterprint', onAfterPrintEvent);
     if (safetyTimer !== undefined) window.clearTimeout(safetyTimer);
@@ -140,7 +142,7 @@ export const triggerIsolatedA4Print = async ({
     cleanup();
   };
 
-  document.body.classList.add(bodyClass);
+  document.body.classList.add(bodyClass, ...extraBodyClasses);
   window.addEventListener('beforeprint', onBeforePrint);
   window.addEventListener('afterprint', onAfterPrintEvent);
   safetyTimer = window.setTimeout(cleanup, 60_000);
@@ -179,3 +181,16 @@ export const triggerIsolatedA4Print = async ({
     return false;
   }
 };
+
+/**
+ * Triggers isolated HOIN POS 58 (58mm x 100mm max per page / 48mm printable width)
+ * monochrome thermal receipt output via #hoin-print-portal.
+ */
+export const triggerHoin58Print = (
+  options: Omit<IsolatedA4PrintOptions, 'containerId' | 'bodyClass' | 'extraBodyClasses'> = {}
+): Promise<boolean> =>
+  triggerIsolatedA4Print({
+    ...options,
+    containerId: 'hoin-print-portal',
+    bodyClass: 'mun-printing-hoin58',
+  });

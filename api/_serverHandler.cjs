@@ -35256,7 +35256,8 @@ var LEGACY_PREFIXES = [
   "AUD",
   "ANNAUD",
   "CERT",
-  "REF"
+  "REF",
+  "LPG"
 ];
 var RESERVED_PREFIX_SET = new Set(RESERVED_PREFIXES);
 var LEGACY_PREFIX_SET = new Set(LEGACY_PREFIXES);
@@ -35618,6 +35619,20 @@ var REF_PREFIX_REGISTRY = [
     cutoverDate: null,
     legacyPrefix: "CSCRCP",
     notes: "Gapless CSC order/PVC payment receipts."
+  },
+  {
+    prefix: "LP",
+    recordType: "LPG_BOOKING",
+    entity: "LPG Booking",
+    table: "lpg_bookings",
+    module: "lpg",
+    generatorType: "universal_sequence",
+    status: "active",
+    useNewReference: true,
+    gapless: false,
+    cutoverDate: null,
+    legacyPrefix: "LPG",
+    notes: "LPG desk booking internal ERP ref. Old LPG-YYYY-YY- refs remain searchable."
   },
   // Accounting Vouchers (gapless = true, cutoverDate = 2027-04-01 / start of FY 2027-28)
   {
@@ -123291,7 +123306,7 @@ var LpgStore = class {
     this.state.bookingEvents.unshift(ev);
     this.syncDoc("lpg_booking_events", ev.eventId, ev);
   }
-  createBooking(input, actor, role) {
+  createBooking(input, actor, role, universalRef) {
     const conn = this.getConnectionById(input.connectionId);
     if (!conn) {
       throw this.httpError(404, "CONNECTION_NOT_FOUND", "LPG connection not found.");
@@ -123299,7 +123314,7 @@ var LpgStore = class {
     this.state.sequences.booking += 1;
     const now = (/* @__PURE__ */ new Date()).toISOString();
     const fy = getFinancialYearLabel(new Date(now));
-    const internalErpRef = `LPG-${fy}-${String(this.state.sequences.booking).padStart(6, "0")}`;
+    const internalErpRef = universalRef || `LPG-${fy}-${String(this.state.sequences.booking).padStart(6, "0")}`;
     const officialRef = (input.officialBookingRef ?? "").trim();
     const refVerificationStatus = input.status === "Draft" ? officialRef ? "Pending Verification" : "Not Issued" : "Pending Verification";
     const cylAmt = Math.max(0, Number(input.cylinderAmount) || 0);
@@ -123914,7 +123929,7 @@ function findCrmCustomer(erpStore, customerId) {
   if (!id) return void 0;
   return erpStore.customers.find((c) => c.customerId === id);
 }
-function registerLpgRoutes(app, lpgStore, erpStore, requireAuth) {
+function registerLpgRoutes(app, lpgStore, erpStore, requireAuth, phase03Store) {
   const canRead = requireRoles(["ADMIN", "MANAGER", "STAFF", "AUDITOR"]);
   const canOperate = requireRoles(["ADMIN", "MANAGER", "STAFF"]);
   const canManage = requireRoles(["ADMIN", "MANAGER"]);
@@ -124059,15 +124074,36 @@ function registerLpgRoutes(app, lpgStore, erpStore, requireAuth) {
       handleErr(res, err);
     }
   });
-  app.post("/api/v1/lpg/bookings", requireAuth, canOperate, rejectCredentials, (req, res) => {
+  app.get("/api/v1/lpg/bookings", requireAuth, canRead, ensureHydrated, (req, res) => {
+    const q = String(req.query.q || "").trim().toLowerCase();
+    const all = lpgStore.getSnapshot().bookings || [];
+    const matched = q ? all.filter(
+      (bk) => [
+        bk.internalErpRef || "",
+        bk.bookingId || "",
+        bk.officialBookingRef || "",
+        bk.connectionId || "",
+        bk.customerId || "",
+        bk.notes || ""
+      ].some((val) => String(val).toLowerCase().includes(q))
+    ) : all;
+    sendOk(res, matched);
+  });
+  app.post("/api/v1/lpg/bookings", requireAuth, canOperate, rejectCredentials, async (req, res) => {
     try {
       const { actor, role } = actorOf(req);
       const b = req.body ?? {};
       const allowedStatuses = ["Draft", "Booked", "Pending Verification", "Delivered", "Cancelled"];
       const status = allowedStatuses.includes(b.status) ? b.status : "Pending Verification";
+      const connectionId = String(b.connectionId || "");
+      let universalRef;
+      const refs = phase03Store?.docSequence;
+      if (refs?.universal.isNewReferenceEnabled("LP") && lpgStore.getConnectionById(connectionId)) {
+        universalRef = (await refs.allocateUniversal("LP", { actorUserId: req.authUser?.userId })).referenceNo;
+      }
       const booking = lpgStore.createBooking(
         {
-          connectionId: String(b.connectionId || ""),
+          connectionId,
           customerId: String(b.customerId || ""),
           cylinderType: b.cylinderType || "14.2 kg Domestic",
           bookingDate: String(b.bookingDate || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10)),
@@ -124079,7 +124115,8 @@ function registerLpgRoutes(app, lpgStore, erpStore, requireAuth) {
           notes: String(b.notes || "")
         },
         actor,
-        role
+        role,
+        universalRef
       );
       sendOk(res, booking, "Booking created", 201);
     } catch (err) {
@@ -129806,7 +129843,7 @@ data: ${JSON.stringify({ userId: actor.userId, role: actor.role, timestamp: (/* 
     requireAuth,
     onPersistRuntime: () => persistRuntimeState()
   });
-  registerLpgRoutes(app, lpgStore, erpStore, requireAuth);
+  registerLpgRoutes(app, lpgStore, erpStore, requireAuth, phase03Store);
   app.use(
     [
       "/api/security/backups/create",

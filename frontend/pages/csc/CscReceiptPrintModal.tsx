@@ -1,13 +1,17 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { createPortal } from 'react-dom';
+import { createPortal, flushSync } from 'react-dom';
 import { Printer, X } from 'lucide-react';
 import { Button } from '../../components/Button';
 import { PrintDocumentFooter, ShopLogoContainer } from '../../components/PrintLayout';
 import { PaymentQrBox } from '../../components/PaymentQrBox';
+import { Hoin58ThermalReceipt } from '../../components/Hoin58ThermalReceipt';
 import { useCompanyBranding } from '../../services/companyBranding';
 import { CscReceiptPayload } from '../../services/cscApi';
 import { formatAmountInWordsINR, formatDateIST, formatINR } from '../../services/formatters';
-import { triggerIsolatedA4Print } from '../../services/printAcknowledgement';
+import {
+  triggerHoin58Print,
+  triggerIsolatedA4Print,
+} from '../../services/printAcknowledgement';
 
 interface CscReceiptPrintModalProps {
   isOpen: boolean;
@@ -22,6 +26,7 @@ export const CscReceiptPrintModal: React.FC<CscReceiptPrintModalProps> = ({
 }) => {
   const { companyProfile, printSettings, paymentQrSettings } = useCompanyBranding();
   const [printing, setPrinting] = useState(false);
+  const [hoinMode, setHoinMode] = useState(false);
   const [printFallbackMsg, setPrintFallbackMsg] = useState<string | null>(null);
 
   useEffect(() => {
@@ -40,6 +45,26 @@ export const CscReceiptPrintModal: React.FC<CscReceiptPrintModalProps> = ({
           setPrintFallbackMsg(message);
         },
         onAfterPrint: () => {
+          setPrinting(false);
+        },
+      });
+    } finally {
+      setPrinting(false);
+    }
+  }, [printing]);
+
+  const handleHoinReceiptPrint = useCallback(async () => {
+    if (printing) return;
+    setPrinting(true);
+    setPrintFallbackMsg(null);
+    flushSync(() => setHoinMode(true));
+    try {
+      await triggerHoin58Print({
+        onBlockedOrError: ({ message }) => {
+          setPrintFallbackMsg(message);
+        },
+        onAfterPrint: () => {
+          setHoinMode(false);
           setPrinting(false);
         },
       });
@@ -282,6 +307,15 @@ export const CscReceiptPrintModal: React.FC<CscReceiptPrintModalProps> = ({
           </div>
           <div className="flex items-center gap-2">
             <Button
+              variant="outline"
+              size="sm"
+              disabled={printing}
+              onClick={() => void handleHoinReceiptPrint()}
+              icon={<Printer className="h-3.5 w-3.5" />}
+            >
+              Print HOIN 58mm Receipt
+            </Button>
+            <Button
               variant="primary"
               size="sm"
               loading={printing}
@@ -329,6 +363,34 @@ export const CscReceiptPrintModal: React.FC<CscReceiptPrintModalProps> = ({
           </div>,
           document.body
         )}
+        {hoinMode &&
+          createPortal(
+            <div id="hoin-print-portal" aria-hidden="true">
+              <Hoin58ThermalReceipt
+                type="INVOICE"
+                documentId={receipt.receiptNumber || orderSummary.invoiceNo || orderSummary.orderId}
+                statusLabel={Number(orderSummary.remainingDue || 0) <= 0 ? 'PAID' : 'PARTIAL / DUE'}
+                date={receipt.paymentDate}
+                customerName={orderSummary.customerName}
+                customerPhone={orderSummary.mobile || undefined}
+                referenceNo={orderSummary.orderId || undefined}
+                services={orderSummary.items.map((item) => ({
+                  name: item.name,
+                  qty: item.qty,
+                  amount: Number(item.total || 0),
+                }))}
+                totalAmount={Number(orderSummary.totalAmount || 0)}
+                discountAmount={Number(orderSummary.discountAmount || 0)}
+                paymentMode={receipt.paymentMethod || 'Cash'}
+                paidAmount={Number(orderSummary.paidAmount ?? receipt.amount ?? 0)}
+                balanceDue={Number(orderSummary.remainingDue || 0)}
+                staffId={receipt.operatorId || receipt.operatorName || 'Counter'}
+                issuedDate={receipt.paymentDate}
+                logoUrl={effectiveLogoUrl}
+              />
+            </div>,
+            document.body
+          )}
       </>
     );
   }

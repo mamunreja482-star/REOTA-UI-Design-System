@@ -75,7 +75,7 @@ async function withServer(
 
 test('Step 4 — registry enables ONLY Step 3 + Step 4 + Step 5 (RC,RF,CR); future prefixes stay false', () => {
   const enabled = REF_PREFIX_REGISTRY.filter((e) => e.useNewReference).map((e) => e.prefix).sort();
-  assert.deepEqual(enabled, ['AN', 'AP', 'AT', 'CN', 'CO', 'CR', 'CU', 'FD', 'GR', 'PC', 'PO', 'RA', 'RC', 'RF', 'TX']);
+  assert.deepEqual(enabled, ['AN', 'AP', 'AT', 'CN', 'CO', 'CR', 'CU', 'FD', 'GR', 'LP', 'PC', 'PO', 'RA', 'RC', 'RF', 'TX']);
   for (const offPrefix of ['IN', 'CM', 'DN', 'RV', 'PV', 'JV']) {
     const entry = REF_PREFIX_REGISTRY.find((e) => e.prefix === offPrefix);
     assert.equal(entry?.useNewReference, false, `${offPrefix} must remain false`);

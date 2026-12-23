@@ -196,7 +196,7 @@ test('Firestore ref adapter — strictly fails closed when Firestore is unavaila
 });
 
 test('Server wiring — createApp attaches Firestore adapter with ONLY Step 3 + Step 4 + Step 5 prefixes enabled and legacy counters untouched', async () => {
-  const enabledSet = new Set(['CU', 'AP', 'AT', 'GR', 'FD', 'RA', 'CN', 'AN', 'CO', 'PO', 'TX', 'PC', 'RC', 'RF', 'CR']);
+  const enabledSet = new Set(['CU', 'AP', 'AT', 'GR', 'FD', 'RA', 'CN', 'AN', 'CO', 'PO', 'LP', 'TX', 'PC', 'RC', 'RF', 'CR']);
   for (const entry of REF_PREFIX_REGISTRY) {
     assert.equal(
       entry.useNewReference,

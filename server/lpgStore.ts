@@ -434,7 +434,8 @@ export class LpgStore {
       notes?: string;
     },
     actor: string,
-    role: string
+    role: string,
+    universalRef?: string
   ): LpgBookingRecord {
     const conn = this.getConnectionById(input.connectionId);
     if (!conn) {
@@ -443,7 +444,7 @@ export class LpgStore {
     this.state.sequences.booking += 1;
     const now = new Date().toISOString();
     const fy = getFinancialYearLabel(new Date(now));
-    const internalErpRef = `LPG-${fy}-${String(this.state.sequences.booking).padStart(6, '0')}`;
+    const internalErpRef = universalRef || `LPG-${fy}-${String(this.state.sequences.booking).padStart(6, '0')}`;
     const officialRef = (input.officialBookingRef ?? '').trim();
     const refVerificationStatus: LpgRefVerificationStatus =
       input.status === 'Draft'

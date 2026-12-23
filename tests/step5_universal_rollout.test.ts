@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
 import {
   REF_PREFIX_REGISTRY,
   isAnyCscReceiptNo,
@@ -81,7 +84,7 @@ test('Step 5 — registry enables ONLY Step 3 + Step 4 + Step 5 (RC, RF, CR); al
     .map((e) => e.prefix)
     .sort();
   assert.deepEqual(enabled, [
-    'AN', 'AP', 'AT', 'CN', 'CO', 'CR', 'CU', 'FD', 'GR', 'PC', 'PO', 'RA', 'RC', 'RF', 'TX',
+    'AN', 'AP', 'AT', 'CN', 'CO', 'CR', 'CU', 'FD', 'GR', 'LP', 'PC', 'PO', 'RA', 'RC', 'RF', 'TX',
   ]);
   for (const gaplessPrefix of ['RC', 'RF', 'CR']) {
     const entry = REF_PREFIX_REGISTRY.find((e) => e.prefix === gaplessPrefix);
@@ -134,19 +137,27 @@ test('Step 5 — old MCR-, MCR-REV/ADJ/COR-, MCRF-, CSCRCP- and new MC-RC/RF/CR 
   }
 
   // LPG receipt format stays untouched (MCR-<fy>-L<5-digit>)
-  const lpg = new LpgStore();
-  const lpgPay = lpg.recordPayment(
-    {
-      customerId: 'LPGC-TEST-1',
-      customerName: 'LPG Test User',
-      category: 'Refill',
-      amount: 950,
-      mode: 'Cash',
-    },
-    'ADMIN',
-    'ADMIN'
-  );
-  assert.match(lpgPay.erpReceiptNo, /^MCR-\d{4}-\d{2}-L\d{5}$/);
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mun-step5-lpg-test-'));
+  try {
+    const lpg = new LpgStore({
+      persistencePath: path.join(tmpDir, 'lpg-store.json'),
+      enableFirestoreSync: false,
+    });
+    const lpgPay = lpg.recordPayment(
+      {
+        customerId: 'LPGC-TEST-1',
+        customerName: 'LPG Test User',
+        category: 'Refill',
+        amount: 950,
+        mode: 'Cash',
+      },
+      'ADMIN',
+      'ADMIN'
+    );
+    assert.match(lpgPay.erpReceiptNo, /^MCR-\d{4}-\d{2}-L\d{5}$/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 
 test('Step 5 — gapless createRecordWithTransaction concurrency, failed-save zero-gap rollback, and idempotency for RC, RF, CR', async () => {

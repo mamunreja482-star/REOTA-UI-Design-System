@@ -18,6 +18,7 @@ import {
 import { ErpStore } from './erpStore.js';
 import { ErpCustomer } from './erpTypes.js';
 import { LpgStore } from './lpgStore.js';
+import type { Phase03Store } from './phase03Store.js';
 import { ServerUser } from './types.js';
 
 interface AuthedRequest extends Request {
@@ -108,7 +109,8 @@ export function registerLpgRoutes(
   app: Express,
   lpgStore: LpgStore,
   erpStore: ErpStore,
-  requireAuth: RequestHandler
+  requireAuth: RequestHandler,
+  phase03Store?: Phase03Store
 ): void {
   const canRead = requireRoles(['ADMIN', 'MANAGER', 'STAFF', 'AUDITOR']);
   const canOperate = requireRoles(['ADMIN', 'MANAGER', 'STAFF']);
@@ -275,16 +277,42 @@ export function registerLpgRoutes(
     }
   });
 
+  // Dual-format booking search: matches BOTH new MC-LP-000000001 and legacy LPG-YYYY-YY-NNNNNN refs
+  app.get('/api/v1/lpg/bookings', requireAuth, canRead, ensureHydrated, (req, res) => {
+    const q = String(req.query.q || '').trim().toLowerCase();
+    const all = lpgStore.getSnapshot().bookings || [];
+    const matched = q
+      ? all.filter((bk) =>
+          [
+            bk.internalErpRef || '',
+            bk.bookingId || '',
+            bk.officialBookingRef || '',
+            bk.connectionId || '',
+            bk.customerId || '',
+            bk.notes || '',
+          ].some((val) => String(val).toLowerCase().includes(q))
+        )
+      : all;
+    sendOk(res, matched);
+  });
+
   // Bookings (strict separation between internalErpRef and officialBookingRef)
-  app.post('/api/v1/lpg/bookings', requireAuth, canOperate, rejectCredentials, (req: AuthedRequest, res) => {
+  app.post('/api/v1/lpg/bookings', requireAuth, canOperate, rejectCredentials, async (req: AuthedRequest, res) => {
     try {
       const { actor, role } = actorOf(req);
       const b = req.body ?? {};
       const allowedStatuses: LpgBookingStatus[] = ['Draft', 'Booked', 'Pending Verification', 'Delivered', 'Cancelled'];
       const status: LpgBookingStatus = allowedStatuses.includes(b.status) ? b.status : 'Pending Verification';
+      const connectionId = String(b.connectionId || '');
+      // Check connection exists BEFORE allocating so invalid requests do not consume an LP serial
+      let universalRef: string | undefined;
+      const refs = phase03Store?.docSequence;
+      if (refs?.universal.isNewReferenceEnabled('LP') && lpgStore.getConnectionById(connectionId)) {
+        universalRef = (await refs.allocateUniversal('LP', { actorUserId: req.authUser?.userId })).referenceNo;
+      }
       const booking = lpgStore.createBooking(
         {
-          connectionId: String(b.connectionId || ''),
+          connectionId,
           customerId: String(b.customerId || ''),
           cylinderType: b.cylinderType || '14.2 kg Domestic',
           bookingDate: String(b.bookingDate || new Date().toISOString().slice(0, 10)),
@@ -296,7 +324,8 @@ export function registerLpgRoutes(
           notes: String(b.notes || ''),
         },
         actor,
-        role
+        role,
+        universalRef
       );
       sendOk(res, booking, 'Booking created', 201);
     } catch (err) {

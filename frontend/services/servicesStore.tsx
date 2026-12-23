@@ -521,3 +521,7 @@ export function useServicesStore(): ServicesStoreContextValue {
   }
   return ctx;
 }
+
+export function useOptionalServicesStore(): ServicesStoreContextValue | null {
+  return useContext(ServicesStoreContext);
+}

@@ -158,6 +158,7 @@ export const LEGACY_PREFIXES = [
   'ANNAUD',
   'CERT',
   'REF',
+  'LPG',
 ] as const;
 
 export const RESERVED_PREFIX_SET: ReadonlySet<string> = new Set(RESERVED_PREFIXES);
@@ -667,6 +668,20 @@ export const REF_PREFIX_REGISTRY: readonly RefPrefixEntry[] = [
     cutoverDate: null,
     legacyPrefix: 'CSCRCP',
     notes: 'Gapless CSC order/PVC payment receipts.',
+  },
+  {
+    prefix: 'LP',
+    recordType: 'LPG_BOOKING',
+    entity: 'LPG Booking',
+    table: 'lpg_bookings',
+    module: 'lpg',
+    generatorType: 'universal_sequence',
+    status: 'active',
+    useNewReference: true,
+    gapless: false,
+    cutoverDate: null,
+    legacyPrefix: 'LPG',
+    notes: 'LPG desk booking internal ERP ref. Old LPG-YYYY-YY- refs remain searchable.',
   },
 
   // Accounting Vouchers (gapless = true, cutoverDate = 2027-04-01 / start of FY 2027-28)

@@ -49,7 +49,8 @@
 }
 
 #print-acknowledgement,
-#print-csc-receipt {
+#print-csc-receipt,
+#hoin-print-portal {
   display: none;
 }
 
@@ -82,6 +83,18 @@
   }
 }
 
+/* Dedicated HOIN POS 58 (58mm x 100mm max per page / 48mm printable width) */
+@page munHoin58Page {
+  size: 58mm 100mm;
+  margin: 0mm;
+  @bottom-left {
+    content: none;
+  }
+  @bottom-right {
+    content: none;
+  }
+}
+
 @media print {
   html,
   body {
@@ -102,14 +115,14 @@
   }
 
   /* Isolate standalone appointment slip viewer when printing outside a modal */
-  body:not(.mun-printing-cr80):not(.mun-printing-acknowledgement):not(.mun-printing-csc-receipt):not(:has(> .mun-print-modal-backdrop)):not(:has(> #print-acknowledgement)):not(:has(> #print-csc-receipt)):has(.mun-slip-viewer-print) * {
+  body:not(.mun-printing-cr80):not(.mun-printing-hoin58):not(.mun-printing-acknowledgement):not(.mun-printing-csc-receipt):not(:has(> .mun-print-modal-backdrop)):not(:has(> #print-acknowledgement)):not(:has(> #print-csc-receipt)):has(.mun-slip-viewer-print) * {
     visibility: hidden;
   }
-  body:not(.mun-printing-cr80):not(.mun-printing-acknowledgement):not(.mun-printing-csc-receipt):not(:has(> .mun-print-modal-backdrop)):not(:has(> #print-acknowledgement)):not(:has(> #print-csc-receipt)):has(.mun-slip-viewer-print) .mun-slip-viewer-print,
-  body:not(.mun-printing-cr80):not(.mun-printing-acknowledgement):not(.mun-printing-csc-receipt):not(:has(> .mun-print-modal-backdrop)):not(:has(> #print-acknowledgement)):not(:has(> #print-csc-receipt)):has(.mun-slip-viewer-print) .mun-slip-viewer-print * {
+  body:not(.mun-printing-cr80):not(.mun-printing-hoin58):not(.mun-printing-acknowledgement):not(.mun-printing-csc-receipt):not(:has(> .mun-print-modal-backdrop)):not(:has(> #print-acknowledgement)):not(:has(> #print-csc-receipt)):has(.mun-slip-viewer-print) .mun-slip-viewer-print,
+  body:not(.mun-printing-cr80):not(.mun-printing-hoin58):not(.mun-printing-acknowledgement):not(.mun-printing-csc-receipt):not(:has(> .mun-print-modal-backdrop)):not(:has(> #print-acknowledgement)):not(:has(> #print-csc-receipt)):has(.mun-slip-viewer-print) .mun-slip-viewer-print * {
     visibility: visible;
   }
-  body:not(.mun-printing-cr80):not(.mun-printing-acknowledgement):not(.mun-printing-csc-receipt):not(:has(> .mun-print-modal-backdrop)):not(:has(> #print-acknowledgement)):not(:has(> #print-csc-receipt)):has(.mun-slip-viewer-print) .mun-slip-viewer-print {
+  body:not(.mun-printing-cr80):not(.mun-printing-hoin58):not(.mun-printing-acknowledgement):not(.mun-printing-csc-receipt):not(:has(> .mun-print-modal-backdrop)):not(:has(> #print-acknowledgement)):not(:has(> #print-csc-receipt)):has(.mun-slip-viewer-print) .mun-slip-viewer-print {
     position: absolute;
     top: 0;
     left: 0;
@@ -117,7 +130,7 @@
     background: #ffffff !important;
     color: #000000 !important;
   }
-  body:not(.mun-printing-cr80):not(.mun-printing-acknowledgement):not(.mun-printing-csc-receipt):not(:has(> .mun-print-modal-backdrop)):not(:has(> #print-acknowledgement)):not(:has(> #print-csc-receipt)):has(.mun-slip-viewer-print) .mun-slip-viewer-print .no-print {
+  body:not(.mun-printing-cr80):not(.mun-printing-hoin58):not(.mun-printing-acknowledgement):not(.mun-printing-csc-receipt):not(:has(> .mun-print-modal-backdrop)):not(:has(> #print-acknowledgement)):not(:has(> #print-csc-receipt)):has(.mun-slip-viewer-print) .mun-slip-viewer-print .no-print {
     display: none !important;
   }
 
@@ -141,15 +154,15 @@
   /* Dedicated A4 Application Acknowledgement & Receipt Print Portals (outside modal scroll wrappers) */
   body.mun-printing-acknowledgement > *:not(#print-acknowledgement),
   body.mun-printing-csc-receipt > *:not(#print-csc-receipt),
-  body:not(.mun-printing-cr80):not(.mun-printing-acknowledgement):has(> #print-csc-receipt) > *:not(#print-csc-receipt),
-  body:not(.mun-printing-cr80):not(.mun-printing-csc-receipt):not(:has(> #print-csc-receipt)):has(> #print-acknowledgement) > *:not(#print-acknowledgement) {
+  body:not(.mun-printing-cr80):not(.mun-printing-hoin58):not(.mun-printing-acknowledgement):has(> #print-csc-receipt) > *:not(#print-csc-receipt),
+  body:not(.mun-printing-cr80):not(.mun-printing-hoin58):not(.mun-printing-csc-receipt):not(:has(> #print-csc-receipt)):has(> #print-acknowledgement) > *:not(#print-acknowledgement) {
     display: none !important;
   }
 
   body.mun-printing-acknowledgement #print-acknowledgement,
   body.mun-printing-csc-receipt #print-csc-receipt,
-  body:not(.mun-printing-cr80):not(.mun-printing-acknowledgement):has(> #print-csc-receipt) #print-csc-receipt,
-  body:not(.mun-printing-cr80):not(.mun-printing-csc-receipt):not(:has(> #print-csc-receipt)):has(> #print-acknowledgement) #print-acknowledgement {
+  body:not(.mun-printing-cr80):not(.mun-printing-hoin58):not(.mun-printing-acknowledgement):has(> #print-csc-receipt) #print-csc-receipt,
+  body:not(.mun-printing-cr80):not(.mun-printing-hoin58):not(.mun-printing-csc-receipt):not(:has(> #print-csc-receipt)):has(> #print-acknowledgement) #print-acknowledgement {
     display: block !important;
     position: static !important;
     inset: auto !important;
@@ -214,7 +227,7 @@
   }
 
   /* When a print preview or dialog modal is open, isolate it from background workspace */
-  body:not(.mun-printing-cr80):not(.mun-printing-acknowledgement):not(.mun-printing-csc-receipt):not(:has(> #print-acknowledgement)):not(:has(> #print-csc-receipt)):has(> .mun-print-modal-backdrop) > *:not(.mun-print-modal-backdrop) {
+  body:not(.mun-printing-cr80):not(.mun-printing-hoin58):not(.mun-printing-acknowledgement):not(.mun-printing-csc-receipt):not(:has(> #print-acknowledgement)):not(:has(> #print-csc-receipt)):has(> .mun-print-modal-backdrop) > *:not(.mun-print-modal-backdrop) {
     display: none !important;
   }
 
@@ -345,6 +358,333 @@
     break-inside: avoid !important;
     page-break-inside: avoid !important;
   }
+
+  /* Strict HOIN POS 58 (58mm roll / 48mm printable width) Isolated Thermal Receipt Mode */
+  html:has(body.mun-printing-hoin58),
+  body.mun-printing-hoin58 {
+    width: 58mm !important;
+    max-width: 58mm !important;
+    height: auto !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    page: munHoin58Page;
+    overflow: visible !important;
+  }
+  body.mun-printing-hoin58 > *:not(#hoin-print-portal) {
+    display: none !important;
+  }
+  #hoin-print-portal {
+    page: munHoin58Page;
+    display: block !important;
+    position: static !important;
+    inset: auto !important;
+    width: 58mm !important;
+    max-width: 58mm !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    overflow: visible !important;
+  }
+  body.mun-printing-hoin58 .hoin-receipt-stack {
+    width: 48mm !important;
+    max-width: 48mm !important;
+    margin: 0 auto !important;
+    padding: 0 !important;
+    overflow: visible !important;
+  }
+  body.mun-printing-hoin58 .hoin-receipt,
+  body.mun-printing-hoin58 .hoin-receipt-page {
+    page: munHoin58Page;
+    display: block !important;
+    width: 48mm !important;
+    max-width: 48mm !important;
+    max-height: 96mm !important;
+    padding: 2mm 1mm !important;
+    margin: 0 auto !important;
+    box-sizing: border-box !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    font-family: "Courier New", Courier, monospace !important;
+    font-size: 9.5px !important;
+    font-weight: 600 !important;
+    line-height: 1.25 !important;
+    overflow: visible !important;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+    break-after: page !important;
+    page-break-after: always !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+  body.mun-printing-hoin58 .hoin-receipt-page:last-child {
+    break-after: auto !important;
+    page-break-after: auto !important;
+  }
+  body.mun-printing-hoin58 .hoin-receipt.hoin-compact {
+    font-size: 7.5px !important;
+    line-height: 1.15 !important;
+    padding: 1.2mm 1mm !important;
+  }
+  body.mun-printing-hoin58 .hoin-receipt * {
+    color: #000000 !important;
+    background: transparent !important;
+    box-sizing: border-box !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+}
+
+/* Shared HOIN POS 58 receipt layout (preview & print) */
+.hoin-receipt-stack {
+  width: 48mm;
+  max-width: 48mm;
+  margin: 0 auto;
+}
+.hoin-receipt {
+  width: 48mm;
+  max-width: 48mm;
+  max-height: 96mm;
+  padding: 2mm 1mm;
+  margin: 0 auto;
+  box-sizing: border-box;
+  background: #ffffff;
+  color: #000000;
+  font-family: "Courier New", Courier, monospace;
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 1.25;
+}
+.hoin-receipt.hoin-compact {
+  font-size: 7.5px;
+  line-height: 1.15;
+  padding: 1.2mm 1mm;
+}
+.hoin-compact .hoin-brand-name {
+  font-size: 10.5px;
+}
+.hoin-compact .hoin-title-box {
+  font-size: 9px;
+  padding: 1.5px 2px;
+  margin: 2px 0;
+}
+.hoin-compact .hoin-meta-block,
+.hoin-compact .hoin-customer-block,
+.hoin-compact .hoin-schedule-block,
+.hoin-compact .hoin-totals-block {
+  font-size: 7.5px;
+  line-height: 1.16;
+}
+.hoin-compact .hoin-service-row {
+  padding: 0.75px 0;
+}
+.hoin-cont-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 3px;
+  border-bottom: 1px dashed #000000;
+  padding-bottom: 2px;
+  margin-bottom: 2px;
+  font-size: 8px;
+}
+.hoin-cont-footer {
+  border-top: 1px dashed #000000;
+  margin-top: 3px;
+  padding-top: 2px;
+  text-align: center;
+  font-size: 8px;
+  font-weight: 700;
+}
+.hoin-qr-compact {
+  width: 44px;
+  height: 44px;
+}
+.hoin-header {
+  text-align: center;
+}
+.hoin-logo {
+  max-height: 24px;
+  width: auto;
+  margin: 0 auto 2px;
+  display: block;
+  object-fit: contain;
+  filter: grayscale(100%) contrast(200%);
+}
+.hoin-brand-name {
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.2px;
+  line-height: 1.15;
+  text-transform: uppercase;
+}
+.hoin-address {
+  font-size: 8px;
+  line-height: 1.2;
+  margin-top: 1px;
+  word-wrap: break-word;
+}
+.hoin-mobile {
+  font-size: 8.5px;
+  font-weight: 700;
+  margin-top: 1px;
+}
+.hoin-dashed-sep {
+  border-bottom: 1px dashed #000000;
+  margin: 3px 0;
+}
+.hoin-solid-sep {
+  border-bottom: 1px solid #000000;
+  margin: 3px 0;
+}
+.hoin-title-box {
+  width: 100%;
+  border: 1.5px solid #000000;
+  text-align: center;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 3px;
+  margin: 3px 0 4px;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+  box-sizing: border-box;
+}
+.hoin-meta-block,
+.hoin-customer-block,
+.hoin-schedule-block,
+.hoin-totals-block {
+  font-size: 9px;
+  line-height: 1.28;
+}
+.hoin-flex-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 3px;
+}
+.hoin-flex-between-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 4px;
+}
+.hoin-status-badge {
+  border: 1px solid #000000;
+  padding: 0 3px;
+  font-size: 8px;
+  font-weight: 700;
+  white-space: nowrap;
+  text-transform: uppercase;
+}
+.hoin-bold {
+  font-weight: 700;
+}
+.hoin-center {
+  text-align: center;
+}
+.hoin-nowrap {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.hoin-break-all {
+  word-break: break-all;
+}
+.hoin-wrap-text {
+  word-wrap: break-word;
+  overflow-wrap: anywhere;
+}
+.hoin-table-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-top: 1px solid #000000;
+  border-bottom: 1px solid #000000;
+  padding: 2px 0;
+  margin: 3px 0 2px;
+  font-size: 9px;
+  font-weight: 700;
+}
+.hoin-table-body {
+  display: block;
+}
+.hoin-service-row {
+  padding: 1.5px 0;
+}
+.hoin-service-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  word-wrap: break-word;
+  overflow-wrap: anywhere;
+}
+.hoin-service-amt {
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.hoin-service-code {
+  font-size: 7.5px;
+  line-height: 1.15;
+  padding-left: 6px;
+  word-break: break-all;
+}
+.hoin-family-block {
+  border-top: 1px dashed #000000;
+  margin-top: 3px;
+  padding-top: 2px;
+  font-size: 8px;
+}
+.hoin-family-row {
+  margin-top: 2px;
+}
+.hoin-total-row {
+  font-size: 9.5px;
+  margin: 2px 0;
+}
+.hoin-payment-line {
+  font-size: 8.5px;
+  font-weight: 700;
+  margin-top: 2px;
+  word-wrap: break-word;
+}
+.hoin-partial-rows {
+  margin-top: 2px;
+  font-size: 8.5px;
+}
+.hoin-instructions,
+.hoin-note {
+  font-size: 7.8px;
+  line-height: 1.25;
+  word-wrap: break-word;
+}
+.hoin-footer {
+  text-align: center;
+  margin-top: 3px;
+}
+.hoin-qr-img {
+  width: 52px;
+  height: 52px;
+  margin: 2px auto;
+  display: block;
+  image-rendering: pixelated;
+}
+.hoin-qr-id {
+  font-size: 7.8px;
+  font-weight: 700;
+  word-break: break-all;
+  margin-top: 1px;
+}
+.hoin-issued-by {
+  font-size: 7.8px;
+  margin-top: 2px;
+  word-wrap: break-word;
+}
+.hoin-thanks {
+  font-size: 8.5px;
+  font-weight: 700;
+  margin-top: 3px;
 }
 
 @media (prefers-reduced-motion: reduce) {

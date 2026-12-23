@@ -237,17 +237,17 @@ test('Universal Reference System v2 — Acceptance Test 8: RESERVED (MC) & LEGAC
   assert.throws(() =>
     defineRecordType({ prefix: 'RV', recordType: 'DUP_RV', module: 't', entity: 'T', table: 't' })
   );
-  const lp = defineRecordType({
-    prefix: 'LP',
-    recordType: 'LPG_BOOKING',
+  const zz = defineRecordType({
+    prefix: 'ZZ',
+    recordType: 'SAMPLE_FUTURE',
     module: 'indianoil-lpg',
-    entity: 'LPG Booking',
-    table: 'lpg_bookings',
+    entity: 'Sample Future',
+    table: 'sample_future',
     gapless: true,
   });
-  assert.equal(lp.prefix, 'LP');
-  assert.equal(lp.gapless, true);
-  assert.equal(lp.useNewReference, false);
+  assert.equal(zz.prefix, 'ZZ');
+  assert.equal(zz.gapless, true);
+  assert.equal(zz.useNewReference, false);
 });
 
 test('Universal Reference System v2 — Acceptance Test 9 & 11: auth untouched, 31 active prefixes, migration & docs committed', () => {
@@ -255,7 +255,7 @@ test('Universal Reference System v2 — Acceptance Test 9 & 11: auth untouched, 
   assert.ok(sec.users.length > 0);
   assert.ok(sec.users.every((u) => !parseUniversalRef(u.userId)));
 
-  assert.equal(REF_PREFIX_REGISTRY.length, 31);
+  assert.equal(REF_PREFIX_REGISTRY.length, 32);
   assert.ok(fs.existsSync('database/migrations/012_universal_reference_system.sql'));
   assert.ok(fs.existsSync('ERP_ARCHITECTURE_MASTER.md'));
   const masterDoc = fs.readFileSync('ERP_ARCHITECTURE_MASTER.md', 'utf8');

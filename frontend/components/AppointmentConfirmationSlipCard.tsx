@@ -61,7 +61,7 @@ function normalizeFyDisplay(rawFy?: string | null): string {
   return /^FY\s+/i.test(normalized) ? normalized : `FY ${normalized}`;
 }
 
-function resolveQrTargetUrl(
+export function resolveQrTargetUrl(
   rawPayload: string,
   appointmentId: string,
   expectedAppUrl?: string
