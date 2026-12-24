@@ -50,6 +50,7 @@ import {
 import { decryptSensitiveField, encryptSensitiveField, sha256 } from './crypto.js';
 import {
   AllocatedUniversalRef,
+  CompanionRefAllocationRequest,
   UniversalRefAllocationOptions,
   UniversalReferenceEngine,
   UniversalRefSnapshot,
@@ -167,14 +168,25 @@ export class DocumentSequenceGenerator {
         refFy: string;
         refCreatedAtIst: string;
       },
-      ref: AllocatedUniversalRef
+      ref: AllocatedUniversalRef,
+      companionRefs?: Record<string, AllocatedUniversalRef>
     ) => Promise<TResult> | TResult,
     opts: UniversalRefAllocationOptions & {
+      readonly companionAllocations?: readonly CompanionRefAllocationRequest[];
       readonly onReplay?: (tx: unknown, existingRef: AllocatedUniversalRef) => Promise<TResult> | TResult;
     } = {}
-  ): Promise<{ ref: AllocatedUniversalRef; record: TResult }> {
+  ): Promise<{
+    ref: AllocatedUniversalRef;
+    companionRefs?: Record<string, AllocatedUniversalRef>;
+    record: TResult;
+  }> {
     const res = await this.universal.createRecordWithTransaction(prefixOrType, data, persistInTx, opts);
     this.issued.add(res.ref.referenceNo);
+    if (res.companionRefs) {
+      for (const compRef of Object.values(res.companionRefs)) {
+        this.issued.add(compRef.referenceNo);
+      }
+    }
     return res;
   }
 

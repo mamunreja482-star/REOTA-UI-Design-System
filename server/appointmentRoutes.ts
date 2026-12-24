@@ -8438,6 +8438,7 @@ export function registerAppointmentRoutes(
     }
 
     const atomicRes = await erp.runAppointmentAtomic(async () => {
+      await refreshBlackoutsForDate(appointmentDate);
       const isCustomer = actor.role === 'CUSTOMER';
       const dayInfo = generateSlotsForDate(
         erp,

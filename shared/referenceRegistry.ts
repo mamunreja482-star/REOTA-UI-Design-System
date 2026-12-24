@@ -359,6 +359,18 @@ export function isAnyCscReceiptNo(value: unknown): boolean {
 }
 
 /**
+ * Returns true if the given string is a universal GST Credit Note (`MC-CM-NNNNNNNNN`)
+ * or Debit Note (`MC-DN-NNNNNNNNN`) reference number.
+ */
+export function isAnyTaxNoteNo(value: unknown, expectedType?: 'CM' | 'DN'): boolean {
+  if (typeof value !== 'string') return false;
+  const parsed = parseUniversalRef(value.trim().toUpperCase());
+  if (!parsed) return false;
+  if (expectedType) return parsed.prefix === expectedType;
+  return parsed.prefix === 'CM' || parsed.prefix === 'DN';
+}
+
+/**
  * Returns the Firestore document ID for a feedback record:
  * - New universal FD references (`MC-FD-000000001`): doc ID equals the reference number.
  * - Legacy double-prefixed doc IDs (`FB-FB-YYYY-NNNNN`): preserved verbatim.
@@ -972,6 +984,8 @@ export function matchesAnyReference(
     receiptNo?: string | null;
     receiptNumber?: string | null;
     invoiceNo?: string | null;
+    originalInvoiceNo?: string | null;
+    noteNo?: string | null;
     voucherNo?: string | null;
     refundId?: string | null;
     correctionId?: string | null;
@@ -998,6 +1012,8 @@ export function matchesAnyReference(
     record.receiptNo,
     record.receiptNumber,
     record.invoiceNo,
+    record.originalInvoiceNo,
+    record.noteNo,
     record.voucherNo,
     record.refundId,
     record.correctionId,
