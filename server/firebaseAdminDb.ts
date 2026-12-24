@@ -23,6 +23,8 @@ import type {
 import type { AnnapurnaCaseRecord } from '../shared/annapurnaTypes.js';
 import {
   APPOINTMENT_BLACKOUTS_COLLECTION,
+  normalizeBlackoutBlockType,
+  normalizeTimeTo24h,
   sortBlackoutsChronologically,
   type AppointmentBlackout,
 } from '../shared/appointmentHelpers.js';
@@ -4262,12 +4264,19 @@ function normalizeFirestoreTimestampToIso(raw: unknown): string {
 }
 
 function mapBlackoutDoc(id: string, data: Record<string, unknown>): AppointmentBlackout {
+  const blockType = normalizeBlackoutBlockType(data.blockType) || 'PARTIAL_DAY';
+  const normStart = data.startTime ? normalizeTimeTo24h(String(data.startTime).trim()) : null;
+  const normEnd = data.endTime ? normalizeTimeTo24h(String(data.endTime).trim()) : null;
   return {
     id,
     date: String(data.date || '').trim(),
-    blockType: data.blockType === 'FULL_DAY' ? 'FULL_DAY' : 'PARTIAL_DAY',
-    ...(data.startTime ? { startTime: String(data.startTime).trim() } : {}),
-    ...(data.endTime ? { endTime: String(data.endTime).trim() } : {}),
+    blockType,
+    ...(blockType === 'PARTIAL_DAY' && (normStart || data.startTime)
+      ? { startTime: normStart || String(data.startTime).trim() }
+      : {}),
+    ...(blockType === 'PARTIAL_DAY' && (normEnd || data.endTime)
+      ? { endTime: normEnd || String(data.endTime).trim() }
+      : {}),
     ...(data.reason ? { reason: String(data.reason).trim() } : {}),
     isActive: data.isActive !== false,
     createdBy: String(data.createdBy || 'Admin').trim(),

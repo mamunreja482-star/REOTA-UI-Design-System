@@ -49,6 +49,8 @@ function assertOtpContractInBundles({ apiHandlerOut, functionsHandlerOut, nodeSe
       '/api/public/appointments/otp/send',
       '/api/public/appointments/otp/verify',
       'requiresServiceBeforeOtp',
+      '/api/appointments/blackouts',
+      '/api/public/appointments/blackouts',
     ]) {
       if (!content.includes(marker)) {
         throw new Error(`Missing required OTP contract marker "${marker}" in ${path.relative(root, filePath)}`);

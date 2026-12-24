@@ -42,19 +42,31 @@ test('Static theme.css and thermal-print.css have NO thermal @page rule and NO m
     .split('}')
     .filter((b) => !b.includes('.thermal-logo') && !b.includes('.thermal-qr-img'))
     .join('}');
-  assert.doesNotMatch(nonQrBlocks, /max-height:/);
+  assert.doesNotMatch(nonQrBlocks, /\bmax-height:\s*(?!none\b)\S/);
+  assert.doesNotMatch(thermalRulesOnly, /height:\s*100vh|min-height:\s*100%|120mm|page-break-after|break-after/);
   assert.match(thermalCss, /body\.thermal-print-active/);
+  assert.match(thermalCss, /\.printable-receipt/);
+  assert.match(thermalCss, /visibility:\s*hidden/);
+  assert.match(thermalCss, /visibility:\s*visible/);
   assert.match(thermalCss, /\.thermal-receipt\.thermal-tight/);
   assert.match(thermalCss, /\.thermal-divider/);
 });
 
-test('Dynamic @page CSS injects 58mm x 120mm ONLY on print click, hides all other body children, and avoids overflow:hidden/position:fixed', () => {
+test('Dynamic @page CSS injects 58mm auto ONLY on print click, isolates .printable-receipt at top-left, and removes fixed heights/page breaks', () => {
   const singleCss = buildThermalDynamicPageCss(false);
-  assert.match(singleCss, /@page\s*\{[\s\S]*size:\s*58mm\s+120mm;[\s\S]*margin:\s*0mm\s*!important;/);
+  assert.match(singleCss, /@page\s*\{[\s\S]*size:\s*58mm\s+auto;[\s\S]*margin:\s*0mm;/);
   assert.match(singleCss, /html\s+body\.thermal-print-active\s*>\s*\*:not\(\.thermal-print-root\)/);
+  assert.match(singleCss, /visibility:\s*hidden/);
+  assert.match(singleCss, /\.printable-receipt,[\s\S]*visibility:\s*visible/);
+  assert.match(singleCss, /position:\s*absolute\s*!important;[\s\S]*top:\s*0\s*!important;[\s\S]*left:\s*0\s*!important;[\s\S]*width:\s*58mm\s*!important;/);
+  assert.match(singleCss, /height:\s*auto\s*!important;/);
+  assert.match(singleCss, /min-height:\s*0\s*!important;/);
+  assert.match(singleCss, /max-height:\s*none\s*!important;/);
+  assert.match(singleCss, /margin:\s*0\s*!important;/);
+  assert.match(singleCss, /padding:\s*2mm\s+3mm\s*!important;/);
   assert.match(singleCss, /display:\s*none\s*!important;/);
   assert.doesNotMatch(singleCss, /position:\s*fixed/);
-  assert.doesNotMatch(singleCss, /max-height:/);
+  assert.doesNotMatch(singleCss, /height:\s*100vh|min-height:\s*100%|120mm|page-break-after|break-after/);
   assert.doesNotMatch(singleCss, /overflow:\s*hidden/);
   assert.match(singleCss, /overflow:\s*visible\s*!important;/);
   assert.match(singleCss, /break-inside:\s*avoid\s*!important;/);

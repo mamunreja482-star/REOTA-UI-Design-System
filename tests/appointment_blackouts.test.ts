@@ -401,6 +401,42 @@ test('Express blackout routes handle GET, POST (201/400/409/403), public GET, an
     });
     assert.equal(badDelRes.status, 400);
 
+    // Lowercase time_range + 12-hour AM/PM times normalize cleanly and return 201
+    const lowerRes = await fetch(`${baseUrl}/api/appointments/blackouts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        date: '2099-01-12',
+        blockType: 'time_range',
+        startTime: '09:30 AM',
+        endTime: '01:00 PM',
+        reason: 'Morning maintenance',
+      }),
+    });
+    assert.equal(lowerRes.status, 201);
+    const lowerJson = (await lowerRes.json()) as { data: AppointmentBlackout };
+    assert.equal(lowerJson.data.blockType, 'PARTIAL_DAY');
+    assert.equal(lowerJson.data.startTime, '09:30');
+    assert.equal(lowerJson.data.endTime, '13:00');
+    const delLower = await fetch(`${baseUrl}/api/appointments/blackouts/${lowerJson.data.id}`, {
+      method: 'DELETE',
+    });
+    assert.equal(delLower.status, 200);
+
+    // Lowercase full_day normalizes cleanly and returns 201
+    const fullLowerRes = await fetch(`${baseUrl}/api/appointments/blackouts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ date: '2099-01-13', blockType: 'full_day', reason: 'Holiday' }),
+    });
+    assert.equal(fullLowerRes.status, 201);
+    const fullLowerJson = (await fullLowerRes.json()) as { data: AppointmentBlackout };
+    assert.equal(fullLowerJson.data.blockType, 'FULL_DAY');
+    const delFullLower = await fetch(`${baseUrl}/api/appointments/blackouts/${fullLowerJson.data.id}`, {
+      method: 'DELETE',
+    });
+    assert.equal(delFullLower.status, 200);
+
     // DELETE created rule returns 200
     const delRes = await fetch(`${baseUrl}/api/appointments/blackouts/${createdJson.data.id}`, {
       method: 'DELETE',

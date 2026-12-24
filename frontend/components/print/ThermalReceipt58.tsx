@@ -694,13 +694,13 @@ export const ThermalReceipt58: React.FC<ThermalReceipt58Props> = ({
       className="thermal-receipt-stack"
       data-thermal-receipt="true"
       data-thermal-type={effectiveType}
-      data-thermal-size="58mmx120mm"
+      data-thermal-size="58mmxauto"
       data-thermal-tight={useTightSpacing ? 'true' : 'false'}
       data-qr-box="true"
       data-qr-state={qrState}
     >
       <div
-        className={`print-thermal-58 thermal-receipt${useTightSpacing ? ' thermal-tight' : ''}`}
+        className={`printable-receipt print-thermal-58 thermal-receipt${useTightSpacing ? ' thermal-tight' : ''}`}
       >
         <hr className="thermal-divider" />
 

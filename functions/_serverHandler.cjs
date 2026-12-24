@@ -45536,12 +45536,15 @@ function normalizeFirestoreTimestampToIso(raw) {
   return (/* @__PURE__ */ new Date()).toISOString();
 }
 function mapBlackoutDoc(id, data) {
+  const blockType = normalizeBlackoutBlockType(data.blockType) || "PARTIAL_DAY";
+  const normStart = data.startTime ? normalizeTimeTo24h(String(data.startTime).trim()) : null;
+  const normEnd = data.endTime ? normalizeTimeTo24h(String(data.endTime).trim()) : null;
   return {
     id,
     date: String(data.date || "").trim(),
-    blockType: data.blockType === "FULL_DAY" ? "FULL_DAY" : "PARTIAL_DAY",
-    ...data.startTime ? { startTime: String(data.startTime).trim() } : {},
-    ...data.endTime ? { endTime: String(data.endTime).trim() } : {},
+    blockType,
+    ...blockType === "PARTIAL_DAY" && (normStart || data.startTime) ? { startTime: normStart || String(data.startTime).trim() } : {},
+    ...blockType === "PARTIAL_DAY" && (normEnd || data.endTime) ? { endTime: normEnd || String(data.endTime).trim() } : {},
     ...data.reason ? { reason: String(data.reason).trim() } : {},
     isActive: data.isActive !== false,
     createdBy: String(data.createdBy || "Admin").trim(),
@@ -96294,6 +96297,25 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
         const message2 = err instanceof Error ? err.message : "Unable to commit bulk reschedule transaction. No appointments were changed.";
         return { errorStatus: status, errorMessage: message2 };
       }
+      if (phase1Db) {
+        const snapById = new Map(prevSnapshots.map((s2) => [s2.appointmentId, s2]));
+        await Promise.allSettled(
+          sortedEligible.map((rec) => {
+            const prevRec = snapById.get(rec.appointmentId);
+            return phase1Store.appendAuditLog(phase1Db, {
+              appointmentId: rec.appointmentId,
+              action: "RESCHEDULED",
+              actorUserId: actor.userId,
+              actorRole: actor.role,
+              before: prevRec ? buildAuditSnapshot(prevRec) : null,
+              after: buildAuditSnapshot(rec),
+              reason,
+              notes: forceOverride ? `Bulk day reschedule (${sourceDate} -> ${targetDate}, Force Override) by ${actor.userId}` : `Bulk day reschedule (${sourceDate} -> ${targetDate}) by ${actor.userId}`,
+              at: nowIso
+            });
+          })
+        );
+      }
       onPersistRuntime?.();
       const notifications = sortedEligible.map(
         (rec) => buildBulkRescheduleNotification({
@@ -96370,7 +96392,7 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
       return fail4(res, "Invalid request payload. Expected a JSON object.", 400);
     }
     const rawDate = sanitizeText(String(req.body.date || "")).trim();
-    if (!isValidIsoDate(rawDate)) {
+    if (!isValidCalendarIsoDate(rawDate)) {
       return fail4(res, "Please select a valid date (YYYY-MM-DD).", 400);
     }
     const parsedBlockType = normalizeBlackoutBlockType(req.body.blockType);

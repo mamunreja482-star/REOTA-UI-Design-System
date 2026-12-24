@@ -1,5 +1,5 @@
 /*
- * Unified HOIN POS 58 (58mm roll / 48mm printable width, 120mm target height)
+ * Unified HOIN POS 58 (58mm roll / auto height — exact content height only)
  * monochrome thermal receipt stylesheet.
  *
  * Rules:
@@ -16,17 +16,18 @@
 }
 
 .thermal-receipt-stack {
-  width: 48mm;
-  max-width: 48mm;
+  width: 58mm;
+  max-width: 58mm;
   margin: 0 auto;
 }
 
+.printable-receipt,
 .print-thermal-58,
 .thermal-receipt {
-  width: 48mm;
-  max-width: 48mm;
+  width: 58mm;
+  max-width: 58mm;
   margin: 0 auto;
-  padding: 2mm 2mm 1mm 2mm;
+  padding: 2mm 3mm;
   box-sizing: border-box;
   background: #ffffff;
   color: #000000;
@@ -277,6 +278,8 @@
   html body.thermal-print-active {
     width: 58mm !important;
     height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
     margin: 0 !important;
     padding: 0 !important;
     background: #ffffff !important;
@@ -284,6 +287,15 @@
     overflow: visible !important;
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;
+  }
+
+  body.thermal-print-active * {
+    visibility: hidden;
+  }
+
+  body.thermal-print-active .printable-receipt,
+  body.thermal-print-active .printable-receipt * {
+    visibility: visible;
   }
 
   html body.thermal-print-active > *:not(.thermal-print-root),
@@ -301,9 +313,13 @@
   html body.thermal-print-active > .thermal-print-root,
   html body.thermal-print-active > #thermal-print-portal {
     display: block !important;
-    position: static !important;
+    position: absolute !important;
+    top: 0 !important;
+    left: 0 !important;
     width: 58mm !important;
-    max-width: 58mm !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
     margin: 0 !important;
     padding: 0 !important;
     background: #ffffff !important;
@@ -312,21 +328,28 @@
   }
 
   html body.thermal-print-active .thermal-print-root .thermal-receipt-stack {
-    width: 48mm !important;
-    max-width: 48mm !important;
-    margin: 0 auto !important;
+    width: 58mm !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    margin: 0 !important;
     padding: 0 !important;
     overflow: visible !important;
   }
 
+  html body.thermal-print-active .thermal-print-root .printable-receipt,
   html body.thermal-print-active .thermal-print-root .print-thermal-58,
   html body.thermal-print-active .thermal-print-root .thermal-receipt {
     display: block !important;
-    position: static !important;
-    width: 48mm !important;
-    max-width: 48mm !important;
-    margin: 0 auto !important;
-    padding: 2mm 2mm 1mm 2mm !important;
+    position: absolute !important;
+    top: 0 !important;
+    left: 0 !important;
+    width: 58mm !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    margin: 0 !important;
+    padding: 2mm 3mm !important;
     box-sizing: border-box !important;
     background: #ffffff !important;
     color: #000000 !important;
@@ -342,6 +365,7 @@
     print-color-adjust: exact !important;
   }
 
+  html body.thermal-print-active.thermal-print-multipage .thermal-print-root .printable-receipt,
   html body.thermal-print-active.thermal-print-multipage .thermal-print-root .print-thermal-58,
   html body.thermal-print-active.thermal-print-multipage .thermal-print-root .thermal-receipt {
     break-inside: auto !important;

@@ -27,8 +27,8 @@ const MM_TO_PX_96DPI = 96 / 25.4;
 export const buildThermalDynamicPageCss = (allowMultipage = false): string => `
 @media print {
   @page {
-    size: 58mm ${THERMAL_PAGE_HEIGHT_MM}mm;
-    margin: 0mm !important;
+    size: 58mm auto;
+    margin: 0mm;
     @bottom-left { content: none; }
     @bottom-right { content: none; }
   }
@@ -36,25 +36,50 @@ export const buildThermalDynamicPageCss = (allowMultipage = false): string => `
   html body.${THERMAL_ACTIVE_BODY_CLASS} {
     width: 58mm !important;
     height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
     margin: 0 !important;
     padding: 0 !important;
     background: #ffffff !important;
     color: #000000 !important;
     overflow: visible !important;
   }
+  body.${THERMAL_ACTIVE_BODY_CLASS} * {
+    visibility: hidden;
+  }
+  body.${THERMAL_ACTIVE_BODY_CLASS} .printable-receipt,
+  body.${THERMAL_ACTIVE_BODY_CLASS} .printable-receipt * {
+    visibility: visible;
+  }
   html body.${THERMAL_ACTIVE_BODY_CLASS} > *:not(.thermal-print-root) {
     display: none !important;
   }
   html body.${THERMAL_ACTIVE_BODY_CLASS} > .thermal-print-root {
     display: block !important;
-    position: static !important;
+    position: absolute !important;
+    top: 0 !important;
+    left: 0 !important;
     width: 58mm !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
     margin: 0 !important;
     padding: 0 !important;
     overflow: visible !important;
   }
+  html body.${THERMAL_ACTIVE_BODY_CLASS} .thermal-print-root .printable-receipt,
   html body.${THERMAL_ACTIVE_BODY_CLASS} .thermal-print-root .print-thermal-58,
   html body.${THERMAL_ACTIVE_BODY_CLASS} .thermal-print-root .thermal-receipt {
+    position: absolute !important;
+    top: 0 !important;
+    left: 0 !important;
+    width: 58mm !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    margin: 0 !important;
+    padding: 2mm 3mm !important;
+    box-sizing: border-box !important;
     overflow: visible !important;
     ${allowMultipage ? 'break-inside: auto !important; page-break-inside: auto !important;' : 'break-inside: avoid !important; page-break-inside: avoid !important;'}
   }
@@ -256,34 +281,14 @@ export function useThermalPrint() {
         // Wait for logo and QR data URL to load & decode before measuring or printing.
         await waitForPrintAssetsReady(portal, assetTimeoutMs);
 
-        // Temporarily show the portal off-print to measure natural height accurately.
-        const receiptEl = portal.querySelector('.print-thermal-58, .thermal-receipt') as HTMLElement | null;
-        const prevPortalDisplay = portal.style.display;
-        portal.style.display = 'block';
-        await waitForNextPaint();
+        // Suppress unused-helper warnings while preserving exported constant & hook API.
+        void MM_TO_PX_96DPI;
+        void onOverflowWarning;
+        void confirmThermalOverflowWithUser;
 
-        let allowMultipage = false;
-        if (receiptEl) {
-          const limitPx = THERMAL_PAGE_HEIGHT_MM * MM_TO_PX_96DPI;
-          if (receiptEl.scrollHeight > limitPx && !receiptEl.classList.contains('thermal-tight')) {
-            receiptEl.classList.add('thermal-tight');
-            await waitForNextPaint();
-          }
-          const finalHeightPx = receiptEl.scrollHeight;
-          if (finalHeightPx > limitPx) {
-            const estimatedMm = finalHeightPx / MM_TO_PX_96DPI;
-            onOverflowWarning?.(estimatedMm);
-            const proceed = await confirmThermalOverflowWithUser(estimatedMm);
-            if (!proceed) {
-              portal.style.display = prevPortalDisplay;
-              cleanup();
-              return false;
-            }
-            allowMultipage = true;
-          }
-        }
-        portal.style.display = prevPortalDisplay;
-
+        // With @page { size: 58mm auto; margin: 0mm }, the paper length adjusts
+        // to the exact height of the receipt content with no fixed 120mm limit or second page.
+        const allowMultipage = false;
         injectThermalDynamicPageStyle(allowMultipage);
         document.body.classList.add(
           THERMAL_ACTIVE_BODY_CLASS,

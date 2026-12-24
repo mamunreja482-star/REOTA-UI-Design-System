@@ -5210,7 +5210,7 @@ export function registerAppointmentRoutes(
       return fail(res, 'Invalid request payload. Expected a JSON object.', 400);
     }
     const rawDate = sanitizeText(String(req.body.date || '')).trim();
-    if (!isValidIsoDate(rawDate)) {
+    if (!isValidCalendarIsoDate(rawDate)) {
       return fail(res, 'Please select a valid date (YYYY-MM-DD).', 400);
     }
     const parsedBlockType = normalizeBlackoutBlockType(req.body.blockType);
