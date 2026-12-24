@@ -523,6 +523,8 @@ export const ServicesCatalogPage: React.FC<ServicesCatalogPageProps> = ({
     serviceInstructions: '',
     status: 'Active' as ErpServiceItem['status'],
     availability: 'Available' as ErpServiceItem['availability'],
+    isDailyLimitEnabled: false,
+    dailyBookingLimit: '' as string | number,
   });
   const [createFields, setCreateFields] = useState<DynamicFormFieldDef[]>(DEFAULT_CREATE_FIELDS);
   const [createFieldInput, setCreateFieldInput] = useState({
@@ -634,6 +636,8 @@ export const ServicesCatalogPage: React.FC<ServicesCatalogPageProps> = ({
   const [editStatus, setEditStatus] = useState<ErpServiceItem['status']>('Active');
   const [editAvailability, setEditAvailability] =
     useState<ErpServiceItem['availability']>('Available');
+  const [editIsDailyLimitEnabled, setEditIsDailyLimitEnabled] = useState(false);
+  const [editDailyBookingLimit, setEditDailyBookingLimit] = useState<string | number>('');
 
   // Delete Service State & Modal
   const [deleteServiceModalOpen, setDeleteServiceModalOpen] = useState(false);
@@ -683,6 +687,14 @@ export const ServicesCatalogPage: React.FC<ServicesCatalogPageProps> = ({
     setEditCost(svc.serviceCost ?? 0);
     setEditStatus(svc.status);
     setEditAvailability(svc.availability);
+    setEditIsDailyLimitEnabled(Boolean(svc.isDailyLimitEnabled));
+    setEditDailyBookingLimit(
+      svc.dailyBookingLimit !== null &&
+        svc.dailyBookingLimit !== undefined &&
+        Number(svc.dailyBookingLimit) > 0
+        ? Number(svc.dailyBookingLimit)
+        : ''
+    );
 
     setEditSlaMode(svc.sla?.processingMode || 'FIXED');
     setEditSlaExpected(svc.sla?.expectedDays ?? 3);
@@ -1551,6 +1563,14 @@ export const ServicesCatalogPage: React.FC<ServicesCatalogPageProps> = ({
           serviceCost: Math.max(0, Number.isFinite(Number(editCost)) ? Number(editCost) : 0),
           status: editStatus,
           availability: editAvailability,
+          isDailyLimitEnabled: Boolean(editIsDailyLimitEnabled),
+          dailyBookingLimit:
+            editIsDailyLimitEnabled &&
+            editDailyBookingLimit !== '' &&
+            Number.isFinite(Number(editDailyBookingLimit)) &&
+            Number(editDailyBookingLimit) > 0
+              ? Math.floor(Number(editDailyBookingLimit))
+              : null,
         })
       );
       const updated = await persistServiceToCloudAndSnapshot(
@@ -1596,6 +1616,8 @@ export const ServicesCatalogPage: React.FC<ServicesCatalogPageProps> = ({
       serviceInstructions: '',
       status: 'Active',
       availability: 'Available',
+      isDailyLimitEnabled: false,
+      dailyBookingLimit: '',
     });
     setCreateFields(DEFAULT_CREATE_FIELDS.map((f) => ({ ...f })));
     setCreateDocs([]);
@@ -1636,6 +1658,14 @@ export const ServicesCatalogPage: React.FC<ServicesCatalogPageProps> = ({
         serviceInstructions: srvForm.serviceInstructions.trim(),
         status: srvForm.status,
         availability: srvForm.availability,
+        isDailyLimitEnabled: Boolean(srvForm.isDailyLimitEnabled),
+        dailyBookingLimit:
+          srvForm.isDailyLimitEnabled &&
+          srvForm.dailyBookingLimit !== '' &&
+          Number.isFinite(Number(srvForm.dailyBookingLimit)) &&
+          Number(srvForm.dailyBookingLimit) > 0
+            ? Math.floor(Number(srvForm.dailyBookingLimit))
+            : null,
         fields: createFields.map((f, idx) => stripUndefinedDeep({ ...f, displayOrder: idx + 1 })),
         requiredDocuments: createDocs.map((d) => stripUndefinedDeep(d)),
         sla: stripUndefinedDeep(createSla),
@@ -2576,6 +2606,18 @@ export const ServicesCatalogPage: React.FC<ServicesCatalogPageProps> = ({
                         >
                           {svc.status}
                         </span>
+                        {svc.isDailyLimitEnabled &&
+                        svc.dailyBookingLimit !== null &&
+                        svc.dailyBookingLimit !== undefined &&
+                        Number(svc.dailyBookingLimit) > 0 ? (
+                          <span className="inline-block mr-1.5 font-mono px-1.5 py-0.5 rounded text-[10px] bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-300 border border-amber-300/60 dark:border-amber-800">
+                            Limit: {Math.floor(Number(svc.dailyBookingLimit))}/day
+                          </span>
+                        ) : (
+                          <span className="inline-block mr-1.5 font-mono px-1.5 py-0.5 rounded text-[10px] bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                            Unlimited
+                          </span>
+                        )}
                         Form v{svc.currentFormVersion} · {svc.requiredDocuments.length} docs · SLA{' '}
                         {svc.sla?.expectedDays ?? 3}d
                       </span>
@@ -3793,6 +3835,66 @@ export const ServicesCatalogPage: React.FC<ServicesCatalogPageProps> = ({
                     </div>
                   </div>
 
+                  {/* Per-Service Daily Booking Limit */}
+                  <div className="rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50/70 dark:bg-[#0B132B]/50 p-3 space-y-2.5">
+                    <div className="flex items-center justify-between gap-3">
+                      <div>
+                        <div className="text-xs font-semibold text-neutral-900 dark:text-neutral-100">
+                          Enable Daily Booking Limit
+                        </div>
+                        <div className="text-[11px] text-neutral-500">
+                          Cap total appointments for this service per day (0 or blank = Unlimited).
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={editIsDailyLimitEnabled}
+                        aria-label="Enable Daily Booking Limit"
+                        disabled={!canManageServices}
+                        onClick={() => setEditIsDailyLimitEnabled((prev) => !prev)}
+                        className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-[#0D2A6C] ${
+                          editIsDailyLimitEnabled
+                            ? 'bg-[#0D2A6C]'
+                            : 'bg-neutral-300 dark:bg-neutral-700'
+                        } ${!canManageServices ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
+                      >
+                        <span
+                          className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+                            editIsDailyLimitEnabled ? 'translate-x-6' : 'translate-x-1'
+                          }`}
+                        />
+                      </button>
+                    </div>
+                    {editIsDailyLimitEnabled && (
+                      <div>
+                        <label className="block text-[11px] font-medium mb-1">
+                          Max Bookings Per Day
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          step={1}
+                          disabled={!canManageServices}
+                          value={editDailyBookingLimit}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            if (val === '') {
+                              setEditDailyBookingLimit('');
+                              return;
+                            }
+                            const num = Number(val);
+                            setEditDailyBookingLimit(
+                              Number.isFinite(num) && num >= 0 ? Math.floor(num) : ''
+                            );
+                          }}
+                          placeholder="Unlimited (0 or blank)"
+                          className="h-9 px-3 border rounded bg-white dark:bg-[#0B132B]/90 text-xs w-full max-w-xs font-mono"
+                        />
+                      </div>
+                    )}
+                  </div>
+
                   {canManageServices && (
                     <Button
                       type="button"
@@ -4107,6 +4209,68 @@ export const ServicesCatalogPage: React.FC<ServicesCatalogPageProps> = ({
                     <option value="Unavailable">Unavailable</option>
                   </select>
                 </div>
+              </div>
+              <div className="rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50/70 dark:bg-[#0B132B]/50 p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <div className="text-xs font-semibold text-neutral-900 dark:text-neutral-100">
+                      Enable Daily Booking Limit
+                    </div>
+                    <div className="text-[11px] text-neutral-500">
+                      Limit daily bookings for this service (leave blank or 0 for Unlimited).
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={srvForm.isDailyLimitEnabled}
+                    aria-label="Enable Daily Booking Limit"
+                    onClick={() =>
+                      setSrvForm({
+                        ...srvForm,
+                        isDailyLimitEnabled: !srvForm.isDailyLimitEnabled,
+                      })
+                    }
+                    className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#0D2A6C] ${
+                      srvForm.isDailyLimitEnabled
+                        ? 'bg-[#0D2A6C]'
+                        : 'bg-neutral-300 dark:bg-neutral-700'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+                        srvForm.isDailyLimitEnabled ? 'translate-x-6' : 'translate-x-1'
+                      }`}
+                    />
+                  </button>
+                </div>
+                {srvForm.isDailyLimitEnabled && (
+                  <div>
+                    <label className="block text-[11px] font-medium mb-1">
+                      Max Bookings Per Day
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      step={1}
+                      value={srvForm.dailyBookingLimit}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setSrvForm({
+                          ...srvForm,
+                          dailyBookingLimit:
+                            val === ''
+                              ? ''
+                              : Number.isFinite(Number(val)) && Number(val) >= 0
+                                ? Math.floor(Number(val))
+                                : '',
+                        });
+                      }}
+                      placeholder="Unlimited (0 or blank)"
+                      className="w-full max-w-xs h-9 px-3 border rounded bg-white dark:bg-[#0B132B]/90 text-xs font-mono"
+                    />
+                  </div>
+                )}
               </div>
               <textarea
                 rows={2}

@@ -61,6 +61,7 @@ import {
   computeFamilyBookingPlan,
 } from '../../../shared/slotBookingEngine';
 import { FamilyMemberSlotPanel } from '../../components/booking/FamilyMemberSlotPanel';
+import { BulkRescheduleModal } from '../../components/booking/BulkRescheduleModal';
 import { ServiceDurationConfigPanel } from '../../components/booking/ServiceDurationConfigPanel';
 import {
   submitAdminFamilyBooking,
@@ -707,6 +708,7 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
   }, [initialTab, initialTabSeq]);
 
   const [selectedDate, setSelectedDate] = useState<string>(() => getTodayIsoIST());
+  const [bulkRescheduleOpen, setBulkRescheduleOpen] = useState(false);
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [sourceFilter, setSourceFilter] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -2072,6 +2074,19 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
                 className="h-8 px-2.5 text-xs font-mono bg-white dark:bg-[#070D1F] border border-slate-200 dark:border-neutral-700 rounded-md"
               />
             )}
+            {(isAdmin ||
+              currentUser.role === 'MANAGER' ||
+              (Array.isArray(apptPerms) && apptPerms.includes('APPROVE'))) && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => setBulkRescheduleOpen(true)}
+                icon={<CalendarClock className="h-3.5 w-3.5" />}
+              >
+                Reschedule Entire Day
+              </Button>
+            )}
             <select
               value={sourceFilter}
               onChange={(e) => setSourceFilter(e.target.value)}
@@ -2286,6 +2301,14 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
                         {apt.tokenNumber}
                       </div>
                       <div className="text-[11px] font-mono text-neutral-500">{apt.appointmentId}</div>
+                      {(apt.previousBookingDate || apt.rescheduledFromDate) && (
+                        <div className="inline-flex items-center gap-1 mt-1 px-1.5 py-0.5 rounded border border-purple-200 bg-purple-50 text-purple-800 dark:bg-purple-950/40 dark:text-purple-300 dark:border-purple-800 text-[10px] font-semibold">
+                          Rescheduled from{' '}
+                          {formatAppointmentDateDDMMYYYY(
+                            apt.previousBookingDate || apt.rescheduledFromDate || ''
+                          )}
+                        </div>
+                      )}
                       {apt.pastSlotOverride && (
                         <div className="text-[10px] font-semibold text-amber-800 dark:text-amber-300 mt-0.5">
                           {apt.overrideLabel || 'Admin Override / Past Slot'}
@@ -2507,6 +2530,16 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
                             {apt.status}
                           </span>
                         </div>
+                        {(apt.previousBookingDate || apt.rescheduledFromDate) && (
+                          <div>
+                            <span className="inline-block px-2 py-0.5 rounded border border-purple-200 bg-purple-50 text-purple-800 dark:bg-purple-950/40 dark:text-purple-300 dark:border-purple-800 text-[10px] font-semibold">
+                              Rescheduled from{' '}
+                              {formatAppointmentDateDDMMYYYY(
+                                apt.previousBookingDate || apt.rescheduledFromDate || ''
+                              )}
+                            </span>
+                          </div>
+                        )}
                       </td>
                       <td className="py-2.5 pr-3 align-top">
                         <div>{apt.assignedCounterCode || '—'}</div>
@@ -4319,6 +4352,25 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
           </div>
         </form>
       </Modal>
+
+      <BulkRescheduleModal
+        open={bulkRescheduleOpen}
+        onClose={() => setBulkRescheduleOpen(false)}
+        defaultSourceDate={selectedDate}
+        canForceOverride={
+          canCapacityOverride ||
+          (Array.isArray(apptPerms) && apptPerms.includes('APPROVE'))
+        }
+        onCompleted={(res) => {
+          onShowToast(
+            'success',
+            'Bulk Reschedule Complete',
+            `Shifted ${res.movedCount} appointment(s) to ${res.targetDateDisplay}.`
+          );
+          setSelectedDate(res.targetDate);
+          void loadWorkspace({ silent: true });
+        }}
+      />
     </div>
   );
 };

@@ -1070,6 +1070,8 @@ export interface ErpServiceItem {
   serviceInstructions?: string;
   termsAndConditions: string;
   displayOrder?: number;
+  isDailyLimitEnabled?: boolean;
+  dailyBookingLimit?: number | null;
   sla: ServiceSlaConfig;
   requiredDocuments: ServiceRequiredDocumentDef[];
   currentFormVersion: number;
@@ -1628,6 +1630,9 @@ export interface AppointmentRecord {
   overrideLabel?: string | null;
   qrPayload?: string;
   cancelReason?: string | null;
+  previousBookingDate?: string | null;
+  isRescheduled?: boolean;
+  rescheduleReason?: string | null;
   rescheduledFromDate?: string | null;
   rescheduledFromSlot?: string | null;
   notificationDispatched?: boolean;
@@ -1656,6 +1661,11 @@ export interface AppointmentSlotInfo {
 
 export interface AppointmentConfirmationSlip {
   appointmentId: string;
+  previousBookingDate?: string | null;
+  isRescheduled?: boolean;
+  rescheduleReason?: string | null;
+  rescheduledFromDate?: string | null;
+  rescheduledFromSlot?: string | null;
   financialYear?: string;
   tokenNumber: string;
   status: AppointmentStatus;

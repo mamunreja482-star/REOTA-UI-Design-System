@@ -2,12 +2,16 @@ import crypto from 'node:crypto';
 import type { Firestore, Transaction } from 'firebase-admin/firestore';
 import {
   APPOINTMENT_IDEMPOTENCY_TTL_MS,
+  DAILY_LIMIT_REACHED_MESSAGE,
+  DAILY_SERVICE_COUNTS_COLLECTION,
   SlotAllocation,
+  buildDailyServiceCountDocId,
   buildDayCounterDocId,
   buildSlotCounterDocId,
   formatCapacityConflictMessage,
   formatTime12h,
   getAppointmentCapacityUnits,
+  normalizeServiceDailyLimitConfig,
 } from '../shared/appointmentHelpers.js';
 import {
   AppointmentAuditEntry,
@@ -20,6 +24,13 @@ import { sha256 } from './crypto.js';
 import { sanitizeKey, stripUndefinedDeep } from './firebaseAdminDb.js';
 
 export const APPOINTMENT_SLOT_COUNTERS_COL = 'appointment_slot_counters';
+export const DAILY_SERVICE_COUNTS_COL = DAILY_SERVICE_COUNTS_COLLECTION;
+
+export interface ServiceDailyLimitCheckInput {
+  serviceId: string;
+  isDailyLimitEnabled?: boolean;
+  dailyBookingLimit?: number | null;
+}
 export const APPOINTMENT_IDEMPOTENCY_KEYS_COL = 'appointment_idempotency_keys';
 export const APPOINTMENT_AUDIT_LOGS_COL = 'appointment_audit_logs';
 export const APPOINTMENT_SECURITY_FLAGS_COL = 'appointment_security_flags';
@@ -849,6 +860,386 @@ export class AppointmentPhase1Store {
       return false;
     }
     return true;
+  }
+
+  /**
+   * Phase 1 of an atomic booking transaction (READS ONLY — call before any tx.set).
+   * Reads each service's Firestore config (if present) and `daily_service_counts/${date}_${serviceId}`,
+   * aborts with HTTP 409 if an enabled daily limit has been reached, and returns `commit()` to
+   * increment each counter atomically after slot reads complete.
+   */
+  public async prepareServiceDailyLimitReserve(params: {
+    tx: Transaction;
+    db: Firestore;
+    date: string;
+    services: ServiceDailyLimitCheckInput[];
+    baselineCountsByServiceId?: Record<string, number>;
+    bypassLimit?: boolean;
+  }): Promise<{ commit: () => void }> {
+    const uniqueServices = new Map<string, ServiceDailyLimitCheckInput>();
+    for (const s of params.services || []) {
+      const id = String(s?.serviceId || '').trim();
+      if (id && !uniqueServices.has(id)) uniqueServices.set(id, { ...s, serviceId: id });
+    }
+    const items = Array.from(uniqueServices.values());
+    if (items.length === 0) return { commit: () => {} };
+
+    const countRefs = items.map((s) =>
+      params.db
+        .collection(DAILY_SERVICE_COUNTS_COL)
+        .doc(buildDailyServiceCountDocId(params.date, s.serviceId))
+    );
+    const serviceRefs = items.map((s) =>
+      params.db.collection('services').doc(sanitizeKey(s.serviceId))
+    );
+
+    const [countSnaps, serviceSnaps] = await Promise.all([
+      Promise.all(countRefs.map((ref) => params.tx.get(ref))),
+      Promise.all(serviceRefs.map((ref) => params.tx.get(ref))),
+    ]);
+
+    const nextWrites: Array<{
+      ref: FirebaseFirestore.DocumentReference;
+      data: { date: string; serviceId: string; count: number; updatedAt: string };
+    }> = [];
+    const nowIso = new Date().toISOString();
+
+    for (let i = 0; i < items.length; i += 1) {
+      const item = items[i];
+      const countSnap = countSnaps[i];
+      const serviceSnap = serviceSnaps[i];
+      const liveSvcData = serviceSnap.exists
+        ? (serviceSnap.data() as Record<string, unknown>)
+        : null;
+      const limitCfg = normalizeServiceDailyLimitConfig(
+        liveSvcData && liveSvcData.isDailyLimitEnabled !== undefined
+          ? liveSvcData.isDailyLimitEnabled
+          : item.isDailyLimitEnabled,
+        liveSvcData && liveSvcData.dailyBookingLimit !== undefined
+          ? liveSvcData.dailyBookingLimit
+          : item.dailyBookingLimit
+      );
+      const fallbackCount = Math.max(
+        0,
+        Math.floor(Number(params.baselineCountsByServiceId?.[item.serviceId] || 0))
+      );
+      const currentCount = countSnap.exists
+        ? Math.max(0, Math.floor(Number((countSnap.data() as { count?: unknown })?.count || 0)))
+        : fallbackCount;
+
+      if (
+        !params.bypassLimit &&
+        limitCfg.isDailyLimitEnabled &&
+        limitCfg.dailyBookingLimit !== null &&
+        limitCfg.dailyBookingLimit > 0 &&
+        currentCount >= limitCfg.dailyBookingLimit
+      ) {
+        throw new SlotCapacityConflictError(
+          DAILY_LIMIT_REACHED_MESSAGE,
+          409,
+          'SERVICE_DAILY_LIMIT_REACHED'
+        );
+      }
+
+      nextWrites.push({
+        ref: countRefs[i],
+        data: {
+          date: params.date,
+          serviceId: item.serviceId,
+          count: currentCount + 1,
+          updatedAt: nowIso,
+        },
+      });
+    }
+
+    return {
+      commit: () => {
+        for (const w of nextWrites) {
+          params.tx.set(w.ref, w.data);
+        }
+      },
+    };
+  }
+
+  /**
+   * Phase 1 of an atomic cancel transaction (READS ONLY — call before any tx.set).
+   * Decrements `daily_service_counts/${date}_${serviceId}` by 1, clamped so count never goes below 0.
+   */
+  public async prepareServiceDailyLimitRelease(params: {
+    tx: Transaction;
+    db: Firestore;
+    date: string;
+    serviceIds: string[];
+    baselineCountsByServiceId?: Record<string, number>;
+  }): Promise<{ commit: () => void }> {
+    const uniqueIds = Array.from(
+      new Set((params.serviceIds || []).map((id) => String(id || '').trim()).filter(Boolean))
+    );
+    if (uniqueIds.length === 0) return { commit: () => {} };
+
+    const countRefs = uniqueIds.map((serviceId) =>
+      params.db
+        .collection(DAILY_SERVICE_COUNTS_COL)
+        .doc(buildDailyServiceCountDocId(params.date, serviceId))
+    );
+    const countSnaps = await Promise.all(countRefs.map((ref) => params.tx.get(ref)));
+    const nowIso = new Date().toISOString();
+
+    const nextWrites = uniqueIds.map((serviceId, i) => {
+      const snap = countSnaps[i];
+      const fallback = Math.max(
+        0,
+        Math.floor(Number(params.baselineCountsByServiceId?.[serviceId] || 0))
+      );
+      const currentCount = snap.exists
+        ? Math.max(0, Math.floor(Number((snap.data() as { count?: unknown })?.count || 0)))
+        : fallback;
+      return {
+        ref: countRefs[i],
+        data: {
+          date: params.date,
+          serviceId,
+          count: Math.max(0, currentCount - 1),
+          updatedAt: nowIso,
+        },
+      };
+    });
+
+    return {
+      commit: () => {
+        for (const w of nextWrites) {
+          params.tx.set(w.ref, w.data);
+        }
+      },
+    };
+  }
+
+  /**
+   * Handles rescheduling or changing services atomically (READS ONLY before commit()).
+   * Decrements removed `(oldDate, serviceId)` counters and validates + increments added `(newDate, serviceId)`.
+   */
+  public async prepareServiceDailyLimitMove(params: {
+    tx: Transaction;
+    db: Firestore;
+    oldDate: string;
+    oldServiceIds: string[];
+    newDate: string;
+    newServices: ServiceDailyLimitCheckInput[];
+    baselineOldCounts?: Record<string, number>;
+    baselineNewCounts?: Record<string, number>;
+    bypassLimit?: boolean;
+  }): Promise<{ commit: () => void }> {
+    const oldSet = new Set(
+      (params.oldServiceIds || []).map((id) => String(id || '').trim()).filter(Boolean)
+    );
+    const newMap = new Map<string, ServiceDailyLimitCheckInput>();
+    for (const s of params.newServices || []) {
+      const id = String(s?.serviceId || '').trim();
+      if (id && !newMap.has(id)) newMap.set(id, { ...s, serviceId: id });
+    }
+    const sameDate = params.oldDate === params.newDate;
+    const removedIds = Array.from(oldSet).filter((id) => !sameDate || !newMap.has(id));
+    const addedServices = Array.from(newMap.values()).filter(
+      (s) => !sameDate || !oldSet.has(s.serviceId)
+    );
+
+    const [releasePlan, reservePlan] = await Promise.all([
+      this.prepareServiceDailyLimitRelease({
+        tx: params.tx,
+        db: params.db,
+        date: params.oldDate,
+        serviceIds: removedIds,
+        baselineCountsByServiceId: params.baselineOldCounts,
+      }),
+      this.prepareServiceDailyLimitReserve({
+        tx: params.tx,
+        db: params.db,
+        date: params.newDate,
+        services: addedServices,
+        baselineCountsByServiceId: params.baselineNewCounts,
+        bypassLimit: params.bypassLimit,
+      }),
+    ]);
+
+    return {
+      commit: () => {
+        releasePlan.commit();
+        reservePlan.commit();
+      },
+    };
+  }
+
+  /**
+   * Phase 1 of an atomic bulk day reschedule (READS ONLY before commit()).
+   * Decrements `daily_service_counts/${sourceDate}_${serviceId}` (clamped >= 0) and
+   * increments `daily_service_counts/${targetDate}_${serviceId}` while enforcing live
+   * service daily limits unless `forceOverride` is true.
+   */
+  public async prepareBulkServiceDailyLimitMove(params: {
+    tx: Transaction;
+    db: Firestore;
+    sourceDate: string;
+    targetDate: string;
+    items: Array<{
+      serviceId: string;
+      serviceName?: string;
+      deltaCount: number;
+      isDailyLimitEnabled?: boolean;
+      dailyBookingLimit?: number | null;
+    }>;
+    baselineSourceCounts?: Record<string, number>;
+    baselineTargetCounts?: Record<string, number>;
+    forceOverride?: boolean;
+  }): Promise<{
+    conflicts: Array<{
+      serviceId: string;
+      serviceName: string;
+      targetExistingCount: number;
+      deltaCount: number;
+      targetProjectedCount: number;
+      dailyBookingLimit: number;
+      exceedBy: number;
+    }>;
+    commit: () => void;
+  }> {
+    const cleanItems = (params.items || [])
+      .map((item) => ({
+        serviceId: String(item.serviceId || '').trim(),
+        serviceName: String(item.serviceName || item.serviceId || '').trim(),
+        deltaCount: Math.max(0, Math.floor(Number(item.deltaCount || 0))),
+        isDailyLimitEnabled: Boolean(item.isDailyLimitEnabled),
+        dailyBookingLimit: item.dailyBookingLimit ?? null,
+      }))
+      .filter((item) => item.serviceId && item.deltaCount > 0);
+
+    if (cleanItems.length === 0 || params.sourceDate === params.targetDate) {
+      return { conflicts: [], commit: () => {} };
+    }
+
+    const srcRefs = cleanItems.map((item) =>
+      params.db
+        .collection(DAILY_SERVICE_COUNTS_COL)
+        .doc(buildDailyServiceCountDocId(params.sourceDate, item.serviceId))
+    );
+    const dstRefs = cleanItems.map((item) =>
+      params.db
+        .collection(DAILY_SERVICE_COUNTS_COL)
+        .doc(buildDailyServiceCountDocId(params.targetDate, item.serviceId))
+    );
+    const svcRefs = cleanItems.map((item) =>
+      params.db.collection('services').doc(sanitizeKey(item.serviceId))
+    );
+
+    // STRICT ALL-READS-BEFORE-WRITES
+    const [srcSnaps, dstSnaps, svcSnaps] = await Promise.all([
+      Promise.all(srcRefs.map((ref) => params.tx.get(ref))),
+      Promise.all(dstRefs.map((ref) => params.tx.get(ref))),
+      Promise.all(svcRefs.map((ref) => params.tx.get(ref))),
+    ]);
+
+    const nowIso = new Date().toISOString();
+    const conflicts: Array<{
+      serviceId: string;
+      serviceName: string;
+      targetExistingCount: number;
+      deltaCount: number;
+      targetProjectedCount: number;
+      dailyBookingLimit: number;
+      exceedBy: number;
+    }> = [];
+    const writes: Array<{
+      ref: FirebaseFirestore.DocumentReference;
+      data: { date: string; serviceId: string; count: number; updatedAt: string };
+    }> = [];
+
+    for (let i = 0; i < cleanItems.length; i += 1) {
+      const item = cleanItems[i];
+      const srcFallback = Math.max(
+        0,
+        Math.floor(Number(params.baselineSourceCounts?.[item.serviceId] || 0))
+      );
+      const dstFallback = Math.max(
+        0,
+        Math.floor(Number(params.baselineTargetCounts?.[item.serviceId] || 0))
+      );
+      const srcCurrent = srcSnaps[i].exists
+        ? Math.max(0, Math.floor(Number((srcSnaps[i].data() as { count?: unknown })?.count || 0)))
+        : srcFallback;
+      const dstCurrent = dstSnaps[i].exists
+        ? Math.max(0, Math.floor(Number((dstSnaps[i].data() as { count?: unknown })?.count || 0)))
+        : dstFallback;
+      const liveSvcData = svcSnaps[i].exists
+        ? (svcSnaps[i].data() as Record<string, unknown>)
+        : null;
+      const limitCfg = normalizeServiceDailyLimitConfig(
+        liveSvcData && liveSvcData.isDailyLimitEnabled !== undefined
+          ? liveSvcData.isDailyLimitEnabled
+          : item.isDailyLimitEnabled,
+        liveSvcData && liveSvcData.dailyBookingLimit !== undefined
+          ? liveSvcData.dailyBookingLimit
+          : item.dailyBookingLimit
+      );
+      const projected = dstCurrent + item.deltaCount;
+      if (
+        !params.forceOverride &&
+        limitCfg.isDailyLimitEnabled &&
+        limitCfg.dailyBookingLimit !== null &&
+        limitCfg.dailyBookingLimit > 0 &&
+        projected > limitCfg.dailyBookingLimit
+      ) {
+        conflicts.push({
+          serviceId: item.serviceId,
+          serviceName: item.serviceName || item.serviceId,
+          targetExistingCount: dstCurrent,
+          deltaCount: item.deltaCount,
+          targetProjectedCount: projected,
+          dailyBookingLimit: limitCfg.dailyBookingLimit,
+          exceedBy: projected - limitCfg.dailyBookingLimit,
+        });
+      }
+
+      writes.push({
+        ref: srcRefs[i],
+        data: {
+          date: params.sourceDate,
+          serviceId: item.serviceId,
+          count: Math.max(0, srcCurrent - item.deltaCount),
+          updatedAt: nowIso,
+        },
+      });
+      writes.push({
+        ref: dstRefs[i],
+        data: {
+          date: params.targetDate,
+          serviceId: item.serviceId,
+          count: projected,
+          updatedAt: nowIso,
+        },
+      });
+    }
+
+    if (conflicts.length > 0) {
+      const summary = conflicts
+        .map(
+          (c) =>
+            `${c.serviceName} (${c.serviceId}): ${c.targetProjectedCount}/${c.dailyBookingLimit} (exceeds by ${c.exceedBy})`
+        )
+        .join('; ');
+      throw new SlotCapacityConflictError(
+        `Bulk reschedule aborted: daily booking limit would be exceeded on ${params.targetDate} for ${summary}. Enable Force Override to proceed.`,
+        409,
+        'BULK_RESCHEDULE_DAILY_LIMIT_EXCEEDED'
+      );
+    }
+
+    return {
+      conflicts,
+      commit: () => {
+        for (const w of writes) {
+          params.tx.set(w.ref, w.data);
+        }
+      },
+    };
   }
 
   public pruneExpiredSlotSessions(nowMs = Date.now()): void {

@@ -65,6 +65,8 @@ export interface UnifiedService {
   cscServiceCode?: string;
   displayOrder: number;
   appointmentBookingEnabled?: boolean;
+  isDailyLimitEnabled?: boolean;
+  dailyBookingLimit?: number | null;
   updatedAt: string;
 }
 

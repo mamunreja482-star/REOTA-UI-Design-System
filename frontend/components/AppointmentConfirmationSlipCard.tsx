@@ -397,6 +397,21 @@ export const AppointmentConfirmationSlipCard: React.FC<AppointmentConfirmationSl
               {totalDurationMinutes} min · {totalCapacityUnits} slot
               {totalCapacityUnits === 1 ? '' : 's'}
             </div>
+            {(record?.previousBookingDate ||
+              record?.rescheduledFromDate ||
+              slip?.previousBookingDate ||
+              slip?.rescheduledFromDate) && (
+              <div className="mt-1.5 inline-block px-2 py-0.5 rounded border border-purple-300 bg-purple-50 text-purple-900 font-semibold text-[10px]">
+                Rescheduled from{' '}
+                {formatAppointmentDateDDMMYYYY(
+                  record?.previousBookingDate ||
+                    record?.rescheduledFromDate ||
+                    slip?.previousBookingDate ||
+                    slip?.rescheduledFromDate ||
+                    ''
+                )}
+              </div>
+            )}
             {reservedSlots.length > 1 && (
               <div className="flex flex-wrap gap-1 mt-1.5">
                 {reservedSlots.map((slot) => (

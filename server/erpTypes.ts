@@ -332,6 +332,8 @@ export interface ErpService {
   serviceInstructions?: string;
   termsAndConditions: string;
   displayOrder?: number;
+  isDailyLimitEnabled?: boolean;
+  dailyBookingLimit?: number | null;
   sla: ServiceSlaConfig;
   requiredDocuments: ServiceRequiredDocumentDef[];
   currentFormVersion: number;
@@ -1025,6 +1027,9 @@ export interface AppointmentRecord {
   totalSubServiceTasks?: number;
   serviceConfigVersions?: Record<string, number>;
   cancelReason?: string | null;
+  previousBookingDate?: string | null;
+  isRescheduled?: boolean;
+  rescheduleReason?: string | null;
   rescheduledFromDate?: string | null;
   rescheduledFromSlot?: string | null;
   notificationDispatched?: boolean;

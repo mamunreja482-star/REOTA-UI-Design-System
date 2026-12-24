@@ -767,7 +767,7 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
         if (reqId !== slotRequestRef.current) return;
         setSlotsData(data);
         setSelectedSlotStart((prevSlot) => {
-          if (!prevSlot) return '';
+          if (!prevSlot || data.serviceDailyLimitBlocked) return '';
           const check = validateAppointmentSlotSelection({
             dayInfo: data,
             slotStartTime: prevSlot,
@@ -1005,10 +1005,31 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
     return familyConsecutiveWindows.find((w) => w.slotStartTime === selectedSlotStart) ?? null;
   }, [familyMode, familyConsecutiveWindows, selectedSlotStart]);
 
+  const serviceDailyLimits = useMemo(
+    () => (Array.isArray(slotsData?.serviceDailyLimits) ? slotsData.serviceDailyLimits : []),
+    [slotsData?.serviceDailyLimits]
+  );
+  const blockedServiceLimit = useMemo(
+    () =>
+      slotsData?.blockedServiceLimit ||
+      serviceDailyLimits.find((item) => item.isLimitActive && item.isFull) ||
+      null,
+    [slotsData?.blockedServiceLimit, serviceDailyLimits]
+  );
+  const serviceDailyLimitBlocked = Boolean(
+    slotsData?.serviceDailyLimitBlocked || blockedServiceLimit
+  );
+  const lowServiceLimits = useMemo(
+    () => serviceDailyLimits.filter((item) => item.isLimitActive && item.isLow),
+    [serviceDailyLimits]
+  );
+
   const effectiveSlotStart =
-    familyMode === 'FAMILY'
-      ? (selectedFamilyWindow?.slotStartTime ?? '')
-      : (selectedSlotInfo?.slotStartTime ?? '');
+    serviceDailyLimitBlocked
+      ? ''
+      : familyMode === 'FAMILY'
+        ? (selectedFamilyWindow?.slotStartTime ?? '')
+        : (selectedSlotInfo?.slotStartTime ?? '');
 
   const classifySlotSession = (slot: {
     session?: string;
@@ -1089,6 +1110,15 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
     if (maxDate && effectiveDate > maxDate) {
       setBookingError(
         `Appointments can only be booked up to ${effectiveAdvanceDays} days in advance.`
+      );
+      setCurrentStep(3);
+      return;
+    }
+    if (serviceDailyLimitBlocked) {
+      setBookingError(
+        blockedServiceLimit
+          ? `Today's limit full for this service (${blockedServiceLimit.bookedCount}/${blockedServiceLimit.dailyBookingLimit} booked). Please choose another date.`
+          : 'Daily booking limit reached for this service on this date. Please choose another date.'
       );
       setCurrentStep(3);
       return;
@@ -1266,8 +1296,12 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
     customerName.trim().length >= 2 &&
     (!otpRequired || otpGate.unlocked);
   const step2Done = selectedServiceIds.length > 0;
-  const step3Done = Boolean((selectedDate || minDate) && effectiveSlotStart);
-  const canConfirmBooking = Boolean(config && step1Done && step2Done && step3Done);
+  const step3Done = Boolean(
+    (selectedDate || minDate) && effectiveSlotStart && !serviceDailyLimitBlocked
+  );
+  const canConfirmBooking = Boolean(
+    config && step1Done && step2Done && step3Done && !serviceDailyLimitBlocked
+  );
 
   const canOpenWizardStep = (step: BookingWizardStep): boolean => {
     if (step === 1) return true;
@@ -2260,18 +2294,64 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                                 ? `Outside advance window (book within ${effectiveAdvanceDays} day${effectiveAdvanceDays === 1 ? '' : 's'}).`
                                 : !slotsData.isWorkingDay || slotsData.isClosed
                                   ? slotsData.closedReason || 'Center is closed on this date.'
-                                  : !slotsData.bookingEnabled
-                                    ? 'Online booking is paused for selected services.'
-                                    : slotsData.remainingCapacity < selectionTotals.totalCapacityUnits
-                                      ? 'Remaining daily capacity is insufficient for selected services — please pick another date.'
-                                      : `${slotsData.slots.filter((s) => validateSlotForCurrentSelection(s.slotStartTime)?.ok).length} slots open`}
+                                  : serviceDailyLimitBlocked
+                                    ? 'Service daily booking limit reached — choose another date.'
+                                    : !slotsData.bookingEnabled
+                                      ? 'Online booking is paused for selected services.'
+                                      : slotsData.remainingCapacity < selectionTotals.totalCapacityUnits
+                                        ? 'Remaining daily capacity is insufficient for selected services — please pick another date.'
+                                        : `${slotsData.slots.filter((s) => validateSlotForCurrentSelection(s.slotStartTime)?.ok).length} slots open`}
                           </span>
                         </div>
+
+                        {serviceDailyLimitBlocked && blockedServiceLimit && (
+                          <div
+                            role="alert"
+                            className="p-3 rounded-lg bg-red-50 border border-red-300 flex items-start gap-2.5 text-xs text-red-900"
+                          >
+                            <AlertCircle className="h-4 w-4 text-red-600 shrink-0 mt-0.5" />
+                            <div className="space-y-0.5">
+                              <div className="font-bold">
+                                Today&apos;s limit full for this service (
+                                {blockedServiceLimit.bookedCount}/
+                                {blockedServiceLimit.dailyBookingLimit} booked)
+                              </div>
+                              <div className="text-red-800">
+                                {blockedServiceLimit.serviceName} has reached its daily booking
+                                limit on {formatAppointmentDateDDMMYYYY(slotsData.date)}. Please
+                                choose another date to continue.
+                              </div>
+                            </div>
+                          </div>
+                        )}
+
+                        {!serviceDailyLimitBlocked &&
+                          lowServiceLimits.map((item) => (
+                            <div
+                              key={item.serviceId}
+                              role="status"
+                              className="p-3 rounded-lg bg-orange-50 border border-orange-300 flex items-start gap-2.5 text-xs text-orange-950"
+                            >
+                              <AlertCircle className="h-4 w-4 text-orange-600 shrink-0 mt-0.5" />
+                              <div>
+                                <span className="font-bold">
+                                  Only {item.remaining} slot{item.remaining === 1 ? '' : 's'} left
+                                  for this service today!
+                                </span>{' '}
+                                <span className="text-orange-800">
+                                  ({item.serviceName}: {item.bookedCount}/
+                                  {item.dailyBookingLimit} booked on{' '}
+                                  {formatAppointmentDateDDMMYYYY(slotsData.date)})
+                                </span>
+                              </div>
+                            </div>
+                          ))}
 
                         {(!slotsData.isWorkingDay ||
                           slotsData.isClosed ||
                           !slotsData.isWithinWindow ||
                           slotsData.isPastDate ||
+                          serviceDailyLimitBlocked ||
                           slotsData.remainingCapacity < selectionTotals.totalCapacityUnits) &&
                           slotsData.nextAvailableWorkingDate && (
                             <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950">
@@ -2299,7 +2379,10 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                             </div>
                           )}
 
-                        {familyMode === 'FAMILY' && !slotsData.isPastDate && !slotsData.isClosed && (
+                        {familyMode === 'FAMILY' &&
+                          !slotsData.isPastDate &&
+                          !slotsData.isClosed &&
+                          !serviceDailyLimitBlocked && (
                           <ConsecutiveSlotGrid
                             windows={familyConsecutiveWindows}
                             selectedStartTime={selectedSlotStart}
@@ -2391,7 +2474,10 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                                       slot.isBlocked || slot.availabilityReason === 'BLOCKED'
                                     );
                                     const validation = validateSlotForCurrentSelection(slot.slotStartTime);
-                                    const isAvailable = Boolean(validation?.ok) && !isBlockedSlot;
+                                    const isAvailable =
+                                      Boolean(validation?.ok) &&
+                                      !isBlockedSlot &&
+                                      !serviceDailyLimitBlocked;
                                     const spanEnd =
                                       slot.bookingEndTimeDisplay ||
                                       formatTimeIST(

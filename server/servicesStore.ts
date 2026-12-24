@@ -225,6 +225,11 @@ export class UnifiedServicesStore {
       cscServiceCode: linkedCsc?.code,
       displayOrder: svc.displayOrder ?? 9999,
       appointmentBookingEnabled: perSvc ? perSvc.bookingEnabled : true,
+      isDailyLimitEnabled: Boolean(svc.isDailyLimitEnabled),
+      dailyBookingLimit:
+        typeof svc.dailyBookingLimit === 'number' && svc.dailyBookingLimit > 0
+          ? Math.floor(svc.dailyBookingLimit)
+          : null,
       updatedAt: svc.updatedAt,
     };
 

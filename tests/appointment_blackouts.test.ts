@@ -258,3 +258,156 @@ test('generateSlotsForDate honors FULL_DAY and PARTIAL_DAY blackouts and skips F
   assert.equal(slot1245?.isBlocked, true);
   assert.equal(slot1300?.status, 'AVAILABLE');
 });
+
+test('validateAppointmentBlackoutInput accepts TIME_RANGE alias and rejects invalid blockType or calendar date', () => {
+  const today = '2026-12-23';
+  const aliasRes = validateAppointmentBlackoutInput(
+    { date: '2026-12-30', blockType: 'TIME_RANGE', startTime: '10:00', endTime: '12:00', reason: 'Meeting' },
+    today,
+    []
+  );
+  assert.equal(aliasRes.ok, true);
+  if (aliasRes.ok) {
+    assert.equal(aliasRes.normalized.blockType, 'PARTIAL_DAY');
+    assert.equal(aliasRes.normalized.startTime, '10:00');
+    assert.equal(aliasRes.normalized.endTime, '12:00');
+  }
+
+  const badType = validateAppointmentBlackoutInput(
+    { date: '2026-12-30', blockType: 'INVALID_MODE' as any },
+    today,
+    []
+  );
+  assert.equal(badType.ok, false);
+  if (!badType.ok) assert.match(badType.message, /block type/i);
+
+  const impossibleDate = validateAppointmentBlackoutInput(
+    { date: '2026-02-31', blockType: 'FULL_DAY' },
+    today,
+    []
+  );
+  assert.equal(impossibleDate.ok, false);
+});
+
+test('Express blackout routes handle GET, POST (201/400/409/403), public GET, and DELETE (200/400)', async () => {
+  const { default: express } = await import('express');
+  const { registerAppointmentRoutes } = await import('../server/appointmentRoutes.js');
+  const securityStore = new SecurityStore();
+  const phase03Store = new Phase03Store();
+  const erp = new ErpStore(securityStore, phase03Store);
+
+  const app = express();
+  app.use(express.json());
+
+  const adminUser = securityStore.users.find((u) => u.role === 'ADMIN')!;
+  const staffUser = { ...adminUser, userId: 'staff_no_perm', role: 'STAFF' as const, customPermissions: undefined };
+  const fakeAuth: express.RequestHandler = (req: any, _res, next) => {
+    const roleHeader = req.headers['x-test-role'];
+    req.authUser = roleHeader === 'STAFF' ? staffUser : adminUser;
+    next();
+  };
+
+  registerAppointmentRoutes(app, securityStore, phase03Store, erp, fakeAuth);
+  const server = app.listen(0);
+  const addr = server.address() as { port: number };
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  try {
+    // Unauthorized staff rejected with 403
+    const forbiddenRes = await fetch(`${baseUrl}/api/appointments/blackouts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-test-role': 'STAFF' },
+      body: JSON.stringify({ date: '2099-01-10', blockType: 'FULL_DAY' }),
+    });
+    assert.equal(forbiddenRes.status, 403);
+
+    // Invalid blockType rejected with 400
+    const badTypeRes = await fetch(`${baseUrl}/api/appointments/blackouts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ date: '2099-01-10', blockType: 'BOGUS' }),
+    });
+    assert.equal(badTypeRes.status, 400);
+
+    // Invalid calendar date rejected with 400
+    const badDateRes = await fetch(`${baseUrl}/api/appointments/blackouts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ date: '2099-02-31', blockType: 'FULL_DAY' }),
+    });
+    assert.equal(badDateRes.status, 400);
+
+    // Invalid time ordering rejected with 400
+    const badTimeRes = await fetch(`${baseUrl}/api/appointments/blackouts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        date: '2099-01-10',
+        blockType: 'TIME_RANGE',
+        startTime: '14:00',
+        endTime: '12:00',
+      }),
+    });
+    assert.equal(badTimeRes.status, 400);
+
+    // Valid TIME_RANGE creation returns 201 and normalizes to PARTIAL_DAY
+    const createRes = await fetch(`${baseUrl}/api/appointments/blackouts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        date: '2099-01-10',
+        blockType: 'TIME_RANGE',
+        startTime: '10:00',
+        endTime: '12:00',
+        reason: 'Bank visit',
+      }),
+    });
+    assert.equal(createRes.status, 201);
+    const createdJson = (await createRes.json()) as { success: boolean; data: AppointmentBlackout };
+    assert.equal(createdJson.success, true);
+    assert.equal(createdJson.data.blockType, 'PARTIAL_DAY');
+    assert.equal(createdJson.data.startTime, '10:00');
+    assert.equal(createdJson.data.endTime, '12:00');
+
+    // Overlapping rule returns 409
+    const overlapRes = await fetch(`${baseUrl}/api/appointments/blackouts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        date: '2099-01-10',
+        blockType: 'TIME_RANGE',
+        startTime: '11:00',
+        endTime: '13:00',
+      }),
+    });
+    assert.equal(overlapRes.status, 409);
+
+    // Admin GET returns upcoming list
+    const listRes = await fetch(`${baseUrl}/api/appointments/blackouts?fromDate=2099-01-01`);
+    assert.equal(listRes.status, 200);
+    const listJson = (await listRes.json()) as { data: AppointmentBlackout[] };
+    assert.equal(listJson.data.length, 1);
+
+    // Public GET returns date rules without exposing creator
+    const pubRes = await fetch(`${baseUrl}/api/public/appointments/blackouts?date=2099-01-10`);
+    assert.equal(pubRes.status, 200);
+    const pubJson = (await pubRes.json()) as { data: AppointmentBlackout[] };
+    assert.equal(pubJson.data.length, 1);
+    assert.equal(pubJson.data[0].createdBy, '');
+
+    // DELETE invalid ID format returns 400
+    const badDelRes = await fetch(`${baseUrl}/api/appointments/blackouts/bad$id`, {
+      method: 'DELETE',
+    });
+    assert.equal(badDelRes.status, 400);
+
+    // DELETE created rule returns 200
+    const delRes = await fetch(`${baseUrl}/api/appointments/blackouts/${createdJson.data.id}`, {
+      method: 'DELETE',
+    });
+    assert.equal(delRes.status, 200);
+    assert.equal(erp.appointmentBlackouts.length, 0);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});

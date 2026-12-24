@@ -669,6 +669,16 @@ export const CustomerPortalPage: React.FC<CustomerPortalPageProps> = ({
                         {formatTimeIST(apt.slotStartTime)}
                         {apt.slotEndTime ? ` – ${formatTimeIST(apt.slotEndTime)}` : ''}
                       </div>
+                      {(apt.previousBookingDate || apt.rescheduledFromDate) && (
+                        <div className="mt-1">
+                          <span className="inline-block px-1.5 py-0.5 rounded border border-purple-200 bg-purple-50 text-purple-800 dark:bg-purple-950/40 dark:text-purple-300 dark:border-purple-800 text-[10px] font-sans font-semibold">
+                            Rescheduled from{' '}
+                            {formatAppointmentDateDDMMYYYY(
+                              apt.previousBookingDate || apt.rescheduledFromDate || ''
+                            )}
+                          </span>
+                        </div>
+                      )}
                     </td>
                     <td className="px-4 py-2.5 font-mono tabular-nums align-top whitespace-nowrap">
                       <div className="font-semibold">{formatINR(totalFee)}</div>

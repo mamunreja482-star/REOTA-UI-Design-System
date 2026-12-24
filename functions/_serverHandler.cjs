@@ -36603,6 +36603,18 @@ function validateAppointmentSlotSelection(params) {
   };
 }
 var APPOINTMENT_BLACKOUTS_COLLECTION = "appointment_blackouts";
+function isValidCalendarIsoDate(dateStr) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return false;
+  const [y, m, d] = dateStr.split("-").map(Number);
+  const check2 = new Date(Date.UTC(y, m - 1, d));
+  return check2.getUTCFullYear() === y && check2.getUTCMonth() === m - 1 && check2.getUTCDate() === d;
+}
+function normalizeBlackoutBlockType(raw) {
+  const normalized = String(raw || "").trim().toUpperCase();
+  if (normalized === "FULL_DAY") return "FULL_DAY";
+  if (normalized === "PARTIAL_DAY" || normalized === "TIME_RANGE") return "PARTIAL_DAY";
+  return null;
+}
 function doTimeRangesOverlap(startA, endA, startB, endB) {
   const aStart = parseTimeToMinutes(startA);
   const aEnd = parseTimeToMinutes(endA);
@@ -36658,13 +36670,19 @@ function findOverlappingBlackout(existingBlackouts, candidate) {
 }
 function validateAppointmentBlackoutInput(input, todayIst, existingBlackouts = []) {
   const date = String(input.date || "").trim();
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+  if (!isValidCalendarIsoDate(date)) {
     return { ok: false, message: "Please select a valid date (YYYY-MM-DD)." };
   }
   if (todayIst && date < todayIst) {
     return { ok: false, message: "Cannot add a block rule for a past date." };
   }
-  const blockType = input.blockType === "FULL_DAY" ? "FULL_DAY" : "PARTIAL_DAY";
+  const blockType = normalizeBlackoutBlockType(input.blockType);
+  if (!blockType) {
+    return {
+      ok: false,
+      message: 'Invalid block type. Use "FULL_DAY", "TIME_RANGE", or "PARTIAL_DAY".'
+    };
+  }
   const reason = String(input.reason || "").trim().slice(0, 200);
   let startTime;
   let endTime;
@@ -36741,6 +36759,93 @@ function filterSlotsWithBlackouts(slots, dateStr, blackouts) {
     fullDayBlackout: null,
     partialBlackouts,
     slots: mapped
+  };
+}
+var DAILY_SERVICE_COUNTS_COLLECTION = "daily_service_counts";
+var DAILY_LIMIT_REACHED_MESSAGE = "Daily booking limit reached for this service on this date.";
+function buildDailyServiceCountDocId(bookingDate, serviceId) {
+  const cleanDate = String(bookingDate || "").trim();
+  const cleanSvc = String(serviceId || "").trim().replace(/[\/\s]+/g, "_");
+  return `${cleanDate}_${cleanSvc}`;
+}
+function normalizeServiceDailyLimitConfig(rawEnabled, rawLimit) {
+  const isDailyLimitEnabled = Boolean(rawEnabled);
+  if (rawLimit === null || rawLimit === void 0 || String(rawLimit).trim() === "") {
+    return { isDailyLimitEnabled, dailyBookingLimit: null };
+  }
+  const num = Number(rawLimit);
+  if (!Number.isFinite(num) || num <= 0) {
+    return { isDailyLimitEnabled, dailyBookingLimit: null };
+  }
+  return {
+    isDailyLimitEnabled,
+    dailyBookingLimit: Math.max(1, Math.floor(num))
+  };
+}
+function evaluateServiceDailyLimit(params) {
+  const norm = normalizeServiceDailyLimitConfig(
+    params.isDailyLimitEnabled,
+    params.dailyBookingLimit
+  );
+  const bookedCount = Math.max(0, Math.floor(Number(params.bookedCount || 0)));
+  const activeLimit = norm.isDailyLimitEnabled && norm.dailyBookingLimit !== null && norm.dailyBookingLimit > 0 ? norm.dailyBookingLimit : null;
+  if (activeLimit === null) {
+    return {
+      serviceId: params.serviceId,
+      serviceName: String(params.serviceName || params.serviceId),
+      date: params.date,
+      isDailyLimitEnabled: norm.isDailyLimitEnabled,
+      isLimitActive: false,
+      dailyBookingLimit: null,
+      bookedCount,
+      remaining: null,
+      isFull: false,
+      isLow: false
+    };
+  }
+  const remaining = Math.max(0, activeLimit - bookedCount);
+  return {
+    serviceId: params.serviceId,
+    serviceName: String(params.serviceName || params.serviceId),
+    date: params.date,
+    isDailyLimitEnabled: true,
+    isLimitActive: true,
+    dailyBookingLimit: activeLimit,
+    bookedCount,
+    remaining,
+    isFull: remaining === 0,
+    isLow: remaining >= 1 && remaining <= 3
+  };
+}
+var DEFAULT_BULK_RESCHEDULE_REASON = "Emergency closure - shifted by Admin";
+function formatIsoDateDdMmYyyySafe(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || "").trim());
+  return m ? `${m[3]}/${m[2]}/${m[1]}` : String(iso || "");
+}
+function buildBulkRescheduleNotification(params) {
+  const previousDateDisplay = formatIsoDateDdMmYyyySafe(params.previousDate);
+  const newDateDisplay = formatIsoDateDdMmYyyySafe(params.newDate);
+  const digits = String(params.mobile || "").replace(/\D/g, "");
+  const clean10 = digits.length >= 10 ? digits.slice(-10) : digits;
+  const cleanName = String(params.customerName || "Customer").trim();
+  const cleanReason = String(params.reason || DEFAULT_BULK_RESCHEDULE_REASON).trim();
+  const messageText = `Dear ${cleanName}, your MUN COMPUTER appointment (${params.appointmentId}, Token ${params.tokenNumber}) for ${params.serviceName} scheduled on ${previousDateDisplay} (${params.slotLabel}) has been rescheduled to ${newDateDisplay} (${params.slotLabel}). Reason: ${cleanReason}. Thank you for your cooperation.`;
+  const encoded = encodeURIComponent(messageText);
+  return {
+    appointmentId: params.appointmentId,
+    customerName: cleanName,
+    mobile: clean10 || params.mobile,
+    serviceName: params.serviceName,
+    tokenNumber: params.tokenNumber,
+    slotStartTime: params.slotStartTime,
+    slotLabel: params.slotLabel,
+    previousDate: params.previousDate,
+    newDate: params.newDate,
+    previousDateDisplay,
+    newDateDisplay,
+    messageText,
+    whatsappUrl: clean10.length === 10 ? `https://wa.me/91${clean10}?text=${encoded}` : "",
+    smsUrl: clean10.length === 10 ? `sms:+91${clean10}?body=${encoded}` : ""
   };
 }
 
@@ -72888,6 +72993,13 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
     );
     const status = ["Active", "Inactive", "Temporarily Suspended", "Archived"].includes(String(b.status)) ? b.status : "Active";
     const availability = ["Available", "Unavailable"].includes(String(b.availability)) ? b.availability : status === "Active" ? "Available" : "Unavailable";
+    if (b.dailyBookingLimit !== void 0 && b.dailyBookingLimit !== null && String(b.dailyBookingLimit).trim() !== "" && (!Number.isFinite(Number(b.dailyBookingLimit)) || Number(b.dailyBookingLimit) < 0)) {
+      return fail(res, "Max Bookings Per Day must be a valid non-negative integer (0 or blank = Unlimited).", 422);
+    }
+    const dailyLimitCfg = normalizeServiceDailyLimitConfig(
+      b.isDailyLimitEnabled,
+      b.dailyBookingLimit
+    );
     const activeCount = erp.services.filter((s2) => !s2.deletedAt).length;
     const created = {
       id: erp.nextNumericId("service"),
@@ -72911,6 +73023,8 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
       serviceInstructions,
       termsAndConditions: serviceInstructions,
       displayOrder: b.displayOrder !== void 0 && Number.isFinite(Number(b.displayOrder)) ? Number(b.displayOrder) : activeCount + 1,
+      isDailyLimitEnabled: dailyLimitCfg.isDailyLimitEnabled,
+      dailyBookingLimit: dailyLimitCfg.dailyBookingLimit,
       sla: sanitizeSlaConfig(b.sla),
       requiredDocuments: requiredDocs,
       currentFormVersion: 1,
@@ -73102,6 +73216,21 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
     }
     if (Array.isArray(b.automationRules)) {
       svc.automationRules = sanitizeAutomationRules(b.automationRules, svc.automationRules);
+    }
+    if (b.isDailyLimitEnabled !== void 0 || b.dailyBookingLimit !== void 0) {
+      if (b.dailyBookingLimit !== void 0 && b.dailyBookingLimit !== null && String(b.dailyBookingLimit).trim() !== "" && (!Number.isFinite(Number(b.dailyBookingLimit)) || Number(b.dailyBookingLimit) < 0)) {
+        return fail(
+          res,
+          "Max Bookings Per Day must be a valid non-negative integer (0 or blank = Unlimited).",
+          422
+        );
+      }
+      const nextDailyLimit = normalizeServiceDailyLimitConfig(
+        b.isDailyLimitEnabled !== void 0 ? b.isDailyLimitEnabled : svc.isDailyLimitEnabled,
+        b.dailyBookingLimit !== void 0 ? b.dailyBookingLimit : svc.dailyBookingLimit
+      );
+      svc.isDailyLimitEnabled = nextDailyLimit.isDailyLimitEnabled;
+      svc.dailyBookingLimit = nextDailyLimit.dailyBookingLimit;
     }
     svc.updatedBy = actor.userId;
     svc.updatedAt = now;
@@ -91478,6 +91607,7 @@ function buildAppointmentQrUrl(params) {
 // server/appointmentPhase1Store.ts
 var import_node_crypto15 = __toESM(require("node:crypto"), 1);
 var APPOINTMENT_SLOT_COUNTERS_COL = "appointment_slot_counters";
+var DAILY_SERVICE_COUNTS_COL = DAILY_SERVICE_COUNTS_COLLECTION;
 var APPOINTMENT_IDEMPOTENCY_KEYS_COL = "appointment_idempotency_keys";
 var APPOINTMENT_AUDIT_LOGS_COL = "appointment_audit_logs";
 var APPOINTMENT_SECURITY_FLAGS_COL = "appointment_security_flags";
@@ -92053,6 +92183,256 @@ var AppointmentPhase1Store = class {
     }
     return true;
   }
+  /**
+   * Phase 1 of an atomic booking transaction (READS ONLY — call before any tx.set).
+   * Reads each service's Firestore config (if present) and `daily_service_counts/${date}_${serviceId}`,
+   * aborts with HTTP 409 if an enabled daily limit has been reached, and returns `commit()` to
+   * increment each counter atomically after slot reads complete.
+   */
+  async prepareServiceDailyLimitReserve(params) {
+    const uniqueServices = /* @__PURE__ */ new Map();
+    for (const s2 of params.services || []) {
+      const id = String(s2?.serviceId || "").trim();
+      if (id && !uniqueServices.has(id)) uniqueServices.set(id, { ...s2, serviceId: id });
+    }
+    const items = Array.from(uniqueServices.values());
+    if (items.length === 0) return { commit: () => {
+    } };
+    const countRefs = items.map(
+      (s2) => params.db.collection(DAILY_SERVICE_COUNTS_COL).doc(buildDailyServiceCountDocId(params.date, s2.serviceId))
+    );
+    const serviceRefs = items.map(
+      (s2) => params.db.collection("services").doc(sanitizeKey(s2.serviceId))
+    );
+    const [countSnaps, serviceSnaps] = await Promise.all([
+      Promise.all(countRefs.map((ref) => params.tx.get(ref))),
+      Promise.all(serviceRefs.map((ref) => params.tx.get(ref)))
+    ]);
+    const nextWrites = [];
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    for (let i = 0; i < items.length; i += 1) {
+      const item = items[i];
+      const countSnap = countSnaps[i];
+      const serviceSnap = serviceSnaps[i];
+      const liveSvcData = serviceSnap.exists ? serviceSnap.data() : null;
+      const limitCfg = normalizeServiceDailyLimitConfig(
+        liveSvcData && liveSvcData.isDailyLimitEnabled !== void 0 ? liveSvcData.isDailyLimitEnabled : item.isDailyLimitEnabled,
+        liveSvcData && liveSvcData.dailyBookingLimit !== void 0 ? liveSvcData.dailyBookingLimit : item.dailyBookingLimit
+      );
+      const fallbackCount = Math.max(
+        0,
+        Math.floor(Number(params.baselineCountsByServiceId?.[item.serviceId] || 0))
+      );
+      const currentCount = countSnap.exists ? Math.max(0, Math.floor(Number(countSnap.data()?.count || 0))) : fallbackCount;
+      if (!params.bypassLimit && limitCfg.isDailyLimitEnabled && limitCfg.dailyBookingLimit !== null && limitCfg.dailyBookingLimit > 0 && currentCount >= limitCfg.dailyBookingLimit) {
+        throw new SlotCapacityConflictError(
+          DAILY_LIMIT_REACHED_MESSAGE,
+          409,
+          "SERVICE_DAILY_LIMIT_REACHED"
+        );
+      }
+      nextWrites.push({
+        ref: countRefs[i],
+        data: {
+          date: params.date,
+          serviceId: item.serviceId,
+          count: currentCount + 1,
+          updatedAt: nowIso
+        }
+      });
+    }
+    return {
+      commit: () => {
+        for (const w of nextWrites) {
+          params.tx.set(w.ref, w.data);
+        }
+      }
+    };
+  }
+  /**
+   * Phase 1 of an atomic cancel transaction (READS ONLY — call before any tx.set).
+   * Decrements `daily_service_counts/${date}_${serviceId}` by 1, clamped so count never goes below 0.
+   */
+  async prepareServiceDailyLimitRelease(params) {
+    const uniqueIds = Array.from(
+      new Set((params.serviceIds || []).map((id) => String(id || "").trim()).filter(Boolean))
+    );
+    if (uniqueIds.length === 0) return { commit: () => {
+    } };
+    const countRefs = uniqueIds.map(
+      (serviceId) => params.db.collection(DAILY_SERVICE_COUNTS_COL).doc(buildDailyServiceCountDocId(params.date, serviceId))
+    );
+    const countSnaps = await Promise.all(countRefs.map((ref) => params.tx.get(ref)));
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    const nextWrites = uniqueIds.map((serviceId, i) => {
+      const snap = countSnaps[i];
+      const fallback = Math.max(
+        0,
+        Math.floor(Number(params.baselineCountsByServiceId?.[serviceId] || 0))
+      );
+      const currentCount = snap.exists ? Math.max(0, Math.floor(Number(snap.data()?.count || 0))) : fallback;
+      return {
+        ref: countRefs[i],
+        data: {
+          date: params.date,
+          serviceId,
+          count: Math.max(0, currentCount - 1),
+          updatedAt: nowIso
+        }
+      };
+    });
+    return {
+      commit: () => {
+        for (const w of nextWrites) {
+          params.tx.set(w.ref, w.data);
+        }
+      }
+    };
+  }
+  /**
+   * Handles rescheduling or changing services atomically (READS ONLY before commit()).
+   * Decrements removed `(oldDate, serviceId)` counters and validates + increments added `(newDate, serviceId)`.
+   */
+  async prepareServiceDailyLimitMove(params) {
+    const oldSet = new Set(
+      (params.oldServiceIds || []).map((id) => String(id || "").trim()).filter(Boolean)
+    );
+    const newMap = /* @__PURE__ */ new Map();
+    for (const s2 of params.newServices || []) {
+      const id = String(s2?.serviceId || "").trim();
+      if (id && !newMap.has(id)) newMap.set(id, { ...s2, serviceId: id });
+    }
+    const sameDate = params.oldDate === params.newDate;
+    const removedIds = Array.from(oldSet).filter((id) => !sameDate || !newMap.has(id));
+    const addedServices = Array.from(newMap.values()).filter(
+      (s2) => !sameDate || !oldSet.has(s2.serviceId)
+    );
+    const [releasePlan, reservePlan] = await Promise.all([
+      this.prepareServiceDailyLimitRelease({
+        tx: params.tx,
+        db: params.db,
+        date: params.oldDate,
+        serviceIds: removedIds,
+        baselineCountsByServiceId: params.baselineOldCounts
+      }),
+      this.prepareServiceDailyLimitReserve({
+        tx: params.tx,
+        db: params.db,
+        date: params.newDate,
+        services: addedServices,
+        baselineCountsByServiceId: params.baselineNewCounts,
+        bypassLimit: params.bypassLimit
+      })
+    ]);
+    return {
+      commit: () => {
+        releasePlan.commit();
+        reservePlan.commit();
+      }
+    };
+  }
+  /**
+   * Phase 1 of an atomic bulk day reschedule (READS ONLY before commit()).
+   * Decrements `daily_service_counts/${sourceDate}_${serviceId}` (clamped >= 0) and
+   * increments `daily_service_counts/${targetDate}_${serviceId}` while enforcing live
+   * service daily limits unless `forceOverride` is true.
+   */
+  async prepareBulkServiceDailyLimitMove(params) {
+    const cleanItems = (params.items || []).map((item) => ({
+      serviceId: String(item.serviceId || "").trim(),
+      serviceName: String(item.serviceName || item.serviceId || "").trim(),
+      deltaCount: Math.max(0, Math.floor(Number(item.deltaCount || 0))),
+      isDailyLimitEnabled: Boolean(item.isDailyLimitEnabled),
+      dailyBookingLimit: item.dailyBookingLimit ?? null
+    })).filter((item) => item.serviceId && item.deltaCount > 0);
+    if (cleanItems.length === 0 || params.sourceDate === params.targetDate) {
+      return { conflicts: [], commit: () => {
+      } };
+    }
+    const srcRefs = cleanItems.map(
+      (item) => params.db.collection(DAILY_SERVICE_COUNTS_COL).doc(buildDailyServiceCountDocId(params.sourceDate, item.serviceId))
+    );
+    const dstRefs = cleanItems.map(
+      (item) => params.db.collection(DAILY_SERVICE_COUNTS_COL).doc(buildDailyServiceCountDocId(params.targetDate, item.serviceId))
+    );
+    const svcRefs = cleanItems.map(
+      (item) => params.db.collection("services").doc(sanitizeKey(item.serviceId))
+    );
+    const [srcSnaps, dstSnaps, svcSnaps] = await Promise.all([
+      Promise.all(srcRefs.map((ref) => params.tx.get(ref))),
+      Promise.all(dstRefs.map((ref) => params.tx.get(ref))),
+      Promise.all(svcRefs.map((ref) => params.tx.get(ref)))
+    ]);
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    const conflicts = [];
+    const writes = [];
+    for (let i = 0; i < cleanItems.length; i += 1) {
+      const item = cleanItems[i];
+      const srcFallback = Math.max(
+        0,
+        Math.floor(Number(params.baselineSourceCounts?.[item.serviceId] || 0))
+      );
+      const dstFallback = Math.max(
+        0,
+        Math.floor(Number(params.baselineTargetCounts?.[item.serviceId] || 0))
+      );
+      const srcCurrent = srcSnaps[i].exists ? Math.max(0, Math.floor(Number(srcSnaps[i].data()?.count || 0))) : srcFallback;
+      const dstCurrent = dstSnaps[i].exists ? Math.max(0, Math.floor(Number(dstSnaps[i].data()?.count || 0))) : dstFallback;
+      const liveSvcData = svcSnaps[i].exists ? svcSnaps[i].data() : null;
+      const limitCfg = normalizeServiceDailyLimitConfig(
+        liveSvcData && liveSvcData.isDailyLimitEnabled !== void 0 ? liveSvcData.isDailyLimitEnabled : item.isDailyLimitEnabled,
+        liveSvcData && liveSvcData.dailyBookingLimit !== void 0 ? liveSvcData.dailyBookingLimit : item.dailyBookingLimit
+      );
+      const projected = dstCurrent + item.deltaCount;
+      if (!params.forceOverride && limitCfg.isDailyLimitEnabled && limitCfg.dailyBookingLimit !== null && limitCfg.dailyBookingLimit > 0 && projected > limitCfg.dailyBookingLimit) {
+        conflicts.push({
+          serviceId: item.serviceId,
+          serviceName: item.serviceName || item.serviceId,
+          targetExistingCount: dstCurrent,
+          deltaCount: item.deltaCount,
+          targetProjectedCount: projected,
+          dailyBookingLimit: limitCfg.dailyBookingLimit,
+          exceedBy: projected - limitCfg.dailyBookingLimit
+        });
+      }
+      writes.push({
+        ref: srcRefs[i],
+        data: {
+          date: params.sourceDate,
+          serviceId: item.serviceId,
+          count: Math.max(0, srcCurrent - item.deltaCount),
+          updatedAt: nowIso
+        }
+      });
+      writes.push({
+        ref: dstRefs[i],
+        data: {
+          date: params.targetDate,
+          serviceId: item.serviceId,
+          count: projected,
+          updatedAt: nowIso
+        }
+      });
+    }
+    if (conflicts.length > 0) {
+      const summary = conflicts.map(
+        (c) => `${c.serviceName} (${c.serviceId}): ${c.targetProjectedCount}/${c.dailyBookingLimit} (exceeds by ${c.exceedBy})`
+      ).join("; ");
+      throw new SlotCapacityConflictError(
+        `Bulk reschedule aborted: daily booking limit would be exceeded on ${params.targetDate} for ${summary}. Enable Force Override to proceed.`,
+        409,
+        "BULK_RESCHEDULE_DAILY_LIMIT_EXCEEDED"
+      );
+    }
+    return {
+      conflicts,
+      commit: () => {
+        for (const w of writes) {
+          params.tx.set(w.ref, w.data);
+        }
+      }
+    };
+  }
   pruneExpiredSlotSessions(nowMs = Date.now()) {
     for (const [tokenHash, doc] of this.slotSessions.entries()) {
       if (nowMs > doc.expiresAtMs + 6e4) {
@@ -92340,6 +92720,11 @@ function buildConfirmationSlip(record, p3) {
     pastSlotOverride: Boolean(record.pastSlotOverride),
     pastSlotOverrideReason: record.pastSlotOverrideReason || null,
     overrideLabel: record.overrideLabel || (record.pastSlotOverride ? "Admin Override / Past Slot" : record.capacityOverride ? "Admin Override" : null),
+    previousBookingDate: record.previousBookingDate || record.rescheduledFromDate || null,
+    rescheduledFromDate: record.rescheduledFromDate || record.previousBookingDate || null,
+    rescheduledFromSlot: record.rescheduledFromSlot || null,
+    isRescheduled: Boolean(record.isRescheduled || record.previousBookingDate || record.rescheduledFromDate),
+    rescheduleReason: record.rescheduleReason || null,
     customerName: record.customerName,
     fatherOrHusbandName: record.fatherOrHusbandName || "",
     mobile: record.mobile,
@@ -92981,6 +93366,100 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
     const others = (erp.appointmentBlackouts || []).filter((b) => b.date !== dateStr);
     erp.appointmentBlackouts = sortBlackoutsChronologically([...others, ...fresh]);
   };
+  const getAppointmentServiceIds = (a) => {
+    const ids = /* @__PURE__ */ new Set();
+    if (Array.isArray(a.serviceItems) && a.serviceItems.length > 0) {
+      for (const item of a.serviceItems) {
+        if (item?.serviceId && item.serviceStatus !== "Cancelled") {
+          ids.add(String(item.serviceId).trim());
+        }
+      }
+    }
+    if (ids.size === 0 && a.serviceId) {
+      ids.add(String(a.serviceId).trim());
+    }
+    return Array.from(ids).filter(Boolean);
+  };
+  const getActiveBookedCountForServiceOnDate = (dateStr, serviceId, excludeAppointmentId) => {
+    let count = 0;
+    for (const a of erp.appointments) {
+      if (a.appointmentDate !== dateStr) continue;
+      if (excludeAppointmentId && a.appointmentId === excludeAppointmentId) continue;
+      if (INACTIVE_SLOT_STATUSES.has(a.status)) continue;
+      if (getAppointmentServiceIds(a).includes(serviceId)) {
+        count += 1;
+      }
+    }
+    return count;
+  };
+  const getServiceLimitInputs = (serviceIds) => {
+    const unique = Array.from(
+      new Set(serviceIds.map((id) => String(id || "").trim()).filter(Boolean))
+    );
+    return unique.map((sid) => {
+      const svc = erp.services.find((s2) => s2.serviceId === sid);
+      return {
+        serviceId: sid,
+        name: svc?.name || sid,
+        isDailyLimitEnabled: Boolean(svc?.isDailyLimitEnabled),
+        dailyBookingLimit: typeof svc?.dailyBookingLimit === "number" && svc.dailyBookingLimit > 0 ? Math.floor(svc.dailyBookingLimit) : null
+      };
+    });
+  };
+  const buildServiceBaselineCountsMap = (dateStr, serviceIds, excludeAppointmentId) => {
+    const out = {};
+    for (const sid of serviceIds) {
+      out[sid] = getActiveBookedCountForServiceOnDate(dateStr, sid, excludeAppointmentId);
+    }
+    return out;
+  };
+  const evaluateServiceDailyLimitsForDate = async (dateStr, serviceIds, excludeAppointmentId) => {
+    const inputs = getServiceLimitInputs(serviceIds);
+    if (inputs.length === 0) {
+      return { limits: [], blockedServiceLimit: null, isBlocked: false };
+    }
+    const db = getPhase1Firestore();
+    const countsById = {};
+    for (const input of inputs) {
+      countsById[input.serviceId] = getActiveBookedCountForServiceOnDate(
+        dateStr,
+        input.serviceId,
+        excludeAppointmentId
+      );
+    }
+    if (db) {
+      try {
+        const snaps = await Promise.all(
+          inputs.map(
+            (input) => db.collection(DAILY_SERVICE_COUNTS_COLLECTION).doc(buildDailyServiceCountDocId(dateStr, input.serviceId)).get()
+          )
+        );
+        snaps.forEach((snap, idx) => {
+          if (snap.exists) {
+            const raw = snap.data()?.count;
+            countsById[inputs[idx].serviceId] = Math.max(0, Math.floor(Number(raw || 0)));
+          }
+        });
+      } catch {
+      }
+    }
+    const limits = inputs.map(
+      (input) => evaluateServiceDailyLimit({
+        serviceId: input.serviceId,
+        serviceName: input.name,
+        date: dateStr,
+        isDailyLimitEnabled: input.isDailyLimitEnabled,
+        dailyBookingLimit: input.dailyBookingLimit,
+        bookedCount: countsById[input.serviceId] ?? 0
+      })
+    );
+    const blockedServiceLimit = limits.find((l) => l.isFull) || null;
+    return {
+      limits,
+      blockedServiceLimit,
+      isBlocked: Boolean(blockedServiceLimit)
+    };
+  };
   const parseOptionalBundleKeys = (raw) => {
     if (raw === void 0 || raw === null || raw === "") return void 0;
     if (Array.isArray(raw)) {
@@ -93309,6 +93788,8 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
         slaDays: Number(unified?.slaDays ?? s2.sla?.expectedDays ?? 3),
         estimatedTimeHours: (unified?.slaDays ?? s2.sla?.expectedDays ?? 1) * 24,
         appointmentBookingEnabled: override ? override.bookingEnabled : true,
+        isDailyLimitEnabled: Boolean(s2.isDailyLimitEnabled),
+        dailyBookingLimit: typeof s2.dailyBookingLimit === "number" && s2.dailyBookingLimit > 0 ? Math.floor(s2.dailyBookingLimit) : null,
         appointmentSettings: override ?? null
       };
     });
@@ -94055,6 +94536,10 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
       );
     }, 0) : 1;
     await refreshBlackoutsForDate(requestedDate);
+    const serviceLimitSummary = await evaluateServiceDailyLimitsForDate(
+      requestedDate,
+      requestedServiceIds
+    );
     const slotInfo = generateSlotsForDate(
       erp,
       requestedDate,
@@ -94070,6 +94555,25 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
       Math.max(1, erp.appointmentSettings.advanceBookingDays)
     );
     const enrichedSlots = slotInfo.slots.map((slot) => {
+      if (serviceLimitSummary.isBlocked) {
+        const startMin2 = parseTimeToMinutes(slot.slotStartTime);
+        const endMin2 = startMin2 + requiredUnits * effectiveBaseSlotMinutes;
+        const bookingEndTime2 = formatMinutesToHHMM(endMin2);
+        return {
+          ...slot,
+          status: "CLOSED",
+          availabilityReason: "BLOCKED",
+          isBlocked: true,
+          blockedReason: DAILY_LIMIT_REACHED_MESSAGE,
+          baseSlotStatus: slot.status,
+          bookingEndTime: bookingEndTime2,
+          bookingEndTimeDisplay: `${formatTime12h(bookingEndTime2)} IST`,
+          requiredDurationMinutes: totalDurationMinutes,
+          requiredUnits,
+          contiguousFit: false,
+          unavailableReason: DAILY_LIMIT_REACHED_MESSAGE
+        };
+      }
       const validation = validateAppointmentSlotSelection({
         dayInfo: slotInfo,
         slotStartTime: slot.slotStartTime,
@@ -94097,6 +94601,11 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
     });
     return ok4(res, {
       ...slotInfo,
+      availableSlotsCount: serviceLimitSummary.isBlocked ? 0 : enrichedSlots.filter((s2) => s2.status === "AVAILABLE").length,
+      serviceDailyLimits: serviceLimitSummary.limits,
+      serviceDailyLimitBlocked: serviceLimitSummary.isBlocked,
+      blockedServiceLimit: serviceLimitSummary.blockedServiceLimit,
+      ...serviceLimitSummary.isBlocked ? { closedReason: DAILY_LIMIT_REACHED_MESSAGE } : {},
       requiredDurationMinutes: totalDurationMinutes,
       requiredUnits,
       slots: enrichedSlots,
@@ -94305,6 +94814,22 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
     const computedTotalTasks = annapurnaBundleSnap ? annapurnaBundleSnap.totalTasks + resolvedServices.filter((svc) => !isAnnapurnaServiceCandidate(svc)).length : void 0;
     const atomicResult = await erp.runAppointmentAtomic(async () => {
       await refreshBlackoutsForDate(appointmentDate);
+      const requestedLimitInputs = getServiceLimitInputs(resolvedServices.map((s2) => s2.serviceId));
+      const requestedLimitIds = requestedLimitInputs.map((s2) => s2.serviceId);
+      const preCheckLimits = await evaluateServiceDailyLimitsForDate(
+        appointmentDate,
+        requestedLimitIds
+      );
+      if (preCheckLimits.isBlocked) {
+        return {
+          errorStatus: 409,
+          errorMessage: DAILY_LIMIT_REACHED_MESSAGE
+        };
+      }
+      const baselineServiceCounts = buildServiceBaselineCountsMap(
+        appointmentDate,
+        requestedLimitIds
+      );
       const dayInfo = generateSlotsForDate(erp, appointmentDate, /* @__PURE__ */ new Date(), service.serviceId, true, void 0, {
         maxAdvanceDaysCap: PUBLIC_MAX_ADVANCE_BOOKING_DAYS
       });
@@ -94531,6 +95056,14 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
             label: `appointments/${record2.appointmentId}`,
             rawBody: req.body,
             writeFn: () => otpDb.runTransaction(async (tx) => {
+              const dailyLimitPlan = await phase1Store.prepareServiceDailyLimitReserve({
+                tx,
+                db: otpDb,
+                date: appointmentDate,
+                services: requestedLimitInputs,
+                baselineCountsByServiceId: baselineServiceCounts,
+                bypassLimit: false
+              });
               if (settings.otpRequired && tokenHash) {
                 const tokenRef = otpDb.collection(APPOINTMENT_BOOKING_TOKENS_COL).doc(tokenHash);
                 const tSnap = await tx.get(tokenRef);
@@ -94570,6 +95103,7 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
                   baselineSlotUnitsMap
                 });
               }
+              dailyLimitPlan.commit();
               tx.set(
                 otpDb.collection("appointments").doc(safeAppId),
                 stripUndefinedDeep(record2)
@@ -95491,6 +96025,329 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
     }));
     return ok4(res, rules);
   });
+  const BULK_RESCHEDULE_EXCLUDED_STATUSES = /* @__PURE__ */ new Set([
+    "Cancelled",
+    "Rescheduled",
+    "Completed",
+    "No Show"
+  ]);
+  const computeBulkReschedulePlan = async (sourceDate, targetDate) => {
+    const allOnSource = erp.appointments.filter((a) => a.appointmentDate === sourceDate);
+    const eligible = allOnSource.filter((a) => !BULK_RESCHEDULE_EXCLUDED_STATUSES.has(a.status));
+    const skippedInactiveCount = allOnSource.length - eligible.length;
+    const deltaMap = /* @__PURE__ */ new Map();
+    for (const apt of eligible) {
+      for (const sid of getAppointmentServiceIds(apt)) {
+        deltaMap.set(sid, (deltaMap.get(sid) || 0) + 1);
+      }
+    }
+    const serviceIds = Array.from(deltaMap.keys());
+    const db = getPhase1Firestore();
+    const baselineSourceCounts = {};
+    const baselineTargetCounts = {};
+    const liveLimitsById = {};
+    for (const sid of serviceIds) {
+      baselineSourceCounts[sid] = getActiveBookedCountForServiceOnDate(sourceDate, sid);
+      baselineTargetCounts[sid] = getActiveBookedCountForServiceOnDate(targetDate, sid);
+      const svc = erp.services.find((s2) => s2.serviceId === sid);
+      liveLimitsById[sid] = normalizeServiceDailyLimitConfig(
+        svc?.isDailyLimitEnabled,
+        svc?.dailyBookingLimit
+      );
+    }
+    if (db && serviceIds.length > 0) {
+      try {
+        const [dstSnaps, svcSnaps] = await Promise.all([
+          Promise.all(
+            serviceIds.map(
+              (sid) => db.collection(DAILY_SERVICE_COUNTS_COLLECTION).doc(buildDailyServiceCountDocId(targetDate, sid)).get()
+            )
+          ),
+          Promise.all(
+            serviceIds.map((sid) => db.collection("services").doc(sanitizeKey(sid)).get())
+          )
+        ]);
+        dstSnaps.forEach((snap, idx) => {
+          if (snap.exists) {
+            const raw = snap.data()?.count;
+            baselineTargetCounts[serviceIds[idx]] = Math.max(0, Math.floor(Number(raw || 0)));
+          }
+        });
+        svcSnaps.forEach((snap, idx) => {
+          if (snap.exists) {
+            const data = snap.data();
+            liveLimitsById[serviceIds[idx]] = normalizeServiceDailyLimitConfig(
+              data.isDailyLimitEnabled !== void 0 ? data.isDailyLimitEnabled : liveLimitsById[serviceIds[idx]].isDailyLimitEnabled,
+              data.dailyBookingLimit !== void 0 ? data.dailyBookingLimit : liveLimitsById[serviceIds[idx]].dailyBookingLimit
+            );
+          }
+        });
+      } catch {
+      }
+    }
+    const serviceBreakdown = [];
+    const serviceDeltas = [];
+    for (const sid of serviceIds) {
+      const moveCount = deltaMap.get(sid) || 0;
+      const svc = erp.services.find((s2) => s2.serviceId === sid);
+      const serviceName = svc?.name || eligible.find((a) => getAppointmentServiceIds(a).includes(sid))?.serviceName || sid;
+      const limitCfg = liveLimitsById[sid] || { isDailyLimitEnabled: false, dailyBookingLimit: null };
+      const targetExistingCount = baselineTargetCounts[sid] || 0;
+      const targetProjectedCount = targetExistingCount + moveCount;
+      const activeLimit = limitCfg.isDailyLimitEnabled && limitCfg.dailyBookingLimit !== null && limitCfg.dailyBookingLimit > 0 ? limitCfg.dailyBookingLimit : null;
+      const wouldExceedLimit = activeLimit !== null && targetProjectedCount > activeLimit;
+      const exceedBy = activeLimit !== null && wouldExceedLimit ? targetProjectedCount - activeLimit : 0;
+      serviceBreakdown.push({
+        serviceId: sid,
+        serviceName,
+        moveCount,
+        targetExistingCount,
+        targetProjectedCount,
+        isDailyLimitEnabled: limitCfg.isDailyLimitEnabled,
+        dailyBookingLimit: activeLimit,
+        wouldExceedLimit,
+        exceedBy
+      });
+      serviceDeltas.push({
+        serviceId: sid,
+        serviceName,
+        deltaCount: moveCount,
+        isDailyLimitEnabled: limitCfg.isDailyLimitEnabled,
+        dailyBookingLimit: activeLimit
+      });
+    }
+    serviceBreakdown.sort(
+      (a, b) => Number(b.wouldExceedLimit) - Number(a.wouldExceedLimit) || b.moveCount - a.moveCount
+    );
+    const conflicts = serviceBreakdown.filter((item) => item.wouldExceedLimit);
+    await refreshBlackoutsForDate(targetDate);
+    const targetDayInfo = generateSlotsForDate(erp, targetDate, /* @__PURE__ */ new Date(), void 0, true, void 0, {
+      ignoreAdvanceWindow: true
+    });
+    return {
+      eligible,
+      serviceDeltas,
+      baselineSourceCounts,
+      baselineTargetCounts,
+      preview: {
+        sourceDate,
+        targetDate,
+        totalCount: eligible.length,
+        skippedInactiveCount,
+        appointmentIds: eligible.map((a) => a.appointmentId),
+        serviceBreakdown,
+        conflicts,
+        hasConflicts: conflicts.length > 0,
+        targetIsClosed: Boolean(targetDayInfo.isClosed || !targetDayInfo.isWorkingDay),
+        targetClosedReason: targetDayInfo.closedReason || (!targetDayInfo.isWorkingDay ? "Non-working day" : null)
+      }
+    };
+  };
+  app.post("/api/appointments/bulk-reschedule/preview", requireAuth, async (req, res) => {
+    const actor = req.authUser;
+    if (actor.role !== "ADMIN" && actor.role !== "MANAGER" && !securityStore.hasPermission(actor, "appointments", "APPROVE")) {
+      return fail4(res, "Forbidden: Only Admin or authorized managers can preview bulk reschedule.", 403);
+    }
+    const sourceDate = sanitizeText(String(req.body?.sourceDate || "")).trim();
+    const targetDate = sanitizeText(String(req.body?.targetDate || "")).trim();
+    if (!isValidCalendarIsoDate(sourceDate) || !isValidCalendarIsoDate(targetDate)) {
+      return fail4(res, "Valid sourceDate and targetDate (YYYY-MM-DD) are required.", 400);
+    }
+    if (sourceDate === targetDate) {
+      return fail4(res, "Source date and target date must be different.", 400);
+    }
+    const { preview } = await computeBulkReschedulePlan(sourceDate, targetDate);
+    return ok4(res, preview);
+  });
+  app.post("/api/appointments/bulk-reschedule", requireAuth, async (req, res) => {
+    const actor = req.authUser;
+    if (actor.role !== "ADMIN" && actor.role !== "MANAGER" && !securityStore.hasPermission(actor, "appointments", "APPROVE")) {
+      return fail4(res, "Forbidden: Only Admin or authorized managers can bulk reschedule appointments.", 403);
+    }
+    const sourceDate = sanitizeText(String(req.body?.sourceDate || "")).trim();
+    const targetDate = sanitizeText(String(req.body?.targetDate || "")).trim();
+    const forceOverride = Boolean(req.body?.forceOverride);
+    const rawReason = sanitizeText(String(req.body?.reason || "")).trim().slice(0, 300);
+    const reason = rawReason || DEFAULT_BULK_RESCHEDULE_REASON;
+    if (!isValidCalendarIsoDate(sourceDate) || !isValidCalendarIsoDate(targetDate)) {
+      return fail4(res, "Valid sourceDate and targetDate (YYYY-MM-DD) are required.", 400);
+    }
+    if (sourceDate === targetDate) {
+      return fail4(res, "Source date and target date must be different.", 400);
+    }
+    if (forceOverride && actor.role !== "ADMIN" && !securityStore.isMasterAdminUser(actor) && !securityStore.hasPermission(actor, "settings", "EDIT") && !securityStore.hasPermission(actor, "appointments", "APPROVE")) {
+      return fail4(res, "Forbidden: Force override requires Admin or appointments.APPROVE permission.", 403);
+    }
+    const atomicResult = await erp.runAppointmentAtomic(async () => {
+      const { eligible, preview, serviceDeltas, baselineSourceCounts, baselineTargetCounts } = await computeBulkReschedulePlan(sourceDate, targetDate);
+      if (eligible.length === 0) {
+        return {
+          errorStatus: 400,
+          errorMessage: `No active appointments found on ${formatDateDdMmYyyy(sourceDate)} to reschedule.`
+        };
+      }
+      if (!forceOverride && preview.hasConflicts) {
+        const conflictList = preview.conflicts.map(
+          (c) => `${c.serviceName} (${c.serviceId}): ${c.targetProjectedCount}/${c.dailyBookingLimit} (exceeds by ${c.exceedBy})`
+        ).join("; ");
+        return {
+          errorStatus: 409,
+          errorMessage: `Bulk reschedule aborted: daily booking limit would be exceeded on ${formatDateDdMmYyyy(targetDate)} for ${conflictList}. Enable Force Override to proceed.`,
+          extraData: { conflicts: preview.conflicts }
+        };
+      }
+      const prevSnapshots = eligible.map((rec) => structuredClone(rec));
+      const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+      const sortedEligible = [...eligible].sort(
+        (a, b) => String(a.slotStartTime || "").localeCompare(String(b.slotStartTime || "")) || Number(a.tokenSequence || 0) - Number(b.tokenSequence || 0)
+      );
+      for (const record of sortedEligible) {
+        const prevDate = record.appointmentDate;
+        const prevSlot = record.slotStartTime;
+        const nextTok = erp.allocateNextDailyToken(targetDate);
+        record.previousBookingDate = prevDate;
+        record.rescheduledFromDate = prevDate;
+        record.rescheduledFromSlot = prevSlot;
+        record.rescheduleReason = reason;
+        record.isRescheduled = true;
+        record.appointmentDate = targetDate;
+        record.tokenNumber = nextTok.tokenNumber;
+        record.tokenSequence = nextTok.tokenSequence;
+        record.updatedAt = nowIso;
+        if (!Array.isArray(record.auditHistory)) record.auditHistory = [];
+        record.auditHistory.push({
+          at: nowIso,
+          actorUserId: actor.userId,
+          actorRole: actor.role,
+          action: "RESCHEDULED",
+          previousValue: `${formatDateDdMmYyyy(prevDate)} ${formatTime12h(prevSlot)} IST`,
+          newValue: `${formatDateDdMmYyyy(targetDate)} ${formatTime12h(prevSlot)} IST (${record.tokenNumber})`,
+          reason,
+          notes: forceOverride ? `Bulk day reschedule (Force Override enabled) by ${actor.userId}` : `Bulk day reschedule by ${actor.userId}`
+        });
+      }
+      const phase1Db = getPhase1Firestore();
+      try {
+        if (phase1Db) {
+          const totalWrites = serviceDeltas.length * 2 + sortedEligible.length;
+          if (totalWrites <= 450) {
+            await runCoordinatorProtectedDirectWrite({
+              collection: "appointments",
+              docId: `BULK_${sourceDate}_TO_${targetDate}`,
+              label: `appointments/bulk-reschedule/${sourceDate}->${targetDate}`,
+              rawBody: req.body,
+              writeFn: () => phase1Db.runTransaction(async (tx) => {
+                const limitPlan = await phase1Store.prepareBulkServiceDailyLimitMove({
+                  tx,
+                  db: phase1Db,
+                  sourceDate,
+                  targetDate,
+                  items: serviceDeltas,
+                  baselineSourceCounts,
+                  baselineTargetCounts,
+                  forceOverride
+                });
+                limitPlan.commit();
+                for (const rec of sortedEligible) {
+                  const ref = phase1Db.collection("appointments").doc(sanitizeKey(rec.appointmentId));
+                  tx.set(ref, stripUndefinedDeep(rec));
+                }
+              })
+            });
+          } else {
+            await runCoordinatorProtectedDirectWrite({
+              collection: DAILY_SERVICE_COUNTS_COLLECTION,
+              docId: `BULK_${sourceDate}_TO_${targetDate}`,
+              label: `${DAILY_SERVICE_COUNTS_COLLECTION}/bulk-reschedule/${sourceDate}->${targetDate}`,
+              rawBody: req.body,
+              writeFn: () => phase1Db.runTransaction(async (tx) => {
+                const limitPlan = await phase1Store.prepareBulkServiceDailyLimitMove({
+                  tx,
+                  db: phase1Db,
+                  sourceDate,
+                  targetDate,
+                  items: serviceDeltas,
+                  baselineSourceCounts,
+                  baselineTargetCounts,
+                  forceOverride
+                });
+                limitPlan.commit();
+              })
+            });
+            for (let i = 0; i < sortedEligible.length; i += 400) {
+              const chunk = sortedEligible.slice(i, i + 400);
+              const batch = phase1Db.batch();
+              for (const rec of chunk) {
+                const ref = phase1Db.collection("appointments").doc(sanitizeKey(rec.appointmentId));
+                batch.set(ref, stripUndefinedDeep(rec));
+              }
+              await batch.commit();
+            }
+          }
+        }
+      } catch (err) {
+        for (const snap of prevSnapshots) {
+          const idx = erp.appointments.findIndex((a) => a.appointmentId === snap.appointmentId);
+          if (idx >= 0) erp.appointments[idx] = snap;
+        }
+        const status = err instanceof SlotCapacityConflictError ? err.statusCode : err instanceof FirestorePersistenceError ? err.statusCode : 503;
+        const message2 = err instanceof Error ? err.message : "Unable to commit bulk reschedule transaction. No appointments were changed.";
+        return { errorStatus: status, errorMessage: message2 };
+      }
+      onPersistRuntime?.();
+      const notifications = sortedEligible.map(
+        (rec) => buildBulkRescheduleNotification({
+          appointmentId: rec.appointmentId,
+          customerName: rec.customerName,
+          mobile: rec.mobile,
+          serviceName: rec.serviceName,
+          tokenNumber: rec.tokenNumber,
+          slotStartTime: rec.slotStartTime,
+          slotLabel: rec.slotEndTime ? `${formatSlotRange12h(rec.slotStartTime, rec.slotEndTime)} IST` : `${formatTime12h(rec.slotStartTime)} IST`,
+          previousDate: sourceDate,
+          newDate: targetDate,
+          reason
+        })
+      );
+      const sourceDateDisplay = formatDateDdMmYyyy(sourceDate);
+      const targetDateDisplay = formatDateDdMmYyyy(targetDate);
+      const summaryLines = [
+        `MUN COMPUTER \u2014 Bulk Reschedule Notice (${sourceDateDisplay} -> ${targetDateDisplay})`,
+        `Reason: ${reason}`,
+        `Total Shifted: ${notifications.length}`,
+        "",
+        ...notifications.map(
+          (n, idx) => `${idx + 1}. ${n.customerName} (${n.mobile}) | ${n.appointmentId} | Token ${n.tokenNumber} | ${n.serviceName} | ${n.slotLabel}`
+        )
+      ];
+      const data = {
+        sourceDate,
+        targetDate,
+        sourceDateDisplay,
+        targetDateDisplay,
+        reason,
+        forceOverride,
+        movedCount: sortedEligible.length,
+        skippedInactiveCount: preview.skippedInactiveCount,
+        serviceBreakdown: preview.serviceBreakdown,
+        notifications,
+        summaryText: summaryLines.join("\n")
+      };
+      return { data };
+    });
+    if ("errorStatus" in atomicResult && atomicResult.errorStatus) {
+      return res.status(atomicResult.errorStatus).json({
+        success: false,
+        message: atomicResult.errorMessage,
+        ...atomicResult.extraData ? { data: atomicResult.extraData } : {}
+      });
+    }
+    return ok4(
+      res,
+      atomicResult.data,
+      `Rescheduled ${atomicResult.data.movedCount} appointment(s) from ${atomicResult.data.sourceDateDisplay} to ${atomicResult.data.targetDateDisplay}.`
+    );
+  });
   app.get("/api/appointments/blackouts", requireAuth, async (req, res) => {
     const actor = req.authUser;
     if (!securityStore.hasPermission(actor, "appointments", "VIEW") && !securityStore.hasPermission(actor, "settings", "VIEW")) {
@@ -95509,18 +96366,30 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
     if (actor.role !== "ADMIN" && !securityStore.hasPermission(actor, "settings", "EDIT") && !securityStore.hasPermission(actor, "appointments", "APPROVE")) {
       return fail4(res, "Forbidden: Only Admin or authorized managers can add blackout rules.", 403);
     }
-    const rawDate = sanitizeText(String(req.body?.date || "")).trim();
-    if (isValidIsoDate(rawDate)) {
-      await refreshBlackoutsForDate(rawDate);
+    if (!req.body || typeof req.body !== "object" || Array.isArray(req.body)) {
+      return fail4(res, "Invalid request payload. Expected a JSON object.", 400);
     }
+    const rawDate = sanitizeText(String(req.body.date || "")).trim();
+    if (!isValidIsoDate(rawDate)) {
+      return fail4(res, "Please select a valid date (YYYY-MM-DD).", 400);
+    }
+    const parsedBlockType = normalizeBlackoutBlockType(req.body.blockType);
+    if (!parsedBlockType) {
+      return fail4(
+        res,
+        'Invalid blockType. Use "FULL_DAY", "TIME_RANGE", or "PARTIAL_DAY".',
+        400
+      );
+    }
+    await refreshBlackoutsForDate(rawDate);
     const todayIst = getTodayIstDate(/* @__PURE__ */ new Date());
     const validation = validateAppointmentBlackoutInput(
       {
         date: rawDate,
-        blockType: req.body?.blockType === "FULL_DAY" ? "FULL_DAY" : "PARTIAL_DAY",
-        startTime: typeof req.body?.startTime === "string" ? req.body.startTime : void 0,
-        endTime: typeof req.body?.endTime === "string" ? req.body.endTime : void 0,
-        reason: typeof req.body?.reason === "string" ? sanitizeText(req.body.reason) : void 0
+        blockType: parsedBlockType,
+        startTime: typeof req.body.startTime === "string" ? req.body.startTime : void 0,
+        endTime: typeof req.body.endTime === "string" ? req.body.endTime : void 0,
+        reason: typeof req.body.reason === "string" ? sanitizeText(req.body.reason) : void 0
       },
       todayIst,
       erp.appointmentBlackouts || []
@@ -95584,6 +96453,9 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
     const cleanId = sanitizeText(String(req.params.id || "")).trim();
     if (!cleanId) {
       return fail4(res, "Blackout rule ID is required.", 400);
+    }
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(cleanId)) {
+      return fail4(res, "Invalid blackout rule ID format.", 400);
     }
     const existing = (erp.appointmentBlackouts || []).find((b) => b.id === cleanId);
     const prevList = erp.appointmentBlackouts;
@@ -96014,6 +96886,11 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
       );
     }, 0) : 1;
     await refreshBlackoutsForDate(requestedDate);
+    const serviceLimitSummary = await evaluateServiceDailyLimitsForDate(
+      requestedDate,
+      requestedServiceIds,
+      excludeAppointmentId
+    );
     const slotInfo = generateSlotsForDate(
       erp,
       requestedDate,
@@ -96059,7 +96936,10 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
     const allowPastSlotOverride = actor.role !== "CUSTOMER";
     return ok4(res, {
       ...slotInfo,
-      availableSlotsCount,
+      serviceDailyLimits: serviceLimitSummary.limits,
+      serviceDailyLimitBlocked: serviceLimitSummary.isBlocked,
+      blockedServiceLimit: serviceLimitSummary.blockedServiceLimit,
+      availableSlotsCount: serviceLimitSummary.isBlocked ? 0 : availableSlotsCount,
       pastSlotsCount,
       allowPastSlotOverride,
       requiredDurationMinutes: totalDurationMinutes,
@@ -96408,6 +97288,24 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
           };
         }
       }
+      const requestedLimitInputs = getServiceLimitInputs(resolvedServices.map((s2) => s2.serviceId));
+      const requestedLimitIds = requestedLimitInputs.map((s2) => s2.serviceId);
+      if (!capacityOverride) {
+        const preCheckLimits = await evaluateServiceDailyLimitsForDate(
+          appointmentDate,
+          requestedLimitIds
+        );
+        if (preCheckLimits.isBlocked) {
+          return {
+            errorStatus: 409,
+            errorMessage: DAILY_LIMIT_REACHED_MESSAGE
+          };
+        }
+      }
+      const baselineServiceCounts = buildServiceBaselineCountsMap(
+        appointmentDate,
+        requestedLimitIds
+      );
       const prefix = p3.globalConfig.prefixes.APPOINTMENT || "MAP";
       const prevDocSeq = structuredClone(p3.docSequence.exportState());
       let formattedAppointmentId;
@@ -96570,6 +97468,14 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
             label: `appointments/${record2.appointmentId}`,
             rawBody: req.body,
             writeFn: () => phase1Db.runTransaction(async (tx) => {
+              const dailyLimitPlan = await phase1Store.prepareServiceDailyLimitReserve({
+                tx,
+                db: phase1Db,
+                date: appointmentDate,
+                services: requestedLimitInputs,
+                baselineCountsByServiceId: baselineServiceCounts,
+                bypassLimit: capacityOverride
+              });
               await phase1Store.reserveSlotInTransaction({
                 tx,
                 db: phase1Db,
@@ -96584,6 +97490,7 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
                 slotAllocations,
                 baselineSlotUnitsMap
               });
+              dailyLimitPlan.commit();
               tx.set(
                 phase1Db.collection("appointments").doc(safeAppId),
                 stripUndefinedDeep(record2)
@@ -96938,6 +97845,30 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
           };
         }
       }
+      const editOldServiceIds = existingServiceIds.slice();
+      const editNewLimitInputs = getServiceLimitInputs(resolvedNextServices.map((s2) => s2.serviceId));
+      const editNewServiceIds = editNewLimitInputs.map((s2) => s2.serviceId);
+      const editDailyLimitRelevant = wasActive && (dateChanged || servicesChanged);
+      const editAddedServiceIds = editDailyLimitRelevant ? editNewServiceIds.filter((id) => dateChanged || !editOldServiceIds.includes(id)) : [];
+      if (editAddedServiceIds.length > 0 && !capacityOverride) {
+        const preCheckLimits = await evaluateServiceDailyLimitsForDate(
+          nextDate,
+          editAddedServiceIds,
+          record2.appointmentId
+        );
+        if (preCheckLimits.isBlocked) {
+          return {
+            errorStatus: 409,
+            errorMessage: DAILY_LIMIT_REACHED_MESSAGE
+          };
+        }
+      }
+      const editBaselineOldServiceCounts = buildServiceBaselineCountsMap(oldDate, editOldServiceIds);
+      const editBaselineNewServiceCounts = buildServiceBaselineCountsMap(
+        nextDate,
+        editNewServiceIds,
+        record2.appointmentId
+      );
       const nextExistingCustomerId = req.body?.existingCustomerId !== void 0 ? sanitizeText(String(req.body.existingCustomerId || "")) : record2.existingCustomerId || "";
       const nextReferenceNumber = req.body?.referenceNumber !== void 0 ? sanitizeText(String(req.body.referenceNumber || "")) : record2.referenceNumber || "";
       const matchedCustomer = resolveLinkedCustomer(erp, {
@@ -97078,7 +98009,7 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
       }
       const phase1Db = getPhase1Firestore();
       try {
-        if (phase1Db && allocationChanged && wasActive) {
+        if (phase1Db && wasActive && (allocationChanged || editDailyLimitRelevant)) {
           const safeAppId = sanitizeKey(record2.appointmentId);
           await runCoordinatorProtectedDirectWrite({
             collection: "appointments",
@@ -97086,27 +98017,42 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
             label: `appointments/${record2.appointmentId}`,
             rawBody: req.body,
             writeFn: () => phase1Db.runTransaction(async (tx) => {
-              await phase1Store.moveSlotInTransaction({
+              const dailyLimitPlan = editDailyLimitRelevant ? await phase1Store.prepareServiceDailyLimitMove({
                 tx,
                 db: phase1Db,
                 oldDate,
-                oldSlotStartTime: oldSlotStart,
-                oldUnits,
+                oldServiceIds: editOldServiceIds,
                 newDate: nextDate,
-                newSlotStartTime: nextSlotStart,
-                newUnits: nextTotalUnits,
-                newSlotMaxCapacity: moveSlotMaxCap,
-                newDayMaxCapacity: moveDayMaxCap,
-                capacityOverride,
-                baselineNewSlotUnits,
-                baselineNewDayUnits,
-                baselineOldSlotUnits,
-                baselineOldDayUnits,
-                oldSlotAllocations,
-                newSlotAllocations,
-                baselineOldSlotUnitsMap,
-                baselineNewSlotUnitsMap
-              });
+                newServices: editNewLimitInputs,
+                baselineOldCounts: editBaselineOldServiceCounts,
+                baselineNewCounts: editBaselineNewServiceCounts,
+                bypassLimit: capacityOverride
+              }) : { commit: () => {
+              } };
+              if (allocationChanged) {
+                await phase1Store.moveSlotInTransaction({
+                  tx,
+                  db: phase1Db,
+                  oldDate,
+                  oldSlotStartTime: oldSlotStart,
+                  oldUnits,
+                  newDate: nextDate,
+                  newSlotStartTime: nextSlotStart,
+                  newUnits: nextTotalUnits,
+                  newSlotMaxCapacity: moveSlotMaxCap,
+                  newDayMaxCapacity: moveDayMaxCap,
+                  capacityOverride,
+                  baselineNewSlotUnits,
+                  baselineNewDayUnits,
+                  baselineOldSlotUnits,
+                  baselineOldDayUnits,
+                  oldSlotAllocations,
+                  newSlotAllocations,
+                  baselineOldSlotUnitsMap,
+                  baselineNewSlotUnitsMap
+                });
+              }
+              dailyLimitPlan.commit();
               tx.set(
                 phase1Db.collection("appointments").doc(safeAppId),
                 stripUndefinedDeep(record2)
@@ -97283,6 +98229,30 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
           })
         };
       }
+      const reschServiceIds = getAppointmentServiceIds(record2);
+      const reschLimitInputs = getServiceLimitInputs(reschServiceIds);
+      if ((!sameDayMove || !wasActive) && !capacityOverride) {
+        const preCheckLimits = await evaluateServiceDailyLimitsForDate(
+          newDate,
+          reschServiceIds,
+          record2.appointmentId
+        );
+        if (preCheckLimits.isBlocked) {
+          return {
+            errorStatus: 409,
+            errorMessage: DAILY_LIMIT_REACHED_MESSAGE
+          };
+        }
+      }
+      const reschBaselineOldServiceCounts = buildServiceBaselineCountsMap(
+        record2.appointmentDate,
+        reschServiceIds
+      );
+      const reschBaselineNewServiceCounts = buildServiceBaselineCountsMap(
+        newDate,
+        reschServiceIds,
+        record2.appointmentId
+      );
       const prevAuditSnapshot = buildAuditSnapshot(record2);
       const prevDateVal = record2.appointmentDate;
       const prevSlotVal = record2.slotStartTime;
@@ -97353,6 +98323,24 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
             label: `appointments/${record2.appointmentId}`,
             rawBody: req.body,
             writeFn: () => phase1Db.runTransaction(async (tx) => {
+              const dailyLimitPlan = wasActive ? await phase1Store.prepareServiceDailyLimitMove({
+                tx,
+                db: phase1Db,
+                oldDate: prevDate,
+                oldServiceIds: reschServiceIds,
+                newDate,
+                newServices: reschLimitInputs,
+                baselineOldCounts: reschBaselineOldServiceCounts,
+                baselineNewCounts: reschBaselineNewServiceCounts,
+                bypassLimit: capacityOverride
+              }) : await phase1Store.prepareServiceDailyLimitReserve({
+                tx,
+                db: phase1Db,
+                date: newDate,
+                services: reschLimitInputs,
+                baselineCountsByServiceId: reschBaselineNewServiceCounts,
+                bypassLimit: capacityOverride
+              });
               if (wasActive) {
                 await phase1Store.moveSlotInTransaction({
                   tx,
@@ -97391,6 +98379,7 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
                   baselineSlotUnitsMap: baselineNewSlotUnitsMap
                 });
               }
+              dailyLimitPlan.commit();
               tx.set(
                 phase1Db.collection("appointments").doc(safeAppId),
                 stripUndefinedDeep(record2)
@@ -97554,6 +98543,12 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
       const baselineDayUnits = getActiveUnitsForDay(record2.appointmentDate);
       const slotMaxCap = Math.max(1, Number(erp.appointmentSettings.maxCustomersPerSlot || 2));
       const dayMaxCap = Math.max(1, Number(erp.appointmentSettings.dailyCapacity || 30));
+      const statusServiceIds = getAppointmentServiceIds(record2);
+      const statusLimitInputs = getServiceLimitInputs(statusServiceIds);
+      const statusBaselineServiceCounts = buildServiceBaselineCountsMap(
+        record2.appointmentDate,
+        statusServiceIds
+      );
       const nowIso = (/* @__PURE__ */ new Date()).toISOString();
       record2.status = targetStatus;
       if (targetStatus === "Cancelled") {
@@ -97580,6 +98575,20 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
             label: `appointments/${record2.appointmentId}`,
             rawBody: req.body,
             writeFn: () => phase1Db.runTransaction(async (tx) => {
+              const dailyLimitPlan = wasActive && !nextActive ? await phase1Store.prepareServiceDailyLimitRelease({
+                tx,
+                db: phase1Db,
+                date: record2.appointmentDate,
+                serviceIds: statusServiceIds,
+                baselineCountsByServiceId: statusBaselineServiceCounts
+              }) : await phase1Store.prepareServiceDailyLimitReserve({
+                tx,
+                db: phase1Db,
+                date: record2.appointmentDate,
+                services: statusLimitInputs,
+                baselineCountsByServiceId: statusBaselineServiceCounts,
+                bypassLimit: true
+              });
               if (wasActive && !nextActive) {
                 await phase1Store.releaseSlotInTransaction({
                   tx,
@@ -97610,6 +98619,7 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
                   baselineSlotUnitsMap
                 });
               }
+              dailyLimitPlan.commit();
               tx.set(
                 phase1Db.collection("appointments").doc(safeAppId),
                 stripUndefinedDeep(record2)
@@ -98160,6 +99170,22 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
           errorMessage: `Duplicate booking prevented: You already have an active appointment (${duplicateBooking.appointmentId} \xB7 Token ${duplicateBooking.tokenNumber}) for ${service.name} on ${formatDateDdMmYyyy(appointmentDate)}.`
         };
       }
+      const portalLimitInputs = getServiceLimitInputs([service.serviceId]);
+      const portalLimitIds = portalLimitInputs.map((s2) => s2.serviceId);
+      const portalPreCheckLimits = await evaluateServiceDailyLimitsForDate(
+        appointmentDate,
+        portalLimitIds
+      );
+      if (portalPreCheckLimits.isBlocked) {
+        return {
+          errorStatus: 409,
+          errorMessage: DAILY_LIMIT_REACHED_MESSAGE
+        };
+      }
+      const portalBaselineServiceCounts = buildServiceBaselineCountsMap(
+        appointmentDate,
+        portalLimitIds
+      );
       const prefix = p3.globalConfig.prefixes.APPOINTMENT || "MAP";
       const prevDocSeq = structuredClone(p3.docSequence.exportState());
       let formattedAppointmentId;
@@ -98268,6 +99294,14 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
             label: `appointments/${record2.appointmentId}`,
             rawBody: req.body,
             writeFn: () => phase1Db.runTransaction(async (tx) => {
+              const dailyLimitPlan = await phase1Store.prepareServiceDailyLimitReserve({
+                tx,
+                db: phase1Db,
+                date: appointmentDate,
+                services: portalLimitInputs,
+                baselineCountsByServiceId: portalBaselineServiceCounts,
+                bypassLimit: false
+              });
               await phase1Store.reserveSlotInTransaction({
                 tx,
                 db: phase1Db,
@@ -98279,6 +99313,7 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
                 baselineSlotUnits,
                 baselineDayUnits
               });
+              dailyLimitPlan.commit();
               tx.set(
                 phase1Db.collection("appointments").doc(safeAppId),
                 stripUndefinedDeep(record2)
@@ -98415,6 +99450,11 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
       const baselineDayUnits = getActiveUnitsForDay(record2.appointmentDate);
       const slotMaxCap = Math.max(1, Number(erp.appointmentSettings.maxCustomersPerSlot || 2));
       const dayMaxCap = Math.max(1, Number(erp.appointmentSettings.dailyCapacity || 30));
+      const cancelServiceIds = getAppointmentServiceIds(record2);
+      const cancelBaselineServiceCounts = buildServiceBaselineCountsMap(
+        record2.appointmentDate,
+        cancelServiceIds
+      );
       const nowIso = (/* @__PURE__ */ new Date()).toISOString();
       record2.status = "Cancelled";
       record2.cancelReason = reason;
@@ -98439,6 +99479,13 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
             label: `appointments/${record2.appointmentId}`,
             rawBody: req.body,
             writeFn: () => phase1Db.runTransaction(async (tx) => {
+              const dailyLimitPlan = await phase1Store.prepareServiceDailyLimitRelease({
+                tx,
+                db: phase1Db,
+                date: record2.appointmentDate,
+                serviceIds: cancelServiceIds,
+                baselineCountsByServiceId: cancelBaselineServiceCounts
+              });
               await phase1Store.releaseSlotInTransaction({
                 tx,
                 db: phase1Db,
@@ -98452,6 +99499,7 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
                 slotAllocations: cancelSlotAllocations,
                 baselineSlotUnitsMap
               });
+              dailyLimitPlan.commit();
               tx.set(
                 phase1Db.collection("appointments").doc(safeAppId),
                 stripUndefinedDeep(record2)
@@ -98639,6 +99687,30 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
           })
         };
       }
+      const portalReschServiceIds = getAppointmentServiceIds(record2);
+      const portalReschLimitInputs = getServiceLimitInputs(portalReschServiceIds);
+      if (!sameDayMove || !wasActive) {
+        const preCheckLimits = await evaluateServiceDailyLimitsForDate(
+          newDate,
+          portalReschServiceIds,
+          record2.appointmentId
+        );
+        if (preCheckLimits.isBlocked) {
+          return {
+            errorStatus: 409,
+            errorMessage: DAILY_LIMIT_REACHED_MESSAGE
+          };
+        }
+      }
+      const portalReschBaselineOldCounts = buildServiceBaselineCountsMap(
+        record2.appointmentDate,
+        portalReschServiceIds
+      );
+      const portalReschBaselineNewCounts = buildServiceBaselineCountsMap(
+        newDate,
+        portalReschServiceIds,
+        record2.appointmentId
+      );
       const prevAuditSnapshot = buildAuditSnapshot(record2);
       const prevReschDate = record2.rescheduledFromDate;
       const prevReschSlot = record2.rescheduledFromSlot;
@@ -98691,6 +99763,24 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
             label: `appointments/${record2.appointmentId}`,
             rawBody: req.body,
             writeFn: () => phase1Db.runTransaction(async (tx) => {
+              const dailyLimitPlan = wasActive ? await phase1Store.prepareServiceDailyLimitMove({
+                tx,
+                db: phase1Db,
+                oldDate: prevDate,
+                oldServiceIds: portalReschServiceIds,
+                newDate,
+                newServices: portalReschLimitInputs,
+                baselineOldCounts: portalReschBaselineOldCounts,
+                baselineNewCounts: portalReschBaselineNewCounts,
+                bypassLimit: false
+              }) : await phase1Store.prepareServiceDailyLimitReserve({
+                tx,
+                db: phase1Db,
+                date: newDate,
+                services: portalReschLimitInputs,
+                baselineCountsByServiceId: portalReschBaselineNewCounts,
+                bypassLimit: false
+              });
               if (wasActive) {
                 await phase1Store.moveSlotInTransaction({
                   tx,
@@ -98727,6 +99817,7 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
                   baselineSlotUnitsMap: baselineNewSlotUnitsMap
                 });
               }
+              dailyLimitPlan.commit();
               tx.set(
                 phase1Db.collection("appointments").doc(safeAppId),
                 stripUndefinedDeep(record2)
@@ -125533,6 +126624,8 @@ var UnifiedServicesStore = class {
       cscServiceCode: linkedCsc?.code,
       displayOrder: svc.displayOrder ?? 9999,
       appointmentBookingEnabled: perSvc ? perSvc.bookingEnabled : true,
+      isDailyLimitEnabled: Boolean(svc.isDailyLimitEnabled),
+      dailyBookingLimit: typeof svc.dailyBookingLimit === "number" && svc.dailyBookingLimit > 0 ? Math.floor(svc.dailyBookingLimit) : null,
       updatedAt: svc.updatedAt
     };
     if (options?.includeInternalCost) {

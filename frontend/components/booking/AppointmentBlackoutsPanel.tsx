@@ -9,6 +9,7 @@ import {
 import {
   addBlackout,
   deleteBlackout,
+  formatBlackoutApiError,
   getUpcomingBlackouts,
 } from '../../services/appointmentBlackoutFirestore';
 import { formatAppointmentDateDDMMYYYY, getTodayIsoIST } from '../../services/formatters';
@@ -35,6 +36,7 @@ export const AppointmentBlackoutsPanel: React.FC<AppointmentBlackoutsPanelProps>
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
 
   const [date, setDate] = useState<string>(todayIst);
@@ -45,11 +47,13 @@ export const AppointmentBlackoutsPanel: React.FC<AppointmentBlackoutsPanelProps>
 
   const loadBlackouts = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const rows = await getUpcomingBlackouts(getTodayIsoIST());
       setBlackouts(rows);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Unable to load blocked dates.';
+      const msg = formatBlackoutApiError(err, 'load');
+      setLoadError(msg);
       onShowToast?.('error', 'Load Failed', msg);
     } finally {
       setLoading(false);
@@ -97,7 +101,7 @@ export const AppointmentBlackoutsPanel: React.FC<AppointmentBlackoutsPanelProps>
         `${formatAppointmentDateDDMMYYYY(created.date)} — ${formatBlackoutTimeRangeDisplay(created)}`
       );
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Failed to save block rule.';
+      const msg = formatBlackoutApiError(err, 'create');
       setFormError(msg);
       onShowToast?.('error', 'Add Rule Failed', msg);
     } finally {
@@ -117,7 +121,8 @@ export const AppointmentBlackoutsPanel: React.FC<AppointmentBlackoutsPanelProps>
         `${formatAppointmentDateDDMMYYYY(item.date)} is updated.`
       );
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Failed to delete block rule.';
+      const msg = formatBlackoutApiError(err, 'delete');
+      setFormError(msg);
       onShowToast?.('error', 'Delete Failed', msg);
     } finally {
       setDeletingId(null);
@@ -272,6 +277,11 @@ export const AppointmentBlackoutsPanel: React.FC<AppointmentBlackoutsPanelProps>
         {loading ? (
           <div className="px-4 py-6 text-center text-xs text-slate-500">
             Loading upcoming blocked dates...
+          </div>
+        ) : loadError ? (
+          <div className="px-4 py-5 flex items-start gap-2 text-xs text-red-800 dark:text-red-300 bg-red-50/70 dark:bg-red-950/20">
+            <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+            <span>{loadError}</span>
           </div>
         ) : blackouts.length === 0 ? (
           <div className="px-4 py-6 text-center text-xs text-slate-500 dark:text-slate-400">

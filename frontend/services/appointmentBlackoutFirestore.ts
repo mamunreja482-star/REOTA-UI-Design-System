@@ -16,9 +16,10 @@ import {
   type AppointmentBlackout,
   type CreateAppointmentBlackoutInput,
 } from '../../shared/appointmentHelpers';
+import { resolveApiUrl } from './authTokenStorage';
 import { auth, db, isFirebaseConfigured } from './firebase';
 import { getTodayIsoIST } from './formatters';
-import { securityRequest } from './securityApi';
+import { SecurityApiError, securityRequest } from './securityApi';
 
 export type { AppointmentBlackout, CreateAppointmentBlackoutInput };
 
@@ -117,6 +118,63 @@ function isPermissionDeniedError(err: unknown): boolean {
   );
 }
 
+export function formatBlackoutApiError(
+  err: unknown,
+  action: 'load' | 'create' | 'delete' = 'create'
+): string {
+  const status = err instanceof SecurityApiError ? err.status : undefined;
+  const rawMessage = err instanceof Error ? err.message : String(err || '').trim();
+  const lower = rawMessage.toLowerCase();
+
+  if (status === 404 || lower.includes('api endpoint not found')) {
+    return (
+      'Blackout rule API endpoint (/api/appointments/blackouts) was not found on the server. ' +
+      'Please redeploy the backend API (Cloud Functions / server) so the latest booking blackout routes are active. | ' +
+      'সার্ভারে ব্লক রুল API (/api/appointments/blackouts) পাওয়া যায়নি। দয়া করে ব্যাকএন্ড API পুনরায় ডিপ্লয় করুন।'
+    );
+  }
+  if (status === 401) {
+    return (
+      'Your session has expired. Please sign in again to manage blocked dates. | ' +
+      'আপনার সেশন শেষ হয়ে গেছে। ব্লক করা তারিখ পরিবর্তন করতে অনুগ্রহ করে আবার লগইন করুন।'
+    );
+  }
+  if (status === 403) {
+    return (
+      'Only Admin or authorized managers can modify blackout rules. | ' +
+      'শুধুমাত্র অ্যাডমিন বা অনুমোদিত ম্যানেজার ব্লক রুল যোগ বা মুছে ফেলতে পারবেন।'
+    );
+  }
+  if (status === 409 || lower.includes('overlapping') || lower.includes('duplicate')) {
+    return (
+      `${rawMessage || 'A duplicate or overlapping block rule already exists for this date/time.'} | ` +
+      'এই তারিখ বা সময়ের সাথে আগের একটি ব্লক রুল মিলে যাচ্ছে বা ওভারল্যাপ করছে।'
+    );
+  }
+  if (status === 400) {
+    return (
+      `${rawMessage || 'Invalid blackout rule input. Please check the date and IST time range.'} | ` +
+      'ব্লক রুলের তথ্য সঠিক নয়। অনুগ্রহ করে তারিখ ও IST সময়সীমা যাচাই করুন।'
+    );
+  }
+  if (status === 503 || lower.includes('auth_persistence_unavailable') || lower.includes('firestore')) {
+    return (
+      `${rawMessage || 'Database service is temporarily unavailable.'} | ` +
+      'ডাটাবেস সার্ভিস সাময়িকভাবে পাওয়া যাচ্ছে না। কিছুক্ষণ পরে আবার চেষ্টা করুন।'
+    );
+  }
+  if (rawMessage) {
+    return rawMessage;
+  }
+  if (action === 'load') {
+    return 'Unable to load blocked dates. | ব্লক করা তারিখের তালিকা লোড করা যায়নি।';
+  }
+  if (action === 'delete') {
+    return 'Failed to delete block rule. | ব্লক রুল মুছে ফেলা যায়নি।';
+  }
+  return 'Failed to save block rule. | ব্লক রুল সংরক্ষণ করা যায়নি।';
+}
+
 export const appointmentBlackoutApi = {
   listUpcoming: (fromDate?: string) => {
     const qs = new URLSearchParams();
@@ -144,7 +202,7 @@ export const appointmentBlackoutApi = {
     const cleanDate = String(date || '').trim();
     if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) return [];
     const res = await fetch(
-      `/api/public/appointments/blackouts?date=${encodeURIComponent(cleanDate)}`,
+      resolveApiUrl(`/api/public/appointments/blackouts?date=${encodeURIComponent(cleanDate)}`),
       { cache: 'no-store' }
     );
     const json = (await res.json().catch(() => null)) as {
@@ -238,7 +296,12 @@ export async function addBlackout(
   const normalized = validation.normalized;
 
   // Authoritative server route persists to Admin Firestore + runtime slot generator atomically.
-  const apiRes = await appointmentBlackoutApi.create(normalized);
+  let apiRes: Awaited<ReturnType<typeof appointmentBlackoutApi.create>>;
+  try {
+    apiRes = await appointmentBlackoutApi.create(normalized);
+  } catch (apiErr) {
+    throw new Error(formatBlackoutApiError(apiErr, 'create'));
+  }
   if (apiRes.data) {
     return apiRes.data;
   }
@@ -290,7 +353,7 @@ export async function deleteBlackout(id: string): Promise<void> {
     return;
   } catch (apiErr) {
     if (!isFirebaseConfigured() || !db || !auth?.currentUser) {
-      throw apiErr;
+      throw new Error(formatBlackoutApiError(apiErr, 'delete'));
     }
     const path = `${APPOINTMENT_BLACKOUTS_COLLECTION}/${cleanId}`;
     try {

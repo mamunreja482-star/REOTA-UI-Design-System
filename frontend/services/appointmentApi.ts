@@ -10,8 +10,20 @@ import {
 import type {
   AppointmentServiceItem,
   AppointmentServiceItemStatus,
+  BulkRescheduleMessageItem,
+  BulkReschedulePreviewResponse,
+  BulkRescheduleResultResponse,
+  BulkRescheduleServiceBreakdownItem,
+  ServiceDailyLimitStatus,
   SlotCapMode,
 } from '../../shared/appointmentHelpers';
+
+export type {
+  BulkRescheduleMessageItem,
+  BulkReschedulePreviewResponse,
+  BulkRescheduleResultResponse,
+  BulkRescheduleServiceBreakdownItem,
+};
 import { apiRequest } from './apiClient';
 import { resolveApiUrl } from './authTokenStorage';
 import { buildApiHeaders, extractApiErrorDetails } from './httpHeaders';
@@ -254,6 +266,8 @@ export interface PublicAppointmentServiceItem {
   capacityUnits?: number;
   appointmentBookingEnabled?: boolean;
   appointmentSettings?: ServiceAppointmentSetting | null;
+  isDailyLimitEnabled?: boolean;
+  dailyBookingLimit?: number | null;
 }
 
 export interface PublicAppointmentConfig {
@@ -352,6 +366,9 @@ export interface AppointmentSlotsResponse {
   minAdvanceBookingMinutes?: number;
   nextAvailableWorkingDate?: string | null;
   nextAvailableSlot?: string | null;
+  serviceDailyLimits?: ServiceDailyLimitStatus[];
+  serviceDailyLimitBlocked?: boolean;
+  blockedServiceLimit?: ServiceDailyLimitStatus | null;
   slots: AppointmentSlotInfo[];
 }
 
@@ -944,6 +961,23 @@ export const appointmentApi = {
       slip: AppointmentConfirmationSlip;
     }>(`/api/appointments/${encodeURIComponent(appointmentId)}/reschedule`, {
       method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  previewBulkReschedule: (payload: { sourceDate: string; targetDate: string }) =>
+    apiRequest<BulkReschedulePreviewResponse>('/api/appointments/bulk-reschedule/preview', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  executeBulkReschedule: (payload: {
+    sourceDate: string;
+    targetDate: string;
+    reason?: string;
+    forceOverride?: boolean;
+  }) =>
+    apiRequest<BulkRescheduleResultResponse>('/api/appointments/bulk-reschedule', {
+      method: 'POST',
       body: JSON.stringify(payload),
     }),
 

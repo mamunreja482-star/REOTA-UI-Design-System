@@ -1142,6 +1142,29 @@ export function validateAppointmentSlotSelection(params: {
 export const APPOINTMENT_BLACKOUTS_COLLECTION = 'appointment_blackouts';
 
 export type AppointmentBlackoutBlockType = 'FULL_DAY' | 'PARTIAL_DAY';
+export type AppointmentBlackoutBlockTypeInput = AppointmentBlackoutBlockType | 'TIME_RANGE';
+
+export function isValidCalendarIsoDate(dateStr: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return false;
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const check = new Date(Date.UTC(y, m - 1, d));
+  return (
+    check.getUTCFullYear() === y &&
+    check.getUTCMonth() === m - 1 &&
+    check.getUTCDate() === d
+  );
+}
+
+/**
+ * Normalizes API/UI blackout block types to the canonical stored enum.
+ * Accepts "TIME_RANGE" as an alias for "PARTIAL_DAY" and returns null for invalid values.
+ */
+export function normalizeBlackoutBlockType(raw: unknown): AppointmentBlackoutBlockType | null {
+  const normalized = String(raw || '').trim().toUpperCase();
+  if (normalized === 'FULL_DAY') return 'FULL_DAY';
+  if (normalized === 'PARTIAL_DAY' || normalized === 'TIME_RANGE') return 'PARTIAL_DAY';
+  return null;
+}
 
 export interface AppointmentBlackout {
   id: string;
@@ -1163,7 +1186,7 @@ export interface AppointmentBlackout {
 
 export interface CreateAppointmentBlackoutInput {
   date: string;
-  blockType: AppointmentBlackoutBlockType;
+  blockType: AppointmentBlackoutBlockTypeInput;
   startTime?: string;
   endTime?: string;
   reason?: string;
@@ -1271,17 +1294,29 @@ export function validateAppointmentBlackoutInput(
   input: CreateAppointmentBlackoutInput,
   todayIst: string,
   existingBlackouts: AppointmentBlackout[] = []
-): { ok: true; normalized: CreateAppointmentBlackoutInput } | { ok: false; message: string } {
+):
+  | {
+      ok: true;
+      normalized: Omit<CreateAppointmentBlackoutInput, 'blockType'> & {
+        blockType: AppointmentBlackoutBlockType;
+      };
+    }
+  | { ok: false; message: string } {
   const date = String(input.date || '').trim();
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+  if (!isValidCalendarIsoDate(date)) {
     return { ok: false, message: 'Please select a valid date (YYYY-MM-DD).' };
   }
   if (todayIst && date < todayIst) {
     return { ok: false, message: 'Cannot add a block rule for a past date.' };
   }
 
-  const blockType: AppointmentBlackoutBlockType =
-    input.blockType === 'FULL_DAY' ? 'FULL_DAY' : 'PARTIAL_DAY';
+  const blockType = normalizeBlackoutBlockType(input.blockType);
+  if (!blockType) {
+    return {
+      ok: false,
+      message: 'Invalid block type. Use "FULL_DAY", "TIME_RANGE", or "PARTIAL_DAY".',
+    };
+  }
   const reason = String(input.reason || '').trim().slice(0, 200);
 
   let startTime: string | undefined;
@@ -1304,7 +1339,9 @@ export function validateAppointmentBlackoutInput(
     endTime = normEnd;
   }
 
-  const normalized: CreateAppointmentBlackoutInput = {
+  const normalized: Omit<CreateAppointmentBlackoutInput, 'blockType'> & {
+    blockType: AppointmentBlackoutBlockType;
+  } = {
     date,
     blockType,
     ...(blockType === 'PARTIAL_DAY' ? { startTime, endTime } : {}),
@@ -1401,6 +1438,223 @@ export function filterSlotsWithBlackouts<
   };
 }
 
+// ---------------------------------------------------------------------------
+// Per-Service Daily Booking Limit (Atomic Counter: daily_service_counts)
+// ---------------------------------------------------------------------------
 
+export const DAILY_SERVICE_COUNTS_COLLECTION = 'daily_service_counts';
+export const DAILY_LIMIT_REACHED_MESSAGE =
+  'Daily booking limit reached for this service on this date.';
 
+export interface DailyServiceCountDoc {
+  date: string;
+  serviceId: string;
+  count: number;
+  updatedAt?: string;
+}
 
+export interface ServiceDailyLimitConfig {
+  isDailyLimitEnabled: boolean;
+  dailyBookingLimit: number | null;
+}
+
+export interface ServiceDailyLimitStatus {
+  serviceId: string;
+  serviceName: string;
+  date: string;
+  isDailyLimitEnabled: boolean;
+  isLimitActive: boolean;
+  dailyBookingLimit: number | null;
+  bookedCount: number;
+  remaining: number | null;
+  isFull: boolean;
+  isLow: boolean;
+}
+
+/**
+ * Builds the canonical Firestore document ID for `daily_service_counts`:
+ * `${bookingDate}_${serviceId}` (sanitizing path separators if present).
+ */
+export function buildDailyServiceCountDocId(bookingDate: string, serviceId: string): string {
+  const cleanDate = String(bookingDate || '').trim();
+  const cleanSvc = String(serviceId || '').trim().replace(/[\/\s]+/g, '_');
+  return `${cleanDate}_${cleanSvc}`;
+}
+
+/**
+ * Normalizes a service's daily limit settings.
+ * `null` or `0` means Unlimited even if the toggle is switched on.
+ */
+export function normalizeServiceDailyLimitConfig(
+  rawEnabled: unknown,
+  rawLimit: unknown
+): ServiceDailyLimitConfig {
+  const isDailyLimitEnabled = Boolean(rawEnabled);
+  if (rawLimit === null || rawLimit === undefined || String(rawLimit).trim() === '') {
+    return { isDailyLimitEnabled, dailyBookingLimit: null };
+  }
+  const num = Number(rawLimit);
+  if (!Number.isFinite(num) || num <= 0) {
+    return { isDailyLimitEnabled, dailyBookingLimit: null };
+  }
+  return {
+    isDailyLimitEnabled,
+    dailyBookingLimit: Math.max(1, Math.floor(num)),
+  };
+}
+
+/**
+ * Evaluates a service's remaining daily booking quota for a specific IST date.
+ */
+export function evaluateServiceDailyLimit(params: {
+  serviceId: string;
+  serviceName?: string;
+  date: string;
+  isDailyLimitEnabled?: boolean;
+  dailyBookingLimit?: number | null;
+  bookedCount: number;
+}): ServiceDailyLimitStatus {
+  const norm = normalizeServiceDailyLimitConfig(
+    params.isDailyLimitEnabled,
+    params.dailyBookingLimit
+  );
+  const bookedCount = Math.max(0, Math.floor(Number(params.bookedCount || 0)));
+  const activeLimit =
+    norm.isDailyLimitEnabled && norm.dailyBookingLimit !== null && norm.dailyBookingLimit > 0
+      ? norm.dailyBookingLimit
+      : null;
+  if (activeLimit === null) {
+    return {
+      serviceId: params.serviceId,
+      serviceName: String(params.serviceName || params.serviceId),
+      date: params.date,
+      isDailyLimitEnabled: norm.isDailyLimitEnabled,
+      isLimitActive: false,
+      dailyBookingLimit: null,
+      bookedCount,
+      remaining: null,
+      isFull: false,
+      isLow: false,
+    };
+  }
+  const remaining = Math.max(0, activeLimit - bookedCount);
+  return {
+    serviceId: params.serviceId,
+    serviceName: String(params.serviceName || params.serviceId),
+    date: params.date,
+    isDailyLimitEnabled: true,
+    isLimitActive: true,
+    dailyBookingLimit: activeLimit,
+    bookedCount,
+    remaining,
+    isFull: remaining === 0,
+    isLow: remaining >= 1 && remaining <= 3,
+  };
+}
+
+export const DEFAULT_BULK_RESCHEDULE_REASON = 'Emergency closure - shifted by Admin';
+
+export interface BulkRescheduleServiceBreakdownItem {
+  serviceId: string;
+  serviceName: string;
+  moveCount: number;
+  targetExistingCount: number;
+  targetProjectedCount: number;
+  isDailyLimitEnabled: boolean;
+  dailyBookingLimit: number | null;
+  wouldExceedLimit: boolean;
+  exceedBy: number;
+}
+
+export interface BulkReschedulePreviewResponse {
+  sourceDate: string;
+  targetDate: string;
+  totalCount: number;
+  skippedInactiveCount: number;
+  appointmentIds: string[];
+  serviceBreakdown: BulkRescheduleServiceBreakdownItem[];
+  conflicts: BulkRescheduleServiceBreakdownItem[];
+  hasConflicts: boolean;
+  targetIsClosed: boolean;
+  targetClosedReason: string | null;
+}
+
+export interface BulkRescheduleMessageItem {
+  appointmentId: string;
+  customerName: string;
+  mobile: string;
+  serviceName: string;
+  tokenNumber: string;
+  slotStartTime: string;
+  slotLabel: string;
+  previousDate: string;
+  newDate: string;
+  previousDateDisplay: string;
+  newDateDisplay: string;
+  messageText: string;
+  whatsappUrl: string;
+  smsUrl: string;
+}
+
+export interface BulkRescheduleResultResponse {
+  sourceDate: string;
+  targetDate: string;
+  sourceDateDisplay: string;
+  targetDateDisplay: string;
+  reason: string;
+  forceOverride: boolean;
+  movedCount: number;
+  skippedInactiveCount: number;
+  serviceBreakdown: BulkRescheduleServiceBreakdownItem[];
+  notifications: BulkRescheduleMessageItem[];
+  summaryText: string;
+}
+
+function formatIsoDateDdMmYyyySafe(iso: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || '').trim());
+  return m ? `${m[3]}/${m[2]}/${m[1]}` : String(iso || '');
+}
+
+/**
+ * Formats a clean customer WhatsApp/SMS notice and safe deep-link URLs for a bulk-rescheduled booking.
+ */
+export function buildBulkRescheduleNotification(params: {
+  appointmentId: string;
+  customerName: string;
+  mobile: string;
+  serviceName: string;
+  tokenNumber: string;
+  slotStartTime: string;
+  slotLabel: string;
+  previousDate: string;
+  newDate: string;
+  reason: string;
+}): BulkRescheduleMessageItem {
+  const previousDateDisplay = formatIsoDateDdMmYyyySafe(params.previousDate);
+  const newDateDisplay = formatIsoDateDdMmYyyySafe(params.newDate);
+  const digits = String(params.mobile || '').replace(/\D/g, '');
+  const clean10 = digits.length >= 10 ? digits.slice(-10) : digits;
+  const cleanName = String(params.customerName || 'Customer').trim();
+  const cleanReason = String(params.reason || DEFAULT_BULK_RESCHEDULE_REASON).trim();
+  const messageText =
+    `Dear ${cleanName}, your MUN COMPUTER appointment (${params.appointmentId}, Token ${params.tokenNumber}) ` +
+    `for ${params.serviceName} scheduled on ${previousDateDisplay} (${params.slotLabel}) has been rescheduled ` +
+    `to ${newDateDisplay} (${params.slotLabel}). Reason: ${cleanReason}. Thank you for your cooperation.`;
+  const encoded = encodeURIComponent(messageText);
+  return {
+    appointmentId: params.appointmentId,
+    customerName: cleanName,
+    mobile: clean10 || params.mobile,
+    serviceName: params.serviceName,
+    tokenNumber: params.tokenNumber,
+    slotStartTime: params.slotStartTime,
+    slotLabel: params.slotLabel,
+    previousDate: params.previousDate,
+    newDate: params.newDate,
+    previousDateDisplay,
+    newDateDisplay,
+    messageText,
+    whatsappUrl: clean10.length === 10 ? `https://wa.me/91${clean10}?text=${encoded}` : '',
+    smsUrl: clean10.length === 10 ? `sms:+91${clean10}?body=${encoded}` : '',
+  };
+}

@@ -7,6 +7,7 @@ import {
   parseUniversalRef,
 } from '../shared/referenceRegistry.js';
 import { Express, Request, Response } from 'express';
+import { normalizeServiceDailyLimitConfig } from '../shared/appointmentHelpers.js';
 import crypto from 'node:crypto';
 import { SecurityStore } from './securityStore.js';
 import { Phase03Store } from './phase03Store.js';
@@ -5650,6 +5651,19 @@ export function registerErpRoutes(
           : 'Unavailable'
     ) as ErpService['availability'];
 
+    if (
+      b.dailyBookingLimit !== undefined &&
+      b.dailyBookingLimit !== null &&
+      String(b.dailyBookingLimit).trim() !== '' &&
+      (!Number.isFinite(Number(b.dailyBookingLimit)) || Number(b.dailyBookingLimit) < 0)
+    ) {
+      return fail(res, 'Max Bookings Per Day must be a valid non-negative integer (0 or blank = Unlimited).', 422);
+    }
+    const dailyLimitCfg = normalizeServiceDailyLimitConfig(
+      b.isDailyLimitEnabled,
+      b.dailyBookingLimit
+    );
+
     const activeCount = erp.services.filter((s) => !s.deletedAt).length;
 
     const created: ErpService = {
@@ -5677,6 +5691,8 @@ export function registerErpRoutes(
         b.displayOrder !== undefined && Number.isFinite(Number(b.displayOrder))
           ? Number(b.displayOrder)
           : activeCount + 1,
+      isDailyLimitEnabled: dailyLimitCfg.isDailyLimitEnabled,
+      dailyBookingLimit: dailyLimitCfg.dailyBookingLimit,
       sla: sanitizeSlaConfig(b.sla),
       requiredDocuments: requiredDocs,
       currentFormVersion: 1,
@@ -5911,6 +5927,26 @@ export function registerErpRoutes(
     }
     if (Array.isArray(b.automationRules)) {
       svc.automationRules = sanitizeAutomationRules(b.automationRules, svc.automationRules);
+    }
+    if (b.isDailyLimitEnabled !== undefined || b.dailyBookingLimit !== undefined) {
+      if (
+        b.dailyBookingLimit !== undefined &&
+        b.dailyBookingLimit !== null &&
+        String(b.dailyBookingLimit).trim() !== '' &&
+        (!Number.isFinite(Number(b.dailyBookingLimit)) || Number(b.dailyBookingLimit) < 0)
+      ) {
+        return fail(
+          res,
+          'Max Bookings Per Day must be a valid non-negative integer (0 or blank = Unlimited).',
+          422
+        );
+      }
+      const nextDailyLimit = normalizeServiceDailyLimitConfig(
+        b.isDailyLimitEnabled !== undefined ? b.isDailyLimitEnabled : svc.isDailyLimitEnabled,
+        b.dailyBookingLimit !== undefined ? b.dailyBookingLimit : svc.dailyBookingLimit
+      );
+      svc.isDailyLimitEnabled = nextDailyLimit.isDailyLimitEnabled;
+      svc.dailyBookingLimit = nextDailyLimit.dailyBookingLimit;
     }
     // serviceCode & serviceId are strictly read-only after generation — never overwritten
     svc.updatedBy = actor.userId;

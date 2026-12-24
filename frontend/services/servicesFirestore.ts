@@ -217,6 +217,13 @@ export function mapFirestoreServiceDoc(
       typeof data.displayOrder === 'number' && Number.isFinite(data.displayOrder)
         ? data.displayOrder
         : undefined,
+    isDailyLimitEnabled: Boolean(data.isDailyLimitEnabled),
+    dailyBookingLimit:
+      typeof data.dailyBookingLimit === 'number' &&
+      Number.isFinite(data.dailyBookingLimit) &&
+      data.dailyBookingLimit > 0
+        ? Math.floor(data.dailyBookingLimit)
+        : null,
     sla: (data.sla as ErpServiceItem['sla']) || {
       processingMode: 'FIXED',
       expectedDays: 3,
