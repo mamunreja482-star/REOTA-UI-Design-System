@@ -5,15 +5,23 @@ import {
   LpgCategory,
   LpgComplaintRecord,
   LpgConnectionType,
+  LpgCylinderHolderType,
+  LpgCylinderVariant,
   LpgDeliveryRecord,
+  LpgEkycStatus,
   LpgFollowUpRecord,
   LpgPaymentCategory,
   LpgPaymentMode,
   LpgRefVerificationStatus,
   LpgReminderBasis,
   LpgReminderScope,
+  LPG_PAYMENT_MODES,
+  assertNoEkycSensitiveData,
   assertNoIndianOilCredentials,
   calculateLpgReminders,
+  calculateSurakshaHoseDueList,
+  computeLpgPaymentSummary,
+  computeLpgTodaysWork,
   istTodayIso,
 } from '../shared/lpgTypes.js';
 import { decryptSensitiveField, encryptSensitiveField } from './crypto.js';
@@ -94,6 +102,7 @@ function buildCustomerSnapshot(c: ErpCustomer, lpgStore: LpgStore) {
     fatherOrHusbandName: c.fatherOrHusbandName || '',
     mobile: c.mobile || '',
     altMobile: '',
+    whatsapp: c.whatsapp || '',
     village: c.village || '',
     address: c.presentAddress || c.permanentAddress || '',
     district: c.district || '',
@@ -177,9 +186,21 @@ export function registerLpgRoutes(
 
   // Connection endpoint still rejects password/OTP/MPIN/PIN/tokens, while allowing
   // narrow handling of optional indianOilAppPassword when status === 'Registered'.
+  // Also rejects any Aadhaar/OTP/biometric fields for e-KYC privacy compliance.
   const rejectDisallowedConnectionCredentials: RequestHandler = (req, res, next) => {
     try {
       assertNoIndianOilCredentials(req.body);
+      assertNoEkycSensitiveData(req.body);
+      next();
+    } catch (err) {
+      handleErr(res, err);
+    }
+  };
+
+  const rejectEkycSensitive: RequestHandler = (req, res, next) => {
+    try {
+      assertNoIndianOilCredentials(req.body);
+      assertNoEkycSensitiveData(req.body);
       next();
     } catch (err) {
       handleErr(res, err);
@@ -203,14 +224,31 @@ export function registerLpgRoutes(
     const customers = erpStore.customers;
     const nameMap = new Map(customers.map((c) => [c.customerId, c.fullName || c.name || c.customerId]));
     const activeRule = lpgStore.getActiveReminderRule();
+    const today = istTodayIso();
     const reminders = calculateLpgReminders({
       connections: snap.connections,
       bookings: snap.bookings,
       customerNamesById: nameMap,
       rule: activeRule,
+      todayIso: today,
     });
-    const today = istTodayIso();
+    const hoseDue = calculateSurakshaHoseDueList({
+      connections: snap.connections,
+      customerNamesById: nameMap,
+      intervalMonths: snap.settings.surakshaHoseIntervalMonths ?? null,
+      todayIso: today,
+    });
+    const cylinderRegister = lpgStore.getCylinderRegister();
     const cashRegister = lpgStore.getOrBuildCashRegister(today);
+    const todaysWork = computeLpgTodaysWork({
+      followUps: snap.followUps,
+      deliveries: snap.deliveries,
+      collections: snap.collections,
+      paymentTransactions: snap.paymentTransactions,
+      complaints: snap.complaints,
+      hoseDue,
+      todayIso: today,
+    });
 
     sendOk(res, {
       role,
@@ -221,13 +259,18 @@ export function registerLpgRoutes(
       bookingEvents: snap.bookingEvents.slice(0, 200),
       reminderRules: snap.reminderRules,
       reminders,
+      hoseDue,
+      todaysWork,
       followUps: snap.followUps,
       deliveries: snap.deliveries,
+      cylinderStock: cylinderRegister.stock,
+      cylinderMovements: cylinderRegister.movements,
       services: snap.services,
       products: snap.products,
       productHistory: snap.productHistory,
       collections: snap.collections,
       paymentTransactions: snap.paymentTransactions,
+      paymentSummary: computeLpgPaymentSummary(snap.paymentTransactions),
       cashRegister,
       cashClosings: snap.cashClosings,
       expenses: snap.expenses,
@@ -239,27 +282,54 @@ export function registerLpgRoutes(
     });
   });
 
+  // Today's Work counts (strictly Asia/Kolkata, matching filtered list predicates 1:1)
+  app.get('/api/v1/lpg/todays-work', requireAuth, canRead, ensureHydrated, (_req, res) => {
+    const snap = lpgStore.getSnapshot();
+    const nameMap = new Map(erpStore.customers.map((c) => [c.customerId, c.fullName || c.name || c.customerId]));
+    const today = istTodayIso();
+    const hoseDue = calculateSurakshaHoseDueList({
+      connections: snap.connections,
+      customerNamesById: nameMap,
+      intervalMonths: snap.settings.surakshaHoseIntervalMonths ?? null,
+      todayIso: today,
+    });
+    const summary = computeLpgTodaysWork({
+      followUps: snap.followUps,
+      deliveries: snap.deliveries,
+      collections: snap.collections,
+      paymentTransactions: snap.paymentTransactions,
+      complaints: snap.complaints,
+      hoseDue,
+      todayIso: today,
+    });
+    sendOk(res, summary);
+  });
+
   // Read-only search against EXISTING Customer CRM Master (NO second registration!)
   app.get('/api/v1/lpg/consumers', requireAuth, canRead, ensureHydrated, (req, res) => {
     const q = String(req.query.q || '').trim().toLowerCase();
+    const ekycFilter = String(req.query.ekycStatus || '').trim();
     const all = erpStore.customers;
-    const matched = q
-      ? all.filter((c) => {
-          const primaryConn = lpgStore.getPrimaryConnectionByCustomerId(c.customerId);
-          const profile = c.lpgProfile ?? (primaryConn ? lpgStore.toLpgCustomerProfile(primaryConn) : null);
-          return [
-            c.customerId,
-            c.referenceNo || '',
-            c.fullName || c.name || '',
-            c.mobile || '',
-            c.village || '',
-            c.presentAddress || '',
-            profile?.consumerNumber || '',
-            profile?.lpgId || '',
-            profile?.svNumber || '',
-          ].some((val) => val.toLowerCase().includes(q));
-        })
-      : all;
+    const matched = all.filter((c) => {
+      const primaryConn = lpgStore.getPrimaryConnectionByCustomerId(c.customerId);
+      const profile = c.lpgProfile ?? (primaryConn ? lpgStore.toLpgCustomerProfile(primaryConn) : null);
+      if (ekycFilter && ekycFilter !== 'ALL') {
+        const currentEkyc = profile?.ekycStatus ?? 'Not checked';
+        if (currentEkyc !== ekycFilter) return false;
+      }
+      if (!q) return true;
+      return [
+        c.customerId,
+        c.referenceNo || '',
+        c.fullName || c.name || '',
+        c.mobile || '',
+        c.village || '',
+        c.presentAddress || '',
+        profile?.consumerNumber || '',
+        profile?.lpgId || '',
+        profile?.svNumber || '',
+      ].some((val) => val.toLowerCase().includes(q));
+    });
     sendOk(res, matched.slice(0, 50).map((c) => buildCustomerSnapshot(c, lpgStore)));
   });
 
@@ -332,13 +402,19 @@ export function registerLpgRoutes(
   });
 
   // Sanitized connections list for Global Search and live sync (NEVER includes password ciphertext or plaintext)
-  app.get('/api/v1/lpg/connections', requireAuth, canRead, ensureHydrated, (_req, res) => {
+  app.get('/api/v1/lpg/connections', requireAuth, canRead, ensureHydrated, (req, res) => {
+    const ekycFilter = String(req.query.ekycStatus || '').trim();
     const snap = lpgStore.getSnapshot();
     const nameMap = new Map(erpStore.customers.map((c) => [c.customerId, c.fullName || c.name || c.customerId]));
-    const rows = snap.connections.map((conn) => ({
-      ...conn,
-      customerName: nameMap.get(conn.customerId) || conn.customerId,
-    }));
+    const rows = snap.connections
+      .filter((conn) => {
+        if (!ekycFilter || ekycFilter === 'ALL') return true;
+        return (conn.ekycStatus ?? 'Not checked') === ekycFilter;
+      })
+      .map((conn) => ({
+        ...conn,
+        customerName: nameMap.get(conn.customerId) || conn.customerId,
+      }));
     sendOk(res, rows);
   });
 
@@ -391,8 +467,18 @@ export function registerLpgRoutes(
           category: (b.category as LpgCategory) || 'General',
           distributorId: String(b.distributorId || ''),
           svNumber: String(b.svNumber || '').trim(),
-          connectionDate: String(b.connectionDate || new Date().toISOString().slice(0, 10)),
+          connectionDate: String(b.connectionDate || istTodayIso()),
           kycStatus: b.kycStatus === 'Verified' || b.kycStatus === 'Incomplete' ? b.kycStatus : 'Pending',
+          ekycStatus:
+            b.ekycStatus === 'Done' || b.ekycStatus === 'Pending' || b.ekycStatus === 'Not checked'
+              ? (b.ekycStatus as LpgEkycStatus)
+              : 'Not checked',
+          ekycDate: b.ekycDate ? String(b.ekycDate).trim() : null,
+          surakshaHoseReplacedDate: b.surakshaHoseReplacedDate ? String(b.surakshaHoseReplacedDate).trim() : null,
+          ...(b.whatsappOptOut !== undefined ? { whatsappOptOut: Boolean(b.whatsappOptOut) } : {}),
+          ...(b.whatsappOptOutDate !== undefined
+            ? { whatsappOptOutDate: b.whatsappOptOutDate ? String(b.whatsappOptOutDate).trim() : null }
+            : {}),
           appRegistrationStatus,
           appRegistrationNote: String(b.appRegistrationNote || '').trim(),
           ...(encryptedAppPassword ? { indianOilAppPassword: encryptedAppPassword } : {}),
@@ -467,6 +553,19 @@ export function registerLpgRoutes(
                   b.kycStatus === 'Verified' || b.kycStatus === 'Incomplete' ? b.kycStatus : 'Pending',
               }
             : {}),
+          ...(b.ekycStatus !== undefined ? { ekycStatus: b.ekycStatus as LpgEkycStatus } : {}),
+          ...(b.ekycDate !== undefined ? { ekycDate: b.ekycDate ? String(b.ekycDate).trim() : null } : {}),
+          ...(b.surakshaHoseReplacedDate !== undefined
+            ? {
+                surakshaHoseReplacedDate: b.surakshaHoseReplacedDate
+                  ? String(b.surakshaHoseReplacedDate).trim()
+                  : null,
+              }
+            : {}),
+          ...(b.whatsappOptOut !== undefined ? { whatsappOptOut: Boolean(b.whatsappOptOut) } : {}),
+          ...(b.whatsappOptOutDate !== undefined
+            ? { whatsappOptOutDate: b.whatsappOptOutDate ? String(b.whatsappOptOutDate).trim() : null }
+            : {}),
           appRegistrationStatus: nextStatus,
           ...(b.appRegistrationNote !== undefined ? { appRegistrationNote: String(b.appRegistrationNote) } : {}),
           ...(encryptedAppPassword ? { indianOilAppPassword: encryptedAppPassword } : {}),
@@ -480,6 +579,95 @@ export function registerLpgRoutes(
     } catch (err) {
       handleErr(res, err);
     }
+  });
+
+  // Dedicated e-KYC status/date endpoint (NEVER stores Aadhaar number, OTP, or biometrics)
+  app.patch('/api/v1/lpg/connections/:connectionId/ekyc', requireAuth, canOperate, rejectEkycSensitive, ensureHydrated, (req: AuthedRequest, res) => {
+    try {
+      const { actor, role } = actorOf(req);
+      const connectionId = String(req.params.connectionId || '').trim();
+      const existing = lpgStore.getConnectionById(connectionId);
+      if (!existing) {
+        sendErr(res, 404, 'CONNECTION_NOT_FOUND', 'LPG connection not found.');
+        return;
+      }
+      const customer = findCrmCustomer(erpStore, existing.customerId);
+      const b = req.body ?? {};
+      const updated = lpgStore.updateConnectionEkyc(
+        connectionId,
+        b.ekycStatus as LpgEkycStatus,
+        b.ekycDate === undefined ? undefined : b.ekycDate ? String(b.ekycDate).trim() : null,
+        customer,
+        actor,
+        role
+      );
+      sendOk(res, updated, 'e-KYC status updated');
+    } catch (err) {
+      handleErr(res, err);
+    }
+  });
+
+  // Dedicated Suraksha hose replacement date endpoint
+  app.patch('/api/v1/lpg/connections/:connectionId/hose', requireAuth, canOperate, rejectCredentials, ensureHydrated, (req: AuthedRequest, res) => {
+    try {
+      const { actor, role } = actorOf(req);
+      const connectionId = String(req.params.connectionId || '').trim();
+      const existing = lpgStore.getConnectionById(connectionId);
+      if (!existing) {
+        sendErr(res, 404, 'CONNECTION_NOT_FOUND', 'LPG connection not found.');
+        return;
+      }
+      const customer = findCrmCustomer(erpStore, existing.customerId);
+      const replacedDate =
+        req.body?.surakshaHoseReplacedDate === null || req.body?.surakshaHoseReplacedDate === ''
+          ? null
+          : String(req.body?.surakshaHoseReplacedDate || '').trim();
+      const updated = lpgStore.updateConnectionHoseDate(connectionId, replacedDate, customer, actor, role);
+      sendOk(res, updated, 'Suraksha hose replacement date updated');
+    } catch (err) {
+      handleErr(res, err);
+    }
+  });
+
+  // Dedicated WhatsApp opt-out endpoint (synced to CRM customer lpgProfile)
+  app.patch('/api/v1/lpg/connections/:connectionId/whatsapp-opt-out', requireAuth, canOperate, rejectCredentials, ensureHydrated, (req: AuthedRequest, res) => {
+    try {
+      const { actor, role } = actorOf(req);
+      const connectionId = String(req.params.connectionId || '').trim();
+      const existing = lpgStore.getConnectionById(connectionId);
+      if (!existing) {
+        sendErr(res, 404, 'CONNECTION_NOT_FOUND', 'LPG connection not found.');
+        return;
+      }
+      if (typeof req.body?.whatsappOptOut !== 'boolean') {
+        sendErr(res, 400, 'INVALID_OPTOUT', 'whatsappOptOut must be a boolean.');
+        return;
+      }
+      const customer = findCrmCustomer(erpStore, existing.customerId);
+      const updated = lpgStore.updateConnectionWhatsAppOptOut(
+        connectionId,
+        req.body.whatsappOptOut,
+        customer,
+        actor,
+        role
+      );
+      sendOk(res, updated, 'WhatsApp opt-out preference updated');
+    } catch (err) {
+      handleErr(res, err);
+    }
+  });
+
+  // Suraksha hose due list (interval strictly from Settings — NEVER invented)
+  app.get('/api/v1/lpg/hose-due-list', requireAuth, canRead, ensureHydrated, (_req, res) => {
+    const snap = lpgStore.getSnapshot();
+    const nameMap = new Map(erpStore.customers.map((c) => [c.customerId, c.fullName || c.name || c.customerId]));
+    const result = calculateSurakshaHoseDueList({
+      connections: snap.connections,
+      customerNamesById: nameMap,
+      intervalMonths: snap.settings.surakshaHoseIntervalMonths ?? null,
+      todayIso: istTodayIso(),
+    });
+    sendOk(res, result);
   });
 
   // Authorised-only (ADMIN ONLY) IndianOil App Password reveal — strictly audited & never cached
@@ -748,6 +936,7 @@ export function registerLpgRoutes(
       bookings: snap.bookings,
       customerNamesById: nameMap,
       rule: { ...activeRule, basis: overrideBasis, intervalDays: overrideInterval, advanceDays: overrideAdvance },
+      todayIso: istTodayIso(),
     });
     sendOk(res, list);
   });
@@ -806,9 +995,16 @@ export function registerLpgRoutes(
           customerId: conn.customerId,
           customerName: customer?.fullName || customer?.name || conn.customerId,
           consumerNumber: conn.consumerNumber,
-          deliveryDate: String(b.deliveryDate || new Date().toISOString().slice(0, 10)),
+          deliveryDate: String(b.deliveryDate || istTodayIso()),
           cylinderSerialOut: String(b.cylinderSerialOut || '').trim(),
           cylinderSerialIn: String(b.cylinderSerialIn || '').trim(),
+          cylinderVariant:
+            b.cylinderVariant === '14.2 kg Domestic' ||
+            b.cylinderVariant === '5 kg Domestic' ||
+            b.cylinderVariant === '19 kg Commercial'
+              ? (b.cylinderVariant as LpgCylinderVariant)
+              : undefined,
+          emptyReturned: b.emptyReturned === undefined ? undefined : Boolean(b.emptyReturned),
           deliveryStaff: String(b.deliveryStaff || '').trim(),
           status: (b.status as LpgDeliveryRecord['status']) || 'Scheduled',
           receiverNote: String(b.receiverNote || '').trim(),
@@ -822,7 +1018,69 @@ export function registerLpgRoutes(
     }
   });
 
+  // Filled / Empty Cylinder Register & Holder Ledger
+  app.get('/api/v1/lpg/cylinders', requireAuth, canRead, ensureHydrated, (_req, res) => {
+    sendOk(res, lpgStore.getCylinderRegister());
+  });
+
+  app.post('/api/v1/lpg/cylinders/adjust', requireAuth, canOperate, rejectCredentials, ensureHydrated, (req: AuthedRequest, res) => {
+    try {
+      const { actor, role } = actorOf(req);
+      const b = req.body ?? {};
+      const result = lpgStore.adjustCylinderStock(
+        {
+          variant: String(b.variant || '14.2 kg Domestic') as LpgCylinderVariant,
+          filledDelta: Number(b.filledDelta ?? 0),
+          emptyDelta: Number(b.emptyDelta ?? 0),
+          holderType: String(b.holderType || 'Godown') as LpgCylinderHolderType,
+          holderName: String(b.holderName || '').trim(),
+          holderId: b.holderId ? String(b.holderId).trim() : null,
+          date: b.date ? String(b.date).trim() : undefined,
+          reason: String(b.reason || ''),
+          serialOut: b.serialOut ? String(b.serialOut).trim() : '',
+          serialIn: b.serialIn ? String(b.serialIn).trim() : '',
+        },
+        actor,
+        role
+      );
+      sendOk(res, result, 'Cylinder stock adjusted', 201);
+    } catch (err) {
+      handleErr(res, err);
+    }
+  });
+
+  app.patch('/api/v1/lpg/cylinders/movements/:movementId', requireAuth, canAdmin, (_req, res) => {
+    sendErr(
+      res,
+      403,
+      'IMMUTABLE_RECORD',
+      'Cylinder register movements are immutable and cannot be edited. Record a manual adjustment with reason instead.'
+    );
+  });
+
+  app.put('/api/v1/lpg/cylinders/movements/:movementId', requireAuth, canAdmin, (_req, res) => {
+    sendErr(
+      res,
+      403,
+      'IMMUTABLE_RECORD',
+      'Cylinder register movements are immutable and cannot be replaced. Record a manual adjustment with reason instead.'
+    );
+  });
+
+  app.delete('/api/v1/lpg/cylinders/movements/:movementId', requireAuth, canAdmin, (_req, res) => {
+    sendErr(
+      res,
+      403,
+      'IMMUTABLE_RECORD',
+      'Cylinder register movements are immutable and cannot be deleted. Record a manual adjustment with reason instead.'
+    );
+  });
+
   // Services & Products
+  app.get('/api/v1/lpg/services', requireAuth, canRead, ensureHydrated, (_req, res) => {
+    sendOk(res, lpgStore.getSnapshot().services);
+  });
+
   app.post('/api/v1/lpg/services', requireAuth, canManage, rejectCredentials, (req: AuthedRequest, res) => {
     try {
       const { actor, role } = actorOf(req);
@@ -837,6 +1095,7 @@ export function registerLpgRoutes(
           category: String(b.category || 'General'),
           unitPrice: Number(b.unitPrice) || 0,
           priceDisclaimer: b.priceDisclaimer ? String(b.priceDisclaimer) : undefined,
+          distributorId: b.distributorId ? String(b.distributorId) : '',
         },
         actor,
         role
@@ -845,6 +1104,50 @@ export function registerLpgRoutes(
     } catch (err) {
       handleErr(res, err);
     }
+  });
+
+  app.patch('/api/v1/lpg/services/:serviceId', requireAuth, canManage, rejectCredentials, ensureHydrated, (req: AuthedRequest, res) => {
+    try {
+      const { actor, role } = actorOf(req);
+      const b = req.body ?? {};
+      const updated = lpgStore.updateService(
+        String(req.params.serviceId),
+        {
+          ...(b.name !== undefined ? { name: String(b.name) } : {}),
+          ...(b.category !== undefined ? { category: String(b.category) } : {}),
+          ...(b.unitPrice !== undefined ? { unitPrice: Number(b.unitPrice) || 0 } : {}),
+          ...(b.priceDisclaimer !== undefined ? { priceDisclaimer: String(b.priceDisclaimer) } : {}),
+          ...(b.distributorId !== undefined ? { distributorId: String(b.distributorId) } : {}),
+          ...(typeof b.active === 'boolean' ? { active: b.active } : {}),
+        },
+        actor,
+        role
+      );
+      sendOk(res, updated, 'Service updated');
+    } catch (err) {
+      handleErr(res, err);
+    }
+  });
+
+  app.delete('/api/v1/lpg/services/:serviceId', requireAuth, canAdmin, ensureHydrated, (req: AuthedRequest, res) => {
+    try {
+      const { actor, role } = actorOf(req);
+      const reason = String(req.body?.reason || req.query?.reason || '').trim();
+      const result = lpgStore.archiveService(String(req.params.serviceId), reason, actor, role);
+      sendOk(
+        res,
+        result,
+        result.hasHistory
+          ? 'Service has history and was archived (preserved).'
+          : 'Service archived (history preserved).'
+      );
+    } catch (err) {
+      handleErr(res, err);
+    }
+  });
+
+  app.get('/api/v1/lpg/products', requireAuth, canRead, ensureHydrated, (_req, res) => {
+    sendOk(res, lpgStore.getSnapshot().products);
   });
 
   app.post('/api/v1/lpg/products', requireAuth, canManage, rejectCredentials, (req: AuthedRequest, res) => {
@@ -863,11 +1166,53 @@ export function registerLpgRoutes(
           stockQty: Number(b.stockQty) || 0,
           reorderLevel: Number(b.reorderLevel) || 0,
           sku: b.sku ? String(b.sku) : undefined,
+          distributorId: b.distributorId ? String(b.distributorId) : '',
         },
         actor,
         role
       );
       sendOk(res, rec, 'Product created', 201);
+    } catch (err) {
+      handleErr(res, err);
+    }
+  });
+
+  app.patch('/api/v1/lpg/products/:productId', requireAuth, canManage, rejectCredentials, ensureHydrated, (req: AuthedRequest, res) => {
+    try {
+      const { actor, role } = actorOf(req);
+      const b = req.body ?? {};
+      const updated = lpgStore.updateProduct(
+        String(req.params.productId),
+        {
+          ...(b.name !== undefined ? { name: String(b.name) } : {}),
+          ...(b.category !== undefined ? { category: String(b.category) } : {}),
+          ...(b.unitPrice !== undefined ? { unitPrice: Number(b.unitPrice) || 0 } : {}),
+          ...(b.reorderLevel !== undefined ? { reorderLevel: Number(b.reorderLevel) || 0 } : {}),
+          ...(b.sku !== undefined ? { sku: String(b.sku) } : {}),
+          ...(b.distributorId !== undefined ? { distributorId: String(b.distributorId) } : {}),
+          ...(typeof b.active === 'boolean' ? { active: b.active } : {}),
+        },
+        actor,
+        role
+      );
+      sendOk(res, updated, 'Product updated');
+    } catch (err) {
+      handleErr(res, err);
+    }
+  });
+
+  app.delete('/api/v1/lpg/products/:productId', requireAuth, canAdmin, ensureHydrated, (req: AuthedRequest, res) => {
+    try {
+      const { actor, role } = actorOf(req);
+      const reason = String(req.body?.reason || req.query?.reason || '').trim();
+      const result = lpgStore.archiveProduct(String(req.params.productId), reason, actor, role);
+      sendOk(
+        res,
+        result,
+        result.hasHistory
+          ? 'Product has history and was archived (preserved).'
+          : 'Product archived (history preserved).'
+      );
     } catch (err) {
       handleErr(res, err);
     }
@@ -901,6 +1246,10 @@ export function registerLpgRoutes(
         return;
       }
       const customer = findCrmCustomer(erpStore, conn.customerId);
+      const stockDelta =
+        b.stockDelta !== undefined && b.stockDelta !== null && b.stockDelta !== ''
+          ? Number(b.stockDelta)
+          : null;
       const rec = lpgStore.recordImmutableReplacement(
         {
           connectionId: conn.connectionId,
@@ -912,6 +1261,8 @@ export function registerLpgRoutes(
           newSerial: String(b.newSerial || ''),
           reason: String(b.reason || ''),
           chargeAmount: Number(b.chargeAmount) || 0,
+          stockDelta,
+          distributorId: b.distributorId ? String(b.distributorId) : null,
         },
         actor,
         role
@@ -931,7 +1282,50 @@ export function registerLpgRoutes(
     );
   });
 
+  // Collections / Dues (Service, Product, Replacement, Booking sales)
+  app.get('/api/v1/lpg/collections', requireAuth, canRead, ensureHydrated, (_req, res) => {
+    sendOk(res, lpgStore.getSnapshot().collections);
+  });
+
+  app.post('/api/v1/lpg/collections', requireAuth, canOperate, rejectCredentials, ensureHydrated, (req: AuthedRequest, res) => {
+    try {
+      const { actor, role } = actorOf(req);
+      const b = req.body ?? {};
+      const customer = findCrmCustomer(erpStore, String(b.customerId || ''));
+      if (!customer) {
+        sendErr(res, 404, 'CRM_CUSTOMER_NOT_FOUND', 'Valid CRM customer required.');
+        return;
+      }
+      const allowedKinds = ['Service', 'Product', 'Replacement', 'Booking'] as const;
+      const itemKind = allowedKinds.includes(b.itemKind) ? b.itemKind : undefined;
+      const rec = lpgStore.createCollection(
+        {
+          customerId: customer.customerId,
+          bookingId: b.bookingId ? String(b.bookingId).trim() : null,
+          category: (b.category as LpgPaymentCategory) || 'Product Sale',
+          amountDue: Number(b.amountDue) || 0,
+          itemKind,
+          itemId: b.itemId ? String(b.itemId).trim() : null,
+          itemName: b.itemName ? String(b.itemName).trim() : undefined,
+          distributorId: b.distributorId ? String(b.distributorId).trim() : null,
+          date: b.date ? String(b.date) : undefined,
+        },
+        actor,
+        role
+      );
+      sendOk(res, rec, 'Due recorded', 201);
+    } catch (err) {
+      handleErr(res, err);
+    }
+  });
+
   // Payments & Expenses
+  app.get('/api/v1/lpg/payments/summary', requireAuth, canRead, ensureHydrated, (req, res) => {
+    const dateFilter = req.query.date ? String(req.query.date).trim() : undefined;
+    const snap = lpgStore.getSnapshot();
+    sendOk(res, computeLpgPaymentSummary(snap.paymentTransactions, dateFilter || undefined));
+  });
+
   app.post('/api/v1/lpg/payments', requireAuth, canOperate, rejectCredentials, (req: AuthedRequest, res) => {
     try {
       const { actor, role } = actorOf(req);
@@ -946,14 +1340,23 @@ export function registerLpgRoutes(
         sendErr(res, 404, 'BOOKING_NOT_FOUND', 'Referenced LPG booking not found.');
         return;
       }
+      const rawMode = String(b.mode || 'Cash') as LpgPaymentMode;
+      const mode: LpgPaymentMode = LPG_PAYMENT_MODES.includes(rawMode) ? rawMode : 'Cash';
+      const allowedKinds = ['Service', 'Product', 'Replacement', 'Booking'] as const;
+      const itemKind = allowedKinds.includes(b.itemKind) ? b.itemKind : undefined;
       const rec = lpgStore.recordPayment(
         {
           customerId: customer.customerId,
           customerName: customer.fullName || customer.name || customer.customerId,
           bookingId,
+          collectionId: b.collectionId ? String(b.collectionId).trim() : null,
+          itemKind,
+          itemId: b.itemId ? String(b.itemId).trim() : null,
+          itemName: b.itemName ? String(b.itemName).trim() : undefined,
+          distributorId: b.distributorId ? String(b.distributorId).trim() : null,
           category: (b.category as LpgPaymentCategory) || 'Cylinder Value',
           amount: Number(b.amount) || 0,
-          mode: (b.mode as LpgPaymentMode) || 'Cash',
+          mode,
           remarks: String(b.remarks || ''),
           date: b.date ? String(b.date) : undefined,
         },
@@ -977,6 +1380,24 @@ export function registerLpgRoutes(
     } catch (err) {
       handleErr(res, err);
     }
+  });
+
+  app.patch('/api/v1/lpg/payments/:paymentId', requireAuth, canRead, (_req, res) => {
+    sendErr(
+      res,
+      403,
+      'IMMUTABLE_PAYMENT',
+      'Payment entries cannot be edited. Use Admin reversal instead.'
+    );
+  });
+
+  app.put('/api/v1/lpg/payments/:paymentId', requireAuth, canRead, (_req, res) => {
+    sendErr(
+      res,
+      403,
+      'IMMUTABLE_PAYMENT',
+      'Payment entries cannot be edited. Use Admin reversal instead.'
+    );
   });
 
   app.delete('/api/v1/lpg/payments/:paymentId', requireAuth, canAdmin, (_req, res) => {
@@ -1034,17 +1455,39 @@ export function registerLpgRoutes(
     }
   });
 
+  app.get('/api/v1/lpg/cash-closings/preview', requireAuth, canRead, (req, res) => {
+    try {
+      const date = String(req.query.date || istTodayIso()).trim();
+      sendOk(res, lpgStore.getDayClosingPreview(date));
+    } catch (err) {
+      handleErr(res, err);
+    }
+  });
+
+  app.get('/api/v1/lpg/cash-closings', requireAuth, canRead, (_req, res) => {
+    try {
+      sendOk(res, lpgStore.getSnapshot().cashClosings);
+    } catch (err) {
+      handleErr(res, err);
+    }
+  });
+
   app.post('/api/v1/lpg/cash-closings', requireAuth, canManage, rejectCredentials, (req: AuthedRequest, res) => {
     try {
       const { actor, role } = actorOf(req);
       const b = req.body ?? {};
-      const date = String(b.date || istTodayIso());
+      const date = String(b.date || istTodayIso()).trim();
+      const counted =
+        b.actualCountedCash === undefined || b.actualCountedCash === null || b.actualCountedCash === ''
+          ? NaN
+          : Number(b.actualCountedCash);
       const closing = lpgStore.closeCashRegister(
         date,
-        Number(b.actualCountedCash) || 0,
+        counted,
         String(b.notes || ''),
         actor,
-        role
+        role,
+        String(b.mismatchNote || '')
       );
       sendOk(res, closing, 'Day closed', 201);
     } catch (err) {
@@ -1063,6 +1506,24 @@ export function registerLpgRoutes(
     } catch (err) {
       handleErr(res, err);
     }
+  });
+
+  app.patch('/api/v1/lpg/cash-closings/:closingId', requireAuth, canAdmin, (_req, res) => {
+    sendErr(
+      res,
+      403,
+      'IMMUTABLE_CLOSING',
+      'Cash closing records cannot be edited. Only Admin can reopen a closed day with a reason, and corrections are made by reversal.'
+    );
+  });
+
+  app.put('/api/v1/lpg/cash-closings/:closingId', requireAuth, canAdmin, (_req, res) => {
+    sendErr(
+      res,
+      403,
+      'IMMUTABLE_CLOSING',
+      'Cash closing records cannot be replaced. Only Admin can reopen a closed day with a reason, and corrections are made by reversal.'
+    );
   });
 
   app.delete('/api/v1/lpg/cash-closings/:closingId', requireAuth, canAdmin, (_req, res) => {
@@ -1085,6 +1546,30 @@ export function registerLpgRoutes(
         return;
       }
       const channel: 'SMS' | 'WhatsApp' = b.channel === 'WhatsApp' ? 'WhatsApp' : 'SMS';
+      const primaryConn = lpgStore.getPrimaryConnectionByCustomerId(customer.customerId);
+      const isWhatsappOptedOut =
+        channel === 'WhatsApp' &&
+        Boolean(customer.lpgProfile?.whatsappOptOut || primaryConn?.whatsappOptOut);
+      if (isWhatsappOptedOut) {
+        const reason = 'Customer has opted out of WhatsApp reminders in CRM/LPG profile.';
+        const rec = lpgStore.logNotification(
+          {
+            customerId: customer.customerId,
+            customerName: customer.fullName || customer.name || customer.customerId,
+            mobile: customer.mobile || '',
+            channel,
+            template: String(b.template || 'LPG Refill Reminder'),
+            consentStatus: 'Missing',
+            status: 'Blocked (No Consent)',
+            reason,
+          },
+          actor,
+          role
+        );
+        sendErr(res, 403, 'WHATSAPP_OPTED_OUT', reason, rec as unknown as Record<string, unknown>);
+        return;
+      }
+
       const consentKey = channel === 'SMS' ? 'SMS_CONSENT' : 'WHATSAPP_CONSENT';
       const consentGranted = Boolean(customer.consents?.find((x) => x.category === consentKey)?.granted);
 
@@ -1131,6 +1616,10 @@ export function registerLpgRoutes(
   });
 
   // Complaints
+  app.get('/api/v1/lpg/complaints', requireAuth, canRead, ensureHydrated, (_req, res) => {
+    sendOk(res, lpgStore.getSnapshot().complaints);
+  });
+
   app.post('/api/v1/lpg/complaints', requireAuth, canOperate, rejectCredentials, (req: AuthedRequest, res) => {
     try {
       const { actor, role } = actorOf(req);
@@ -1146,6 +1635,7 @@ export function registerLpgRoutes(
           connectionId: conn.connectionId,
           customerId: conn.customerId,
           customerName: customer?.fullName || customer?.name || conn.customerId,
+          distributorId: b.distributorId ? String(b.distributorId) : conn.distributorId || null,
           type: (b.type as LpgComplaintRecord['type']) || 'Ref Verification',
           priority: b.priority === 'High' || b.priority === 'Low' ? b.priority : 'Medium',
           summary: String(b.summary || '').trim(),
@@ -1168,12 +1658,28 @@ export function registerLpgRoutes(
         (b.status as LpgComplaintRecord['status']) || 'Resolved',
         String(b.resolutionNote || ''),
         actor,
-        role
+        role,
+        {
+          ...(b.escalationNote !== undefined ? { escalationNote: String(b.escalationNote) } : {}),
+          ...(b.priority === 'Low' || b.priority === 'Medium' || b.priority === 'High'
+            ? { priority: b.priority }
+            : {}),
+          ...(b.summary !== undefined ? { summary: String(b.summary) } : {}),
+        }
       );
       sendOk(res, rec, 'Complaint updated');
     } catch (err) {
       handleErr(res, err);
     }
+  });
+
+  app.delete('/api/v1/lpg/complaints/:complaintId', requireAuth, canAdmin, (_req, res) => {
+    sendErr(
+      res,
+      403,
+      'IMMUTABLE_RECORD',
+      'Complaint records cannot be deleted; update status to Closed or Resolved to preserve audit history.'
+    );
   });
 
   // Settings (Admin/Manager)
@@ -1192,6 +1698,14 @@ export function registerLpgRoutes(
             : {}),
           ...(b.minBookingGapDays !== undefined
             ? { minBookingGapDays: b.minBookingGapDays === null || b.minBookingGapDays === '' ? null : Number(b.minBookingGapDays) }
+            : {}),
+          ...(b.surakshaHoseIntervalMonths !== undefined
+            ? {
+                surakshaHoseIntervalMonths:
+                  b.surakshaHoseIntervalMonths === null || b.surakshaHoseIntervalMonths === ''
+                    ? null
+                    : Number(b.surakshaHoseIntervalMonths),
+              }
             : {}),
         },
         actor,

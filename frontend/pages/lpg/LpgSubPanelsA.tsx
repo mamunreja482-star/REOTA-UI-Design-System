@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Eye, EyeOff, FilePlus2, Lock, Pencil, Plus, Printer, Search, ShieldAlert } from 'lucide-react';
+import { Eye, EyeOff, FilePlus2, Lock, MessageCircle, Pencil, Plus, Printer, Search, ShieldAlert } from 'lucide-react';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
 import { Modal } from '../../components/Modal';
 import { Button } from '../../components/Button';
@@ -8,6 +8,11 @@ import { lpgApi } from '../../services/lpgApi';
 import { SecurityApiError } from '../../services/securityApi';
 import type { PageKey } from '../../modules/types';
 import {
+  LPG_CYLINDER_VARIANTS,
+  buildBookingReminderWhatsAppText,
+  buildLpgWhatsAppUrl,
+  isLpgDeliveryPending,
+  isLpgHoseDueItem,
   istTodayIso,
   type LpgBookingRecord,
   type LpgBookingStatus,
@@ -15,9 +20,13 @@ import {
   type LpgCategory,
   type LpgConnectionRecord,
   type LpgConnectionType,
+  type LpgCylinderHolderType,
+  type LpgCylinderVariant,
+  type LpgEkycStatus,
   type LpgRefVerificationStatus,
   type LpgReminderBasis,
   type LpgReminderScope,
+  type LpgTodaysWorkFilterKey,
 } from '../../../shared/lpgTypes';
 import { FormField, LPG_FORM_GRID_CLASS, LPG_INPUT_CLASS } from './FormField';
 import { LpgOverviewDashboard } from './LpgOverviewDashboard';
@@ -89,11 +98,12 @@ interface PanelsAProps {
   isAdmin?: boolean;
   onRefresh: (msg?: string) => Promise<void>;
   onError: (msg: string) => void;
-  onNavigateTab: (tab: LpgTabKey) => void;
+  onNavigateTab: (tab: LpgTabKey, filterKey?: LpgTodaysWorkFilterKey) => void;
   onNavigateErp: (page: PageKey) => void;
   onSearchConsumers: (q: string) => Promise<void>;
   lpgCases?: LpgCaseRecord[];
   onOpenNewCase?: () => void;
+  todaysWorkFilter?: { key: LpgTodaysWorkFilterKey; seq: number } | null;
 }
 
 export const LpgSubPanelsA: React.FC<PanelsAProps> = ({
@@ -113,6 +123,7 @@ export const LpgSubPanelsA: React.FC<PanelsAProps> = ({
   onSearchConsumers,
   lpgCases = [],
   onOpenNewCase,
+  todaysWorkFilter = null,
 }) => {
   const [consumerQ, setConsumerQ] = useState('');
   const [selectedCustId, setSelectedCustId] = useState('');
@@ -127,6 +138,14 @@ export const LpgSubPanelsA: React.FC<PanelsAProps> = ({
   const [connCat, setConnCat] = useState<LpgCategory>('General');
   const [connDistId, setConnDistId] = useState('');
   const [connSv, setConnSv] = useState('');
+  const [connEkycStatus, setConnEkycStatus] = useState<LpgEkycStatus>('Not checked');
+  const [connEkycDate, setConnEkycDate] = useState('');
+  const [connHoseDate, setConnHoseDate] = useState('');
+  const [connWhatsappOptOut, setConnWhatsappOptOut] = useState(false);
+  const [connEkycFilter, setConnEkycFilter] = useState<'ALL' | LpgEkycStatus>('ALL');
+  const [dlStatusFilter, setDlStatusFilter] = useState<'ALL' | 'PENDING' | 'Delivered'>('ALL');
+  const [hoseDueFilter, setHoseDueFilter] = useState<'ALL' | 'DUE_ONLY'>('ALL');
+  const [togglingOptOutId, setTogglingOptOutId] = useState<string | null>(null);
   const [connAppStatus, setConnAppStatus] = useState<'Registered' | 'Assisted Setup Pending' | 'Not Using App'>('Not Using App');
   const [connAppPassword, setConnAppPassword] = useState('');
   const [showConnAppPassword, setShowConnAppPassword] = useState(false);
@@ -143,6 +162,15 @@ export const LpgSubPanelsA: React.FC<PanelsAProps> = ({
       setRevealedPasswords({});
     };
   }, [tab]);
+
+  useEffect(() => {
+    if (!todaysWorkFilter) return;
+    if (todaysWorkFilter.key === 'PENDING_DELIVERIES') {
+      setDlStatusFilter('PENDING');
+    } else if (todaysWorkFilter.key === 'HOSE_DUE') {
+      setHoseDueFilter('DUE_ONLY');
+    }
+  }, [todaysWorkFilter]);
 
   // Booking form
   const [bkCustId, setBkCustId] = useState('');
@@ -190,6 +218,16 @@ export const LpgSubPanelsA: React.FC<PanelsAProps> = ({
   const [dlSerialOut, setDlSerialOut] = useState('');
   const [dlSerialIn, setDlSerialIn] = useState('');
   const [dlStaff, setDlStaff] = useState('');
+  const [dlEmptyReturned, setDlEmptyReturned] = useState(true);
+
+  // Cylinder Register manual adjustment form
+  const [cylVariant, setCylVariant] = useState<LpgCylinderVariant>('14.2 kg Domestic');
+  const [cylFilledDelta, setCylFilledDelta] = useState('0');
+  const [cylEmptyDelta, setCylEmptyDelta] = useState('0');
+  const [cylHolderType, setCylHolderType] = useState<LpgCylinderHolderType>('Godown');
+  const [cylHolderName, setCylHolderName] = useState('Main Godown');
+  const [cylReason, setCylReason] = useState('');
+  const [adjustingCyl, setAdjustingCyl] = useState(false);
 
   const customerMap = useMemo(() => new Map(consumers.map((c) => [c.customerId, c])), [consumers]);
   const connectionMap = useMemo(
@@ -231,10 +269,42 @@ export const LpgSubPanelsA: React.FC<PanelsAProps> = ({
     });
   }, [data.bookings, refSearchQ, refStatusFilter, connectionMap, customerMap]);
 
+  const filteredConnections = useMemo(
+    () =>
+      data.connections.filter((cn) => {
+        if (connEkycFilter === 'ALL') return true;
+        return (cn.ekycStatus ?? 'Not checked') === connEkycFilter;
+      }),
+    [data.connections, connEkycFilter]
+  );
+
+  const filteredDeliveries = useMemo(
+    () =>
+      data.deliveries.filter((d) => {
+        if (dlStatusFilter === 'PENDING') return isLpgDeliveryPending(d);
+        if (dlStatusFilter === 'Delivered') return d.status === 'Delivered';
+        return true;
+      }),
+    [data.deliveries, dlStatusFilter]
+  );
+
   const bookingsPagination = useLpgPagination(data.bookings, 10);
   const refPagination = useLpgPagination(filteredRefBookings, 10);
-  const deliveriesPagination = useLpgPagination(data.deliveries, 10);
+  const deliveriesPagination = useLpgPagination(filteredDeliveries, 10);
+  const cylinderMovements = data.cylinderMovements ?? [];
+  const cylinderStock = data.cylinderStock ?? LPG_CYLINDER_VARIANTS.map((variant) => ({ variant, filled: 0, empty: 0, updatedAt: '' }));
+  const cylinderMovementsPagination = useLpgPagination(cylinderMovements, 10);
   const remindersPagination = useLpgPagination(data.reminders, 10);
+  const hoseDueItems = data.hoseDue?.items ?? [];
+  const filteredHoseDueItems = useMemo(
+    () =>
+      hoseDueItems.filter((item) => {
+        if (hoseDueFilter === 'DUE_ONLY') return isLpgHoseDueItem(item);
+        return true;
+      }),
+    [hoseDueItems, hoseDueFilter]
+  );
+  const hoseDuePagination = useLpgPagination(filteredHoseDueItems, 10);
   const bookingMap = useMemo(
     () => new Map(data.bookings.map((b) => [b.bookingId, b])),
     [data.bookings]
@@ -308,6 +378,10 @@ export const LpgSubPanelsA: React.FC<PanelsAProps> = ({
     setConnNo('');
     setConnLpgId('');
     setConnSv('');
+    setConnEkycStatus('Not checked');
+    setConnEkycDate('');
+    setConnHoseDate('');
+    setConnWhatsappOptOut(false);
     setConnType('Domestic 14.2 kg');
     setConnCat('General');
     setConnDistId('');
@@ -323,6 +397,10 @@ export const LpgSubPanelsA: React.FC<PanelsAProps> = ({
     setConnNo(conn.consumerNumber || '');
     setConnLpgId(conn.lpgId || '');
     setConnSv(conn.svNumber || '');
+    setConnEkycStatus(conn.ekycStatus ?? 'Not checked');
+    setConnEkycDate(conn.ekycDate || '');
+    setConnHoseDate(conn.surakshaHoseReplacedDate || '');
+    setConnWhatsappOptOut(Boolean(conn.whatsappOptOut));
     setConnType(conn.connectionType);
     setConnCat(conn.category);
     setConnDistId(conn.distributorId || '');
@@ -353,6 +431,10 @@ export const LpgSubPanelsA: React.FC<PanelsAProps> = ({
       setConnNo(prof.consumerNumber || '');
       setConnLpgId(prof.lpgId || '');
       setConnSv(prof.svNumber || '');
+      setConnEkycStatus(prof.ekycStatus ?? 'Not checked');
+      setConnEkycDate(prof.ekycDate || '');
+      setConnHoseDate(prof.surakshaHoseReplacedDate || '');
+      setConnWhatsappOptOut(Boolean(prof.whatsappOptOut));
       setConnType(prof.connectionType || 'Domestic 14.2 kg');
       setConnCat(prof.category || 'General');
       setConnDistId(prof.distributorId || '');
@@ -450,6 +532,10 @@ export const LpgSubPanelsA: React.FC<PanelsAProps> = ({
         distributorId: connDistId || '',
         svNumber: connSv,
         kycStatus: 'Pending' as const,
+        ekycStatus: connEkycStatus,
+        ekycDate: connEkycDate.trim() || null,
+        surakshaHoseReplacedDate: connHoseDate.trim() || null,
+        whatsappOptOut: connWhatsappOptOut,
         appRegistrationStatus: connAppStatus,
         appRegistrationNote:
           trimmedAppPassword || (connAppStatus === 'Registered' && connHasSavedPassword)
@@ -466,7 +552,7 @@ export const LpgSubPanelsA: React.FC<PanelsAProps> = ({
       } else {
         await lpgApi.createConnection({
           ...payload,
-          connectionDate: new Date().toISOString().slice(0, 10),
+          connectionDate: istTodayIso(),
         });
         resetConnectionForm('');
         await onRefresh('LPG connection saved and synced with CRM customer.');
@@ -594,6 +680,7 @@ export const LpgSubPanelsA: React.FC<PanelsAProps> = ({
         deliveryDate: istTodayIso(),
         cylinderSerialOut: dlSerialOut,
         cylinderSerialIn: dlSerialIn,
+        emptyReturned: dlEmptyReturned,
         deliveryStaff: dlStaff,
         status: 'Delivered',
         receiverNote: 'Recorded from Delivery Management.',
@@ -601,9 +688,48 @@ export const LpgSubPanelsA: React.FC<PanelsAProps> = ({
       setDlSerialOut('');
       setDlSerialIn('');
       setDlStaff('');
-      await onRefresh('Delivery record saved.');
+      setDlEmptyReturned(true);
+      await onRefresh('Delivery record saved and cylinder register updated.');
     } catch (err) {
       onError((err as Error).message);
+    }
+  };
+
+  const submitCylinderAdjustment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const filledDelta = Number(cylFilledDelta);
+    const emptyDelta = Number(cylEmptyDelta);
+    if (!Number.isInteger(filledDelta) || !Number.isInteger(emptyDelta)) {
+      onError('Filled and empty deltas must be whole numbers.');
+      return;
+    }
+    if (filledDelta === 0 && emptyDelta === 0) {
+      onError('Enter a non-zero filled or empty delta.');
+      return;
+    }
+    if (!cylReason.trim()) {
+      onError('A reason is required for manual cylinder stock adjustments.');
+      return;
+    }
+    setAdjustingCyl(true);
+    try {
+      await lpgApi.adjustCylinderStock({
+        variant: cylVariant,
+        filledDelta,
+        emptyDelta,
+        holderType: cylHolderType,
+        holderName: cylHolderName.trim() || cylHolderType,
+        date: istTodayIso(),
+        reason: cylReason.trim(),
+      });
+      setCylFilledDelta('0');
+      setCylEmptyDelta('0');
+      setCylReason('');
+      await onRefresh('Manual cylinder adjustment recorded.');
+    } catch (err) {
+      onError((err as Error).message);
+    } finally {
+      setAdjustingCyl(false);
     }
   };
 
@@ -799,6 +925,58 @@ export const LpgSubPanelsA: React.FC<PanelsAProps> = ({
                     ))}
                   </select>
                 </FormField>
+                <FormField
+                  label="e-KYC Status"
+                  htmlFor="conn-ekyc-status"
+                  hint="Never store Aadhaar number, OTP, or biometrics"
+                >
+                  <select
+                    id="conn-ekyc-status"
+                    value={connEkycStatus}
+                    onChange={(e) => setConnEkycStatus(e.target.value as LpgEkycStatus)}
+                    className={LPG_INPUT_CLASS}
+                  >
+                    <option value="Not checked">Not checked</option>
+                    <option value="Pending">Pending</option>
+                    <option value="Done">Done</option>
+                  </select>
+                </FormField>
+                <FormField label="e-KYC Date" htmlFor="conn-ekyc-date" hint="Optional (Asia/Kolkata)">
+                  <input
+                    id="conn-ekyc-date"
+                    type="date"
+                    value={connEkycDate}
+                    onChange={(e) => setConnEkycDate(e.target.value)}
+                    className={`${LPG_INPUT_CLASS} font-mono`}
+                  />
+                </FormField>
+                <FormField
+                  label="Suraksha Hose Replaced Date"
+                  htmlFor="conn-hose-date"
+                  hint="Interval configured in Settings"
+                >
+                  <input
+                    id="conn-hose-date"
+                    type="date"
+                    value={connHoseDate}
+                    onChange={(e) => setConnHoseDate(e.target.value)}
+                    className={`${LPG_INPUT_CLASS} font-mono`}
+                  />
+                </FormField>
+                <div className="flex items-end pb-1.5">
+                  <label
+                    htmlFor="conn-whatsapp-optout"
+                    className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer"
+                  >
+                    <input
+                      id="conn-whatsapp-optout"
+                      type="checkbox"
+                      checked={connWhatsappOptOut}
+                      onChange={(e) => setConnWhatsappOptOut(e.target.checked)}
+                    />
+                    Opt out of WhatsApp reminders
+                  </label>
+                </div>
               </div>
               <div className="pt-1 flex flex-wrap items-center gap-2">
                 <button
@@ -825,24 +1003,49 @@ export const LpgSubPanelsA: React.FC<PanelsAProps> = ({
               </div>
             </form>
           )}
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-auto">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
+            <div className="px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="font-semibold text-slate-900 dark:text-white">
+                LPG Connections ({filteredConnections.length} / {data.connections.length})
+              </div>
+              <div className="flex items-center gap-2">
+                <label htmlFor="conn-ekyc-filter" className="text-slate-500 font-medium">
+                  e-KYC Filter:
+                </label>
+                <select
+                  id="conn-ekyc-filter"
+                  value={connEkycFilter}
+                  onChange={(e) => setConnEkycFilter(e.target.value as 'ALL' | LpgEkycStatus)}
+                  className="px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                >
+                  <option value="ALL">All</option>
+                  <option value="Done">Done</option>
+                  <option value="Pending">Pending</option>
+                  <option value="Not checked">Not checked</option>
+                </select>
+              </div>
+            </div>
+            <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800">
                 <tr>
                   <th className="px-4 py-2.5">CRM ID</th>
                   <th className="px-4 py-2.5">Consumer No</th>
                   <th className="px-4 py-2.5">Type / Category</th>
+                  <th className="px-4 py-2.5">e-KYC</th>
+                  <th className="px-4 py-2.5">Hose Replaced</th>
                   <th className="px-4 py-2.5">App Status</th>
                   <th className="px-4 py-2.5">App Password</th>
                   <th className="px-4 py-2.5">Last Delivered</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {data.connections.length === 0 ? (
-                  <tr><td colSpan={6} className="px-4 py-8 text-center text-slate-500">No LPG connections recorded yet.</td></tr>
-                ) : data.connections.map((cn) => {
+                {filteredConnections.length === 0 ? (
+                  <tr><td colSpan={8} className="px-4 py-8 text-center text-slate-500">No LPG connections match the current filter.</td></tr>
+                ) : filteredConnections.map((cn) => {
                   const revealed = revealedPasswords[cn.connectionId];
                   const isRevealing = revealingId === cn.connectionId;
+                  const ekycLabel = cn.ekycStatus ?? 'Not checked';
                   return (
                     <tr
                       key={cn.connectionId}
@@ -850,7 +1053,23 @@ export const LpgSubPanelsA: React.FC<PanelsAProps> = ({
                     >
                       <td className="px-4 py-2.5 font-mono">{cn.customerId}</td>
                       <td className="px-4 py-2.5 font-mono font-semibold">{cn.consumerNumber}</td>
-                      <td className="px-4 py-2.5">{cn.connectionType} · {cn.category}</td>
+                      <td className="px-4 py-2.5">
+                        <div>{cn.connectionType} · {cn.category}</div>
+                        {cn.whatsappOptOut && (
+                          <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 text-[10px] font-semibold">
+                            WA Opt-Out
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-4 py-2.5 whitespace-nowrap">
+                        <div className={ekycLabel === 'Done' ? 'font-semibold text-emerald-700 dark:text-emerald-400' : ekycLabel === 'Pending' ? 'font-semibold text-amber-700 dark:text-amber-400' : 'text-slate-500'}>
+                          {ekycLabel}
+                        </div>
+                        <div className="text-[11px] font-mono text-slate-500">{cn.ekycDate || '—'}</div>
+                      </td>
+                      <td className="px-4 py-2.5 font-mono tabular-nums whitespace-nowrap">
+                        {cn.surakshaHoseReplacedDate || '—'}
+                      </td>
                       <td className="px-4 py-2.5">{cn.appRegistrationStatus}</td>
                       <td className="px-4 py-2.5">
                         {cn.hasIndianOilAppPassword ? (
@@ -923,6 +1142,7 @@ export const LpgSubPanelsA: React.FC<PanelsAProps> = ({
                 })}
               </tbody>
             </table>
+            </div>
           </div>
           <ConfirmDialog
             isOpen={pendingStatusChange !== null}
@@ -1013,6 +1233,60 @@ export const LpgSubPanelsA: React.FC<PanelsAProps> = ({
                   <p className="font-mono">Customer ID: {activeCust.customerId} · Ref: {activeCust.erpRefNo}</p>
                   <p>Mobile: {activeCust.mobile} · Address: {activeCust.address}, {activeCust.district} {activeCust.pinCode}</p>
                   <p>SMS Consent: <strong>{activeCust.smsConsent ? 'Granted' : 'Missing'}</strong> · WhatsApp Consent: <strong>{activeCust.whatsappConsent ? 'Granted' : 'Missing'}</strong></p>
+                  <div className="pt-1 border-t border-slate-100 dark:border-slate-800 space-y-1">
+                    <p>
+                      e-KYC Status:{' '}
+                      <strong>{activeCust.lpgProfile?.ekycStatus ?? 'Not checked'}</strong>
+                      {activeCust.lpgProfile?.ekycDate ? ` (${activeCust.lpgProfile.ekycDate})` : ''}
+                      <span className="block text-[11px] text-slate-500">
+                        No Aadhaar number, OTP, or biometrics are stored for e-KYC.
+                      </span>
+                    </p>
+                    <p>
+                      Suraksha Hose Replaced:{' '}
+                      <strong className="font-mono">
+                        {activeCust.lpgProfile?.surakshaHoseReplacedDate || 'Not recorded'}
+                      </strong>
+                    </p>
+                    {(() => {
+                      const activeConn = data.connections.find((c) => c.customerId === activeCust.customerId);
+                      const optedOut = Boolean(activeCust.lpgProfile?.whatsappOptOut ?? activeConn?.whatsappOptOut);
+                      return (
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                          <span>
+                            WhatsApp Reminders:{' '}
+                            <strong className={optedOut ? 'text-amber-700 dark:text-amber-400' : 'text-emerald-700 dark:text-emerald-400'}>
+                              {optedOut ? 'Opted Out' : 'Allowed'}
+                            </strong>
+                          </span>
+                          {canOperate && activeConn && (
+                            <button
+                              type="button"
+                              disabled={togglingOptOutId === activeConn.connectionId}
+                              onClick={async () => {
+                                setTogglingOptOutId(activeConn.connectionId);
+                                try {
+                                  await lpgApi.updateConnectionWhatsAppOptOut(activeConn.connectionId, !optedOut);
+                                  await onRefresh(
+                                    !optedOut
+                                      ? 'Customer opted out of WhatsApp reminders.'
+                                      : 'WhatsApp reminders allowed for customer.'
+                                  );
+                                } catch (err) {
+                                  onError((err as Error).message);
+                                } finally {
+                                  setTogglingOptOutId(null);
+                                }
+                              }}
+                              className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                            >
+                              {optedOut ? 'Allow WhatsApp' : 'Opt Out of WhatsApp'}
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })()}
+                  </div>
                 </>
               ) : (
                 <p className="text-slate-500">Select a CRM customer to view read-only snapshot.</p>
@@ -1568,7 +1842,16 @@ export const LpgSubPanelsA: React.FC<PanelsAProps> = ({
                   />
                 </FormField>
               </div>
-              <div className="pt-1 flex flex-wrap items-center gap-2">
+              <div className="pt-1 flex flex-wrap items-center gap-3">
+                <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 dark:text-slate-300">
+                  <input
+                    id="dl-empty-returned"
+                    type="checkbox"
+                    checked={dlEmptyReturned}
+                    onChange={(e) => setDlEmptyReturned(e.target.checked)}
+                  />
+                  Empty cylinder returned (+1 Empty, -1 Filled)
+                </label>
                 <button
                   type="submit"
                   className="px-4 py-2 rounded bg-[#0D2A6C] hover:bg-[#091f50] text-white font-semibold cursor-pointer"
@@ -1589,6 +1872,22 @@ export const LpgSubPanelsA: React.FC<PanelsAProps> = ({
               endIndex={deliveriesPagination.endIndex}
               total={deliveriesPagination.total}
               onPageChange={deliveriesPagination.setPage}
+              rightSlot={
+                <select
+                  id="dl-status-filter"
+                  aria-label="Filter delivery status"
+                  value={dlStatusFilter}
+                  onChange={(e) => {
+                    setDlStatusFilter(e.target.value as typeof dlStatusFilter);
+                    deliveriesPagination.resetPage();
+                  }}
+                  className="h-7 px-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                >
+                  <option value="ALL">All Deliveries</option>
+                  <option value="PENDING">Pending Only</option>
+                  <option value="Delivered">Delivered</option>
+                </select>
+              }
             />
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
@@ -1622,7 +1921,14 @@ export const LpgSubPanelsA: React.FC<PanelsAProps> = ({
                         </td>
                         <td className="px-4 py-2.5 font-mono whitespace-nowrap">{d.cylinderSerialOut || '—'} / {d.cylinderSerialIn || '—'}</td>
                         <td className="px-4 py-2.5">{d.deliveryStaff || '—'}</td>
-                        <td className="px-4 py-2.5 font-semibold whitespace-nowrap">{d.status}</td>
+                        <td className="px-4 py-2.5 font-semibold whitespace-nowrap">
+                          <div>{d.status}</div>
+                          {d.cylinderStockApplied && (
+                            <div className="text-[10px] font-normal text-emerald-700 dark:text-emerald-400">
+                              Stock Applied ({d.cylinderMovementId || 'once'})
+                            </div>
+                          )}
+                        </td>
                         <td className="px-4 py-2.5 text-right whitespace-nowrap">
                           <button
                             type="button"
@@ -1657,6 +1963,178 @@ export const LpgSubPanelsA: React.FC<PanelsAProps> = ({
                   })}
                 </tbody>
               </table>
+            </div>
+          </div>
+
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-4 space-y-4 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  Cylinder Register (Filled / Empty &amp; Holder)
+                </h2>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Updated automatically once per delivery (never counted twice). Manual adjustments require a reason.
+                </p>
+              </div>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              {cylinderStock.map((row) => (
+                <div
+                  key={row.variant}
+                  className="rounded border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3 space-y-1"
+                >
+                  <p className="font-semibold text-slate-900 dark:text-white">{row.variant}</p>
+                  <p className="font-mono tabular-nums text-sm">
+                    Filled: <strong>{row.filled}</strong> · Empty: <strong>{row.empty}</strong>
+                  </p>
+                </div>
+              ))}
+            </div>
+
+            {canOperate && (
+              <form onSubmit={submitCylinderAdjustment} className="border-t border-slate-200 dark:border-slate-800 pt-3 space-y-3">
+                <h3 className="font-semibold text-slate-900 dark:text-white">Manual Cylinder Stock Adjustment</h3>
+                <div className={LPG_FORM_GRID_CLASS}>
+                  <FormField label="Cylinder Variant" htmlFor="cyl-variant" required>
+                    <select
+                      id="cyl-variant"
+                      value={cylVariant}
+                      onChange={(e) => setCylVariant(e.target.value as LpgCylinderVariant)}
+                      className={LPG_INPUT_CLASS}
+                    >
+                      {LPG_CYLINDER_VARIANTS.map((v) => (
+                        <option key={v} value={v}>
+                          {v}
+                        </option>
+                      ))}
+                    </select>
+                  </FormField>
+                  <FormField label="Filled Δ" htmlFor="cyl-filled-delta" hint="Use + to add, - to deduct">
+                    <input
+                      id="cyl-filled-delta"
+                      type="number"
+                      step={1}
+                      value={cylFilledDelta}
+                      onChange={(e) => setCylFilledDelta(e.target.value)}
+                      className={`${LPG_INPUT_CLASS} font-mono tabular-nums`}
+                    />
+                  </FormField>
+                  <FormField label="Empty Δ" htmlFor="cyl-empty-delta" hint="Use + to add, - to deduct">
+                    <input
+                      id="cyl-empty-delta"
+                      type="number"
+                      step={1}
+                      value={cylEmptyDelta}
+                      onChange={(e) => setCylEmptyDelta(e.target.value)}
+                      className={`${LPG_INPUT_CLASS} font-mono tabular-nums`}
+                    />
+                  </FormField>
+                  <FormField label="Holder Type" htmlFor="cyl-holder-type" required>
+                    <select
+                      id="cyl-holder-type"
+                      value={cylHolderType}
+                      onChange={(e) => {
+                        const next = e.target.value as LpgCylinderHolderType;
+                        setCylHolderType(next);
+                        if (!cylHolderName.trim() || cylHolderName === 'Main Godown') {
+                          setCylHolderName(next === 'Godown' ? 'Main Godown' : '');
+                        }
+                      }}
+                      className={LPG_INPUT_CLASS}
+                    >
+                      <option value="Godown">Godown</option>
+                      <option value="Staff">Staff</option>
+                      <option value="Customer">Customer</option>
+                      <option value="Distributor">Distributor</option>
+                    </select>
+                  </FormField>
+                  <FormField label="Holder Name" htmlFor="cyl-holder-name" required>
+                    <input
+                      id="cyl-holder-name"
+                      value={cylHolderName}
+                      onChange={(e) => setCylHolderName(e.target.value)}
+                      placeholder="Godown / Staff / Customer / Distributor name"
+                      className={LPG_INPUT_CLASS}
+                    />
+                  </FormField>
+                  <FormField label="Reason (Required)" htmlFor="cyl-reason" required className="md:col-span-2">
+                    <input
+                      id="cyl-reason"
+                      value={cylReason}
+                      onChange={(e) => setCylReason(e.target.value)}
+                      placeholder="e.g. Opening stock count / distributor refill receipt / damaged return"
+                      className={LPG_INPUT_CLASS}
+                    />
+                  </FormField>
+                </div>
+                <button
+                  type="submit"
+                  disabled={adjustingCyl || !cylReason.trim()}
+                  className="px-4 py-2 rounded bg-[#0D2A6C] hover:bg-[#091f50] text-white font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  {adjustingCyl ? 'Saving...' : 'Record Adjustment'}
+                </button>
+              </form>
+            )}
+
+            <div className="border-t border-slate-200 dark:border-slate-800 pt-3">
+              <LpgTableToolbar
+                idPrefix="lpg-cylinders"
+                pageSize={cylinderMovementsPagination.pageSize}
+                onPageSizeChange={cylinderMovementsPagination.setPageSize}
+                page={cylinderMovementsPagination.page}
+                totalPages={cylinderMovementsPagination.totalPages}
+                startIndex={cylinderMovementsPagination.startIndex}
+                endIndex={cylinderMovementsPagination.endIndex}
+                total={cylinderMovementsPagination.total}
+                onPageChange={cylinderMovementsPagination.setPage}
+              />
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800">
+                    <tr>
+                      <th className="px-3 py-2">Movement ID</th>
+                      <th className="px-3 py-2">Date</th>
+                      <th className="px-3 py-2">Source</th>
+                      <th className="px-3 py-2">Variant</th>
+                      <th className="px-3 py-2">Filled Δ</th>
+                      <th className="px-3 py-2">Empty Δ</th>
+                      <th className="px-3 py-2">Holder</th>
+                      <th className="px-3 py-2">Reason</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {cylinderMovementsPagination.slice.length === 0 ? (
+                      <tr>
+                        <td colSpan={8} className="px-3 py-6 text-center text-slate-500">
+                          No cylinder movements recorded yet.
+                        </td>
+                      </tr>
+                    ) : (
+                      cylinderMovementsPagination.slice.map((m) => (
+                        <tr key={m.movementId}>
+                          <td className="px-3 py-2 font-mono font-semibold whitespace-nowrap">{m.movementId}</td>
+                          <td className="px-3 py-2 font-mono whitespace-nowrap">{m.date}</td>
+                          <td className="px-3 py-2 whitespace-nowrap">
+                            {m.sourceType === 'DELIVERY' ? 'Delivery' : 'Manual Adjustment'}
+                          </td>
+                          <td className="px-3 py-2 whitespace-nowrap">{m.variant}</td>
+                          <td className="px-3 py-2 font-mono tabular-nums">
+                            {m.filledDelta > 0 ? `+${m.filledDelta}` : m.filledDelta}
+                          </td>
+                          <td className="px-3 py-2 font-mono tabular-nums">
+                            {m.emptyDelta > 0 ? `+${m.emptyDelta}` : m.emptyDelta}
+                          </td>
+                          <td className="px-3 py-2 whitespace-nowrap">
+                            {m.holderType}: {m.holderName}
+                          </td>
+                          <td className="px-3 py-2">{m.reason}</td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
             </div>
           </div>
         </div>
@@ -1808,32 +2286,87 @@ export const LpgSubPanelsA: React.FC<PanelsAProps> = ({
                         <td className="px-4 py-2.5 font-semibold whitespace-nowrap">{r.status}</td>
                         <td className="px-4 py-2.5 tabular-nums">{r.ignoredDraftCancelledCount}</td>
                         <td className="px-4 py-2.5 text-right whitespace-nowrap">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setReceiptTarget(
-                                buildReminderReceiptInput({
-                                  connectionId: r.connectionId,
-                                  consumerNumber: r.consumerNumber || conn?.consumerNumber,
-                                  lpgId: conn?.lpgId,
-                                  svNumber: conn?.svNumber,
-                                  distributorLabel: dist ? `${dist.name}${dist.code ? ` (${dist.code})` : ''}` : '',
-                                  customer: cust,
-                                  basis: r.basis,
-                                  basisDate: r.basisDate,
-                                  remindOnDate: r.remindOnDate,
-                                  dueDate: r.dueDate,
-                                  intervalDays: r.intervalDays,
-                                  advanceDays: r.advanceDays,
-                                  ruleVersion: r.ruleVersion,
-                                  status: r.status,
-                                })
-                              )
-                            }
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-[11px] font-semibold cursor-pointer"
-                          >
-                            <Printer className="h-3 w-3" /> Receipt
-                          </button>
+                          {(() => {
+                            const waOptOut = Boolean(
+                              conn?.whatsappOptOut ||
+                                ('lpgProfile' in cust ? cust.lpgProfile?.whatsappOptOut : false)
+                            );
+                            const mobile =
+                              ('whatsapp' in cust && cust.whatsapp) ||
+                              ('mobile' in cust ? cust.mobile : '') ||
+                              '';
+                            const waText = buildBookingReminderWhatsAppText({
+                              customerName: r.customerName || ('fullName' in cust ? cust.fullName : ''),
+                              consumerNumber: r.consumerNumber || conn?.consumerNumber,
+                              dueDate: r.dueDate,
+                              remindOnDate: r.remindOnDate,
+                              status: r.status,
+                            });
+                            const wa = buildLpgWhatsAppUrl({
+                              mobile,
+                              optOut: waOptOut,
+                              message: waText,
+                            });
+                            return (
+                              <div className="inline-flex items-center gap-1">
+                                {wa.ok ? (
+                                  <a
+                                    href={wa.url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    title="Open WhatsApp reminder in Bengali (press Send manually)"
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-[11px] font-semibold"
+                                  >
+                                    <MessageCircle className="h-3 w-3" /> WhatsApp
+                                  </a>
+                                ) : (
+                                  <span
+                                    title={
+                                      wa.reason === 'OPTED_OUT'
+                                        ? 'Customer opted out of WhatsApp reminders'
+                                        : wa.reason === 'MISSING_MOBILE'
+                                          ? 'Mobile number missing in CRM'
+                                          : 'Invalid Indian mobile number'
+                                    }
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-200 dark:border-slate-700 text-slate-400 text-[11px] cursor-not-allowed"
+                                  >
+                                    <MessageCircle className="h-3 w-3" />
+                                    {wa.reason === 'OPTED_OUT'
+                                      ? 'Opted Out'
+                                      : wa.reason === 'MISSING_MOBILE'
+                                        ? 'No Mobile'
+                                        : 'Invalid Mobile'}
+                                  </span>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setReceiptTarget(
+                                      buildReminderReceiptInput({
+                                        connectionId: r.connectionId,
+                                        consumerNumber: r.consumerNumber || conn?.consumerNumber,
+                                        lpgId: conn?.lpgId,
+                                        svNumber: conn?.svNumber,
+                                        distributorLabel: dist ? `${dist.name}${dist.code ? ` (${dist.code})` : ''}` : '',
+                                        customer: cust,
+                                        basis: r.basis,
+                                        basisDate: r.basisDate,
+                                        remindOnDate: r.remindOnDate,
+                                        dueDate: r.dueDate,
+                                        intervalDays: r.intervalDays,
+                                        advanceDays: r.advanceDays,
+                                        ruleVersion: r.ruleVersion,
+                                        status: r.status,
+                                      })
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-[11px] font-semibold cursor-pointer"
+                                >
+                                  <Printer className="h-3 w-3" /> Receipt
+                                </button>
+                              </div>
+                            );
+                          })()}
                         </td>
                       </tr>
                     );
@@ -1841,6 +2374,111 @@ export const LpgSubPanelsA: React.FC<PanelsAProps> = ({
                 </tbody>
               </table>
             </div>
+          </div>
+
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden text-xs">
+            <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  Suraksha Hose Replacement Due List
+                </h3>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  {data.hoseDue?.intervalConfigured
+                    ? `Interval from Settings: ${data.hoseDue.intervalMonths} month(s) · Connections without hose date: ${data.hoseDue.missingDateCount}`
+                    : 'Interval not configured in Settings — no default interval is assumed.'}
+                </p>
+              </div>
+              {canManage && (
+                <button
+                  type="button"
+                  onClick={() => onNavigateTab('settings')}
+                  className="text-xs font-semibold text-[#0D2A6C] dark:text-amber-400 hover:underline cursor-pointer"
+                >
+                  Configure Interval in Settings
+                </button>
+              )}
+            </div>
+            {!data.hoseDue?.intervalConfigured ? (
+              <div className="p-4 text-amber-900 dark:text-amber-200 bg-amber-50/70 dark:bg-amber-950/30">
+                Set the Suraksha hose replacement interval (months) in LPG Settings to compute the due list. Connections with missing replacement dates ({data.hoseDue?.missingDateCount ?? 0}) can be updated on the LPG Connections tab.
+              </div>
+            ) : (
+              <>
+                <LpgTableToolbar
+                  idPrefix="lpg-hose-due"
+                  pageSize={hoseDuePagination.pageSize}
+                  onPageSizeChange={hoseDuePagination.setPageSize}
+                  page={hoseDuePagination.page}
+                  totalPages={hoseDuePagination.totalPages}
+                  startIndex={hoseDuePagination.startIndex}
+                  endIndex={hoseDuePagination.endIndex}
+                  total={hoseDuePagination.total}
+                  onPageChange={hoseDuePagination.setPage}
+                  rightSlot={
+                    <select
+                      id="hose-due-filter"
+                      aria-label="Filter Suraksha hose due status"
+                      value={hoseDueFilter}
+                      onChange={(e) => {
+                        setHoseDueFilter(e.target.value as typeof hoseDueFilter);
+                        hoseDuePagination.resetPage();
+                      }}
+                      className="h-7 px-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                    >
+                      <option value="ALL">All Tracked</option>
+                      <option value="DUE_ONLY">Overdue &amp; Due Soon</option>
+                    </select>
+                  }
+                />
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800">
+                      <tr>
+                        <th className="px-4 py-2.5">Consumer</th>
+                        <th className="px-4 py-2.5">Last Replaced</th>
+                        <th className="px-4 py-2.5">Interval</th>
+                        <th className="px-4 py-2.5">Next Due</th>
+                        <th className="px-4 py-2.5">Days Until Due</th>
+                        <th className="px-4 py-2.5">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                      {hoseDuePagination.slice.length === 0 ? (
+                        <tr>
+                          <td colSpan={6} className="px-4 py-6 text-center text-slate-500">
+                            No connections have a recorded Suraksha hose replacement date yet.
+                          </td>
+                        </tr>
+                      ) : (
+                        hoseDuePagination.slice.map((item) => (
+                          <tr key={item.connectionId}>
+                            <td className="px-4 py-2.5">
+                              <div className="font-semibold text-slate-900 dark:text-white">{item.customerName}</div>
+                              <div className="text-[11px] font-mono text-slate-500">{item.consumerNumber}</div>
+                            </td>
+                            <td className="px-4 py-2.5 font-mono tabular-nums whitespace-nowrap">{item.lastReplacedDate}</td>
+                            <td className="px-4 py-2.5 font-mono tabular-nums whitespace-nowrap">{item.intervalMonths} mo</td>
+                            <td className="px-4 py-2.5 font-mono font-semibold tabular-nums whitespace-nowrap">{item.nextDueDate}</td>
+                            <td className="px-4 py-2.5 font-mono tabular-nums whitespace-nowrap">{item.daysUntilDue}</td>
+                            <td
+                              className={`px-4 py-2.5 font-semibold whitespace-nowrap ${
+                                item.status === 'Overdue'
+                                  ? 'text-red-700 dark:text-red-400'
+                                  : item.status === 'Due Soon'
+                                    ? 'text-amber-700 dark:text-amber-400'
+                                    : 'text-emerald-700 dark:text-emerald-400'
+                              }`}
+                            >
+                              {item.status}
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            )}
           </div>
         </div>
       )}

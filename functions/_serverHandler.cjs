@@ -124754,6 +124754,11 @@ var import_node_fs8 = __toESM(require("node:fs"), 1);
 var import_node_path8 = __toESM(require("node:path"), 1);
 
 // shared/lpgTypes.ts
+var LPG_CYLINDER_VARIANTS = [
+  "14.2 kg Domestic",
+  "5 kg Domestic",
+  "19 kg Commercial"
+];
 var LPG_CREDENTIALS_COLLECTION = "lpg_connection_credentials";
 var FORBIDDEN_CREDENTIAL_KEY_REGEX = /^(?:password|indianoilpassword|apppassword|otp|indianoilotp|mpin|pin|apppin|accesstoken|refreshtoken|bearertoken|sessiontoken|indianoiltoken|apikey|secret|credential)$/i;
 function assertNoIndianOilCredentials(input) {
@@ -124775,17 +124780,112 @@ function assertNoIndianOilCredentials(input) {
     }
   }
 }
+var FORBIDDEN_EKYC_KEY_REGEX = /^(?:aadhaar|aadhaarno|aadhaarnumber|aadhaarlast4|aadhaarmasked|aadhar|aadharno|aadharnumber|uid|uidai|vid|virtualid|ekycaadhaar|biometric|biometrics|fingerprint|iris|retina|facescan|facedata|piddata|pidxml|rdservice|ekycotp|aadhaarotp|ekyctoken)$/i;
+var RAW_AADHAAR_DIGIT_REGEX = /(?<!\d)\d{4}[\s-]?\d{4}[\s-]?\d{4}(?!\d)/;
+function assertNoEkycSensitiveData(input) {
+  if (!input || typeof input !== "object") return;
+  if (Array.isArray(input)) {
+    for (const item of input) assertNoEkycSensitiveData(item);
+    return;
+  }
+  for (const [key, value] of Object.entries(input)) {
+    const normalized = key.replace(/[_\-\s]/g, "");
+    if (FORBIDDEN_EKYC_KEY_REGEX.test(normalized)) {
+      const err = new Error(
+        `Forbidden e-KYC field "${key}" rejected: Aadhaar numbers, OTPs, and biometrics must never be stored.`
+      );
+      err.statusCode = 400;
+      err.code = "FORBIDDEN_EKYC_FIELD";
+      throw err;
+    }
+    if (typeof value === "string" && /ekyc|aadhaar|aadhar|kyc/i.test(normalized) && RAW_AADHAAR_DIGIT_REGEX.test(value)) {
+      const err = new Error(
+        `Value for "${key}" appears to contain a 12-digit Aadhaar number and was rejected.`
+      );
+      err.statusCode = 400;
+      err.code = "FORBIDDEN_EKYC_VALUE";
+      throw err;
+    }
+    if (value && typeof value === "object") {
+      assertNoEkycSensitiveData(value);
+    }
+  }
+}
 function addIsoDays(dateStr, days) {
   const dt = /* @__PURE__ */ new Date(`${dateStr}T00:00:00Z`);
   if (Number.isNaN(dt.getTime())) return "";
   dt.setUTCDate(dt.getUTCDate() + days);
   return dt.toISOString().slice(0, 10);
 }
+function addIsoMonths(dateStr, months) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr) || !Number.isFinite(months)) return "";
+  const [y, m, d] = dateStr.split("-").map((n) => Number.parseInt(n, 10));
+  const totalMonths = y * 12 + (m - 1) + Math.trunc(months);
+  const targetYear = Math.floor(totalMonths / 12);
+  const targetMonth = (totalMonths % 12 + 12) % 12;
+  const maxDay = new Date(Date.UTC(targetYear, targetMonth + 1, 0)).getUTCDate();
+  const safeDay = Math.min(d, maxDay);
+  return `${String(targetYear).padStart(4, "0")}-${String(targetMonth + 1).padStart(2, "0")}-${String(safeDay).padStart(2, "0")}`;
+}
 function diffIsoDays(fromStr, toStr) {
   const a = (/* @__PURE__ */ new Date(`${fromStr}T00:00:00Z`)).getTime();
   const b = (/* @__PURE__ */ new Date(`${toStr}T00:00:00Z`)).getTime();
   if (Number.isNaN(a) || Number.isNaN(b)) return 0;
   return Math.round((b - a) / 864e5);
+}
+function resolveCylinderVariant(connectionType, bookingCylinderType) {
+  if (bookingCylinderType === "14.2 kg Domestic" || bookingCylinderType === "5 kg Domestic" || bookingCylinderType === "19 kg Commercial") {
+    return bookingCylinderType;
+  }
+  if (connectionType === "Commercial 19 kg") return "19 kg Commercial";
+  if (connectionType === "Domestic 5 kg") return "5 kg Domestic";
+  return "14.2 kg Domestic";
+}
+function calculateSurakshaHoseDueList(params) {
+  const asOfDate = params.todayIso || istTodayIso();
+  const rawInterval = Number(params.intervalMonths);
+  const validInterval = params.intervalMonths !== null && params.intervalMonths !== void 0 && Number.isFinite(rawInterval) && rawInterval >= 1 ? Math.trunc(rawInterval) : null;
+  const missingDateCount = params.connections.filter(
+    (c) => !c.surakshaHoseReplacedDate || !/^\d{4}-\d{2}-\d{2}$/.test(c.surakshaHoseReplacedDate)
+  ).length;
+  if (validInterval === null) {
+    return {
+      asOfDate,
+      intervalConfigured: false,
+      intervalMonths: null,
+      items: [],
+      missingDateCount
+    };
+  }
+  const dueSoonWindow = Number.isFinite(params.dueSoonDays) ? Math.max(0, Math.trunc(params.dueSoonDays)) : 30;
+  const items = [];
+  for (const conn of params.connections) {
+    const replacedDate = String(conn.surakshaHoseReplacedDate || "").trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(replacedDate)) continue;
+    const nextDueDate = addIsoMonths(replacedDate, validInterval);
+    if (!nextDueDate) continue;
+    const daysUntilDue = diffIsoDays(asOfDate, nextDueDate);
+    const status = daysUntilDue < 0 ? "Overdue" : daysUntilDue <= dueSoonWindow ? "Due Soon" : "Upcoming";
+    items.push({
+      connectionId: conn.connectionId,
+      customerId: conn.customerId,
+      consumerNumber: conn.consumerNumber,
+      customerName: params.customerNamesById.get(conn.customerId) ?? conn.customerId,
+      lastReplacedDate: replacedDate,
+      intervalMonths: validInterval,
+      nextDueDate,
+      daysUntilDue,
+      status
+    });
+  }
+  items.sort((a, b) => a.daysUntilDue - b.daysUntilDue || a.consumerNumber.localeCompare(b.consumerNumber));
+  return {
+    asOfDate,
+    intervalConfigured: true,
+    intervalMonths: validInterval,
+    items,
+    missingDateCount
+  };
 }
 function computeLpgExpectedClosingCash(params) {
   return Number(params.openingBalance || 0) + Number(params.cashReceived || 0) + Number(params.otherReceipts || 0) - Number(params.expenses || 0) - Number(params.refunds || 0) - Number(params.bankDeposits || 0);
@@ -124831,6 +124931,127 @@ function getFinancialYearLabel(date = /* @__PURE__ */ new Date()) {
 function istTodayIso(now = /* @__PURE__ */ new Date()) {
   return new Date(now.getTime() + 330 * 6e4).toISOString().slice(0, 10);
 }
+var LPG_PAYMENT_MODES = [
+  "Cash",
+  "UPI",
+  "Card",
+  "QR",
+  "Bank Transfer"
+];
+function emptyModeTotals() {
+  return { received: 0, reversed: 0, net: 0, count: 0 };
+}
+function computeLpgPaymentSummary(transactions, dateFilter) {
+  const byMode = {
+    Cash: emptyModeTotals(),
+    UPI: emptyModeTotals(),
+    Card: emptyModeTotals(),
+    QR: emptyModeTotals(),
+    "Bank Transfer": emptyModeTotals()
+  };
+  let totalReceived = 0;
+  let totalReversed = 0;
+  let transactionCount = 0;
+  for (const tx of transactions) {
+    if (dateFilter && tx.date !== dateFilter) continue;
+    const mode = tx.mode in byMode ? tx.mode : "Cash";
+    const amt = Math.max(0, Number(tx.amount) || 0);
+    const isOutflow = Boolean(tx.isReversal || tx.category === "Refund");
+    byMode[mode].count += 1;
+    transactionCount += 1;
+    if (isOutflow) {
+      byMode[mode].reversed += amt;
+      byMode[mode].net -= amt;
+      totalReversed += amt;
+    } else {
+      byMode[mode].received += amt;
+      byMode[mode].net += amt;
+      totalReceived += amt;
+    }
+  }
+  return {
+    byMode,
+    totalReceived,
+    totalReversed,
+    netTotal: totalReceived - totalReversed,
+    transactionCount
+  };
+}
+function computeLpgCollectionSettlement(collection, transactions) {
+  const amountDue = Math.max(0, Number(collection.amountDue) || 0);
+  const linkedTxs = transactions.filter((tx) => tx.collectionId === collection.collectionId);
+  const hasReversal = linkedTxs.some((tx) => Boolean(tx.isReversal || tx.reversedByPaymentId));
+  let amountCollected;
+  if (linkedTxs.length > 0) {
+    const rawNet = linkedTxs.reduce((sum, tx) => {
+      const amt = Math.max(0, Number(tx.amount) || 0);
+      return tx.isReversal || tx.category === "Refund" ? sum - amt : sum + amt;
+    }, 0);
+    amountCollected = Math.max(0, rawNet);
+  } else {
+    amountCollected = Math.max(0, Number(collection.amountCollected) || 0);
+  }
+  const balanceDue = Math.max(0, amountDue - amountCollected);
+  const paymentStatus = amountDue > 0 && balanceDue === 0 ? "Paid" : amountCollected > 0 ? "Partial" : "Pending";
+  return {
+    amountDue,
+    amountCollected,
+    balanceDue,
+    paymentStatus,
+    settlement: paymentStatus === "Paid" ? "Settled" : "Unsettled",
+    hasReversal
+  };
+}
+function isLpgFollowUpOpen(f) {
+  return f.outcome === "Open" || f.outcome === "Callback Requested" || f.outcome === "No Answer";
+}
+function isLpgDeliveryPending(d) {
+  return d.status !== "Delivered";
+}
+function isLpgComplaintOpen(c) {
+  return c.status === "Open" || c.status === "Escalated to Distributor";
+}
+function isLpgHoseDueItem(h) {
+  return h.status === "Overdue" || h.status === "Due Soon";
+}
+function computeLpgTodaysWork(params) {
+  const asOfDate = params.todayIso || istTodayIso();
+  const isIsoDate = (v) => Boolean(v && /^\d{4}-\d{2}-\d{2}$/.test(v));
+  let todayFollowUps = 0;
+  let overdueFollowUps = 0;
+  for (const f of params.followUps) {
+    if (!isLpgFollowUpOpen(f) || !isIsoDate(f.scheduledDate)) continue;
+    if (f.scheduledDate === asOfDate) todayFollowUps += 1;
+    else if (f.scheduledDate < asOfDate) overdueFollowUps += 1;
+  }
+  let pendingDeliveries = 0;
+  for (const d of params.deliveries) {
+    if (isLpgDeliveryPending(d)) pendingDeliveries += 1;
+  }
+  let paymentDues = 0;
+  for (const col of params.collections) {
+    if (computeLpgCollectionSettlement(col, params.paymentTransactions).balanceDue > 0) {
+      paymentDues += 1;
+    }
+  }
+  let openComplaints = 0;
+  for (const c of params.complaints) {
+    if (isLpgComplaintOpen(c)) openComplaints += 1;
+  }
+  const hoseIntervalConfigured = Boolean(params.hoseDue?.intervalConfigured);
+  const hoseDueCount = hoseIntervalConfigured ? (params.hoseDue?.items ?? []).filter((item) => isLpgHoseDueItem(item)).length : 0;
+  return {
+    asOfDate,
+    timezone: "Asia/Kolkata",
+    todayFollowUps,
+    overdueFollowUps,
+    pendingDeliveries,
+    paymentDues,
+    openComplaints,
+    hoseDueCount,
+    hoseIntervalConfigured
+  };
+}
 
 // server/lpgStore.ts
 function createInitialState() {
@@ -124858,6 +125079,13 @@ function createInitialState() {
     ],
     followUps: [],
     deliveries: [],
+    cylinderStock: LPG_CYLINDER_VARIANTS.map((variant) => ({
+      variant,
+      filled: 0,
+      empty: 0,
+      updatedAt: now
+    })),
+    cylinderMovements: [],
     services: [],
     products: [],
     productHistory: [],
@@ -124879,6 +125107,7 @@ function createInitialState() {
         process.env.WHATSAPP_API_KEY && process.env.WHATSAPP_API_KEY !== "MY_WHATSAPP_API_KEY"
       ),
       requireRefVerificationBeforeDelivery: true,
+      surakshaHoseIntervalMonths: null,
       updatedBy: "SYSTEM_DEFAULT",
       updatedAt: now
     },
@@ -124888,6 +125117,7 @@ function createInitialState() {
       event: 0,
       followUp: 0,
       delivery: 0,
+      cylinderMovement: 0,
       service: 0,
       product: 0,
       history: 0,
@@ -124921,6 +125151,8 @@ var LpgStore = class {
       this.state = {
         ...base,
         ...raw,
+        cylinderStock: Array.isArray(raw.cylinderStock) && raw.cylinderStock.length > 0 ? raw.cylinderStock : base.cylinderStock,
+        cylinderMovements: Array.isArray(raw.cylinderMovements) ? raw.cylinderMovements : [],
         connectionCredentials: { ...raw.connectionCredentials ?? {} },
         settings: { ...base.settings, ...raw.settings ?? {} },
         sequences: { ...base.sequences, ...raw.sequences ?? {} }
@@ -125050,6 +125282,7 @@ var LpgStore = class {
     s2.sequences.event = Math.max(s2.sequences.event, s2.bookingEvents.length);
     s2.sequences.followUp = Math.max(s2.sequences.followUp, s2.followUps.length);
     s2.sequences.delivery = Math.max(s2.sequences.delivery, s2.deliveries.length);
+    s2.sequences.cylinderMovement = Math.max(s2.sequences.cylinderMovement ?? 0, s2.cylinderMovements?.length ?? 0);
     s2.sequences.service = Math.max(s2.sequences.service, s2.services.length);
     s2.sequences.product = Math.max(s2.sequences.product, s2.products.length);
     s2.sequences.history = Math.max(s2.sequences.history, s2.productHistory.length);
@@ -125074,6 +125307,11 @@ var LpgStore = class {
       appRegistrationStatus: conn.appRegistrationStatus,
       activeStatus: conn.activeStatus,
       lastDeliveredDate: conn.lastDeliveredDate,
+      ekycStatus: conn.ekycStatus ?? "Not checked",
+      ekycDate: conn.ekycDate ?? null,
+      surakshaHoseReplacedDate: conn.surakshaHoseReplacedDate ?? null,
+      whatsappOptOut: Boolean(conn.whatsappOptOut),
+      whatsappOptOutDate: conn.whatsappOptOutDate ?? null,
       updatedAt: conn.updatedAt
     };
   }
@@ -125140,11 +125378,15 @@ var LpgStore = class {
   }
   getSnapshot() {
     const { connectionCredentials: _secretStrip, ...safeState } = this.state;
+    const cylinderStock = this.ensureCylinderStockRows();
     return {
       ...safeState,
+      cylinderStock: cylinderStock.map((r) => ({ ...r })),
+      cylinderMovements: [...this.state.cylinderMovements ?? []],
       connections: this.state.connections.map((conn) => this.sanitizeConnectionForClient(conn)),
       settings: {
         ...this.state.settings,
+        surakshaHoseIntervalMonths: this.state.settings.surakshaHoseIntervalMonths ?? null,
         smsProviderConfigured: Boolean(process.env.FAST2SMS_API_KEY || process.env.SMS_API_KEY),
         whatsappProviderConfigured: Boolean(
           process.env.WHATSAPP_API_KEY && process.env.WHATSAPP_API_KEY !== "MY_WHATSAPP_API_KEY"
@@ -125282,11 +125524,31 @@ var LpgStore = class {
     const now = (/* @__PURE__ */ new Date()).toISOString();
     const { indianOilAppPassword, ...baseInput } = input;
     const safeEncryptedPassword = baseInput.appRegistrationStatus === "Registered" && typeof indianOilAppPassword === "string" && indianOilAppPassword.trim() ? indianOilAppPassword.trim() : void 0;
+    const cleanEkycStatus = baseInput.ekycStatus === "Done" || baseInput.ekycStatus === "Pending" || baseInput.ekycStatus === "Not checked" ? baseInput.ekycStatus : "Not checked";
+    const rawEkycDate = baseInput.ekycDate ? String(baseInput.ekycDate).trim() : "";
+    if (rawEkycDate && !/^\d{4}-\d{2}-\d{2}$/.test(rawEkycDate)) {
+      throw this.httpError(400, "INVALID_DATE", "e-KYC date must use YYYY-MM-DD format.");
+    }
+    const cleanEkycDate = rawEkycDate || (cleanEkycStatus === "Done" ? istTodayIso() : null);
+    const rawHoseDate = baseInput.surakshaHoseReplacedDate ? String(baseInput.surakshaHoseReplacedDate).trim() : "";
+    if (rawHoseDate && !/^\d{4}-\d{2}-\d{2}$/.test(rawHoseDate)) {
+      throw this.httpError(400, "INVALID_DATE", "Suraksha hose replacement date must use YYYY-MM-DD format.");
+    }
+    const rawOptOutDate = baseInput.whatsappOptOutDate ? String(baseInput.whatsappOptOutDate).trim() : "";
+    if (rawOptOutDate && !/^\d{4}-\d{2}-\d{2}$/.test(rawOptOutDate)) {
+      throw this.httpError(400, "INVALID_DATE", "WhatsApp opt-out date must use YYYY-MM-DD format.");
+    }
+    const cleanOptOut = Boolean(baseInput.whatsappOptOut);
     const record = {
       ...baseInput,
       connectionId: `LPGC-${String(this.state.sequences.connection).padStart(6, "0")}`,
       consumerNumber: consumerUpper,
       lpgId: cleanLpgId,
+      ekycStatus: cleanEkycStatus,
+      ekycDate: cleanEkycDate,
+      surakshaHoseReplacedDate: rawHoseDate || null,
+      whatsappOptOut: cleanOptOut,
+      whatsappOptOutDate: cleanOptOut ? rawOptOutDate || istTodayIso() : null,
       activeStatus: "Active",
       lastDeliveredDate: null,
       createdBy: actor,
@@ -125354,6 +125616,39 @@ var LpgStore = class {
     if (patch.distributorId !== void 0) conn.distributorId = patch.distributorId.trim();
     if (patch.svNumber !== void 0) conn.svNumber = patch.svNumber.trim();
     if (patch.kycStatus !== void 0) conn.kycStatus = patch.kycStatus;
+    if (patch.ekycStatus !== void 0) {
+      if (patch.ekycStatus !== "Done" && patch.ekycStatus !== "Pending" && patch.ekycStatus !== "Not checked") {
+        throw this.httpError(400, "INVALID_EKYC_STATUS", "e-KYC status must be Done, Pending, or Not checked.");
+      }
+      conn.ekycStatus = patch.ekycStatus;
+    }
+    if (patch.ekycDate !== void 0) {
+      const cleanDate = patch.ekycDate ? String(patch.ekycDate).trim() : "";
+      if (cleanDate && !/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
+        throw this.httpError(400, "INVALID_DATE", "e-KYC date must use YYYY-MM-DD format.");
+      }
+      conn.ekycDate = cleanDate || null;
+    }
+    if (patch.surakshaHoseReplacedDate !== void 0) {
+      const cleanHoseDate = patch.surakshaHoseReplacedDate ? String(patch.surakshaHoseReplacedDate).trim() : "";
+      if (cleanHoseDate && !/^\d{4}-\d{2}-\d{2}$/.test(cleanHoseDate)) {
+        throw this.httpError(400, "INVALID_DATE", "Suraksha hose replacement date must use YYYY-MM-DD format.");
+      }
+      conn.surakshaHoseReplacedDate = cleanHoseDate || null;
+    }
+    if (patch.whatsappOptOut !== void 0) {
+      const nextOptOut = Boolean(patch.whatsappOptOut);
+      conn.whatsappOptOut = nextOptOut;
+      if (patch.whatsappOptOutDate !== void 0) {
+        const cleanOptDate = patch.whatsappOptOutDate ? String(patch.whatsappOptOutDate).trim() : "";
+        if (cleanOptDate && !/^\d{4}-\d{2}-\d{2}$/.test(cleanOptDate)) {
+          throw this.httpError(400, "INVALID_DATE", "WhatsApp opt-out date must use YYYY-MM-DD format.");
+        }
+        conn.whatsappOptOutDate = nextOptOut ? cleanOptDate || istTodayIso() : null;
+      } else {
+        conn.whatsappOptOutDate = nextOptOut ? conn.whatsappOptOutDate || istTodayIso() : null;
+      }
+    }
     conn.appRegistrationStatus = nextStatus;
     if (patch.appRegistrationNote !== void 0) conn.appRegistrationNote = patch.appRegistrationNote.trim();
     conn.updatedAt = now;
@@ -125401,6 +125696,82 @@ var LpgStore = class {
   }
   getConnectionById(connectionId) {
     return this.state.connections.find((c) => c.connectionId === connectionId);
+  }
+  updateConnectionEkyc(connectionId, ekycStatus, ekycDate, erpCustomer, actor, role) {
+    const conn = this.getConnectionById(connectionId);
+    if (!conn) {
+      throw this.httpError(404, "CONNECTION_NOT_FOUND", "LPG connection not found.");
+    }
+    if (ekycStatus !== "Done" && ekycStatus !== "Pending" && ekycStatus !== "Not checked") {
+      throw this.httpError(400, "INVALID_EKYC_STATUS", "e-KYC status must be Done, Pending, or Not checked.");
+    }
+    const rawDate = ekycDate === void 0 ? void 0 : ekycDate ? String(ekycDate).trim() : "";
+    if (rawDate && !/^\d{4}-\d{2}-\d{2}$/.test(rawDate)) {
+      throw this.httpError(400, "INVALID_DATE", "e-KYC date must use YYYY-MM-DD format.");
+    }
+    const prevStatus = conn.ekycStatus ?? "Not checked";
+    const prevDate = conn.ekycDate ?? null;
+    const nextDate = rawDate !== void 0 ? rawDate || null : ekycStatus === "Done" ? prevDate || istTodayIso() : prevDate;
+    conn.ekycStatus = ekycStatus;
+    conn.ekycDate = nextDate;
+    conn.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+    delete conn.indianOilAppPassword;
+    this.saveToDisk();
+    this.syncConnectionTransaction(conn, erpCustomer, { type: "none" });
+    this.appendAudit(
+      actor,
+      role,
+      "EKYC_UPDATED",
+      conn.connectionId,
+      `e-KYC for ${conn.consumerNumber}: ${prevStatus} (${prevDate || "\u2014"}) -> ${ekycStatus} (${nextDate || "\u2014"}).`
+    );
+    return this.sanitizeConnectionForClient(conn);
+  }
+  updateConnectionHoseDate(connectionId, replacedDate, erpCustomer, actor, role) {
+    const conn = this.getConnectionById(connectionId);
+    if (!conn) {
+      throw this.httpError(404, "CONNECTION_NOT_FOUND", "LPG connection not found.");
+    }
+    const cleanDate = replacedDate ? String(replacedDate).trim() : "";
+    if (cleanDate && !/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
+      throw this.httpError(400, "INVALID_DATE", "Suraksha hose replacement date must use YYYY-MM-DD format.");
+    }
+    const prev = conn.surakshaHoseReplacedDate ?? null;
+    conn.surakshaHoseReplacedDate = cleanDate || null;
+    conn.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+    delete conn.indianOilAppPassword;
+    this.saveToDisk();
+    this.syncConnectionTransaction(conn, erpCustomer, { type: "none" });
+    this.appendAudit(
+      actor,
+      role,
+      "HOSE_DATE_UPDATED",
+      conn.connectionId,
+      `Suraksha hose replacement date for ${conn.consumerNumber}: ${prev || "\u2014"} -> ${cleanDate || "cleared"}.`
+    );
+    return this.sanitizeConnectionForClient(conn);
+  }
+  updateConnectionWhatsAppOptOut(connectionId, whatsappOptOut, erpCustomer, actor, role) {
+    const conn = this.getConnectionById(connectionId);
+    if (!conn) {
+      throw this.httpError(404, "CONNECTION_NOT_FOUND", "LPG connection not found.");
+    }
+    const prev = Boolean(conn.whatsappOptOut);
+    const next = Boolean(whatsappOptOut);
+    conn.whatsappOptOut = next;
+    conn.whatsappOptOutDate = next ? istTodayIso() : null;
+    conn.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+    delete conn.indianOilAppPassword;
+    this.saveToDisk();
+    this.syncConnectionTransaction(conn, erpCustomer, { type: "none" });
+    this.appendAudit(
+      actor,
+      role,
+      "WHATSAPP_OPTOUT_UPDATED",
+      conn.connectionId,
+      `WhatsApp reminders for ${conn.consumerNumber}: ${prev ? "Opted Out" : "Allowed"} -> ${next ? "Opted Out" : "Allowed"}.`
+    );
+    return this.sanitizeConnectionForClient(conn);
   }
   getBookingById(bookingId) {
     return this.state.bookings.find((b) => b.bookingId === bookingId);
@@ -125664,6 +126035,164 @@ var LpgStore = class {
     this.appendAudit(actor, role, "FOLLOWUP_CREATED", rec.followUpId, `${rec.channel} \xB7 ${rec.outcome}`);
     return rec;
   }
+  ensureCylinderStockRows() {
+    if (!Array.isArray(this.state.cylinderStock)) {
+      this.state.cylinderStock = [];
+    }
+    if (!Array.isArray(this.state.cylinderMovements)) {
+      this.state.cylinderMovements = [];
+    }
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    for (const variant of LPG_CYLINDER_VARIANTS) {
+      if (!this.state.cylinderStock.some((r) => r.variant === variant)) {
+        this.state.cylinderStock.push({ variant, filled: 0, empty: 0, updatedAt: now });
+      }
+    }
+    return this.state.cylinderStock;
+  }
+  getCylinderRegister() {
+    const stock = this.ensureCylinderStockRows().map((r) => ({ ...r }));
+    const movements = [...this.state.cylinderMovements ?? []];
+    const holderMap = /* @__PURE__ */ new Map();
+    for (const m of movements) {
+      const key = `${m.holderType}::${m.holderName}`;
+      const cur = holderMap.get(key) ?? {
+        holderType: m.holderType,
+        holderName: m.holderName,
+        filledDeltaNet: 0,
+        emptyDeltaNet: 0,
+        movementCount: 0
+      };
+      cur.filledDeltaNet += m.filledDelta;
+      cur.emptyDeltaNet += m.emptyDelta;
+      cur.movementCount += 1;
+      holderMap.set(key, cur);
+    }
+    return {
+      stock,
+      movements,
+      holderSummary: Array.from(holderMap.values())
+    };
+  }
+  applyDeliveryCylinderStockOnce(rec, actor, role) {
+    if (rec.status !== "Delivered") return false;
+    this.ensureCylinderStockRows();
+    const movements = this.state.cylinderMovements;
+    if (rec.cylinderStockApplied || movements.some((m) => m.sourceType === "DELIVERY" && m.deliveryId === rec.deliveryId)) {
+      rec.cylinderStockApplied = true;
+      return false;
+    }
+    if (rec.bookingId && movements.some((m) => m.sourceType === "DELIVERY" && m.bookingId && m.bookingId === rec.bookingId)) {
+      return false;
+    }
+    const booking = rec.bookingId ? this.getBookingById(rec.bookingId) : void 0;
+    const conn = this.getConnectionById(rec.connectionId);
+    const variant = rec.cylinderVariant ?? resolveCylinderVariant(conn?.connectionType, booking?.cylinderType);
+    const emptyReturned = rec.emptyReturned !== false;
+    const filledDelta = -1;
+    const emptyDelta = emptyReturned ? 1 : 0;
+    const stockRow = this.state.cylinderStock.find((r) => r.variant === variant);
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    stockRow.filled += filledDelta;
+    stockRow.empty += emptyDelta;
+    stockRow.updatedAt = now;
+    this.state.sequences.cylinderMovement = (this.state.sequences.cylinderMovement ?? 0) + 1;
+    const movement = {
+      movementId: `LPGCYL-${String(this.state.sequences.cylinderMovement).padStart(6, "0")}`,
+      date: rec.deliveryDate || istTodayIso(new Date(now)),
+      variant,
+      filledDelta,
+      emptyDelta,
+      holderType: "Customer",
+      holderName: rec.customerName || rec.consumerNumber || rec.customerId,
+      holderId: rec.customerId || null,
+      sourceType: "DELIVERY",
+      deliveryId: rec.deliveryId,
+      bookingId: rec.bookingId || null,
+      connectionId: rec.connectionId || null,
+      serialOut: rec.cylinderSerialOut || "",
+      serialIn: rec.cylinderSerialIn || "",
+      reason: `Delivery ${rec.deliveryId}${rec.bookingId ? ` (Booking ${rec.bookingId})` : ""}`,
+      actor,
+      role,
+      immutableLock: true,
+      createdAt: now
+    };
+    movements.unshift(movement);
+    rec.cylinderVariant = variant;
+    rec.emptyReturned = emptyReturned;
+    rec.cylinderStockApplied = true;
+    rec.cylinderMovementId = movement.movementId;
+    this.appendAudit(
+      actor,
+      role,
+      "CYLINDER_DELIVERY_APPLIED",
+      movement.movementId,
+      `${variant}: filled ${filledDelta}, empty +${emptyDelta} for delivery ${rec.deliveryId} (Holder: ${movement.holderName})`
+    );
+    return true;
+  }
+  adjustCylinderStock(input, actor, role) {
+    if (!LPG_CYLINDER_VARIANTS.includes(input.variant)) {
+      throw this.httpError(400, "INVALID_VARIANT", "Invalid cylinder variant.");
+    }
+    const cleanReason = String(input.reason || "").trim();
+    if (!cleanReason) {
+      throw this.httpError(400, "REASON_REQUIRED", "A reason is required for manual cylinder stock adjustments.");
+    }
+    const filledDelta = Number(input.filledDelta);
+    const emptyDelta = Number(input.emptyDelta);
+    if (!Number.isInteger(filledDelta) || !Number.isInteger(emptyDelta)) {
+      throw this.httpError(400, "INVALID_ADJUSTMENT", "Filled and empty deltas must be whole numbers.");
+    }
+    if (filledDelta === 0 && emptyDelta === 0) {
+      throw this.httpError(400, "INVALID_ADJUSTMENT", "At least one of filled or empty delta must be non-zero.");
+    }
+    const allowedHolders = ["Godown", "Staff", "Customer", "Distributor"];
+    if (!allowedHolders.includes(input.holderType)) {
+      throw this.httpError(400, "INVALID_HOLDER", "Holder type must be Godown, Staff, Customer, or Distributor.");
+    }
+    const cleanHolderName = String(input.holderName || "").trim() || input.holderType;
+    const date = String(input.date || "").trim() || istTodayIso();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      throw this.httpError(400, "INVALID_DATE", "Date must use YYYY-MM-DD format.");
+    }
+    this.ensureCylinderStockRows();
+    const stockRow = this.state.cylinderStock.find((r) => r.variant === input.variant);
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    stockRow.filled += filledDelta;
+    stockRow.empty += emptyDelta;
+    stockRow.updatedAt = now;
+    this.state.sequences.cylinderMovement = (this.state.sequences.cylinderMovement ?? 0) + 1;
+    const movement = {
+      movementId: `LPGCYL-${String(this.state.sequences.cylinderMovement).padStart(6, "0")}`,
+      date,
+      variant: input.variant,
+      filledDelta,
+      emptyDelta,
+      holderType: input.holderType,
+      holderName: cleanHolderName,
+      holderId: input.holderId ? String(input.holderId).trim() : null,
+      sourceType: "MANUAL_ADJUSTMENT",
+      serialOut: String(input.serialOut || "").trim(),
+      serialIn: String(input.serialIn || "").trim(),
+      reason: cleanReason,
+      actor,
+      role,
+      immutableLock: true,
+      createdAt: now
+    };
+    this.state.cylinderMovements.unshift(movement);
+    this.saveToDisk();
+    this.appendAudit(
+      actor,
+      role,
+      "CYLINDER_ADJUSTED",
+      movement.movementId,
+      `${input.variant}: filled ${filledDelta >= 0 ? `+${filledDelta}` : filledDelta}, empty ${emptyDelta >= 0 ? `+${emptyDelta}` : emptyDelta}; Holder: ${input.holderType} (${cleanHolderName}); Reason: ${cleanReason}`
+    );
+    return { stock: { ...stockRow }, movement };
+  }
   createOrUpdateDelivery(input, actor, role) {
     const now = (/* @__PURE__ */ new Date()).toISOString();
     const existing = input.deliveryId ? this.state.deliveries.find((d) => d.deliveryId === input.deliveryId) : void 0;
@@ -125671,17 +126200,23 @@ var LpgStore = class {
       existing.deliveryDate = input.deliveryDate || existing.deliveryDate;
       existing.cylinderSerialOut = input.cylinderSerialOut;
       existing.cylinderSerialIn = input.cylinderSerialIn;
+      if (input.cylinderVariant) existing.cylinderVariant = input.cylinderVariant;
+      if (input.emptyReturned !== void 0) existing.emptyReturned = input.emptyReturned;
       existing.deliveryStaff = input.deliveryStaff;
       existing.status = input.status;
       existing.receiverNote = input.receiverNote;
       existing.updatedBy = actor;
       existing.updatedAt = now;
+      this.applyDeliveryCylinderStockOnce(existing, actor, role);
       this.saveToDisk();
       this.syncDoc("lpg_deliveries", existing.deliveryId, existing);
       this.appendAudit(actor, role, "DELIVERY_UPDATED", existing.deliveryId, `Status ${existing.status}`);
       return existing;
     }
     this.state.sequences.delivery += 1;
+    const booking = input.bookingId ? this.getBookingById(input.bookingId) : void 0;
+    const conn = this.getConnectionById(input.connectionId);
+    const variant = input.cylinderVariant ?? resolveCylinderVariant(conn?.connectionType, booking?.cylinderType);
     const rec = {
       deliveryId: `LPGDL-${String(this.state.sequences.delivery).padStart(6, "0")}`,
       bookingId: input.bookingId,
@@ -125689,9 +126224,13 @@ var LpgStore = class {
       customerId: input.customerId,
       customerName: input.customerName,
       consumerNumber: input.consumerNumber,
-      deliveryDate: input.deliveryDate || now.slice(0, 10),
+      deliveryDate: input.deliveryDate || istTodayIso(new Date(now)),
       cylinderSerialOut: input.cylinderSerialOut,
       cylinderSerialIn: input.cylinderSerialIn,
+      cylinderVariant: variant,
+      emptyReturned: input.emptyReturned !== false,
+      cylinderStockApplied: false,
+      cylinderMovementId: null,
       deliveryStaff: input.deliveryStaff,
       status: input.status,
       receiverNote: input.receiverNote,
@@ -125699,6 +126238,7 @@ var LpgStore = class {
       updatedAt: now
     };
     this.state.deliveries.unshift(rec);
+    this.applyDeliveryCylinderStockOnce(rec, actor, role);
     this.saveToDisk();
     this.syncDoc("lpg_deliveries", rec.deliveryId, rec);
     this.appendAudit(actor, role, "DELIVERY_CREATED", rec.deliveryId, `Status ${rec.status} for ${rec.consumerNumber}`);
@@ -125712,7 +126252,11 @@ var LpgStore = class {
       category: input.category.trim(),
       unitPrice: Math.max(0, Number(input.unitPrice) || 0),
       priceDisclaimer: input.priceDisclaimer?.trim() || "Configurable local shop fee (not an official IndianOil charge).",
+      distributorId: String(input.distributorId || "").trim(),
       active: true,
+      archivedAt: null,
+      archivedBy: null,
+      archiveReason: null,
       updatedBy: actor,
       updatedAt: (/* @__PURE__ */ new Date()).toISOString()
     };
@@ -125721,6 +126265,78 @@ var LpgStore = class {
     this.syncDoc("lpg_services", rec.serviceId, rec);
     this.appendAudit(actor, role, "SERVICE_CREATED", rec.serviceId, `Added service ${rec.name} (\u20B9${rec.unitPrice})`);
     return rec;
+  }
+  getServiceById(serviceId) {
+    return this.state.services.find((s2) => s2.serviceId === serviceId);
+  }
+  serviceHasHistory(serviceId) {
+    return this.state.collections.some((c) => c.itemKind === "Service" && c.itemId === serviceId) || this.state.paymentTransactions.some((p) => p.itemKind === "Service" && p.itemId === serviceId);
+  }
+  updateService(serviceId, patch, actor, role) {
+    const existing = this.getServiceById(serviceId);
+    if (!existing) throw this.httpError(404, "SERVICE_NOT_FOUND", "Service not found.");
+    const nextName = patch.name !== void 0 ? String(patch.name).trim() : existing.name;
+    if (!nextName) throw this.httpError(400, "NAME_REQUIRED", "Service name is required.");
+    const nextPrice = patch.unitPrice !== void 0 ? Math.max(0, Number(patch.unitPrice) || 0) : existing.unitPrice;
+    const nextCategory = patch.category !== void 0 ? String(patch.category).trim() || existing.category : existing.category;
+    const nextDistributorId = patch.distributorId !== void 0 ? String(patch.distributorId).trim() : existing.distributorId || "";
+    const nextDisclaimer = patch.priceDisclaimer !== void 0 ? String(patch.priceDisclaimer).trim() : existing.priceDisclaimer;
+    const nextActive = patch.active !== void 0 ? Boolean(patch.active) : existing.active;
+    const diffs = [];
+    if (existing.name !== nextName) diffs.push(`Name: "${existing.name}" \u2192 "${nextName}"`);
+    if (existing.category !== nextCategory) diffs.push(`Category: "${existing.category}" \u2192 "${nextCategory}"`);
+    if (existing.unitPrice !== nextPrice) diffs.push(`Rate: \u20B9${existing.unitPrice} \u2192 \u20B9${nextPrice}`);
+    if ((existing.distributorId || "") !== nextDistributorId) {
+      diffs.push(`Distributor: "${existing.distributorId || "\u2014"}" \u2192 "${nextDistributorId || "\u2014"}"`);
+    }
+    const wasArchived = !existing.active;
+    if (existing.active !== nextActive) diffs.push(`Active: ${existing.active} \u2192 ${nextActive}`);
+    existing.name = nextName;
+    existing.category = nextCategory;
+    existing.unitPrice = nextPrice;
+    existing.distributorId = nextDistributorId;
+    existing.priceDisclaimer = nextDisclaimer;
+    existing.active = nextActive;
+    if (wasArchived && nextActive) {
+      existing.archivedAt = null;
+      existing.archivedBy = null;
+      existing.archiveReason = null;
+    }
+    existing.updatedBy = actor;
+    existing.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+    this.saveToDisk();
+    this.syncDoc("lpg_services", existing.serviceId, existing);
+    this.appendAudit(
+      actor,
+      role,
+      wasArchived && nextActive ? "SERVICE_RESTORED" : "SERVICE_UPDATED",
+      existing.serviceId,
+      diffs.length > 0 ? `Updated ${existing.serviceId}: ${diffs.join("; ")}` : `Updated ${existing.serviceId}: no field changes`
+    );
+    return existing;
+  }
+  archiveService(serviceId, reason, actor, role) {
+    const existing = this.getServiceById(serviceId);
+    if (!existing) throw this.httpError(404, "SERVICE_NOT_FOUND", "Service not found.");
+    const hasHistory = this.serviceHasHistory(serviceId);
+    const cleanReason = String(reason || "").trim() || (hasHistory ? "Archived to preserve transaction history" : "Archived by Admin");
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    existing.active = false;
+    existing.archivedAt = now;
+    existing.archivedBy = actor;
+    existing.archiveReason = cleanReason;
+    existing.updatedBy = actor;
+    existing.updatedAt = now;
+    this.saveToDisk();
+    this.syncDoc("lpg_services", existing.serviceId, existing);
+    this.appendAudit(
+      actor,
+      role,
+      "SERVICE_ARCHIVED",
+      existing.serviceId,
+      `Archived service ${existing.name} (hasHistory=${hasHistory}). Reason: ${cleanReason}`
+    );
+    return { item: existing, archived: true, hasHistory };
   }
   createProduct(input, actor, role) {
     this.state.sequences.product += 1;
@@ -125732,7 +126348,11 @@ var LpgStore = class {
       stockQty: Math.max(0, Math.round(Number(input.stockQty) || 0)),
       reorderLevel: Math.max(0, Math.round(Number(input.reorderLevel) || 0)),
       sku: input.sku?.trim() || `SKU-LPG-${String(this.state.sequences.product).padStart(4, "0")}`,
+      distributorId: String(input.distributorId || "").trim(),
       active: true,
+      archivedAt: null,
+      archivedBy: null,
+      archiveReason: null,
       updatedBy: actor,
       updatedAt: (/* @__PURE__ */ new Date()).toISOString()
     };
@@ -125741,6 +126361,82 @@ var LpgStore = class {
     this.syncDoc("lpg_products", rec.productId, rec);
     this.appendAudit(actor, role, "PRODUCT_CREATED", rec.productId, `Added product ${rec.name} (Stock: ${rec.stockQty})`);
     return rec;
+  }
+  getProductById(productId) {
+    return this.state.products.find((p) => p.productId === productId);
+  }
+  productHasHistory(productId) {
+    return this.state.productHistory.some((h) => h.productId === productId) || this.state.collections.some((c) => c.itemKind === "Product" && c.itemId === productId) || this.state.paymentTransactions.some((p) => p.itemKind === "Product" && p.itemId === productId);
+  }
+  updateProduct(productId, patch, actor, role) {
+    const existing = this.getProductById(productId);
+    if (!existing) throw this.httpError(404, "PRODUCT_NOT_FOUND", "Product not found.");
+    const nextName = patch.name !== void 0 ? String(patch.name).trim() : existing.name;
+    if (!nextName) throw this.httpError(400, "NAME_REQUIRED", "Product name is required.");
+    const nextPrice = patch.unitPrice !== void 0 ? Math.max(0, Number(patch.unitPrice) || 0) : existing.unitPrice;
+    const nextCategory = patch.category !== void 0 ? String(patch.category).trim() || existing.category : existing.category;
+    const nextReorder = patch.reorderLevel !== void 0 ? Math.max(0, Math.round(Number(patch.reorderLevel) || 0)) : existing.reorderLevel;
+    const nextSku = patch.sku !== void 0 ? String(patch.sku).trim() || existing.sku : existing.sku;
+    const nextDistributorId = patch.distributorId !== void 0 ? String(patch.distributorId).trim() : existing.distributorId || "";
+    const nextActive = patch.active !== void 0 ? Boolean(patch.active) : existing.active;
+    const diffs = [];
+    if (existing.name !== nextName) diffs.push(`Name: "${existing.name}" \u2192 "${nextName}"`);
+    if (existing.category !== nextCategory) diffs.push(`Category: "${existing.category}" \u2192 "${nextCategory}"`);
+    if (existing.unitPrice !== nextPrice) diffs.push(`Rate: \u20B9${existing.unitPrice} \u2192 \u20B9${nextPrice}`);
+    if (existing.reorderLevel !== nextReorder) diffs.push(`Reorder: ${existing.reorderLevel} \u2192 ${nextReorder}`);
+    if (existing.sku !== nextSku) diffs.push(`SKU: "${existing.sku}" \u2192 "${nextSku}"`);
+    if ((existing.distributorId || "") !== nextDistributorId) {
+      diffs.push(`Distributor: "${existing.distributorId || "\u2014"}" \u2192 "${nextDistributorId || "\u2014"}"`);
+    }
+    const wasArchived = !existing.active;
+    if (existing.active !== nextActive) diffs.push(`Active: ${existing.active} \u2192 ${nextActive}`);
+    existing.name = nextName;
+    existing.category = nextCategory;
+    existing.unitPrice = nextPrice;
+    existing.reorderLevel = nextReorder;
+    existing.sku = nextSku;
+    existing.distributorId = nextDistributorId;
+    existing.active = nextActive;
+    if (wasArchived && nextActive) {
+      existing.archivedAt = null;
+      existing.archivedBy = null;
+      existing.archiveReason = null;
+    }
+    existing.updatedBy = actor;
+    existing.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+    this.saveToDisk();
+    this.syncDoc("lpg_products", existing.productId, existing);
+    this.appendAudit(
+      actor,
+      role,
+      wasArchived && nextActive ? "PRODUCT_RESTORED" : "PRODUCT_UPDATED",
+      existing.productId,
+      diffs.length > 0 ? `Updated ${existing.productId}: ${diffs.join("; ")}` : `Updated ${existing.productId}: no field changes`
+    );
+    return existing;
+  }
+  archiveProduct(productId, reason, actor, role) {
+    const existing = this.getProductById(productId);
+    if (!existing) throw this.httpError(404, "PRODUCT_NOT_FOUND", "Product not found.");
+    const hasHistory = this.productHasHistory(productId);
+    const cleanReason = String(reason || "").trim() || (hasHistory ? "Archived to preserve stock/sales history" : "Archived by Admin");
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    existing.active = false;
+    existing.archivedAt = now;
+    existing.archivedBy = actor;
+    existing.archiveReason = cleanReason;
+    existing.updatedBy = actor;
+    existing.updatedAt = now;
+    this.saveToDisk();
+    this.syncDoc("lpg_products", existing.productId, existing);
+    this.appendAudit(
+      actor,
+      role,
+      "PRODUCT_ARCHIVED",
+      existing.productId,
+      `Archived product ${existing.name} (hasHistory=${hasHistory}, Stock preserved: ${existing.stockQty}). Reason: ${cleanReason}`
+    );
+    return { item: existing, archived: true, hasHistory };
   }
   adjustProductStock(productId, delta, reason, actor, role) {
     const product = this.state.products.find((p) => p.productId === productId);
@@ -125782,47 +126478,148 @@ var LpgStore = class {
     if (!input.oldSerial.trim() || !input.newSerial.trim() || !input.reason.trim()) {
       throw this.httpError(400, "REPLACEMENT_FIELDS_REQUIRED", "Old serial, new serial, and reason are required.");
     }
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const rawDelta = input.stockDelta !== void 0 && input.stockDelta !== null && Number.isFinite(Number(input.stockDelta)) ? Math.round(Number(input.stockDelta)) : null;
+    let linkedProduct;
+    if (input.productId) {
+      linkedProduct = this.getProductById(input.productId);
+      if (!linkedProduct) {
+        throw this.httpError(404, "PRODUCT_NOT_FOUND", "Linked product not found.");
+      }
+      if (rawDelta !== null && rawDelta !== 0) {
+        const nextQty = linkedProduct.stockQty + rawDelta;
+        if (nextQty < 0) {
+          throw this.httpError(
+            400,
+            "INSUFFICIENT_STOCK",
+            `Stock cannot go below 0 for ${linkedProduct.name} (current ${linkedProduct.stockQty}).`
+          );
+        }
+        linkedProduct.stockQty = nextQty;
+        linkedProduct.updatedBy = actor;
+        linkedProduct.updatedAt = now;
+        this.syncDoc("lpg_products", linkedProduct.productId, linkedProduct);
+      }
+    }
+    const chargeAmount = Math.max(0, Number(input.chargeAmount) || 0);
+    const conn = this.getConnectionById(input.connectionId);
+    const resolvedItemName = input.itemName.trim() || linkedProduct?.name || "Replacement Item";
+    const resolvedDistributorId = input.distributorId ?? linkedProduct?.distributorId ?? conn?.distributorId ?? null;
     this.state.sequences.history += 1;
     const rec = {
       historyId: `LPGREP-${String(this.state.sequences.history).padStart(6, "0")}`,
       recordType: "REPLACEMENT",
-      productId: input.productId ?? null,
-      itemName: input.itemName.trim(),
+      productId: linkedProduct ? linkedProduct.productId : input.productId ?? null,
+      itemName: resolvedItemName,
       connectionId: input.connectionId,
       customerId: input.customerId,
       customerName: input.customerName,
-      stockDelta: null,
+      stockDelta: linkedProduct && rawDelta !== null && rawDelta !== 0 ? rawDelta : null,
       oldSerial: input.oldSerial.trim(),
       newSerial: input.newSerial.trim(),
       reason: input.reason.trim(),
-      chargeAmount: Math.max(0, Number(input.chargeAmount) || 0),
+      chargeAmount,
       actor,
       approvedBy: actor,
       immutableLock: true,
-      createdAt: (/* @__PURE__ */ new Date()).toISOString()
+      createdAt: now
     };
     this.state.productHistory.unshift(rec);
+    if (chargeAmount > 0) {
+      this.recordCollection(
+        rec.customerId || "",
+        null,
+        "Replacement Charge",
+        chargeAmount,
+        {
+          itemKind: "Replacement",
+          itemId: rec.historyId,
+          itemName: rec.itemName,
+          distributorId: resolvedDistributorId
+        }
+      );
+    }
     this.saveToDisk();
     this.syncDoc("lpg_product_history", rec.historyId, rec);
-    this.appendAudit(actor, role, "REPLACEMENT_LOCKED", rec.historyId, `Immutable replacement ${rec.oldSerial} -> ${rec.newSerial}`);
+    const stockNote = rec.stockDelta !== null && linkedProduct ? `; Stock ${rec.stockDelta > 0 ? `+${rec.stockDelta}` : rec.stockDelta} (now ${linkedProduct.stockQty})` : "";
+    this.appendAudit(
+      actor,
+      role,
+      "REPLACEMENT_LOCKED",
+      rec.historyId,
+      `Immutable replacement ${rec.oldSerial} -> ${rec.newSerial}${stockNote}${chargeAmount > 0 ? `; Charge \u20B9${chargeAmount}` : ""}`
+    );
     return rec;
   }
-  recordCollection(customerId, bookingId, category, amountDue) {
+  recordCollection(customerId, bookingId, category, amountDue, meta) {
     this.state.sequences.collection += 1;
     const now = (/* @__PURE__ */ new Date()).toISOString();
     const rec = {
       collectionId: `LPGCOL-${String(this.state.sequences.collection).padStart(6, "0")}`,
-      date: now.slice(0, 10),
+      date: meta?.date || istTodayIso(new Date(now)),
       customerId,
       bookingId,
       category,
-      amountDue,
+      amountDue: Math.max(0, Number(amountDue) || 0),
       amountCollected: 0,
       status: "Pending",
+      ...meta?.itemKind ? { itemKind: meta.itemKind } : {},
+      ...meta?.itemId !== void 0 ? { itemId: meta.itemId } : {},
+      ...meta?.itemName ? { itemName: meta.itemName } : {},
+      ...meta?.distributorId !== void 0 ? { distributorId: meta.distributorId } : {},
+      settlementStatus: "Unsettled",
       updatedAt: now
     };
     this.state.collections.unshift(rec);
     this.syncDoc("lpg_collections", rec.collectionId, rec);
+    return rec;
+  }
+  createCollection(input, actor, role) {
+    const amountDue = Math.max(0, Number(input.amountDue) || 0);
+    if (amountDue <= 0) {
+      throw this.httpError(400, "INVALID_AMOUNT", "Due amount must be greater than zero.");
+    }
+    const rec = this.recordCollection(input.customerId, input.bookingId ?? null, input.category, amountDue, {
+      itemKind: input.itemKind,
+      itemId: input.itemId ?? null,
+      itemName: input.itemName,
+      distributorId: input.distributorId ?? null,
+      date: input.date
+    });
+    this.saveToDisk();
+    this.appendAudit(
+      actor,
+      role,
+      "COLLECTION_CREATED",
+      rec.collectionId,
+      `Created due \u20B9${rec.amountDue} for ${rec.itemName || rec.category} (Customer ${rec.customerId})`
+    );
+    return rec;
+  }
+  getCollectionById(collectionId) {
+    return this.state.collections.find((c) => c.collectionId === collectionId);
+  }
+  recalculateCollection(collectionId, nowIso) {
+    const col = this.getCollectionById(collectionId);
+    if (!col) return void 0;
+    const netCollected = this.state.paymentTransactions.filter((tx) => tx.collectionId === collectionId).reduce((sum, tx) => {
+      const amt = Math.max(0, Number(tx.amount) || 0);
+      return tx.isReversal || tx.category === "Refund" ? sum - amt : sum + amt;
+    }, 0);
+    col.amountCollected = Math.max(0, netCollected);
+    if (col.amountDue > 0 && col.amountCollected >= col.amountDue) {
+      col.status = "Settled";
+      col.settlementStatus = "Settled";
+    } else if (col.amountCollected > 0) {
+      col.status = "Partial";
+      col.settlementStatus = "Unsettled";
+    } else {
+      col.status = "Pending";
+      col.settlementStatus = "Unsettled";
+    }
+    col.updatedAt = nowIso;
+    this.syncDoc("lpg_collections", col.collectionId, col);
+    return col;
   }
   isDayClosed(date) {
     const cleanDate = String(date || "").trim();
@@ -125839,6 +126636,20 @@ var LpgStore = class {
     if (this.isDayClosed(entryDate)) {
       throw this.httpError(409, "DAY_CLOSED", `Cash day ${entryDate} is closed. Only Admin can reopen a closed day.`);
     }
+    const linkedCollection = input.collectionId ? this.getCollectionById(input.collectionId) : void 0;
+    if (input.collectionId && !linkedCollection) {
+      throw this.httpError(404, "COLLECTION_NOT_FOUND", "Linked due / sale record not found.");
+    }
+    if (linkedCollection && input.category !== "Refund") {
+      const remaining = Math.max(0, linkedCollection.amountDue - linkedCollection.amountCollected);
+      if (amount > remaining) {
+        throw this.httpError(
+          400,
+          "OVERPAYMENT_NOT_ALLOWED",
+          `Payment \u20B9${amount} exceeds remaining due \u20B9${remaining} for ${linkedCollection.collectionId}.`
+        );
+      }
+    }
     this.state.sequences.payment += 1;
     const fy = getFinancialYearLabel(new Date(now));
     const rec = {
@@ -125846,7 +126657,12 @@ var LpgStore = class {
       erpReceiptNo: input.erpReceiptNo || `MCR-${fy}-L${String(this.state.sequences.payment).padStart(5, "0")}`,
       customerId: input.customerId,
       customerName: input.customerName,
-      bookingId: input.bookingId ?? null,
+      bookingId: input.bookingId ?? linkedCollection?.bookingId ?? null,
+      collectionId: linkedCollection?.collectionId ?? null,
+      itemKind: input.itemKind ?? linkedCollection?.itemKind,
+      itemId: input.itemId ?? linkedCollection?.itemId ?? null,
+      itemName: input.itemName ?? linkedCollection?.itemName,
+      distributorId: input.distributorId ?? linkedCollection?.distributorId ?? null,
       category: input.category,
       amount,
       mode: input.mode,
@@ -125856,6 +126672,9 @@ var LpgStore = class {
       createdAt: now
     };
     this.state.paymentTransactions.unshift(rec);
+    if (rec.collectionId) {
+      this.recalculateCollection(rec.collectionId, now);
+    }
     if (rec.bookingId && rec.category !== "Refund") {
       const booking = this.getBookingById(rec.bookingId);
       if (booking) {
@@ -125867,7 +126686,8 @@ var LpgStore = class {
     this.recalculateCashRegister(rec.date, actor);
     this.saveToDisk();
     this.syncDoc("lpg_payment_transactions", rec.paymentId, rec);
-    this.appendAudit(actor, role, "PAYMENT_RECORDED", rec.erpReceiptNo, `${rec.category} \u20B9${rec.amount} via ${rec.mode}`);
+    const colSuffix = rec.collectionId ? ` (Due ${rec.collectionId})` : "";
+    this.appendAudit(actor, role, "PAYMENT_RECORDED", rec.erpReceiptNo, `${rec.category} \u20B9${rec.amount} via ${rec.mode}${colSuffix}`);
     return rec;
   }
   reversePayment(paymentId, reason, actor, role) {
@@ -125897,6 +126717,11 @@ var LpgStore = class {
       customerId: orig.customerId,
       customerName: orig.customerName,
       bookingId: orig.bookingId,
+      collectionId: orig.collectionId ?? null,
+      itemKind: orig.itemKind,
+      itemId: orig.itemId ?? null,
+      itemName: orig.itemName,
+      distributorId: orig.distributorId ?? null,
       category: "Refund",
       amount: orig.amount,
       mode: orig.mode,
@@ -125910,6 +126735,9 @@ var LpgStore = class {
     };
     orig.reversedByPaymentId = rev.paymentId;
     this.state.paymentTransactions.unshift(rev);
+    if (orig.collectionId) {
+      this.recalculateCollection(orig.collectionId, now);
+    }
     if (orig.bookingId && orig.category !== "Refund") {
       const booking = this.getBookingById(orig.bookingId);
       if (booking) {
@@ -126063,16 +126891,52 @@ var LpgStore = class {
     this.appendAudit(actor, role, "CASH_REGISTER_UPDATED", rec.date, `Expected closing cash \u20B9${rec.expectedClosingCash}`);
     return rec;
   }
-  closeCashRegister(date, actualCountedCash, notes, actor, role) {
-    if (this.isDayClosed(date)) {
-      throw this.httpError(409, "DAY_CLOSED", `Cash day ${date} is already closed. Only Admin can reopen a closed day.`);
+  getDayClosingPreview(date) {
+    const cleanDate = String(date || "").trim() || istTodayIso();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
+      throw this.httpError(400, "INVALID_DATE", "Date must use Asia/Kolkata YYYY-MM-DD format.");
     }
-    const reg = this.getOrBuildCashRegister(date);
+    const cashRegister = this.getOrBuildCashRegister(cleanDate);
+    const paymentSummary = computeLpgPaymentSummary(this.state.paymentTransactions, cleanDate);
+    const activeClosing = this.state.cashClosings.find((c) => c.date === cleanDate && !c.reopenedAt) || null;
+    return {
+      date: cleanDate,
+      timezone: "Asia/Kolkata",
+      isLocked: Boolean(activeClosing),
+      cashRegister,
+      paymentSummary,
+      activeClosing
+    };
+  }
+  closeCashRegister(date, actualCountedCash, notes, actor, role, mismatchNote) {
+    const cleanDate = String(date || "").trim() || istTodayIso();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
+      throw this.httpError(400, "INVALID_DATE", "Date must use Asia/Kolkata YYYY-MM-DD format.");
+    }
+    if (this.isDayClosed(cleanDate)) {
+      throw this.httpError(409, "DAY_CLOSED", `Cash day ${cleanDate} is already closed. Only Admin can reopen a closed day.`);
+    }
+    const rawCounted = Number(actualCountedCash);
+    if (!Number.isFinite(rawCounted) || rawCounted < 0) {
+      throw this.httpError(400, "INVALID_COUNTED_CASH", "Actual counted cash must be a non-negative number.");
+    }
+    const reg = this.getOrBuildCashRegister(cleanDate);
+    const summary = computeLpgPaymentSummary(this.state.paymentTransactions, cleanDate);
+    const counted = rawCounted;
+    const variance = counted - reg.expectedClosingCash;
+    const cleanNotes = String(notes || "").trim();
+    const cleanMismatchNote = String(mismatchNote || "").trim() || (variance !== 0 ? cleanNotes : "");
+    if (variance !== 0 && !cleanMismatchNote) {
+      throw this.httpError(
+        400,
+        "MISMATCH_NOTE_REQUIRED",
+        `A note is required when counted cash (\u20B9${counted}) differs from expected cash (\u20B9${reg.expectedClosingCash}, difference \u20B9${variance}).`
+      );
+    }
     this.state.sequences.closing += 1;
-    const counted = Math.max(0, Number(actualCountedCash) || 0);
     const closing = {
       closingId: `LPGCLS-${String(this.state.sequences.closing).padStart(6, "0")}`,
-      date,
+      date: cleanDate,
       openingBalance: reg.openingBalance,
       cashReceived: reg.cashReceived,
       otherReceipts: reg.otherReceipts,
@@ -126081,16 +126945,30 @@ var LpgStore = class {
       bankDeposits: reg.bankDeposits,
       expectedClosingCash: reg.expectedClosingCash,
       actualCountedCash: counted,
-      variance: counted - reg.expectedClosingCash,
+      variance,
+      systemCashTotal: summary.byMode.Cash.net,
+      systemUpiTotal: summary.byMode.UPI.net,
+      systemCardTotal: summary.byMode.Card.net,
+      systemQrTotal: summary.byMode.QR.net,
+      systemBankTransferTotal: summary.byMode["Bank Transfer"].net,
+      mismatchNote: variance !== 0 ? cleanMismatchNote : "",
+      timezone: "Asia/Kolkata",
       closedBy: actor,
       closedAt: (/* @__PURE__ */ new Date()).toISOString(),
-      notes: notes.trim(),
+      notes: cleanNotes || cleanMismatchNote,
       immutableLock: true
     };
     this.state.cashClosings.unshift(closing);
     this.saveToDisk();
     this.syncDoc("lpg_cash_closings", closing.closingId, closing);
-    this.appendAudit(actor, role, "CASH_CLOSED", closing.closingId, `Date ${date}; Expected \u20B9${closing.expectedClosingCash}; Counted \u20B9${counted}; Variance \u20B9${closing.variance}`);
+    const diffSuffix = variance !== 0 ? `; Mismatch note: ${cleanMismatchNote}` : "";
+    this.appendAudit(
+      actor,
+      role,
+      "CASH_CLOSED",
+      closing.closingId,
+      `Date ${cleanDate} (Asia/Kolkata); Cash \u20B9${closing.systemCashTotal}; UPI \u20B9${closing.systemUpiTotal}; Card \u20B9${closing.systemCardTotal}; Expected \u20B9${closing.expectedClosingCash}; Counted \u20B9${counted}; Diff \u20B9${closing.variance}${diffSuffix}`
+    );
     return closing;
   }
   reopenClosedDay(closingId, reason, actor, role) {
@@ -126137,11 +127015,18 @@ var LpgStore = class {
   createComplaint(input, actor, role) {
     this.state.sequences.complaint += 1;
     const now = (/* @__PURE__ */ new Date()).toISOString();
+    const conn = this.getConnectionById(input.connectionId);
     const rec = {
       complaintId: `LPGCMP-${String(this.state.sequences.complaint).padStart(6, "0")}`,
       ...input,
+      distributorId: input.distributorId ?? conn?.distributorId ?? null,
       status: "Open",
+      escalationNote: "",
+      escalatedAt: null,
+      escalatedBy: null,
       resolutionNote: "",
+      resolvedAt: null,
+      resolvedBy: null,
       createdBy: actor,
       createdAt: now,
       updatedAt: now
@@ -126152,19 +127037,64 @@ var LpgStore = class {
     this.appendAudit(actor, role, "COMPLAINT_CREATED", rec.complaintId, `${rec.type} (${rec.priority})`);
     return rec;
   }
-  updateComplaintStatus(complaintId, status, resolutionNote, actor, role) {
+  updateComplaintStatus(complaintId, status, resolutionNote, actor, role, extra) {
     const rec = this.state.complaints.find((c) => c.complaintId === complaintId);
     if (!rec) throw this.httpError(404, "COMPLAINT_NOT_FOUND", "Complaint not found.");
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const prevStatus = rec.status;
+    const prevPriority = rec.priority;
+    const diffs = [];
+    if (prevStatus !== status) diffs.push(`Status: "${prevStatus}" \u2192 "${status}"`);
     rec.status = status;
-    rec.resolutionNote = resolutionNote.trim() || rec.resolutionNote;
-    rec.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+    if (extra?.priority && extra.priority !== rec.priority) {
+      diffs.push(`Priority: "${rec.priority}" \u2192 "${extra.priority}"`);
+      rec.priority = extra.priority;
+    }
+    if (extra?.summary && extra.summary.trim() && extra.summary.trim() !== rec.summary) {
+      diffs.push(`Summary updated`);
+      rec.summary = extra.summary.trim();
+    }
+    const cleanResNote = String(resolutionNote || "").trim();
+    const cleanEscNote = String(extra?.escalationNote || "").trim();
+    if (status === "Escalated to Distributor") {
+      rec.escalatedAt = rec.escalatedAt || now;
+      rec.escalatedBy = rec.escalatedBy || actor;
+      if (cleanEscNote) {
+        rec.escalationNote = cleanEscNote;
+        diffs.push(`Escalation note updated`);
+      } else if (cleanResNote && !rec.escalationNote) {
+        rec.escalationNote = cleanResNote;
+      }
+    }
+    if (cleanEscNote && status !== "Escalated to Distributor") {
+      rec.escalationNote = cleanEscNote;
+    }
+    if (cleanResNote) {
+      rec.resolutionNote = cleanResNote;
+      diffs.push(`Resolution note updated`);
+    }
+    if (status === "Resolved" || status === "Closed") {
+      rec.resolvedAt = rec.resolvedAt || now;
+      rec.resolvedBy = rec.resolvedBy || actor;
+    }
+    rec.updatedAt = now;
     this.saveToDisk();
     this.syncDoc("lpg_complaints", rec.complaintId, rec);
-    this.appendAudit(actor, role, "COMPLAINT_UPDATED", rec.complaintId, `Status -> ${status}`);
+    const auditAction = status === "Escalated to Distributor" && prevStatus !== status ? "COMPLAINT_ESCALATED" : status === "Resolved" && prevStatus !== status ? "COMPLAINT_RESOLVED" : "COMPLAINT_UPDATED";
+    this.appendAudit(
+      actor,
+      role,
+      auditAction,
+      rec.complaintId,
+      diffs.length > 0 ? `${diffs.join("; ")}` : `Status -> ${status} (no field changes)`
+    );
+    if (prevPriority !== rec.priority) {
+    }
     return rec;
   }
   updateSettings(patch, actor, role) {
     const nextPatch = { ...patch };
+    const diffs = [];
     if (nextPatch.minBookingGapDays !== void 0) {
       if (nextPatch.minBookingGapDays === null || nextPatch.minBookingGapDays === "") {
         nextPatch.minBookingGapDays = null;
@@ -126180,6 +127110,27 @@ var LpgStore = class {
         nextPatch.minBookingGapDays = parsed;
       }
     }
+    if (nextPatch.surakshaHoseIntervalMonths !== void 0) {
+      const prevHose = this.state.settings.surakshaHoseIntervalMonths ?? null;
+      if (nextPatch.surakshaHoseIntervalMonths === null || nextPatch.surakshaHoseIntervalMonths === "") {
+        nextPatch.surakshaHoseIntervalMonths = null;
+      } else {
+        const num = Number(nextPatch.surakshaHoseIntervalMonths);
+        if (!Number.isInteger(num) || num < 1 || num > 120) {
+          throw this.httpError(
+            400,
+            "INVALID_HOSE_INTERVAL",
+            "Suraksha hose replacement interval must be a whole number of months between 1 and 120, or left blank."
+          );
+        }
+        nextPatch.surakshaHoseIntervalMonths = num;
+      }
+      if (prevHose !== nextPatch.surakshaHoseIntervalMonths) {
+        diffs.push(
+          `Suraksha hose interval: ${prevHose ?? "unset"} -> ${nextPatch.surakshaHoseIntervalMonths ?? "unset"} months`
+        );
+      }
+    }
     this.state.settings = {
       ...this.state.settings,
       ...nextPatch,
@@ -126188,7 +127139,13 @@ var LpgStore = class {
     };
     this.saveToDisk();
     this.syncDoc("lpg_settings", "default", this.state.settings);
-    this.appendAudit(actor, role, "SETTINGS_UPDATED", "lpg_settings/default", "Updated LPG module policy settings.");
+    this.appendAudit(
+      actor,
+      role,
+      "SETTINGS_UPDATED",
+      "lpg_settings/default",
+      diffs.length > 0 ? `Updated LPG settings: ${diffs.join("; ")}` : "Updated LPG module policy settings."
+    );
     return this.getSnapshot().settings;
   }
   httpError(statusCode, code, message2) {
@@ -126262,6 +127219,7 @@ function buildCustomerSnapshot(c, lpgStore) {
     fatherOrHusbandName: c.fatherOrHusbandName || "",
     mobile: c.mobile || "",
     altMobile: "",
+    whatsapp: c.whatsapp || "",
     village: c.village || "",
     address: c.presentAddress || c.permanentAddress || "",
     district: c.district || "",
@@ -126334,6 +127292,16 @@ function registerLpgRoutes(app, lpgStore, erpStore, requireAuth, phase03Store) {
   const rejectDisallowedConnectionCredentials = (req, res, next) => {
     try {
       assertNoIndianOilCredentials(req.body);
+      assertNoEkycSensitiveData(req.body);
+      next();
+    } catch (err) {
+      handleErr(res, err);
+    }
+  };
+  const rejectEkycSensitive = (req, res, next) => {
+    try {
+      assertNoIndianOilCredentials(req.body);
+      assertNoEkycSensitiveData(req.body);
       next();
     } catch (err) {
       handleErr(res, err);
@@ -126353,14 +127321,31 @@ function registerLpgRoutes(app, lpgStore, erpStore, requireAuth, phase03Store) {
     const customers = erpStore.customers;
     const nameMap = new Map(customers.map((c) => [c.customerId, c.fullName || c.name || c.customerId]));
     const activeRule = lpgStore.getActiveReminderRule();
+    const today = istTodayIso();
     const reminders = calculateLpgReminders({
       connections: snap.connections,
       bookings: snap.bookings,
       customerNamesById: nameMap,
-      rule: activeRule
+      rule: activeRule,
+      todayIso: today
     });
-    const today = istTodayIso();
+    const hoseDue = calculateSurakshaHoseDueList({
+      connections: snap.connections,
+      customerNamesById: nameMap,
+      intervalMonths: snap.settings.surakshaHoseIntervalMonths ?? null,
+      todayIso: today
+    });
+    const cylinderRegister = lpgStore.getCylinderRegister();
     const cashRegister = lpgStore.getOrBuildCashRegister(today);
+    const todaysWork = computeLpgTodaysWork({
+      followUps: snap.followUps,
+      deliveries: snap.deliveries,
+      collections: snap.collections,
+      paymentTransactions: snap.paymentTransactions,
+      complaints: snap.complaints,
+      hoseDue,
+      todayIso: today
+    });
     sendOk(res, {
       role,
       canEditDistributors: isDistributorAdmin(req),
@@ -126370,13 +127355,18 @@ function registerLpgRoutes(app, lpgStore, erpStore, requireAuth, phase03Store) {
       bookingEvents: snap.bookingEvents.slice(0, 200),
       reminderRules: snap.reminderRules,
       reminders,
+      hoseDue,
+      todaysWork,
       followUps: snap.followUps,
       deliveries: snap.deliveries,
+      cylinderStock: cylinderRegister.stock,
+      cylinderMovements: cylinderRegister.movements,
       services: snap.services,
       products: snap.products,
       productHistory: snap.productHistory,
       collections: snap.collections,
       paymentTransactions: snap.paymentTransactions,
+      paymentSummary: computeLpgPaymentSummary(snap.paymentTransactions),
       cashRegister,
       cashClosings: snap.cashClosings,
       expenses: snap.expenses,
@@ -126387,12 +127377,39 @@ function registerLpgRoutes(app, lpgStore, erpStore, requireAuth, phase03Store) {
       settings: snap.settings
     });
   });
+  app.get("/api/v1/lpg/todays-work", requireAuth, canRead, ensureHydrated, (_req, res) => {
+    const snap = lpgStore.getSnapshot();
+    const nameMap = new Map(erpStore.customers.map((c) => [c.customerId, c.fullName || c.name || c.customerId]));
+    const today = istTodayIso();
+    const hoseDue = calculateSurakshaHoseDueList({
+      connections: snap.connections,
+      customerNamesById: nameMap,
+      intervalMonths: snap.settings.surakshaHoseIntervalMonths ?? null,
+      todayIso: today
+    });
+    const summary = computeLpgTodaysWork({
+      followUps: snap.followUps,
+      deliveries: snap.deliveries,
+      collections: snap.collections,
+      paymentTransactions: snap.paymentTransactions,
+      complaints: snap.complaints,
+      hoseDue,
+      todayIso: today
+    });
+    sendOk(res, summary);
+  });
   app.get("/api/v1/lpg/consumers", requireAuth, canRead, ensureHydrated, (req, res) => {
     const q = String(req.query.q || "").trim().toLowerCase();
+    const ekycFilter = String(req.query.ekycStatus || "").trim();
     const all = erpStore.customers;
-    const matched = q ? all.filter((c) => {
+    const matched = all.filter((c) => {
       const primaryConn = lpgStore.getPrimaryConnectionByCustomerId(c.customerId);
       const profile = c.lpgProfile ?? (primaryConn ? lpgStore.toLpgCustomerProfile(primaryConn) : null);
+      if (ekycFilter && ekycFilter !== "ALL") {
+        const currentEkyc = profile?.ekycStatus ?? "Not checked";
+        if (currentEkyc !== ekycFilter) return false;
+      }
+      if (!q) return true;
       return [
         c.customerId,
         c.referenceNo || "",
@@ -126404,7 +127421,7 @@ function registerLpgRoutes(app, lpgStore, erpStore, requireAuth, phase03Store) {
         profile?.lpgId || "",
         profile?.svNumber || ""
       ].some((val) => val.toLowerCase().includes(q));
-    }) : all;
+    });
     sendOk(res, matched.slice(0, 50).map((c) => buildCustomerSnapshot(c, lpgStore)));
   });
   app.post("/api/v1/lpg/consumers", requireAuth, canRead, (_req, res) => {
@@ -126469,10 +127486,14 @@ function registerLpgRoutes(app, lpgStore, erpStore, requireAuth, phase03Store) {
       handleErr(res, err);
     }
   });
-  app.get("/api/v1/lpg/connections", requireAuth, canRead, ensureHydrated, (_req, res) => {
+  app.get("/api/v1/lpg/connections", requireAuth, canRead, ensureHydrated, (req, res) => {
+    const ekycFilter = String(req.query.ekycStatus || "").trim();
     const snap = lpgStore.getSnapshot();
     const nameMap = new Map(erpStore.customers.map((c) => [c.customerId, c.fullName || c.name || c.customerId]));
-    const rows = snap.connections.map((conn) => ({
+    const rows = snap.connections.filter((conn) => {
+      if (!ekycFilter || ekycFilter === "ALL") return true;
+      return (conn.ekycStatus ?? "Not checked") === ekycFilter;
+    }).map((conn) => ({
       ...conn,
       customerName: nameMap.get(conn.customerId) || conn.customerId
     }));
@@ -126517,8 +127538,13 @@ function registerLpgRoutes(app, lpgStore, erpStore, requireAuth, phase03Store) {
           category: b.category || "General",
           distributorId: String(b.distributorId || ""),
           svNumber: String(b.svNumber || "").trim(),
-          connectionDate: String(b.connectionDate || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10)),
+          connectionDate: String(b.connectionDate || istTodayIso()),
           kycStatus: b.kycStatus === "Verified" || b.kycStatus === "Incomplete" ? b.kycStatus : "Pending",
+          ekycStatus: b.ekycStatus === "Done" || b.ekycStatus === "Pending" || b.ekycStatus === "Not checked" ? b.ekycStatus : "Not checked",
+          ekycDate: b.ekycDate ? String(b.ekycDate).trim() : null,
+          surakshaHoseReplacedDate: b.surakshaHoseReplacedDate ? String(b.surakshaHoseReplacedDate).trim() : null,
+          ...b.whatsappOptOut !== void 0 ? { whatsappOptOut: Boolean(b.whatsappOptOut) } : {},
+          ...b.whatsappOptOutDate !== void 0 ? { whatsappOptOutDate: b.whatsappOptOutDate ? String(b.whatsappOptOutDate).trim() : null } : {},
           appRegistrationStatus,
           appRegistrationNote: String(b.appRegistrationNote || "").trim(),
           ...encryptedAppPassword ? { indianOilAppPassword: encryptedAppPassword } : {}
@@ -126577,6 +127603,13 @@ function registerLpgRoutes(app, lpgStore, erpStore, requireAuth, phase03Store) {
           ...b.kycStatus !== void 0 ? {
             kycStatus: b.kycStatus === "Verified" || b.kycStatus === "Incomplete" ? b.kycStatus : "Pending"
           } : {},
+          ...b.ekycStatus !== void 0 ? { ekycStatus: b.ekycStatus } : {},
+          ...b.ekycDate !== void 0 ? { ekycDate: b.ekycDate ? String(b.ekycDate).trim() : null } : {},
+          ...b.surakshaHoseReplacedDate !== void 0 ? {
+            surakshaHoseReplacedDate: b.surakshaHoseReplacedDate ? String(b.surakshaHoseReplacedDate).trim() : null
+          } : {},
+          ...b.whatsappOptOut !== void 0 ? { whatsappOptOut: Boolean(b.whatsappOptOut) } : {},
+          ...b.whatsappOptOutDate !== void 0 ? { whatsappOptOutDate: b.whatsappOptOutDate ? String(b.whatsappOptOutDate).trim() : null } : {},
           appRegistrationStatus: nextStatus,
           ...b.appRegistrationNote !== void 0 ? { appRegistrationNote: String(b.appRegistrationNote) } : {},
           ...encryptedAppPassword ? { indianOilAppPassword: encryptedAppPassword } : {},
@@ -126590,6 +127623,84 @@ function registerLpgRoutes(app, lpgStore, erpStore, requireAuth, phase03Store) {
     } catch (err) {
       handleErr(res, err);
     }
+  });
+  app.patch("/api/v1/lpg/connections/:connectionId/ekyc", requireAuth, canOperate, rejectEkycSensitive, ensureHydrated, (req, res) => {
+    try {
+      const { actor, role } = actorOf(req);
+      const connectionId = String(req.params.connectionId || "").trim();
+      const existing = lpgStore.getConnectionById(connectionId);
+      if (!existing) {
+        sendErr(res, 404, "CONNECTION_NOT_FOUND", "LPG connection not found.");
+        return;
+      }
+      const customer = findCrmCustomer(erpStore, existing.customerId);
+      const b = req.body ?? {};
+      const updated = lpgStore.updateConnectionEkyc(
+        connectionId,
+        b.ekycStatus,
+        b.ekycDate === void 0 ? void 0 : b.ekycDate ? String(b.ekycDate).trim() : null,
+        customer,
+        actor,
+        role
+      );
+      sendOk(res, updated, "e-KYC status updated");
+    } catch (err) {
+      handleErr(res, err);
+    }
+  });
+  app.patch("/api/v1/lpg/connections/:connectionId/hose", requireAuth, canOperate, rejectCredentials, ensureHydrated, (req, res) => {
+    try {
+      const { actor, role } = actorOf(req);
+      const connectionId = String(req.params.connectionId || "").trim();
+      const existing = lpgStore.getConnectionById(connectionId);
+      if (!existing) {
+        sendErr(res, 404, "CONNECTION_NOT_FOUND", "LPG connection not found.");
+        return;
+      }
+      const customer = findCrmCustomer(erpStore, existing.customerId);
+      const replacedDate = req.body?.surakshaHoseReplacedDate === null || req.body?.surakshaHoseReplacedDate === "" ? null : String(req.body?.surakshaHoseReplacedDate || "").trim();
+      const updated = lpgStore.updateConnectionHoseDate(connectionId, replacedDate, customer, actor, role);
+      sendOk(res, updated, "Suraksha hose replacement date updated");
+    } catch (err) {
+      handleErr(res, err);
+    }
+  });
+  app.patch("/api/v1/lpg/connections/:connectionId/whatsapp-opt-out", requireAuth, canOperate, rejectCredentials, ensureHydrated, (req, res) => {
+    try {
+      const { actor, role } = actorOf(req);
+      const connectionId = String(req.params.connectionId || "").trim();
+      const existing = lpgStore.getConnectionById(connectionId);
+      if (!existing) {
+        sendErr(res, 404, "CONNECTION_NOT_FOUND", "LPG connection not found.");
+        return;
+      }
+      if (typeof req.body?.whatsappOptOut !== "boolean") {
+        sendErr(res, 400, "INVALID_OPTOUT", "whatsappOptOut must be a boolean.");
+        return;
+      }
+      const customer = findCrmCustomer(erpStore, existing.customerId);
+      const updated = lpgStore.updateConnectionWhatsAppOptOut(
+        connectionId,
+        req.body.whatsappOptOut,
+        customer,
+        actor,
+        role
+      );
+      sendOk(res, updated, "WhatsApp opt-out preference updated");
+    } catch (err) {
+      handleErr(res, err);
+    }
+  });
+  app.get("/api/v1/lpg/hose-due-list", requireAuth, canRead, ensureHydrated, (_req, res) => {
+    const snap = lpgStore.getSnapshot();
+    const nameMap = new Map(erpStore.customers.map((c) => [c.customerId, c.fullName || c.name || c.customerId]));
+    const result = calculateSurakshaHoseDueList({
+      connections: snap.connections,
+      customerNamesById: nameMap,
+      intervalMonths: snap.settings.surakshaHoseIntervalMonths ?? null,
+      todayIso: istTodayIso()
+    });
+    sendOk(res, result);
   });
   app.post("/api/v1/lpg/connections/:connectionId/reveal-password", requireAuth, canAdmin, ensureHydrated, (req, res) => {
     res.setHeader("Cache-Control", "no-store");
@@ -126814,7 +127925,8 @@ function registerLpgRoutes(app, lpgStore, erpStore, requireAuth, phase03Store) {
       connections: snap.connections,
       bookings: snap.bookings,
       customerNamesById: nameMap,
-      rule: { ...activeRule, basis: overrideBasis, intervalDays: overrideInterval, advanceDays: overrideAdvance }
+      rule: { ...activeRule, basis: overrideBasis, intervalDays: overrideInterval, advanceDays: overrideAdvance },
+      todayIso: istTodayIso()
     });
     sendOk(res, list);
   });
@@ -126869,9 +127981,11 @@ function registerLpgRoutes(app, lpgStore, erpStore, requireAuth, phase03Store) {
           customerId: conn.customerId,
           customerName: customer?.fullName || customer?.name || conn.customerId,
           consumerNumber: conn.consumerNumber,
-          deliveryDate: String(b.deliveryDate || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10)),
+          deliveryDate: String(b.deliveryDate || istTodayIso()),
           cylinderSerialOut: String(b.cylinderSerialOut || "").trim(),
           cylinderSerialIn: String(b.cylinderSerialIn || "").trim(),
+          cylinderVariant: b.cylinderVariant === "14.2 kg Domestic" || b.cylinderVariant === "5 kg Domestic" || b.cylinderVariant === "19 kg Commercial" ? b.cylinderVariant : void 0,
+          emptyReturned: b.emptyReturned === void 0 ? void 0 : Boolean(b.emptyReturned),
           deliveryStaff: String(b.deliveryStaff || "").trim(),
           status: b.status || "Scheduled",
           receiverNote: String(b.receiverNote || "").trim()
@@ -126883,6 +127997,61 @@ function registerLpgRoutes(app, lpgStore, erpStore, requireAuth, phase03Store) {
     } catch (err) {
       handleErr(res, err);
     }
+  });
+  app.get("/api/v1/lpg/cylinders", requireAuth, canRead, ensureHydrated, (_req, res) => {
+    sendOk(res, lpgStore.getCylinderRegister());
+  });
+  app.post("/api/v1/lpg/cylinders/adjust", requireAuth, canOperate, rejectCredentials, ensureHydrated, (req, res) => {
+    try {
+      const { actor, role } = actorOf(req);
+      const b = req.body ?? {};
+      const result = lpgStore.adjustCylinderStock(
+        {
+          variant: String(b.variant || "14.2 kg Domestic"),
+          filledDelta: Number(b.filledDelta ?? 0),
+          emptyDelta: Number(b.emptyDelta ?? 0),
+          holderType: String(b.holderType || "Godown"),
+          holderName: String(b.holderName || "").trim(),
+          holderId: b.holderId ? String(b.holderId).trim() : null,
+          date: b.date ? String(b.date).trim() : void 0,
+          reason: String(b.reason || ""),
+          serialOut: b.serialOut ? String(b.serialOut).trim() : "",
+          serialIn: b.serialIn ? String(b.serialIn).trim() : ""
+        },
+        actor,
+        role
+      );
+      sendOk(res, result, "Cylinder stock adjusted", 201);
+    } catch (err) {
+      handleErr(res, err);
+    }
+  });
+  app.patch("/api/v1/lpg/cylinders/movements/:movementId", requireAuth, canAdmin, (_req, res) => {
+    sendErr(
+      res,
+      403,
+      "IMMUTABLE_RECORD",
+      "Cylinder register movements are immutable and cannot be edited. Record a manual adjustment with reason instead."
+    );
+  });
+  app.put("/api/v1/lpg/cylinders/movements/:movementId", requireAuth, canAdmin, (_req, res) => {
+    sendErr(
+      res,
+      403,
+      "IMMUTABLE_RECORD",
+      "Cylinder register movements are immutable and cannot be replaced. Record a manual adjustment with reason instead."
+    );
+  });
+  app.delete("/api/v1/lpg/cylinders/movements/:movementId", requireAuth, canAdmin, (_req, res) => {
+    sendErr(
+      res,
+      403,
+      "IMMUTABLE_RECORD",
+      "Cylinder register movements are immutable and cannot be deleted. Record a manual adjustment with reason instead."
+    );
+  });
+  app.get("/api/v1/lpg/services", requireAuth, canRead, ensureHydrated, (_req, res) => {
+    sendOk(res, lpgStore.getSnapshot().services);
   });
   app.post("/api/v1/lpg/services", requireAuth, canManage, rejectCredentials, (req, res) => {
     try {
@@ -126897,7 +128066,8 @@ function registerLpgRoutes(app, lpgStore, erpStore, requireAuth, phase03Store) {
           name: String(b.name),
           category: String(b.category || "General"),
           unitPrice: Number(b.unitPrice) || 0,
-          priceDisclaimer: b.priceDisclaimer ? String(b.priceDisclaimer) : void 0
+          priceDisclaimer: b.priceDisclaimer ? String(b.priceDisclaimer) : void 0,
+          distributorId: b.distributorId ? String(b.distributorId) : ""
         },
         actor,
         role
@@ -126906,6 +128076,45 @@ function registerLpgRoutes(app, lpgStore, erpStore, requireAuth, phase03Store) {
     } catch (err) {
       handleErr(res, err);
     }
+  });
+  app.patch("/api/v1/lpg/services/:serviceId", requireAuth, canManage, rejectCredentials, ensureHydrated, (req, res) => {
+    try {
+      const { actor, role } = actorOf(req);
+      const b = req.body ?? {};
+      const updated = lpgStore.updateService(
+        String(req.params.serviceId),
+        {
+          ...b.name !== void 0 ? { name: String(b.name) } : {},
+          ...b.category !== void 0 ? { category: String(b.category) } : {},
+          ...b.unitPrice !== void 0 ? { unitPrice: Number(b.unitPrice) || 0 } : {},
+          ...b.priceDisclaimer !== void 0 ? { priceDisclaimer: String(b.priceDisclaimer) } : {},
+          ...b.distributorId !== void 0 ? { distributorId: String(b.distributorId) } : {},
+          ...typeof b.active === "boolean" ? { active: b.active } : {}
+        },
+        actor,
+        role
+      );
+      sendOk(res, updated, "Service updated");
+    } catch (err) {
+      handleErr(res, err);
+    }
+  });
+  app.delete("/api/v1/lpg/services/:serviceId", requireAuth, canAdmin, ensureHydrated, (req, res) => {
+    try {
+      const { actor, role } = actorOf(req);
+      const reason = String(req.body?.reason || req.query?.reason || "").trim();
+      const result = lpgStore.archiveService(String(req.params.serviceId), reason, actor, role);
+      sendOk(
+        res,
+        result,
+        result.hasHistory ? "Service has history and was archived (preserved)." : "Service archived (history preserved)."
+      );
+    } catch (err) {
+      handleErr(res, err);
+    }
+  });
+  app.get("/api/v1/lpg/products", requireAuth, canRead, ensureHydrated, (_req, res) => {
+    sendOk(res, lpgStore.getSnapshot().products);
   });
   app.post("/api/v1/lpg/products", requireAuth, canManage, rejectCredentials, (req, res) => {
     try {
@@ -126922,12 +128131,50 @@ function registerLpgRoutes(app, lpgStore, erpStore, requireAuth, phase03Store) {
           unitPrice: Number(b.unitPrice) || 0,
           stockQty: Number(b.stockQty) || 0,
           reorderLevel: Number(b.reorderLevel) || 0,
-          sku: b.sku ? String(b.sku) : void 0
+          sku: b.sku ? String(b.sku) : void 0,
+          distributorId: b.distributorId ? String(b.distributorId) : ""
         },
         actor,
         role
       );
       sendOk(res, rec, "Product created", 201);
+    } catch (err) {
+      handleErr(res, err);
+    }
+  });
+  app.patch("/api/v1/lpg/products/:productId", requireAuth, canManage, rejectCredentials, ensureHydrated, (req, res) => {
+    try {
+      const { actor, role } = actorOf(req);
+      const b = req.body ?? {};
+      const updated = lpgStore.updateProduct(
+        String(req.params.productId),
+        {
+          ...b.name !== void 0 ? { name: String(b.name) } : {},
+          ...b.category !== void 0 ? { category: String(b.category) } : {},
+          ...b.unitPrice !== void 0 ? { unitPrice: Number(b.unitPrice) || 0 } : {},
+          ...b.reorderLevel !== void 0 ? { reorderLevel: Number(b.reorderLevel) || 0 } : {},
+          ...b.sku !== void 0 ? { sku: String(b.sku) } : {},
+          ...b.distributorId !== void 0 ? { distributorId: String(b.distributorId) } : {},
+          ...typeof b.active === "boolean" ? { active: b.active } : {}
+        },
+        actor,
+        role
+      );
+      sendOk(res, updated, "Product updated");
+    } catch (err) {
+      handleErr(res, err);
+    }
+  });
+  app.delete("/api/v1/lpg/products/:productId", requireAuth, canAdmin, ensureHydrated, (req, res) => {
+    try {
+      const { actor, role } = actorOf(req);
+      const reason = String(req.body?.reason || req.query?.reason || "").trim();
+      const result = lpgStore.archiveProduct(String(req.params.productId), reason, actor, role);
+      sendOk(
+        res,
+        result,
+        result.hasHistory ? "Product has history and was archived (preserved)." : "Product archived (history preserved)."
+      );
     } catch (err) {
       handleErr(res, err);
     }
@@ -126958,6 +128205,7 @@ function registerLpgRoutes(app, lpgStore, erpStore, requireAuth, phase03Store) {
         return;
       }
       const customer = findCrmCustomer(erpStore, conn.customerId);
+      const stockDelta = b.stockDelta !== void 0 && b.stockDelta !== null && b.stockDelta !== "" ? Number(b.stockDelta) : null;
       const rec = lpgStore.recordImmutableReplacement(
         {
           connectionId: conn.connectionId,
@@ -126968,7 +128216,9 @@ function registerLpgRoutes(app, lpgStore, erpStore, requireAuth, phase03Store) {
           oldSerial: String(b.oldSerial || ""),
           newSerial: String(b.newSerial || ""),
           reason: String(b.reason || ""),
-          chargeAmount: Number(b.chargeAmount) || 0
+          chargeAmount: Number(b.chargeAmount) || 0,
+          stockDelta,
+          distributorId: b.distributorId ? String(b.distributorId) : null
         },
         actor,
         role
@@ -126986,6 +128236,45 @@ function registerLpgRoutes(app, lpgStore, erpStore, requireAuth, phase03Store) {
       "Product replacement and stock history records are immutable and cannot be deleted."
     );
   });
+  app.get("/api/v1/lpg/collections", requireAuth, canRead, ensureHydrated, (_req, res) => {
+    sendOk(res, lpgStore.getSnapshot().collections);
+  });
+  app.post("/api/v1/lpg/collections", requireAuth, canOperate, rejectCredentials, ensureHydrated, (req, res) => {
+    try {
+      const { actor, role } = actorOf(req);
+      const b = req.body ?? {};
+      const customer = findCrmCustomer(erpStore, String(b.customerId || ""));
+      if (!customer) {
+        sendErr(res, 404, "CRM_CUSTOMER_NOT_FOUND", "Valid CRM customer required.");
+        return;
+      }
+      const allowedKinds = ["Service", "Product", "Replacement", "Booking"];
+      const itemKind = allowedKinds.includes(b.itemKind) ? b.itemKind : void 0;
+      const rec = lpgStore.createCollection(
+        {
+          customerId: customer.customerId,
+          bookingId: b.bookingId ? String(b.bookingId).trim() : null,
+          category: b.category || "Product Sale",
+          amountDue: Number(b.amountDue) || 0,
+          itemKind,
+          itemId: b.itemId ? String(b.itemId).trim() : null,
+          itemName: b.itemName ? String(b.itemName).trim() : void 0,
+          distributorId: b.distributorId ? String(b.distributorId).trim() : null,
+          date: b.date ? String(b.date) : void 0
+        },
+        actor,
+        role
+      );
+      sendOk(res, rec, "Due recorded", 201);
+    } catch (err) {
+      handleErr(res, err);
+    }
+  });
+  app.get("/api/v1/lpg/payments/summary", requireAuth, canRead, ensureHydrated, (req, res) => {
+    const dateFilter = req.query.date ? String(req.query.date).trim() : void 0;
+    const snap = lpgStore.getSnapshot();
+    sendOk(res, computeLpgPaymentSummary(snap.paymentTransactions, dateFilter || void 0));
+  });
   app.post("/api/v1/lpg/payments", requireAuth, canOperate, rejectCredentials, (req, res) => {
     try {
       const { actor, role } = actorOf(req);
@@ -127000,14 +128289,23 @@ function registerLpgRoutes(app, lpgStore, erpStore, requireAuth, phase03Store) {
         sendErr(res, 404, "BOOKING_NOT_FOUND", "Referenced LPG booking not found.");
         return;
       }
+      const rawMode = String(b.mode || "Cash");
+      const mode = LPG_PAYMENT_MODES.includes(rawMode) ? rawMode : "Cash";
+      const allowedKinds = ["Service", "Product", "Replacement", "Booking"];
+      const itemKind = allowedKinds.includes(b.itemKind) ? b.itemKind : void 0;
       const rec = lpgStore.recordPayment(
         {
           customerId: customer.customerId,
           customerName: customer.fullName || customer.name || customer.customerId,
           bookingId,
+          collectionId: b.collectionId ? String(b.collectionId).trim() : null,
+          itemKind,
+          itemId: b.itemId ? String(b.itemId).trim() : null,
+          itemName: b.itemName ? String(b.itemName).trim() : void 0,
+          distributorId: b.distributorId ? String(b.distributorId).trim() : null,
           category: b.category || "Cylinder Value",
           amount: Number(b.amount) || 0,
-          mode: b.mode || "Cash",
+          mode,
           remarks: String(b.remarks || ""),
           date: b.date ? String(b.date) : void 0
         },
@@ -127029,6 +128327,22 @@ function registerLpgRoutes(app, lpgStore, erpStore, requireAuth, phase03Store) {
     } catch (err) {
       handleErr(res, err);
     }
+  });
+  app.patch("/api/v1/lpg/payments/:paymentId", requireAuth, canRead, (_req, res) => {
+    sendErr(
+      res,
+      403,
+      "IMMUTABLE_PAYMENT",
+      "Payment entries cannot be edited. Use Admin reversal instead."
+    );
+  });
+  app.put("/api/v1/lpg/payments/:paymentId", requireAuth, canRead, (_req, res) => {
+    sendErr(
+      res,
+      403,
+      "IMMUTABLE_PAYMENT",
+      "Payment entries cannot be edited. Use Admin reversal instead."
+    );
   });
   app.delete("/api/v1/lpg/payments/:paymentId", requireAuth, canAdmin, (_req, res) => {
     sendErr(
@@ -127081,17 +128395,34 @@ function registerLpgRoutes(app, lpgStore, erpStore, requireAuth, phase03Store) {
       handleErr(res, err);
     }
   });
+  app.get("/api/v1/lpg/cash-closings/preview", requireAuth, canRead, (req, res) => {
+    try {
+      const date = String(req.query.date || istTodayIso()).trim();
+      sendOk(res, lpgStore.getDayClosingPreview(date));
+    } catch (err) {
+      handleErr(res, err);
+    }
+  });
+  app.get("/api/v1/lpg/cash-closings", requireAuth, canRead, (_req, res) => {
+    try {
+      sendOk(res, lpgStore.getSnapshot().cashClosings);
+    } catch (err) {
+      handleErr(res, err);
+    }
+  });
   app.post("/api/v1/lpg/cash-closings", requireAuth, canManage, rejectCredentials, (req, res) => {
     try {
       const { actor, role } = actorOf(req);
       const b = req.body ?? {};
-      const date = String(b.date || istTodayIso());
+      const date = String(b.date || istTodayIso()).trim();
+      const counted = b.actualCountedCash === void 0 || b.actualCountedCash === null || b.actualCountedCash === "" ? NaN : Number(b.actualCountedCash);
       const closing = lpgStore.closeCashRegister(
         date,
-        Number(b.actualCountedCash) || 0,
+        counted,
         String(b.notes || ""),
         actor,
-        role
+        role,
+        String(b.mismatchNote || "")
       );
       sendOk(res, closing, "Day closed", 201);
     } catch (err) {
@@ -127108,6 +128439,22 @@ function registerLpgRoutes(app, lpgStore, erpStore, requireAuth, phase03Store) {
     } catch (err) {
       handleErr(res, err);
     }
+  });
+  app.patch("/api/v1/lpg/cash-closings/:closingId", requireAuth, canAdmin, (_req, res) => {
+    sendErr(
+      res,
+      403,
+      "IMMUTABLE_CLOSING",
+      "Cash closing records cannot be edited. Only Admin can reopen a closed day with a reason, and corrections are made by reversal."
+    );
+  });
+  app.put("/api/v1/lpg/cash-closings/:closingId", requireAuth, canAdmin, (_req, res) => {
+    sendErr(
+      res,
+      403,
+      "IMMUTABLE_CLOSING",
+      "Cash closing records cannot be replaced. Only Admin can reopen a closed day with a reason, and corrections are made by reversal."
+    );
   });
   app.delete("/api/v1/lpg/cash-closings/:closingId", requireAuth, canAdmin, (_req, res) => {
     sendErr(
@@ -127127,6 +128474,27 @@ function registerLpgRoutes(app, lpgStore, erpStore, requireAuth, phase03Store) {
         return;
       }
       const channel = b.channel === "WhatsApp" ? "WhatsApp" : "SMS";
+      const primaryConn = lpgStore.getPrimaryConnectionByCustomerId(customer.customerId);
+      const isWhatsappOptedOut = channel === "WhatsApp" && Boolean(customer.lpgProfile?.whatsappOptOut || primaryConn?.whatsappOptOut);
+      if (isWhatsappOptedOut) {
+        const reason2 = "Customer has opted out of WhatsApp reminders in CRM/LPG profile.";
+        const rec2 = lpgStore.logNotification(
+          {
+            customerId: customer.customerId,
+            customerName: customer.fullName || customer.name || customer.customerId,
+            mobile: customer.mobile || "",
+            channel,
+            template: String(b.template || "LPG Refill Reminder"),
+            consentStatus: "Missing",
+            status: "Blocked (No Consent)",
+            reason: reason2
+          },
+          actor,
+          role
+        );
+        sendErr(res, 403, "WHATSAPP_OPTED_OUT", reason2, rec2);
+        return;
+      }
       const consentKey = channel === "SMS" ? "SMS_CONSENT" : "WHATSAPP_CONSENT";
       const consentGranted = Boolean(customer.consents?.find((x) => x.category === consentKey)?.granted);
       const providerConfigured = channel === "SMS" ? Boolean(process.env.FAST2SMS_API_KEY || process.env.SMS_API_KEY) : Boolean(process.env.WHATSAPP_API_KEY && process.env.WHATSAPP_API_KEY !== "MY_WHATSAPP_API_KEY");
@@ -127165,6 +128533,9 @@ function registerLpgRoutes(app, lpgStore, erpStore, requireAuth, phase03Store) {
       handleErr(res, err);
     }
   });
+  app.get("/api/v1/lpg/complaints", requireAuth, canRead, ensureHydrated, (_req, res) => {
+    sendOk(res, lpgStore.getSnapshot().complaints);
+  });
   app.post("/api/v1/lpg/complaints", requireAuth, canOperate, rejectCredentials, (req, res) => {
     try {
       const { actor, role } = actorOf(req);
@@ -127180,6 +128551,7 @@ function registerLpgRoutes(app, lpgStore, erpStore, requireAuth, phase03Store) {
           connectionId: conn.connectionId,
           customerId: conn.customerId,
           customerName: customer?.fullName || customer?.name || conn.customerId,
+          distributorId: b.distributorId ? String(b.distributorId) : conn.distributorId || null,
           type: b.type || "Ref Verification",
           priority: b.priority === "High" || b.priority === "Low" ? b.priority : "Medium",
           summary: String(b.summary || "").trim()
@@ -127201,12 +128573,25 @@ function registerLpgRoutes(app, lpgStore, erpStore, requireAuth, phase03Store) {
         b.status || "Resolved",
         String(b.resolutionNote || ""),
         actor,
-        role
+        role,
+        {
+          ...b.escalationNote !== void 0 ? { escalationNote: String(b.escalationNote) } : {},
+          ...b.priority === "Low" || b.priority === "Medium" || b.priority === "High" ? { priority: b.priority } : {},
+          ...b.summary !== void 0 ? { summary: String(b.summary) } : {}
+        }
       );
       sendOk(res, rec, "Complaint updated");
     } catch (err) {
       handleErr(res, err);
     }
+  });
+  app.delete("/api/v1/lpg/complaints/:complaintId", requireAuth, canAdmin, (_req, res) => {
+    sendErr(
+      res,
+      403,
+      "IMMUTABLE_RECORD",
+      "Complaint records cannot be deleted; update status to Closed or Resolved to preserve audit history."
+    );
   });
   app.patch("/api/v1/lpg/settings", requireAuth, canManage, rejectCredentials, (req, res) => {
     try {
@@ -127217,7 +128602,10 @@ function registerLpgRoutes(app, lpgStore, erpStore, requireAuth, phase03Store) {
           ...typeof b.moduleEnabled === "boolean" ? { moduleEnabled: b.moduleEnabled } : {},
           ...typeof b.requireRefVerificationBeforeDelivery === "boolean" ? { requireRefVerificationBeforeDelivery: b.requireRefVerificationBeforeDelivery } : {},
           ...typeof b.officialChargeDisclaimer === "string" ? { officialChargeDisclaimer: b.officialChargeDisclaimer.trim() } : {},
-          ...b.minBookingGapDays !== void 0 ? { minBookingGapDays: b.minBookingGapDays === null || b.minBookingGapDays === "" ? null : Number(b.minBookingGapDays) } : {}
+          ...b.minBookingGapDays !== void 0 ? { minBookingGapDays: b.minBookingGapDays === null || b.minBookingGapDays === "" ? null : Number(b.minBookingGapDays) } : {},
+          ...b.surakshaHoseIntervalMonths !== void 0 ? {
+            surakshaHoseIntervalMonths: b.surakshaHoseIntervalMonths === null || b.surakshaHoseIntervalMonths === "" ? null : Number(b.surakshaHoseIntervalMonths)
+          } : {}
         },
         actor,
         role

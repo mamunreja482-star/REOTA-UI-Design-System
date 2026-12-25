@@ -892,6 +892,7 @@ export interface ErpCustomerItem {
   verificationStatus: string;
   mobileOtpVerifiedAt: string | null;
   totalBusiness?: number;
+  lpgProfile?: LpgCustomerProfile | null;
   consents: CustomerConsentState[];
   consentHistory: Array<{
     id: number;

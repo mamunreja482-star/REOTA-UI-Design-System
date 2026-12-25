@@ -577,3 +577,252 @@ export function buildFollowUpReceiptInput(src: LpgFollowUpReceiptSource): LpgRec
   };
 }
 
+export interface LpgServiceOrProductReceiptSource {
+  itemId: string;
+  kind: 'Service' | 'Product';
+  name: string;
+  category?: string | null;
+  sku?: string | null;
+  unitPrice: number;
+  stockQty?: number | null;
+  distributorLabel?: string | null;
+  active?: boolean;
+  saleRef?: string | null;
+  paymentMode?: string | null;
+  paymentStatus?: string | null;
+  settlementStatus?: string | null;
+  linkedBookingRef?: string | null;
+  customer?: LpgCustomerLabelInput | null;
+  consumerNumber?: string | null;
+  totalAmount?: number;
+  paidAmount?: number;
+  amountDue?: number;
+  date?: string | null;
+  notes?: string | null;
+}
+
+export function buildServiceOrProductReceiptInput(
+  src: LpgServiceOrProductReceiptSource
+): LpgReceiptInput {
+  const isProduct = src.kind === 'Product';
+  const totalAmount =
+    src.totalAmount !== undefined ? Math.max(0, Number(src.totalAmount) || 0) : Math.max(0, Number(src.unitPrice) || 0);
+  const paidAmount = Math.max(0, Number(src.paidAmount ?? 0) || 0);
+  const amountDue =
+    src.amountDue !== undefined ? Math.max(0, Number(src.amountDue) || 0) : Math.max(0, totalAmount - paidAmount);
+  const statusLabel =
+    cleanPart(src.paymentStatus) || (src.active === false ? 'Archived' : amountDue > 0 ? 'Pending' : 'Paid');
+
+  return {
+    title: isProduct ? 'LPG Product / Sale Receipt' : 'LPG Service / Fee Receipt',
+    receiptRef: cleanPart(src.saleRef) || src.itemId,
+    statusLabel,
+    linkedBookingRef: src.linkedBookingRef || '',
+    customer: src.customer,
+    consumerNumber: src.consumerNumber,
+    distributorLabel: src.distributorLabel,
+    fields: [
+      { label: 'Item ID', value: src.itemId, mono: true },
+      { label: 'Kind', value: src.kind },
+      { label: 'Item Name', value: src.name, fullWidth: true },
+      { label: 'Category', value: cleanPart(src.category) || '—' },
+      { label: 'Rate', value: `₹${Math.max(0, Number(src.unitPrice) || 0).toLocaleString('en-IN')}`, mono: true },
+      ...(isProduct && src.sku ? [{ label: 'SKU', value: src.sku, mono: true }] : []),
+      ...(isProduct && src.stockQty !== undefined && src.stockQty !== null
+        ? [{ label: 'Current Stock', value: String(src.stockQty), mono: true }]
+        : []),
+      ...(src.paymentMode ? [{ label: 'Payment Mode', value: src.paymentMode }] : []),
+      ...(src.settlementStatus ? [{ label: 'Settlement', value: src.settlementStatus }] : []),
+    ],
+    dates: src.date ? [{ label: 'Date', value: src.date }] : [],
+    totalAmount,
+    paidAmount,
+    amountDue,
+    notes: cleanPart(src.notes),
+  };
+}
+
+export interface LpgReplacementReceiptSource {
+  historyId: string;
+  itemName: string;
+  oldSerial?: string | null;
+  newSerial?: string | null;
+  stockDelta?: number | null;
+  reason?: string | null;
+  chargeAmount?: number;
+  paidAmount?: number;
+  amountDue?: number;
+  distributorLabel?: string | null;
+  customer?: LpgCustomerLabelInput | null;
+  consumerNumber?: string | null;
+  lpgId?: string | null;
+  svNumber?: string | null;
+  linkedBookingRef?: string | null;
+  createdAt?: string | null;
+  settlementStatus?: string | null;
+}
+
+export function buildReplacementReceiptInput(src: LpgReplacementReceiptSource): LpgReceiptInput {
+  const totalAmount = Math.max(0, Number(src.chargeAmount ?? 0) || 0);
+  const paidAmount = Math.max(0, Number(src.paidAmount ?? 0) || 0);
+  const amountDue =
+    src.amountDue !== undefined ? Math.max(0, Number(src.amountDue) || 0) : Math.max(0, totalAmount - paidAmount);
+  const statusLabel =
+    totalAmount === 0
+      ? 'Recorded (No Charge)'
+      : amountDue === 0
+        ? 'Paid'
+        : paidAmount > 0
+          ? 'Partial'
+          : 'Pending';
+
+  return {
+    title: 'LPG Immutable Replacement Receipt',
+    receiptRef: src.historyId,
+    statusLabel,
+    linkedBookingRef: src.linkedBookingRef || '',
+    customer: src.customer,
+    consumerNumber: src.consumerNumber,
+    lpgId: src.lpgId,
+    svNumber: src.svNumber,
+    distributorLabel: src.distributorLabel,
+    fields: [
+      { label: 'History ID', value: src.historyId, mono: true },
+      { label: 'Item', value: src.itemName },
+      { label: 'Old Serial', value: cleanPart(src.oldSerial) || '—', mono: true },
+      { label: 'New Serial', value: cleanPart(src.newSerial) || '—', mono: true },
+      {
+        label: 'Stock Adjustment',
+        value: src.stockDelta != null && src.stockDelta !== 0 ? (src.stockDelta > 0 ? `+${src.stockDelta}` : String(src.stockDelta)) : '0',
+        mono: true,
+      },
+      ...(src.settlementStatus ? [{ label: 'Settlement', value: src.settlementStatus }] : []),
+      { label: 'Reason', value: cleanPart(src.reason) || '—', fullWidth: true },
+    ],
+    dates: src.createdAt ? [{ label: 'Recorded On', value: src.createdAt.slice(0, 10) }] : [],
+    totalAmount,
+    paidAmount,
+    amountDue,
+  };
+}
+
+export interface LpgPaymentReceiptSource {
+  paymentId: string;
+  erpReceiptNo: string;
+  category: string;
+  mode: string;
+  amount: number;
+  date?: string | null;
+  remarks?: string | null;
+  itemKind?: string | null;
+  itemName?: string | null;
+  collectionId?: string | null;
+  linkedBookingRef?: string | null;
+  distributorLabel?: string | null;
+  customer?: LpgCustomerLabelInput | null;
+  consumerNumber?: string | null;
+  isReversal?: boolean;
+  reversedByPaymentId?: string | null;
+  reversalReason?: string | null;
+  totalDue?: number;
+  totalPaid?: number;
+  remainingDue?: number;
+}
+
+export function buildPaymentReceiptInput(src: LpgPaymentReceiptSource): LpgReceiptInput {
+  const amt = Math.max(0, Number(src.amount) || 0);
+  const isReversal = Boolean(src.isReversal);
+  const isReversed = Boolean(src.reversedByPaymentId);
+  const statusLabel = isReversal
+    ? 'Reversal Entry'
+    : isReversed
+      ? 'Reversed'
+      : (src.remainingDue ?? 0) > 0
+        ? 'Partial'
+        : 'Paid';
+
+  const totalAmount = isReversal ? amt : Math.max(amt, Number(src.totalDue ?? amt) || 0);
+  const paidAmount = isReversal || isReversed ? 0 : Math.max(0, Number(src.totalPaid ?? amt) || 0);
+  const amountDue = isReversal || isReversed ? 0 : Math.max(0, Number(src.remainingDue ?? 0) || 0);
+
+  return {
+    title: isReversal ? 'LPG Payment Reversal Voucher' : 'LPG Cash / Payment Receipt',
+    receiptRef: src.erpReceiptNo || src.paymentId,
+    statusLabel,
+    linkedBookingRef: src.linkedBookingRef || '',
+    customer: src.customer,
+    consumerNumber: src.consumerNumber,
+    distributorLabel: src.distributorLabel,
+    fields: [
+      { label: 'Receipt No', value: src.erpReceiptNo, mono: true },
+      { label: 'Payment ID', value: src.paymentId, mono: true },
+      { label: 'Category', value: src.category },
+      { label: 'Payment Mode', value: src.mode },
+      ...(src.itemKind ? [{ label: 'Item Kind', value: src.itemKind }] : []),
+      ...(src.itemName ? [{ label: 'Item / Ref', value: src.itemName }] : []),
+      ...(src.collectionId ? [{ label: 'Due Ref', value: src.collectionId, mono: true }] : []),
+      ...(isReversed && src.reversedByPaymentId
+        ? [{ label: 'Reversed By', value: src.reversedByPaymentId, mono: true }]
+        : []),
+      ...(src.reversalReason
+        ? [{ label: 'Reversal Reason', value: src.reversalReason, fullWidth: true }]
+        : []),
+      ...(src.remarks ? [{ label: 'Remarks', value: src.remarks, fullWidth: true }] : []),
+    ],
+    dates: src.date ? [{ label: 'Payment Date', value: src.date }] : [],
+    totalAmount,
+    paidAmount,
+    amountDue,
+  };
+}
+
+export interface LpgComplaintReceiptSource {
+  complaintId: string;
+  type: string;
+  priority: string;
+  status: string;
+  summary: string;
+  escalationNote?: string | null;
+  resolutionNote?: string | null;
+  distributorLabel?: string | null;
+  customer?: LpgCustomerLabelInput | null;
+  consumerNumber?: string | null;
+  lpgId?: string | null;
+  svNumber?: string | null;
+  createdAt?: string | null;
+  resolvedAt?: string | null;
+}
+
+export function buildComplaintReceiptInput(src: LpgComplaintReceiptSource): LpgReceiptInput {
+  return {
+    title: 'LPG Complaint / Escalation Slip',
+    receiptRef: src.complaintId,
+    statusLabel: cleanPart(src.status) || 'Open',
+    linkedBookingRef: '',
+    customer: src.customer,
+    consumerNumber: src.consumerNumber,
+    lpgId: src.lpgId,
+    svNumber: src.svNumber,
+    distributorLabel: src.distributorLabel,
+    fields: [
+      { label: 'Complaint ID', value: src.complaintId, mono: true },
+      { label: 'Type', value: src.type },
+      { label: 'Priority', value: src.priority },
+      { label: 'Status', value: src.status },
+      { label: 'Summary', value: src.summary, fullWidth: true },
+      ...(cleanPart(src.escalationNote)
+        ? [{ label: 'Escalation Note', value: cleanPart(src.escalationNote), fullWidth: true }]
+        : []),
+      ...(cleanPart(src.resolutionNote)
+        ? [{ label: 'Resolution Note', value: cleanPart(src.resolutionNote), fullWidth: true }]
+        : []),
+    ],
+    dates: [
+      ...(src.createdAt ? [{ label: 'Logged On', value: src.createdAt.slice(0, 10) }] : []),
+      ...(src.resolvedAt ? [{ label: 'Resolved On', value: src.resolvedAt.slice(0, 10) }] : []),
+    ],
+    totalAmount: 0,
+    paidAmount: 0,
+    amountDue: 0,
+  };
+}

@@ -7,7 +7,7 @@ import {
   type LpgCrmConsumerSnapshot,
   type LpgOverviewPayload,
 } from '../../services/lpgApi';
-import type { LpgCaseRecord } from '../../../shared/lpgTypes';
+import type { LpgCaseRecord, LpgTodaysWorkFilterKey } from '../../../shared/lpgTypes';
 import { erpApi } from '../../services/erpApi';
 import { loadCachedCustomers } from '../../services/customerLocalCache';
 import { API_SYNC_TOPICS, subscribeApiResource } from '../../services/realtimeApiSync';
@@ -119,6 +119,10 @@ export const IndianOilLpgPage: React.FC<IndianOilLpgPageProps> = ({
   const [statusMsg, setStatusMsg] = useState('');
   const [lpgCases, setLpgCases] = useState<LpgCaseRecord[]>(() => loadLocalLpgCases());
   const [createCaseOpen, setCreateCaseOpen] = useState(false);
+  const [todaysWorkFilter, setTodaysWorkFilter] = useState<{
+    key: LpgTodaysWorkFilterKey;
+    seq: number;
+  } | null>(null);
 
   const loadFallbackCrmCustomers = useCallback(async (q = '') => {
     setLoadingCustomers(true);
@@ -347,15 +351,19 @@ export const IndianOilLpgPage: React.FC<IndianOilLpgPageProps> = ({
             isAdmin={isAdmin}
             onRefresh={loadAll}
             onError={setErrorMsg}
-            onNavigateTab={(nextTab) => {
+            onNavigateTab={(nextTab, filterKey) => {
               const normalized = normalizeLpgTabKey(nextTab);
               setActiveTab(normalized);
               onTabChange?.(normalized);
+              if (filterKey) {
+                setTodaysWorkFilter((prev) => ({ key: filterKey, seq: (prev?.seq ?? 0) + 1 }));
+              }
             }}
             onNavigateErp={onNavigate}
             onSearchConsumers={handleSearchConsumers}
             lpgCases={lpgCases}
             onOpenNewCase={() => setCreateCaseOpen(true)}
+            todaysWorkFilter={todaysWorkFilter}
           />
           <LpgSubPanelsB
             tab={activeTab}
@@ -366,6 +374,7 @@ export const IndianOilLpgPage: React.FC<IndianOilLpgPageProps> = ({
             isAdmin={isAdmin}
             onRefresh={loadAll}
             onError={setErrorMsg}
+            todaysWorkFilter={todaysWorkFilter}
           />
           <NewLpgCaseModal
             isOpen={createCaseOpen}

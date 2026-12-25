@@ -4099,6 +4099,64 @@ export const CustomersCrmPage: React.FC<CustomersCrmPageProps> = ({
                     </span>
                   </div>
                   <div>WhatsApp: <span className="font-mono font-medium">{formatIndianMobile(profileData.customer.whatsapp || profileData.customer.mobile)}</span></div>
+                  {profileData.customer.lpgProfile?.connectionId && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs pt-0.5">
+                      <span>
+                        LPG WhatsApp Reminders:{' '}
+                        <span
+                          className={
+                            profileData.customer.lpgProfile.whatsappOptOut
+                              ? 'font-semibold text-amber-700 dark:text-amber-400'
+                              : 'font-semibold text-emerald-700 dark:text-emerald-400'
+                          }
+                        >
+                          {profileData.customer.lpgProfile.whatsappOptOut ? 'Opted Out' : 'Allowed'}
+                        </span>
+                      </span>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={async () => {
+                          const connId = profileData.customer.lpgProfile?.connectionId;
+                          if (!connId) return;
+                          const nextOptOut = !profileData.customer.lpgProfile?.whatsappOptOut;
+                          try {
+                            const updated = await lpgApi.updateConnectionWhatsAppOptOut(connId, nextOptOut);
+                            setProfileData((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    customer: {
+                                      ...prev.customer,
+                                      lpgProfile: prev.customer.lpgProfile
+                                        ? {
+                                            ...prev.customer.lpgProfile,
+                                            whatsappOptOut: Boolean(updated.whatsappOptOut),
+                                            whatsappOptOutDate: updated.whatsappOptOutDate ?? null,
+                                          }
+                                        : prev.customer.lpgProfile,
+                                    },
+                                  }
+                                : prev
+                            );
+                            onShowToast(
+                              'success',
+                              'WhatsApp Preference Updated',
+                              nextOptOut
+                                ? 'LPG WhatsApp reminders opted out.'
+                                : 'LPG WhatsApp reminders allowed.'
+                            );
+                          } catch (err) {
+                            onShowToast('error', 'Update Failed', extractFriendlyErrorMessage(err));
+                          }
+                        }}
+                      >
+                        {profileData.customer.lpgProfile.whatsappOptOut
+                          ? 'Allow LPG WhatsApp'
+                          : 'Opt Out of LPG WhatsApp'}
+                      </Button>
+                    </div>
+                  )}
                   <div>Email: <span className="font-medium">{profileData.customer.email || '-'}</span></div>
                   <div className="flex items-center justify-between pt-1">
                     <span>

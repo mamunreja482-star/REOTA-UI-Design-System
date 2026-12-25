@@ -9,7 +9,12 @@ import {
   X,
 } from 'lucide-react';
 import type { LpgCrmConsumerSnapshot, LpgOverviewPayload } from '../../services/lpgApi';
-import type { LpgCaseRecord } from '../../../shared/lpgTypes';
+import {
+  computeLpgTodaysWork,
+  istTodayIso,
+  type LpgCaseRecord,
+  type LpgTodaysWorkFilterKey,
+} from '../../../shared/lpgTypes';
 import { resolveLpgCustomerName, type LpgTabKey } from './LpgSubPanelsA';
 
 interface LpgOverviewDashboardProps {
@@ -17,7 +22,7 @@ interface LpgOverviewDashboardProps {
   consumers: LpgCrmConsumerSnapshot[];
   lpgCases: LpgCaseRecord[];
   canOperate: boolean;
-  onNavigateTab: (tab: LpgTabKey) => void;
+  onNavigateTab: (tab: LpgTabKey, filterKey?: LpgTodaysWorkFilterKey) => void;
   onOpenNewCase?: () => void;
 }
 
@@ -220,9 +225,83 @@ export const LpgOverviewDashboard: React.FC<LpgOverviewDashboardProps> = ({
   const [hoveredTrendIdx, setHoveredTrendIdx] = useState<number | null>(null);
   const [activeSlip, setActiveSlip] = useState<ActivityLogItem | null>(null);
 
-  const todayIst = useMemo(() => getTodayIstIso(), []);
+  const todayIst = useMemo(() => istTodayIso(), []);
   const customerMap = useMemo(() => new Map(consumers.map((c) => [c.customerId, c])), [consumers]);
   const connectionMap = useMemo(() => new Map(data.connections.map((c) => [c.connectionId, c])), [data.connections]);
+
+  const todaysWork = useMemo(
+    () =>
+      computeLpgTodaysWork({
+        followUps: data.followUps,
+        deliveries: data.deliveries,
+        collections: data.collections,
+        paymentTransactions: data.paymentTransactions,
+        complaints: data.complaints,
+        hoseDue: data.hoseDue,
+        todayIso: todayIst,
+      }),
+    [data.followUps, data.deliveries, data.collections, data.paymentTransactions, data.complaints, data.hoseDue, todayIst]
+  );
+
+  const todaysWorkCards: Array<{
+    key: LpgTodaysWorkFilterKey;
+    label: string;
+    count: number;
+    sublabel: string;
+    tab: LpgTabKey;
+    accent: string;
+  }> = [
+    {
+      key: 'TODAY_FOLLOWUPS',
+      label: "Today's Follow-ups",
+      count: todaysWork.todayFollowUps,
+      sublabel: 'Open due today (IST)',
+      tab: 'followups',
+      accent: 'text-[#0D2A6C] dark:text-blue-300',
+    },
+    {
+      key: 'OVERDUE_FOLLOWUPS',
+      label: 'Overdue Follow-ups',
+      count: todaysWork.overdueFollowUps,
+      sublabel: 'Past due open follow-ups',
+      tab: 'followups',
+      accent: todaysWork.overdueFollowUps > 0 ? 'text-red-700 dark:text-red-400' : 'text-slate-700 dark:text-slate-300',
+    },
+    {
+      key: 'PENDING_DELIVERIES',
+      label: 'Pending Deliveries',
+      count: todaysWork.pendingDeliveries,
+      sublabel: 'Not yet delivered',
+      tab: 'deliveries',
+      accent: todaysWork.pendingDeliveries > 0 ? 'text-amber-700 dark:text-amber-400' : 'text-slate-700 dark:text-slate-300',
+    },
+    {
+      key: 'PAYMENT_DUES',
+      label: 'Payment Dues',
+      count: todaysWork.paymentDues,
+      sublabel: 'Open balance records',
+      tab: 'payments',
+      accent: todaysWork.paymentDues > 0 ? 'text-red-700 dark:text-red-400' : 'text-slate-700 dark:text-slate-300',
+    },
+    {
+      key: 'OPEN_COMPLAINTS',
+      label: 'Open Complaints',
+      count: todaysWork.openComplaints,
+      sublabel: 'Open & escalated',
+      tab: 'complaints',
+      accent: todaysWork.openComplaints > 0 ? 'text-amber-700 dark:text-amber-400' : 'text-slate-700 dark:text-slate-300',
+    },
+    {
+      key: 'HOSE_DUE',
+      label: 'Suraksha Hose Due',
+      count: todaysWork.hoseDueCount,
+      sublabel: todaysWork.hoseIntervalConfigured
+        ? 'Overdue & due soon'
+        : 'Interval not set in Settings',
+      tab: 'reminders',
+      accent: todaysWork.hoseDueCount > 0 ? 'text-red-700 dark:text-red-400' : 'text-slate-700 dark:text-slate-300',
+    },
+  ];
 
   const activeRule = data.reminderRules[0];
   const pendingRefCount = useMemo(
@@ -657,6 +736,43 @@ export const LpgOverviewDashboard: React.FC<LpgOverviewDashboardProps> = ({
           <span className="mt-2.5 inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-[#FEE2E2] text-[#991B1B] border border-[#FECACA]/80 dark:bg-red-950/50 dark:text-red-300 dark:border-red-800/60">
             Live from Payment &amp; Due
           </span>
+        </div>
+      </div>
+
+      {/* 2b. Today's Work (Asia/Kolkata) — counts match filtered lists 1:1 */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-xl p-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)] space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+              Today&apos;s Work
+            </h2>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              Click any counter to open the filtered list (Asia/Kolkata: <span className="font-mono">{todaysWork.asOfDate}</span>)
+            </p>
+          </div>
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-2.5">
+          {todaysWorkCards.map((card) => (
+            <button
+              key={card.key}
+              type="button"
+              data-todays-work={card.key}
+              onClick={() => onNavigateTab(card.tab, card.key)}
+              className="text-left rounded-lg border border-slate-200 dark:border-slate-800 hover:border-[#F97316] dark:hover:border-amber-500 bg-slate-50/60 dark:bg-slate-800/40 hover:bg-white dark:hover:bg-slate-800 px-3 py-2.5 transition-colors cursor-pointer min-w-0"
+            >
+              <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 truncate">
+                {card.label}
+              </div>
+              <div className={`mt-1 text-2xl leading-tight font-bold tabular-nums ${card.accent}`}>
+                {card.key === 'HOSE_DUE' && !todaysWork.hoseIntervalConfigured
+                  ? '—'
+                  : card.count.toLocaleString('en-IN')}
+              </div>
+              <div className="mt-0.5 text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                {card.sublabel}
+              </div>
+            </button>
+          ))}
         </div>
       </div>
 
