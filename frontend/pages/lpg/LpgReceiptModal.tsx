@@ -1,11 +1,55 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Printer } from 'lucide-react';
+import QRCode from 'qrcode';
 import { Modal } from '../../components/Modal';
 import { Button } from '../../components/Button';
 import { PaymentQrBox } from '../../components/PaymentQrBox';
 import { formatCompanyAddressLine, useCompanyBranding } from '../../services/companyBranding';
 import { BRAND } from '../../assets/brand';
+import {
+  evaluatePaymentQrRenderState,
+  sanitizePaymentQrImageUrl,
+} from '../../../shared/paymentQr';
 import { buildLpgReceiptData, type LpgReceiptInput } from './LpgSharedComponents';
+
+function escapeHtml(value: unknown): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function waitForImages(doc: Document, timeoutMs = 4000): Promise<void> {
+  const imgs = Array.from(doc.querySelectorAll('img'));
+  if (imgs.length === 0) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      resolve();
+    };
+    const timer = window.setTimeout(finish, timeoutMs);
+    let remaining = imgs.length;
+    const onOneDone = () => {
+      remaining -= 1;
+      if (remaining <= 0) {
+        window.clearTimeout(timer);
+        finish();
+      }
+    };
+    for (const img of imgs) {
+      if (img.complete) {
+        onOneDone();
+      } else {
+        img.addEventListener('load', onOneDone, { once: true });
+        img.addEventListener('error', onOneDone, { once: true });
+      }
+    }
+  });
+}
 
 interface LpgReceiptModalProps {
   isOpen: boolean;
@@ -53,6 +97,7 @@ export const LpgReceiptModal: React.FC<LpgReceiptModalProps> = ({
   subtitle,
 }) => {
   const { companyProfile, paymentQrSettings } = useCompanyBranding();
+  const [printing58mm, setPrinting58mm] = useState(false);
 
   const vm = useMemo(() => (receipt ? buildLpgReceiptData(receipt) : null), [receipt]);
   const addressLine = formatCompanyAddressLine(companyProfile);
@@ -62,6 +107,226 @@ export const LpgReceiptModal: React.FC<LpgReceiptModalProps> = ({
     () => formatIst(receipt?.printedAtIso || new Date().toISOString()),
     [receipt?.printedAtIso]
   );
+
+  const handlePrint58mm = async () => {
+    if (!vm || printing58mm) return;
+    setPrinting58mm(true);
+    let iframe: HTMLIFrameElement | null = null;
+    try {
+      // Explicit allowlisted fields only (never include password, Aadhaar, OTP, or biometrics)
+      const shopName = `${companyProfile.companyName || BRAND.name} ERP`;
+      const customerName =
+        String(receipt?.customer?.fullName || receipt?.customer?.name || '').trim() ||
+        vm.customerLabel ||
+        '—';
+      const customerMobile = String(receipt?.customer?.mobile || '').trim();
+      const consumerNo = vm.consumerNumber;
+      const paymentStatus = vm.isCancelled
+        ? 'CANCELLED'
+        : vm.amountDue > 0 && vm.paidAmount > 0
+          ? 'PARTIAL DUE'
+          : vm.amountDue > 0
+            ? 'DUE'
+            : vm.paidAmount > 0 || vm.totalAmount > 0
+              ? 'PAID'
+              : vm.statusLabel || 'Active';
+
+      // Generate UPI QR strictly ONLY when !isCancelled && amountDue > 0
+      let qrImgSrc = '';
+      let qrPayee = '';
+      let qrUpiId = '';
+      if (vm.showUpiQr && !vm.isCancelled && vm.amountDue > 0) {
+        const evalQr = evaluatePaymentQrRenderState(
+          { ...paymentQrSettings, hideQrWhenZeroDue: true },
+          {
+            context: 'receipt',
+            balanceDue: vm.amountDue,
+            totalFee: vm.totalAmount,
+            referenceNo: vm.receiptRef,
+            customerName: customerName || vm.receiptRef,
+          }
+        );
+        if (evalQr.shouldRender) {
+          qrPayee = evalQr.payeeName || shopName;
+          qrUpiId = evalQr.upiId || '';
+          const safeStaticUrl = sanitizePaymentQrImageUrl(evalQr.staticQrUrl);
+          if (evalQr.mode === 'STATIC_IMAGE' && safeStaticUrl) {
+            qrImgSrc = safeStaticUrl;
+          } else if (evalQr.qrUri) {
+            try {
+              qrImgSrc = await QRCode.toDataURL(evalQr.qrUri, {
+                width: 180,
+                margin: 1,
+                errorCorrectionLevel: 'M',
+                color: { dark: '#000000', light: '#ffffff' },
+              });
+            } catch {
+              qrImgSrc = safeStaticUrl || '';
+            }
+          } else if (safeStaticUrl) {
+            qrImgSrc = safeStaticUrl;
+          }
+        }
+      }
+
+      const safeQrSrc =
+        qrImgSrc && (qrImgSrc.startsWith('data:image/') || Boolean(sanitizePaymentQrImageUrl(qrImgSrc)))
+          ? qrImgSrc
+          : '';
+
+      const slipHtml = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>${escapeHtml(vm.receiptRef)} - 58mm Slip</title>
+<style>
+  @page { size: 58mm auto; margin: 0; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 58mm;
+    background: #ffffff;
+    color: #000000;
+    font-family: Arial, Helvetica, sans-serif;
+    font-size: 9px;
+    line-height: 1.28;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  .slip {
+    width: 48mm;
+    margin: 0 auto;
+    padding: 0 0 2mm 0;
+    box-sizing: border-box;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+  .center { text-align: center; }
+  .shop { font-size: 11px; font-weight: 800; line-height: 1.15; margin: 0 0 1px 0; }
+  .addr { font-size: 8px; margin: 0 0 2px 0; }
+  .rule { border-top: 1px dashed #000000; margin: 3px 0; }
+  .row { display: flex; justify-content: space-between; align-items: flex-start; gap: 4px; margin: 1.5px 0; }
+  .label { font-weight: 700; flex: 0 0 auto; }
+  .val { text-align: right; flex: 1 1 auto; min-width: 0; font-family: "Courier New", monospace; }
+  .status {
+    text-align: center;
+    font-weight: 800;
+    font-size: 9.5px;
+    border: 1px solid #000000;
+    padding: 2px 3px;
+    margin: 3px 0;
+    letter-spacing: 0.04em;
+  }
+  .cancelled {
+    text-align: center;
+    font-weight: 900;
+    font-size: 11px;
+    border: 2px solid #000000;
+    padding: 3px;
+    margin: 4px 0;
+    letter-spacing: 0.14em;
+  }
+  .qr-wrap { text-align: center; margin-top: 4px; }
+  .qr-wrap img { width: 30mm; height: 30mm; object-fit: contain; display: block; margin: 2px auto; }
+  .qr-cap { font-size: 7.5px; }
+</style>
+</head>
+<body>
+  <div class="slip" id="mun-58mm-slip">
+    <div class="center">
+      <div class="shop">${escapeHtml(shopName)}</div>
+      ${addressLine ? `<div class="addr">${escapeHtml(addressLine)}</div>` : ''}
+    </div>
+    <div class="rule"></div>
+    <div class="row"><span class="label">ERP Ref:</span><span class="val">${escapeHtml(vm.receiptRef)}</span></div>
+    <div class="row"><span class="label">Date:</span><span class="val">${escapeHtml(printedAt)}</span></div>
+    <div class="rule"></div>
+    <div class="row"><span class="label">Customer:</span><span class="val">${escapeHtml(customerName)}</span></div>
+    ${customerMobile ? `<div class="row"><span class="label">Mobile:</span><span class="val">${escapeHtml(customerMobile)}</span></div>` : ''}
+    ${consumerNo ? `<div class="row"><span class="label">Consumer No:</span><span class="val">${escapeHtml(consumerNo)}</span></div>` : ''}
+    <div class="rule"></div>
+    ${
+      vm.isCancelled
+        ? `<div class="cancelled">CANCELLED</div>`
+        : `<div class="row"><span class="label">Total:</span><span class="val">${escapeHtml(formatInr(vm.totalAmount))}</span></div>
+    <div class="row"><span class="label">Paid:</span><span class="val">${escapeHtml(formatInr(vm.paidAmount))}</span></div>
+    <div class="row"><span class="label">Due:</span><span class="val">${escapeHtml(formatInr(vm.amountDue))}</span></div>
+    <div class="status">Status: ${escapeHtml(paymentStatus)}</div>`
+    }
+    ${
+      !vm.isCancelled && vm.showUpiQr && vm.amountDue > 0 && safeQrSrc
+        ? `<div class="qr-wrap">
+      <div class="label">Scan to Pay ${escapeHtml(formatInr(vm.amountDue))}</div>
+      <img src="${escapeHtml(safeQrSrc)}" alt="UPI QR" />
+      ${qrPayee ? `<div class="qr-cap">${escapeHtml(qrPayee)}</div>` : ''}
+      ${qrUpiId ? `<div class="qr-cap">${escapeHtml(qrUpiId)}</div>` : ''}
+    </div>`
+        : ''
+    }
+  </div>
+</body>
+</html>`;
+
+      iframe = document.createElement('iframe');
+      iframe.setAttribute('aria-hidden', 'true');
+      iframe.title = '58mm Thermal Receipt Print Frame';
+      iframe.style.position = 'fixed';
+      iframe.style.left = '-9999px';
+      iframe.style.top = '0';
+      iframe.style.width = '58mm';
+      iframe.style.height = '0';
+      iframe.style.border = '0';
+      iframe.style.opacity = '0';
+      iframe.style.pointerEvents = 'none';
+      document.body.appendChild(iframe);
+
+      const doc = iframe.contentDocument;
+      const win = iframe.contentWindow;
+      if (!doc || !win) {
+        iframe.remove();
+        return;
+      }
+
+      doc.open();
+      doc.write(slipHtml);
+      doc.close();
+
+      await waitForImages(doc);
+      if ('fonts' in doc && doc.fonts && typeof doc.fonts.ready?.then === 'function') {
+        await doc.fonts.ready.catch(() => {});
+      }
+
+      // Measure actual rendered slip height so browsers that ignore "@page { size: 58mm auto }"
+      // use the slip's exact measured height (never a fixed 120mm).
+      const slipEl = doc.getElementById('mun-58mm-slip');
+      if (slipEl) {
+        const measuredPx = Math.max(
+          slipEl.getBoundingClientRect().height,
+          slipEl.scrollHeight,
+          doc.body.scrollHeight
+        );
+        const measuredMm = Math.max(20, Math.ceil((measuredPx * 25.4) / 96) + 2);
+        iframe.style.height = `${measuredMm}mm`;
+        const pageOverride = doc.createElement('style');
+        pageOverride.textContent = `@page { size: 58mm ${measuredMm}mm; margin: 0; }`;
+        doc.head.appendChild(pageOverride);
+      }
+
+      const activeIframe = iframe;
+      const cleanup = () => {
+        if (activeIframe.parentNode) {
+          activeIframe.remove();
+        }
+      };
+      win.addEventListener('afterprint', cleanup, { once: true });
+      window.setTimeout(cleanup, 60_000);
+
+      win.focus();
+      win.print();
+    } finally {
+      setPrinting58mm(false);
+    }
+  };
 
   const renderCopy = (copyLabel: 'Customer Copy' | 'Office Copy', signLabel: string) => {
     if (!vm) return null;
@@ -271,6 +536,14 @@ export const LpgReceiptModal: React.FC<LpgReceiptModalProps> = ({
         <>
           <Button variant="secondary" onClick={onClose}>
             Close
+          </Button>
+          <Button
+            variant="secondary"
+            onClick={() => void handlePrint58mm()}
+            disabled={printing58mm || !vm}
+            className="inline-flex items-center gap-1.5"
+          >
+            <Printer className="h-3.5 w-3.5" /> Print 58mm
           </Button>
           <Button
             variant="primary"
