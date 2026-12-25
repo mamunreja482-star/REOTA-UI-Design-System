@@ -199,6 +199,7 @@ export const lpgApi = {
     kycStatus: LpgConnectionRecord['kycStatus'];
     appRegistrationStatus: LpgConnectionRecord['appRegistrationStatus'];
     appRegistrationNote: string;
+    indianOilAppPassword?: string;
   }): Promise<LpgConnectionRecord> {
     const res = await securityRequest<LpgConnectionRecord>('/api/v1/lpg/connections', {
       method: 'POST',

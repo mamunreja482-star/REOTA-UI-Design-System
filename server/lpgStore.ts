@@ -279,9 +279,18 @@ export class LpgStore {
     s.sequences.audit = Math.max(s.sequences.audit, s.auditLogs.length);
   }
 
+  private sanitizeConnectionForClient(conn: LpgConnectionRecord): LpgConnectionRecord {
+    const { indianOilAppPassword, ...rest } = conn;
+    return {
+      ...rest,
+      hasIndianOilAppPassword: Boolean(typeof indianOilAppPassword === 'string' && indianOilAppPassword.trim()),
+    };
+  }
+
   getSnapshot(): LpgStateSnapshot {
     return {
       ...this.state,
+      connections: this.state.connections.map((conn) => this.sanitizeConnectionForClient(conn)),
       settings: {
         ...this.state.settings,
         smsProviderConfigured: Boolean(process.env.FAST2SMS_API_KEY || process.env.SMS_API_KEY),
@@ -368,8 +377,16 @@ export class LpgStore {
 
     this.state.sequences.connection += 1;
     const now = new Date().toISOString();
+    const { indianOilAppPassword, ...baseInput } = input;
+    const safeEncryptedPassword =
+      baseInput.appRegistrationStatus === 'Registered' &&
+      typeof indianOilAppPassword === 'string' &&
+      indianOilAppPassword.trim()
+        ? indianOilAppPassword.trim()
+        : undefined;
     const record: LpgConnectionRecord = {
-      ...input,
+      ...baseInput,
+      ...(safeEncryptedPassword ? { indianOilAppPassword: safeEncryptedPassword } : {}),
       connectionId: `LPGC-${String(this.state.sequences.connection).padStart(6, '0')}`,
       consumerNumber: consumerUpper,
       lpgId: cleanLpgId,
@@ -383,7 +400,7 @@ export class LpgStore {
     this.saveToDisk();
     this.syncDoc('lpg_connections', record.connectionId, record);
     this.appendAudit(actor, role, 'CONNECTION_CREATED', record.connectionId, `Linked ${record.consumerNumber} (${record.connectionType}) to CRM customer ${record.customerId}.`);
-    return record;
+    return this.sanitizeConnectionForClient(record);
   }
 
   getConnectionById(connectionId: string): LpgConnectionRecord | undefined {

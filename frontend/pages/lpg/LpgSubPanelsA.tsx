@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { FilePlus2, Plus, Search, ShieldAlert } from 'lucide-react';
+import { Eye, EyeOff, FilePlus2, Lock, Plus, Search, ShieldAlert } from 'lucide-react';
 import type { LpgCrmConsumerSnapshot, LpgOverviewPayload } from '../../services/lpgApi';
 import { lpgApi } from '../../services/lpgApi';
 import type { PageKey } from '../../modules/types';
@@ -107,6 +107,8 @@ export const LpgSubPanelsA: React.FC<PanelsAProps> = ({
   const [connDistId, setConnDistId] = useState('');
   const [connSv, setConnSv] = useState('');
   const [connAppStatus, setConnAppStatus] = useState<'Registered' | 'Assisted Setup Pending' | 'Not Using App'>('Not Using App');
+  const [connAppPassword, setConnAppPassword] = useState('');
+  const [showConnAppPassword, setShowConnAppPassword] = useState(false);
 
   // Booking form
   const [bkConnId, setBkConnId] = useState('');
@@ -148,6 +150,7 @@ export const LpgSubPanelsA: React.FC<PanelsAProps> = ({
     e.preventDefault();
     try {
       const custId = connCustId || consumers[0]?.customerId || '';
+      const trimmedAppPassword = connAppStatus === 'Registered' ? connAppPassword.trim() : '';
       await lpgApi.createConnection({
         customerId: custId,
         consumerNumber: connNo,
@@ -159,11 +162,16 @@ export const LpgSubPanelsA: React.FC<PanelsAProps> = ({
         connectionDate: new Date().toISOString().slice(0, 10),
         kycStatus: 'Pending',
         appRegistrationStatus: connAppStatus,
-        appRegistrationNote: 'Credentials intentionally never collected.',
+        appRegistrationNote: trimmedAppPassword
+          ? 'Optional IndianOil app password stored encrypted.'
+          : 'No password/OTP/MPIN/PIN stored.',
+        ...(trimmedAppPassword ? { indianOilAppPassword: trimmedAppPassword } : {}),
       });
       setConnNo('');
       setConnLpgId('');
       setConnSv('');
+      setConnAppPassword('');
+      setShowConnAppPassword(false);
       await onRefresh('LPG connection saved to database.');
     } catch (err) {
       onError((err as Error).message);
@@ -445,7 +453,7 @@ export const LpgSubPanelsA: React.FC<PanelsAProps> = ({
                     {customersSource === 'cache-fallback' && ' · Fallback: Local CRM Cache'}
                   </p>
                 </div>
-                <span className="text-slate-500 flex items-center gap-1"><ShieldAlert className="h-3.5 w-3.5" /> No password/OTP/MPIN/PIN stored</span>
+                <span className="text-slate-500 flex items-center gap-1"><ShieldAlert className="h-3.5 w-3.5" /> Optional app password saved only for Registered users (no OTP/MPIN/PIN stored)</span>
               </div>
               {!loadingCustomers && consumers.length === 0 && (
                 <div className="rounded-md border border-amber-200 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/30 px-3 py-2.5 flex flex-wrap items-center justify-between gap-2 text-amber-900 dark:text-amber-200">
@@ -539,18 +547,56 @@ export const LpgSubPanelsA: React.FC<PanelsAProps> = ({
                     <option>Commercial</option>
                   </select>
                 </FormField>
-                <FormField label="App Registration Status" htmlFor="conn-app-status">
-                  <select
-                    id="conn-app-status"
-                    value={connAppStatus}
-                    onChange={(e) => setConnAppStatus(e.target.value as typeof connAppStatus)}
-                    className={LPG_INPUT_CLASS}
-                  >
-                    <option>Not Using App</option>
-                    <option>Assisted Setup Pending</option>
-                    <option>Registered</option>
-                  </select>
-                </FormField>
+                <div className="md:col-span-2 grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <FormField label="IndianOil App Register Status" htmlFor="conn-app-status">
+                    <select
+                      id="conn-app-status"
+                      value={connAppStatus}
+                      onChange={(e) => {
+                        const next = e.target.value as typeof connAppStatus;
+                        setConnAppStatus(next);
+                        if (next !== 'Registered') {
+                          setConnAppPassword('');
+                          setShowConnAppPassword(false);
+                        }
+                      }}
+                      className={LPG_INPUT_CLASS}
+                    >
+                      <option>Not Using App</option>
+                      <option>Assisted Setup Pending</option>
+                      <option>Registered</option>
+                    </select>
+                  </FormField>
+                  {connAppStatus === 'Registered' && (
+                    <FormField
+                      label="IndianOil App Password"
+                      htmlFor="conn-app-password"
+                      hint="Optional · Stored encrypted"
+                    >
+                      <div className="relative min-w-0">
+                        <input
+                          id="conn-app-password"
+                          type={showConnAppPassword ? 'text' : 'password'}
+                          value={connAppPassword}
+                          onChange={(e) => setConnAppPassword(e.target.value)}
+                          placeholder="Enter optional app password"
+                          autoComplete="new-password"
+                          maxLength={128}
+                          className={`${LPG_INPUT_CLASS} pr-9 font-mono`}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowConnAppPassword((prev) => !prev)}
+                          aria-label={showConnAppPassword ? 'Hide IndianOil app password' : 'Show IndianOil app password'}
+                          title={showConnAppPassword ? 'Hide password' : 'Show password'}
+                          className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200 cursor-pointer"
+                        >
+                          {showConnAppPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                        </button>
+                      </div>
+                    </FormField>
+                  )}
+                </div>
                 <FormField label="Distributor" htmlFor="conn-dist-id" hint="Optional">
                   <select
                     id="conn-dist-id"
@@ -580,17 +626,28 @@ export const LpgSubPanelsA: React.FC<PanelsAProps> = ({
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800">
-                <tr><th className="px-4 py-2.5">Consumer No.</th><th className="px-4 py-2.5">CRM Customer ID</th><th className="px-4 py-2.5">Type / Category</th><th className="px-4 py-2.5">App Status</th><th className="px-4 py-2.5">Last Delivered</th></tr>
+                <tr><th className="px-4 py-2.5">Consumer No.</th><th className="px-4 py-2.5">CRM Customer ID</th><th className="px-4 py-2.5">Type / Category</th><th className="px-4 py-2.5">App Status</th><th className="px-4 py-2.5">App Password</th><th className="px-4 py-2.5">Last Delivered</th></tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                 {data.connections.length === 0 ? (
-                  <tr><td colSpan={5} className="px-4 py-8 text-center text-slate-500">No LPG connections recorded yet.</td></tr>
+                  <tr><td colSpan={6} className="px-4 py-8 text-center text-slate-500">No LPG connections recorded yet.</td></tr>
                 ) : data.connections.map((cn) => (
                   <tr key={cn.connectionId}>
                     <td className="px-4 py-2.5 font-mono font-semibold">{cn.consumerNumber}</td>
                     <td className="px-4 py-2.5 font-mono">{cn.customerId}</td>
                     <td className="px-4 py-2.5">{cn.connectionType} · {cn.category}</td>
                     <td className="px-4 py-2.5">{cn.appRegistrationStatus}</td>
+                    <td className="px-4 py-2.5">
+                      {cn.hasIndianOilAppPassword ? (
+                        <span className="inline-flex items-center gap-1.5 font-mono text-slate-700 dark:text-slate-300" title="Encrypted password saved">
+                          <Lock className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
+                          <span>••••••••</span>
+                          <span className="font-sans text-[10px] font-semibold text-emerald-700 dark:text-emerald-400">Saved</span>
+                        </span>
+                      ) : (
+                        <span className="text-slate-400">—</span>
+                      )}
+                    </td>
                     <td className="px-4 py-2.5 font-mono tabular-nums">{cn.lastDeliveredDate ?? '—'}</td>
                   </tr>
                 ))}

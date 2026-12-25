@@ -60156,6 +60156,25 @@ var UniversalReferenceEngine = class {
    */
   async createRecordWithTransaction(prefixOrType, data, persistInTx, opts = {}) {
     const entry = this.resolveEntry(prefixOrType);
+    const resolvedCompanions = (opts.companionAllocations || []).map((req) => ({
+      ...req,
+      entry: this.resolveEntry(req.prefix)
+    }));
+    const recordAllocatedLocally = (targetEntry, allocated, idemKey) => {
+      const parsed = parseUniversalRef(allocated.referenceNo);
+      if (!parsed) {
+        throw new Error(`Reference engine: Firestore adapter returned invalid ref "${allocated.referenceNo}".`);
+      }
+      const prev = this.counters.get(targetEntry.prefix) ?? 0n;
+      if (parsed.serialNumber > prev) {
+        this.counters.set(targetEntry.prefix, parsed.serialNumber);
+      }
+      this.issued.add(allocated.referenceNo);
+      const cleanKey = typeof idemKey === "string" ? idemKey.trim() : "";
+      if (cleanKey) {
+        this.idempotency.set(`${targetEntry.prefix}::${cleanKey}`, allocated);
+      }
+    };
     if (this.firestoreAdapter) {
       if (typeof this.firestoreAdapter.createRecordInTransaction !== "function") {
         throw new Error(
@@ -60170,20 +60189,18 @@ var UniversalReferenceEngine = class {
           date: opts.date ?? /* @__PURE__ */ new Date(),
           ...opts.idempotencyKey ? { idempotencyKey: opts.idempotencyKey } : {},
           ...opts.actorUserId ? { actorUserId: opts.actorUserId } : {},
+          ...resolvedCompanions.length > 0 ? { companionAllocations: resolvedCompanions } : {},
           ...opts.onReplay ? { onReplay: opts.onReplay } : {}
         }
       );
-      const parsed = parseUniversalRef(res.ref.referenceNo);
-      if (!parsed) {
-        throw new Error(`Reference engine: Firestore adapter returned invalid ref "${res.ref.referenceNo}".`);
-      }
-      const prev = this.counters.get(entry.prefix) ?? 0n;
-      if (parsed.serialNumber > prev) {
-        this.counters.set(entry.prefix, parsed.serialNumber);
-      }
-      this.issued.add(res.ref.referenceNo);
-      if (opts.idempotencyKey && opts.idempotencyKey.trim()) {
-        this.idempotency.set(`${entry.prefix}::${opts.idempotencyKey.trim()}`, res.ref);
+      recordAllocatedLocally(entry, res.ref, opts.idempotencyKey);
+      if (res.companionRefs) {
+        for (const comp of resolvedCompanions) {
+          const compRef = res.companionRefs[comp.entry.prefix];
+          if (compRef) {
+            recordAllocatedLocally(comp.entry, compRef, comp.idempotencyKey);
+          }
+        }
       }
       return res;
     }
@@ -60199,6 +60216,15 @@ var UniversalReferenceEngine = class {
       }
       const snapshot = this.exportState();
       const ref = this.allocateSync(entry.prefix, { ...opts, insideTransaction: true });
+      const companionRefs = {};
+      for (const comp of resolvedCompanions) {
+        companionRefs[comp.entry.prefix] = this.allocateSync(comp.entry.prefix, {
+          date: opts.date,
+          actorUserId: opts.actorUserId,
+          idempotencyKey: comp.idempotencyKey,
+          insideTransaction: true
+        });
+      }
       try {
         const record = await persistInTx(
           null,
@@ -60208,9 +60234,14 @@ var UniversalReferenceEngine = class {
             refFy: ref.fy,
             refCreatedAtIst: ref.createdAtIst
           },
-          ref
+          ref,
+          resolvedCompanions.length > 0 ? companionRefs : void 0
         );
-        return { ref, record };
+        return {
+          ref,
+          ...resolvedCompanions.length > 0 ? { companionRefs } : {},
+          record
+        };
       } catch (err) {
         this.restoreState(snapshot);
         throw err;
@@ -60391,6 +60422,11 @@ var DocumentSequenceGenerator = class {
   async createRecordWithTransaction(prefixOrType, data, persistInTx, opts = {}) {
     const res = await this.universal.createRecordWithTransaction(prefixOrType, data, persistInTx, opts);
     this.issued.add(res.ref.referenceNo);
+    if (res.companionRefs) {
+      for (const compRef of Object.values(res.companionRefs)) {
+        this.issued.add(compRef.referenceNo);
+      }
+    }
     return res;
   }
   allocateAtomicTransactionIdSync(date = /* @__PURE__ */ new Date()) {
@@ -65078,10 +65114,23 @@ function createFirestoreReferenceAdapter(getDb = () => getFirebaseAdminFirestore
       const cleanKey = typeof opts.idempotencyKey === "string" ? opts.idempotencyKey.trim() : "";
       const counterRef = db.collection(REF_COUNTERS_COLLECTION).doc(entry.prefix);
       const idempRef = cleanKey ? db.collection(REF_IDEMPOTENCY_COLLECTION).doc(buildRefIdempotencyDocId(entry.prefix, cleanKey)) : null;
+      const companions = (opts.companionAllocations || []).map((comp) => {
+        const compKey = typeof comp.idempotencyKey === "string" ? comp.idempotencyKey.trim() : "";
+        return {
+          entry: comp.entry,
+          cleanKey: compKey,
+          counterRef: db.collection(REF_COUNTERS_COLLECTION).doc(comp.entry.prefix),
+          idempRef: compKey ? db.collection(REF_IDEMPOTENCY_COLLECTION).doc(buildRefIdempotencyDocId(comp.entry.prefix, compKey)) : null
+        };
+      });
       return db.runTransaction(async (tx) => {
-        const [idempSnap, counterSnap] = await Promise.all([
+        const [idempSnap, counterSnap, ...companionSnaps] = await Promise.all([
           idempRef ? tx.get(idempRef) : Promise.resolve(null),
-          tx.get(counterRef)
+          tx.get(counterRef),
+          ...companions.flatMap((c) => [
+            c.idempRef ? tx.get(c.idempRef) : Promise.resolve(null),
+            tx.get(c.counterRef)
+          ])
         ]);
         if (idempSnap?.exists) {
           const replayBase = parseReplayDoc(
@@ -65104,6 +65153,40 @@ function createFirestoreReferenceAdapter(getDb = () => getFirebaseAdminFirestore
           cleanKey || void 0,
           opts.actorUserId
         );
+        const companionRefs = {};
+        const pendingCompanionWrites = [];
+        for (let i = 0; i < companions.length; i += 1) {
+          const comp = companions[i];
+          const compIdempSnap = companionSnaps[i * 2];
+          const compCounterSnap = companionSnaps[i * 2 + 1];
+          if (compIdempSnap?.exists && comp.idempRef) {
+            const compReplay = parseReplayDoc(
+              comp.entry,
+              comp.idempRef.id,
+              compIdempSnap.data()
+            );
+            companionRefs[comp.entry.prefix] = comp.cleanKey ? { ...compReplay, idempotencyKey: comp.cleanKey } : compReplay;
+          } else {
+            const compCurrentSerial = compCounterSnap?.exists ? parseCounterSerialFailClosed(
+              comp.entry.prefix,
+              compCounterSnap.data()?.lastSerial
+            ) : 0n;
+            const built = buildNextAllocation(
+              comp.entry,
+              compCurrentSerial,
+              opts.date,
+              comp.cleanKey || void 0,
+              opts.actorUserId
+            );
+            companionRefs[comp.entry.prefix] = built.ref;
+            pendingCompanionWrites.push({
+              counterRef: comp.counterRef,
+              counterDoc: built.counterDoc,
+              idempRef: comp.idempRef,
+              idempDoc: built.idempDoc
+            });
+          }
+        }
         const record = await persistInTx(
           tx,
           {
@@ -65112,13 +65195,24 @@ function createFirestoreReferenceAdapter(getDb = () => getFirebaseAdminFirestore
             refFy: ref.fy,
             refCreatedAtIst: ref.createdAtIst
           },
-          ref
+          ref,
+          companions.length > 0 ? companionRefs : void 0
         );
         tx.set(counterRef, counterDoc);
         if (idempRef && idempDoc) {
           tx.set(idempRef, idempDoc);
         }
-        return { ref, record };
+        for (const write of pendingCompanionWrites) {
+          tx.set(write.counterRef, write.counterDoc);
+          if (write.idempRef && write.idempDoc) {
+            tx.set(write.idempRef, write.idempDoc);
+          }
+        }
+        return {
+          ref,
+          ...companions.length > 0 ? { companionRefs } : {},
+          record
+        };
       });
     }
   };
@@ -99093,6 +99187,7 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
       }
     }
     const atomicRes = await erp.runAppointmentAtomic(async () => {
+      await refreshBlackoutsForDate(appointmentDate);
       const isCustomer = actor.role === "CUSTOMER";
       const dayInfo = generateSlotsForDate(
         erp,
@@ -124952,9 +125047,17 @@ var LpgStore = class {
     s2.sequences.aiLog = Math.max(s2.sequences.aiLog, s2.aiAuditLogs.length);
     s2.sequences.audit = Math.max(s2.sequences.audit, s2.auditLogs.length);
   }
+  sanitizeConnectionForClient(conn) {
+    const { indianOilAppPassword, ...rest } = conn;
+    return {
+      ...rest,
+      hasIndianOilAppPassword: Boolean(typeof indianOilAppPassword === "string" && indianOilAppPassword.trim())
+    };
+  }
   getSnapshot() {
     return {
       ...this.state,
+      connections: this.state.connections.map((conn) => this.sanitizeConnectionForClient(conn)),
       settings: {
         ...this.state.settings,
         smsProviderConfigured: Boolean(process.env.FAST2SMS_API_KEY || process.env.SMS_API_KEY),
@@ -125028,8 +125131,11 @@ var LpgStore = class {
     }
     this.state.sequences.connection += 1;
     const now = (/* @__PURE__ */ new Date()).toISOString();
+    const { indianOilAppPassword, ...baseInput } = input;
+    const safeEncryptedPassword = baseInput.appRegistrationStatus === "Registered" && typeof indianOilAppPassword === "string" && indianOilAppPassword.trim() ? indianOilAppPassword.trim() : void 0;
     const record = {
-      ...input,
+      ...baseInput,
+      ...safeEncryptedPassword ? { indianOilAppPassword: safeEncryptedPassword } : {},
       connectionId: `LPGC-${String(this.state.sequences.connection).padStart(6, "0")}`,
       consumerNumber: consumerUpper,
       lpgId: cleanLpgId,
@@ -125043,7 +125149,7 @@ var LpgStore = class {
     this.saveToDisk();
     this.syncDoc("lpg_connections", record.connectionId, record);
     this.appendAudit(actor, role, "CONNECTION_CREATED", record.connectionId, `Linked ${record.consumerNumber} (${record.connectionType}) to CRM customer ${record.customerId}.`);
-    return record;
+    return this.sanitizeConnectionForClient(record);
   }
   getConnectionById(connectionId) {
     return this.state.connections.find((c) => c.connectionId === connectionId);
@@ -125696,7 +125802,34 @@ function registerLpgRoutes(app, lpgStore, erpStore, requireAuth, phase03Store) {
   const canOperate = requireRoles(["ADMIN", "MANAGER", "STAFF"]);
   const canManage = requireRoles(["ADMIN", "MANAGER"]);
   const canReadAudit = requireRoles(["ADMIN", "MANAGER", "AUDITOR"]);
+  const assertNoIndianOilAppPasswordKey = (input) => {
+    if (!input || typeof input !== "object") return;
+    if (Array.isArray(input)) {
+      for (const item of input) assertNoIndianOilAppPasswordKey(item);
+      return;
+    }
+    for (const [key, value] of Object.entries(input)) {
+      if (key.replace(/[_\-\s]/g, "").toLowerCase() === "indianoilapppassword") {
+        const err = new Error(`Forbidden credential field "${key}" rejected on this endpoint.`);
+        err.statusCode = 400;
+        err.code = "FORBIDDEN_CREDENTIAL_FIELD";
+        throw err;
+      }
+      if (value && typeof value === "object") {
+        assertNoIndianOilAppPasswordKey(value);
+      }
+    }
+  };
   const rejectCredentials = (req, res, next) => {
+    try {
+      assertNoIndianOilCredentials(req.body);
+      assertNoIndianOilAppPasswordKey(req.body);
+      next();
+    } catch (err) {
+      handleErr(res, err);
+    }
+  };
+  const rejectDisallowedConnectionCredentials = (req, res, next) => {
     try {
       assertNoIndianOilCredentials(req.body);
       next();
@@ -125800,7 +125933,7 @@ function registerLpgRoutes(app, lpgStore, erpStore, requireAuth, phase03Store) {
       handleErr(res, err);
     }
   });
-  app.post("/api/v1/lpg/connections", requireAuth, canOperate, rejectCredentials, (req, res) => {
+  app.post("/api/v1/lpg/connections", requireAuth, canOperate, rejectDisallowedConnectionCredentials, (req, res) => {
     try {
       const { actor, role } = actorOf(req);
       const b = req.body ?? {};
@@ -125814,6 +125947,22 @@ function registerLpgRoutes(app, lpgStore, erpStore, requireAuth, phase03Store) {
         );
         return;
       }
+      const appRegistrationStatus = b.appRegistrationStatus === "Registered" || b.appRegistrationStatus === "Assisted Setup Pending" ? b.appRegistrationStatus : "Not Using App";
+      let encryptedAppPassword;
+      if (appRegistrationStatus === "Registered" && b.indianOilAppPassword !== void 0 && b.indianOilAppPassword !== null) {
+        if (typeof b.indianOilAppPassword !== "string") {
+          sendErr(res, 400, "INVALID_APP_PASSWORD", "IndianOil App Password must be text.");
+          return;
+        }
+        const trimmedPassword = b.indianOilAppPassword.trim();
+        if (trimmedPassword.length > 128) {
+          sendErr(res, 400, "INVALID_APP_PASSWORD", "IndianOil App Password cannot exceed 128 characters.");
+          return;
+        }
+        if (trimmedPassword) {
+          encryptedAppPassword = encryptSensitiveField(trimmedPassword);
+        }
+      }
       const record = lpgStore.createConnection(
         {
           customerId: customer.customerId,
@@ -125825,8 +125974,9 @@ function registerLpgRoutes(app, lpgStore, erpStore, requireAuth, phase03Store) {
           svNumber: String(b.svNumber || "").trim(),
           connectionDate: String(b.connectionDate || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10)),
           kycStatus: b.kycStatus === "Verified" || b.kycStatus === "Incomplete" ? b.kycStatus : "Pending",
-          appRegistrationStatus: b.appRegistrationStatus === "Registered" || b.appRegistrationStatus === "Assisted Setup Pending" ? b.appRegistrationStatus : "Not Using App",
-          appRegistrationNote: String(b.appRegistrationNote || "").trim()
+          appRegistrationStatus,
+          appRegistrationNote: String(b.appRegistrationNote || "").trim(),
+          ...encryptedAppPassword ? { indianOilAppPassword: encryptedAppPassword } : {}
         },
         actor,
         role

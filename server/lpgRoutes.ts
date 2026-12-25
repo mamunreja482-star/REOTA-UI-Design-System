@@ -15,6 +15,7 @@ import {
   assertNoIndianOilCredentials,
   calculateLpgReminders,
 } from '../shared/lpgTypes.js';
+import { encryptSensitiveField } from './crypto.js';
 import { ErpStore } from './erpStore.js';
 import { ErpCustomer } from './erpTypes.js';
 import { LpgStore } from './lpgStore.js';
@@ -117,8 +118,39 @@ export function registerLpgRoutes(
   const canManage = requireRoles(['ADMIN', 'MANAGER']);
   const canReadAudit = requireRoles(['ADMIN', 'MANAGER', 'AUDITOR']);
 
+  const assertNoIndianOilAppPasswordKey = (input: unknown): void => {
+    if (!input || typeof input !== 'object') return;
+    if (Array.isArray(input)) {
+      for (const item of input) assertNoIndianOilAppPasswordKey(item);
+      return;
+    }
+    for (const [key, value] of Object.entries(input as Record<string, unknown>)) {
+      if (key.replace(/[_\-\s]/g, '').toLowerCase() === 'indianoilapppassword') {
+        const err = new Error(`Forbidden credential field "${key}" rejected on this endpoint.`);
+        (err as Error & { statusCode?: number; code?: string }).statusCode = 400;
+        (err as Error & { statusCode?: number; code?: string }).code = 'FORBIDDEN_CREDENTIAL_FIELD';
+        throw err;
+      }
+      if (value && typeof value === 'object') {
+        assertNoIndianOilAppPasswordKey(value);
+      }
+    }
+  };
+
   // Credential ban middleware across ALL LPG mutating endpoints
   const rejectCredentials: RequestHandler = (req, res, next) => {
+    try {
+      assertNoIndianOilCredentials(req.body);
+      assertNoIndianOilAppPasswordKey(req.body);
+      next();
+    } catch (err) {
+      handleErr(res, err);
+    }
+  };
+
+  // Connection endpoint still rejects password/OTP/MPIN/PIN/tokens, while allowing
+  // narrow handling of optional indianOilAppPassword when status === 'Registered'.
+  const rejectDisallowedConnectionCredentials: RequestHandler = (req, res, next) => {
     try {
       assertNoIndianOilCredentials(req.body);
       next();
@@ -237,7 +269,7 @@ export function registerLpgRoutes(
   });
 
   // LPG Connections (multiple per CRM customer allowed; unique on consumerNumber & optional lpgId)
-  app.post('/api/v1/lpg/connections', requireAuth, canOperate, rejectCredentials, (req: AuthedRequest, res) => {
+  app.post('/api/v1/lpg/connections', requireAuth, canOperate, rejectDisallowedConnectionCredentials, (req: AuthedRequest, res) => {
     try {
       const { actor, role } = actorOf(req);
       const b = req.body ?? {};
@@ -251,6 +283,31 @@ export function registerLpgRoutes(
         );
         return;
       }
+      const appRegistrationStatus =
+        b.appRegistrationStatus === 'Registered' || b.appRegistrationStatus === 'Assisted Setup Pending'
+          ? b.appRegistrationStatus
+          : 'Not Using App';
+
+      let encryptedAppPassword: string | undefined;
+      if (
+        appRegistrationStatus === 'Registered' &&
+        b.indianOilAppPassword !== undefined &&
+        b.indianOilAppPassword !== null
+      ) {
+        if (typeof b.indianOilAppPassword !== 'string') {
+          sendErr(res, 400, 'INVALID_APP_PASSWORD', 'IndianOil App Password must be text.');
+          return;
+        }
+        const trimmedPassword = b.indianOilAppPassword.trim();
+        if (trimmedPassword.length > 128) {
+          sendErr(res, 400, 'INVALID_APP_PASSWORD', 'IndianOil App Password cannot exceed 128 characters.');
+          return;
+        }
+        if (trimmedPassword) {
+          encryptedAppPassword = encryptSensitiveField(trimmedPassword);
+        }
+      }
+
       const record = lpgStore.createConnection(
         {
           customerId: customer.customerId,
@@ -262,11 +319,9 @@ export function registerLpgRoutes(
           svNumber: String(b.svNumber || '').trim(),
           connectionDate: String(b.connectionDate || new Date().toISOString().slice(0, 10)),
           kycStatus: b.kycStatus === 'Verified' || b.kycStatus === 'Incomplete' ? b.kycStatus : 'Pending',
-          appRegistrationStatus:
-            b.appRegistrationStatus === 'Registered' || b.appRegistrationStatus === 'Assisted Setup Pending'
-              ? b.appRegistrationStatus
-              : 'Not Using App',
+          appRegistrationStatus,
           appRegistrationNote: String(b.appRegistrationNote || '').trim(),
+          ...(encryptedAppPassword ? { indianOilAppPassword: encryptedAppPassword } : {}),
         },
         actor,
         role

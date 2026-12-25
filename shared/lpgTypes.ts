@@ -92,7 +92,9 @@ export interface LpgConnectionRecord {
   connectionDate: string;
   kycStatus: LpgKycStatus;
   appRegistrationStatus: LpgAppRegStatus;
-  appRegistrationNote: string; // Never contains passwords, OTPs, MPIN, PIN, or tokens
+  appRegistrationNote: string; // Never contains OTPs, MPIN, PIN, or tokens (optional app password stored encrypted server-side only)
+  indianOilAppPassword?: string | null; // AES-256-GCM encrypted server-side when appRegistrationStatus === 'Registered'; never returned to client
+  hasIndianOilAppPassword?: boolean; // Safe read-only indicator returned to clients
   activeStatus: 'Active' | 'Suspended' | 'Transferred';
   lastDeliveredDate: string | null;
   createdBy: string;

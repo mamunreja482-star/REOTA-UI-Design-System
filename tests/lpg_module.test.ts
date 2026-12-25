@@ -9,6 +9,7 @@ import {
   calculateLpgReminders,
   computeLpgExpectedClosingCash,
 } from '../shared/lpgTypes.js';
+import { decryptSensitiveField } from '../server/crypto.js';
 import { ErpStore } from '../server/erpStore.js';
 import { LpgStore } from '../server/lpgStore.js';
 import { registerLpgRoutes } from '../server/lpgRoutes.js';
@@ -334,6 +335,102 @@ test('IndianOil LPG Management — 24-Scenario Devil’s Advocate Suite', async 
         `Missing deny-all rule for ${col}`
       );
     }
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('LPG Connection — optional IndianOil App Password only saved encrypted when Registered', async () => {
+  const { server, reqJson, lpgStore } = await createTestServer();
+  try {
+    // Ignored when status is Not Using App
+    const notUsing = await reqJson('POST', '/api/v1/lpg/connections', 'STAFF', {
+      customerId: 'MCC-2026-27-000101',
+      consumerNumber: 'IO-PW-NONE-1',
+      appRegistrationStatus: 'Not Using App',
+      indianOilAppPassword: 'ShouldNotBeSaved123',
+    });
+    assert.equal(notUsing.status, 201);
+    assert.equal(notUsing.json.data.hasIndianOilAppPassword, false);
+    assert.equal('indianOilAppPassword' in notUsing.json.data, false);
+    const storedNotUsing = lpgStore.getConnectionById(notUsing.json.data.connectionId);
+    assert.equal(storedNotUsing?.indianOilAppPassword, undefined);
+
+    // Ignored when status is Assisted Setup Pending
+    const pending = await reqJson('POST', '/api/v1/lpg/connections', 'STAFF', {
+      customerId: 'MCC-2026-27-000101',
+      consumerNumber: 'IO-PW-PEND-1',
+      appRegistrationStatus: 'Assisted Setup Pending',
+      indianOilAppPassword: 'ShouldAlsoNotBeSaved',
+    });
+    assert.equal(pending.status, 201);
+    assert.equal(pending.json.data.hasIndianOilAppPassword, false);
+    assert.equal('indianOilAppPassword' in pending.json.data, false);
+    const storedPending = lpgStore.getConnectionById(pending.json.data.connectionId);
+    assert.equal(storedPending?.indianOilAppPassword, undefined);
+
+    // Rejected on non-connection LPG endpoints
+    const bookingWithAppPw = await reqJson('POST', '/api/v1/lpg/bookings', 'STAFF', {
+      connectionId: notUsing.json.data.connectionId,
+      indianOilAppPassword: 'BlockedHere',
+    });
+    assert.equal(bookingWithAppPw.status, 400);
+    assert.equal(bookingWithAppPw.json.code, 'FORBIDDEN_CREDENTIAL_FIELD');
+
+    // Validation: rejects non-string or oversized values when Registered
+    const nonStringPw = await reqJson('POST', '/api/v1/lpg/connections', 'STAFF', {
+      customerId: 'MCC-2026-27-000101',
+      consumerNumber: 'IO-PW-BADTYPE',
+      appRegistrationStatus: 'Registered',
+      indianOilAppPassword: { nested: 'bad' },
+    });
+    assert.equal(nonStringPw.status, 400);
+    assert.equal(nonStringPw.json.code, 'INVALID_APP_PASSWORD');
+
+    const tooLongPw = await reqJson('POST', '/api/v1/lpg/connections', 'STAFF', {
+      customerId: 'MCC-2026-27-000101',
+      consumerNumber: 'IO-PW-LONG',
+      appRegistrationStatus: 'Registered',
+      indianOilAppPassword: 'x'.repeat(129),
+    });
+    assert.equal(tooLongPw.status, 400);
+    assert.equal(tooLongPw.json.code, 'INVALID_APP_PASSWORD');
+
+    // Blank password when Registered is omitted cleanly
+    const regBlank = await reqJson('POST', '/api/v1/lpg/connections', 'STAFF', {
+      customerId: 'MCC-2026-27-000101',
+      consumerNumber: 'IO-PW-BLANK',
+      appRegistrationStatus: 'Registered',
+      indianOilAppPassword: '   ',
+    });
+    assert.equal(regBlank.status, 201);
+    assert.equal(regBlank.json.data.hasIndianOilAppPassword, false);
+    assert.equal(lpgStore.getConnectionById(regBlank.json.data.connectionId)?.indianOilAppPassword, undefined);
+
+    // Valid password when Registered is encrypted at rest and never returned in API responses
+    const secretVal = 'TestOnly#Pass99';
+    const regSaved = await reqJson('POST', '/api/v1/lpg/connections', 'STAFF', {
+      customerId: 'MCC-2026-27-000101',
+      consumerNumber: 'IO-PW-REG-1',
+      appRegistrationStatus: 'Registered',
+      indianOilAppPassword: `  ${secretVal}  `,
+    });
+    assert.equal(regSaved.status, 201);
+    assert.equal(regSaved.json.data.hasIndianOilAppPassword, true);
+    assert.equal('indianOilAppPassword' in regSaved.json.data, false);
+
+    const overview = await reqJson('GET', '/api/v1/lpg/overview', 'STAFF');
+    assert.equal(overview.status, 200);
+    const overviewRow = overview.json.data.connections.find(
+      (c: { connectionId: string }) => c.connectionId === regSaved.json.data.connectionId
+    );
+    assert.equal(overviewRow.hasIndianOilAppPassword, true);
+    assert.equal('indianOilAppPassword' in overviewRow, false);
+
+    const persisted = lpgStore.getConnectionById(regSaved.json.data.connectionId);
+    assert.ok(persisted?.indianOilAppPassword);
+    assert.notEqual(persisted.indianOilAppPassword, secretVal);
+    assert.equal(decryptSensitiveField(persisted.indianOilAppPassword), secretVal);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
