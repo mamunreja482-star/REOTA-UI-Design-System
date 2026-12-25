@@ -747,15 +747,20 @@ export const ApplicationCreateWizard: React.FC<ApplicationCreateWizardProps> = (
         onShowToastRef.current('error', 'Failed to load wizard data', extractFriendlyErrorMessage(err))
       );
 
-    cscApi
-      .getApprovedWholesaleShops()
-      .then((res) => {
-        const filtered = (res.data || []).filter(
-          (s) => s.active && (s.approvalStatus || 'Approved') === 'Approved'
-        );
-        setApprovedWholesaleShops(filtered);
-      })
-      .catch(() => setApprovedWholesaleShops([]));
+    const loadApprovedShops = () => {
+      cscApi
+        .getApprovedWholesaleShops()
+        .then((res) => {
+          const filtered = (res.data || []).filter(
+            (s) => s.active && (s.approvalStatus || 'Approved') === 'Approved'
+          );
+          setApprovedWholesaleShops(filtered);
+        })
+        .catch(() => setApprovedWholesaleShops([]));
+    };
+    loadApprovedShops();
+    window.addEventListener('mun:wholesale-shops-changed', loadApprovedShops);
+    return () => window.removeEventListener('mun:wholesale-shops-changed', loadApprovedShops);
   }, []);
 
   const activeSessionUid =
@@ -845,11 +850,24 @@ export const ApplicationCreateWizard: React.FC<ApplicationCreateWizardProps> = (
     return items;
   }, [selectedServiceLines, services]);
 
+  const isWholesaleCustomer = selectedCustomer?.customerType === 'Wholesale';
   const hasPvcSelected = pvcQuoteInputLines.length > 0;
   const totalPvcCards = useMemo(
     () => pvcQuoteInputLines.reduce((acc, item) => acc + item.quantity, 0),
     [pvcQuoteInputLines]
   );
+
+  useEffect(() => {
+    if (!hasPvcSelected || !selectedCustomer) return;
+    if (isWholesaleCustomer && selectedCustomer.wholesaleShopId) {
+      const matchedApproved = approvedWholesaleShops.find(
+        (s) => s.id === selectedCustomer.wholesaleShopId
+      );
+      if (matchedApproved && !selectedWholesaleShopId) {
+        setSelectedWholesaleShopId(matchedApproved.id);
+      }
+    }
+  }, [hasPvcSelected, isWholesaleCustomer, selectedCustomer, approvedWholesaleShops, selectedWholesaleShopId]);
 
   useEffect(() => {
     if (!hasPvcSelected) {
@@ -1464,6 +1482,14 @@ export const ApplicationCreateWizard: React.FC<ApplicationCreateWizardProps> = (
     }
     const activeCustomerId = selectedCustomer?.customerId || selectedCustomerId.trim();
     if (hasPvcSelected) {
+      if (isWholesaleCustomer && !selectedWholesaleShopId) {
+        onShowToast(
+          'error',
+          'Approved Wholesale Shop Required',
+          'This CRM customer is marked Wholesale. Approve their linked shop in Master Settings → Wholesale Control or choose an approved wholesale shop before billing PVC cards.'
+        );
+        return;
+      }
       if (pvcQuoteLoading) {
         onShowToast('error', 'Calculating PVC Pricing', 'Please wait for the server PVC rate quote to finish.');
         return;
@@ -2207,10 +2233,10 @@ export const ApplicationCreateWizard: React.FC<ApplicationCreateWizardProps> = (
           />
 
           {hasPvcSelected && (
-            <div className="p-2.5 rounded border border-[#0D2A6C]/25 dark:border-[#0D2A6C]/60 bg-[#0D2A6C]/70 dark:bg-blue-950/20 space-y-1.5">
+            <div className="p-2.5 rounded border border-[#0D2A6C]/25 dark:border-[#0D2A6C]/60 bg-[#0D2A6C]/10 dark:bg-blue-950/20 space-y-1.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <label htmlFor="wizard-wholesale-shop" className="font-semibold text-neutral-900 dark:text-white">
-                  Wholesale shop (Optional)
+                  {isWholesaleCustomer ? 'Approved Wholesale shop *' : 'Wholesale shop (Optional)'}
                 </label>
                 <span className="text-[11px] font-mono text-neutral-600 dark:text-neutral-300">
                   Mode: {selectedWholesaleShopId ? 'Wholesale' : 'Individual (Default)'} · {totalPvcCards} card{totalPvcCards === 1 ? '' : 's'}
@@ -2223,7 +2249,11 @@ export const ApplicationCreateWizard: React.FC<ApplicationCreateWizardProps> = (
                 onChange={(e) => setSelectedWholesaleShopId(e.target.value)}
                 className="w-full h-8 px-2 border border-slate-300 dark:border-neutral-700 rounded bg-white dark:bg-[#0B132B]/90"
               >
-                <option value="">Individual Customer (Default Slabs)</option>
+                <option value="">
+                  {isWholesaleCustomer
+                    ? 'Select an approved wholesale shop...'
+                    : 'Individual Customer (Default Slabs)'}
+                </option>
                 {approvedWholesaleShops.map((shop) => (
                   <option key={shop.id} value={shop.id}>
                     {shop.shopName} ({shop.shopCode})
@@ -2233,6 +2263,11 @@ export const ApplicationCreateWizard: React.FC<ApplicationCreateWizardProps> = (
                   </option>
                 ))}
               </select>
+              {isWholesaleCustomer && !selectedWholesaleShopId && (
+                <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                  This customer is marked Wholesale in CRM. Pending/unapproved shops are not listed until approved in Master Settings → Wholesale Control.
+                </p>
+              )}
             </div>
           )}
 

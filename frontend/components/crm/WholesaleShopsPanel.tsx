@@ -81,7 +81,7 @@ export const WholesaleShopsPanel: React.FC<WholesaleShopsPanelProps> = ({
   const [shopCustomRate, setShopCustomRate] = useState('');
   const [shopApprovalStatus, setShopApprovalStatus] = useState<
     NonNullable<WholesaleShop['approvalStatus']>
-  >('Approved');
+  >('Pending');
   const [shopRemarks, setShopRemarks] = useState('');
   const [savingShop, setSavingShop] = useState(false);
   const [shopError, setShopError] = useState<string | null>(null);
@@ -195,7 +195,7 @@ export const WholesaleShopsPanel: React.FC<WholesaleShopsPanelProps> = ({
       setShopGstNumber('');
       setShopRegDate(new Date().toISOString().slice(0, 10));
       setShopCustomRate('');
-      setShopApprovalStatus('Approved');
+      setShopApprovalStatus('Pending');
       setShopRemarks('');
     }
     setShopModalOpen(true);
@@ -291,7 +291,7 @@ export const WholesaleShopsPanel: React.FC<WholesaleShopsPanelProps> = ({
           gstNumber: cleanGst || undefined,
           registrationDate: shopRegDate,
           customRatePerCard: isAdmin ? parsedCustomRate : null,
-          approvalStatus: isAdmin ? shopApprovalStatus : 'Approved',
+          approvalStatus: 'Pending',
           remarks: shopRemarks.trim(),
         });
         savedShopPayload = res.data;

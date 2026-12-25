@@ -21,10 +21,12 @@ import { extractFriendlyErrorMessage } from '../../services/firebase';
 import { subscribeReportAuditLogsFromFirestore } from '../../services/reportFirestore';
 import { Button } from '../../components/Button';
 import { RewardsWorkspacePanels } from '../rewards/RewardsWorkspacePanels';
+import { PvcReportsPanel } from '../../components/pvc/PvcReportsPanel';
 
 export type ReportsModuleFilter =
   | 'ALL'
   | 'APPLICATIONS'
+  | 'PVC_CARDS'
   | 'LPG'
   | 'CASHBOOK_CSP'
   | 'EMPLOYMENT'
@@ -115,7 +117,7 @@ export const ReportsDashboardPage: React.FC<ReportsDashboardPageProps> = ({
   }, [loadDashboard]);
 
   const loadModuleReport = useCallback(async (mod: ReportsModuleFilter) => {
-    if (mod === 'ALL' || mod === 'FEEDBACK_REWARDS') {
+    if (mod === 'ALL' || mod === 'FEEDBACK_REWARDS' || mod === 'PVC_CARDS') {
       setModuleRows([]);
       setModuleNote(null);
       return;
@@ -328,6 +330,7 @@ export const ReportsDashboardPage: React.FC<ReportsDashboardPageProps> = ({
   const moduleLabelMap: Record<ReportsModuleFilter, string> = {
     ALL: 'All Modules',
     APPLICATIONS: 'Applications',
+    PVC_CARDS: 'PVC Card Reports',
     LPG: 'LPG',
     CASHBOOK_CSP: 'Cashbook & CSP',
     EMPLOYMENT: 'Employment Management',
@@ -343,7 +346,7 @@ export const ReportsDashboardPage: React.FC<ReportsDashboardPageProps> = ({
           Reporting &amp; Business Intelligence Dashboard
         </h1>
         <div className="flex flex-wrap items-center gap-2">
-          {moduleFilter !== 'FEEDBACK_REWARDS' && (
+          {moduleFilter !== 'FEEDBACK_REWARDS' && moduleFilter !== 'PVC_CARDS' && (
             <Button
               variant="outline"
               size="sm"
@@ -380,6 +383,7 @@ export const ReportsDashboardPage: React.FC<ReportsDashboardPageProps> = ({
           >
             <option value="ALL">All Modules</option>
             <option value="APPLICATIONS">Applications</option>
+            <option value="PVC_CARDS">PVC Card Reports (8 Reports)</option>
             <option value="LPG">LPG</option>
             <option value="CASHBOOK_CSP">Cashbook &amp; CSP</option>
             <option value="EMPLOYMENT">Employment Management</option>
@@ -433,6 +437,15 @@ export const ReportsDashboardPage: React.FC<ReportsDashboardPageProps> = ({
         </div>
       </div>
 
+      {/* PVC Card Printing Reports (8 Reports) */}
+      {moduleFilter === 'PVC_CARDS' && (
+        <PvcReportsPanel
+          currentUser={currentUser}
+          initialFromDate={fromDate}
+          initialToDate={toDate}
+        />
+      )}
+
       {/* Feedback & Rewards MIS Module View */}
       {moduleFilter === 'FEEDBACK_REWARDS' && (
         <RewardsWorkspacePanels
@@ -443,7 +456,7 @@ export const ReportsDashboardPage: React.FC<ReportsDashboardPageProps> = ({
       )}
 
       {/* Specific Operational Module Report View */}
-      {moduleFilter !== 'ALL' && moduleFilter !== 'FEEDBACK_REWARDS' && (
+      {moduleFilter !== 'ALL' && moduleFilter !== 'FEEDBACK_REWARDS' && moduleFilter !== 'PVC_CARDS' && (
         <div className="bg-white dark:bg-[#0B132B] border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden text-xs">
           <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
             <div>

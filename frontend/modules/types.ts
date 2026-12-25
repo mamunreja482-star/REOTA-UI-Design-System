@@ -887,6 +887,9 @@ export interface ErpCustomerItem {
   image?: string;
   avatar?: string;
   segment: CustomerSegment;
+  customerType?: 'Individual' | 'Wholesale';
+  wholesaleShopId?: string;
+  wholesaleShopCode?: string;
   crmTag: string;
   status: 'Active' | 'Inactive' | 'Blocked';
   verificationStatus: string;

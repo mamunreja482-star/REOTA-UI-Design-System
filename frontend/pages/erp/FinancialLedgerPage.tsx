@@ -59,6 +59,7 @@ import { StatusText } from '../../components/StatusText';
 import { formatCurrency, paginateArray } from '../../services/apiClient';
 import { formatAmountInWordsINR, formatDateIST, getTodayIsoIST } from '../../services/formatters';
 import { CashbookDailyCounting } from './CashbookDailyCounting';
+import { PvcCustomerLedgerPanel } from '../../components/pvc/PvcCustomerLedgerPanel';
 
 const EXPENSE_CATEGORIES = [
   'Employee Salary',
@@ -74,6 +75,7 @@ const EXPENSE_CATEGORIES = [
 interface FinancialLedgerPageProps {
   currentUser: UserProfile;
   mode: 'transactions' | 'cashbook' | 'expenses' | 'income';
+  initialSection?: 'default' | 'pvc-ledger';
   dailyCashClosings: DailyCashClosingRecord[];
   onNavigate?: (page: PageKey) => void;
   onOpenApplicationBill?: (appNo: string) => void;
@@ -84,12 +86,23 @@ interface FinancialLedgerPageProps {
 export const FinancialLedgerPage: React.FC<FinancialLedgerPageProps> = ({
   currentUser,
   mode,
+  initialSection = 'default',
   dailyCashClosings,
   onNavigate,
   onOpenApplicationBill,
   onOpenCustomerProfile,
   onShowToast,
 }) => {
+  const [ledgerView, setLedgerView] = useState<'default' | 'pvc-ledger'>(
+    mode === 'transactions' && initialSection === 'pvc-ledger' ? 'pvc-ledger' : 'default'
+  );
+  useEffect(() => {
+    if (mode === 'transactions' && initialSection === 'pvc-ledger') {
+      setLedgerView('pvc-ledger');
+    } else if (mode !== 'transactions') {
+      setLedgerView('default');
+    }
+  }, [mode, initialSection]);
   const [basePayments, setBasePayments] = useState<ErpPaymentItem[]>([]);
   const [baseRefunds, setBaseRefunds] = useState<ErpRefundItem[]>([]);
   const [baseExpenses, setBaseExpenses] = useState<ErpExpenseItem[]>([]);
@@ -457,6 +470,32 @@ export const FinancialLedgerPage: React.FC<FinancialLedgerPageProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {mode === 'transactions' && (
+            <div className="inline-flex rounded-md border border-slate-200 dark:border-neutral-700 overflow-hidden bg-[#F4F6FA] dark:bg-[#070D1F]">
+              <button
+                type="button"
+                onClick={() => setLedgerView('default')}
+                className={`px-3 h-8 text-xs font-medium cursor-pointer ${
+                  ledgerView === 'default'
+                    ? 'bg-[#0B132B] text-white dark:bg-[#0D2A6C]'
+                    : 'text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800'
+                }`}
+              >
+                Transactions
+              </button>
+              <button
+                type="button"
+                onClick={() => setLedgerView('pvc-ledger')}
+                className={`px-3 h-8 text-xs font-medium border-l border-slate-200 dark:border-neutral-700 cursor-pointer ${
+                  ledgerView === 'pvc-ledger'
+                    ? 'bg-[#0B132B] text-white dark:bg-[#0D2A6C]'
+                    : 'text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800'
+                }`}
+              >
+                PVC Ledger
+              </button>
+            </div>
+          )}
           {onNavigate && (
             <>
               <Button size="sm" variant="outline" onClick={() => onNavigate('chart-of-accounts')}>
@@ -522,7 +561,13 @@ export const FinancialLedgerPage: React.FC<FinancialLedgerPageProps> = ({
         </div>
       </div>
 
-      {loading ? (
+      {mode === 'transactions' && ledgerView === 'pvc-ledger' ? (
+        <PvcCustomerLedgerPanel
+          currentUser={currentUser}
+          onOpenParentApplication={onOpenApplicationBill}
+          onShowToast={onShowToast}
+        />
+      ) : loading ? (
         <div className="p-6 text-xs text-neutral-500">Loading financial records...</div>
       ) : (mode === 'transactions' || mode === 'income') ? (
         <div className="space-y-4">

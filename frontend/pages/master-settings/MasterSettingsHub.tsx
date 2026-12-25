@@ -92,6 +92,7 @@ import {
 } from './GovernanceSecurityPanels';
 import { BlockMunicipalityMasterPanel } from './BlockMunicipalityMasterPanel';
 import { WbsedclSlabSettingsPanel } from './WbsedclSlabSettingsPanel';
+import { PvcSlabsAndWholesalePanel } from './PvcSlabsAndWholesalePanel';
 import { WardMasterPanel } from './WardMasterPanel';
 import { AnnapurnaSettingsAdminTab } from '../../components/annapurna/AnnapurnaSettingsAdminTab';
 import { annapurnaApi } from '../../services/annapurnaFirestore';
@@ -102,6 +103,7 @@ export type MasterSettingsSectionKey =
   | 'block-municipalities'
   | 'ward-master'
   | 'service-rates'
+  | 'pvc-slabs-wholesale'
   | 'localization'
   | 'global-config'
   | 'notifications'
@@ -146,6 +148,7 @@ const SECTIONS: SectionMeta[] = [
   { id: 'block-municipalities', label: 'Block / Municipality Master', category: 'Business & Rates', managerAllowed: false, icon: MapPin },
   { id: 'ward-master', label: 'Ward Master', category: 'Business & Rates', managerAllowed: false, icon: MapPin },
   { id: 'service-rates', label: 'Service Rate Management', category: 'Business & Rates', managerAllowed: true, icon: BadgeIndianRupee },
+  { id: 'pvc-slabs-wholesale', label: 'PVC Slabs & Wholesale Control', category: 'Business & Rates', managerAllowed: true, icon: Settings2 },
   { id: 'localization', label: 'Language & Localization', category: 'Business & Rates', managerAllowed: true, icon: Globe },
   { id: 'global-config', label: 'Global Configuration & FY', category: 'Business & Rates', managerAllowed: false, icon: Settings2 },
   { id: 'branches-counters', label: 'Branch & Counter Settings', category: 'Business & Rates', managerAllowed: true, icon: Store },
@@ -218,6 +221,7 @@ export const MasterSettingsHub: React.FC<MasterSettingsHubProps> = ({
       ? (initialCategory as CategoryFilter)
       : 'All';
   });
+  const [pvcInitialSubTab, setPvcInitialSubTab] = useState<'slabs' | 'wholesale-control' | 'cards' | undefined>(undefined);
   useEffect(() => {
     const valid: CategoryFilter[] = [
       'All',
@@ -226,6 +230,23 @@ export const MasterSettingsHub: React.FC<MasterSettingsHubProps> = ({
       'Governance & Security',
       'System & History',
     ];
+    if (
+      initialCategory === 'pvc-slabs-wholesale' ||
+      initialCategory === 'pvc-slabs' ||
+      initialCategory === 'pvc-wholesale-control' ||
+      initialCategory === 'pvc-cards'
+    ) {
+      setCategoryFilter('Business & Rates');
+      setActiveSection('pvc-slabs-wholesale');
+      setPvcInitialSubTab(
+        initialCategory === 'pvc-wholesale-control'
+          ? 'wholesale-control'
+          : initialCategory === 'pvc-cards'
+            ? 'cards'
+            : 'slabs'
+      );
+      return;
+    }
     if (initialCategory === 'annapurna-settings' && isAdmin) {
       setCategoryFilter('System & History');
       setActiveSection('annapurna-settings');
@@ -900,6 +921,15 @@ export const MasterSettingsHub: React.FC<MasterSettingsHubProps> = ({
           <MaintenancePanel
             initial={overview.maintenanceSettings}
             onRefresh={loadAll}
+            onShowToast={onShowToast}
+          />
+        );
+      case 'pvc-slabs-wholesale':
+        return (
+          <PvcSlabsAndWholesalePanel
+            currentUser={currentUser}
+            isAdmin={isAdmin}
+            initialSubTab={pvcInitialSubTab}
             onShowToast={onShowToast}
           />
         );

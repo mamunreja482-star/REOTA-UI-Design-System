@@ -3,7 +3,6 @@ import {
   ArrowLeft,
   ChevronDown,
   ChevronUp,
-  CreditCard,
   Database,
   Edit3,
   FileText,
@@ -81,11 +80,6 @@ interface ServicesCategoryBrowserProps {
   selectedCategoryObj: ServiceCategoryItem | null;
   onSelectCategory: (categoryId: string) => void;
 
-  // PVC Card Printing desk (stays first, keeps exact look & behaviour)
-  pvcWorkspaceOpen: boolean;
-  onSelectPvc: () => void;
-  pvcWorkspaceContent: React.ReactNode;
-
   // Subcategories (inside open category)
   subcategories: ServiceSubcategoryItem[];
   subcategoryCountMap: Map<number, number>;
@@ -115,7 +109,7 @@ interface ServicesCategoryBrowserProps {
  * Services catalog layout:
  * 1. Search & Filters on top
  * 2. Collapsible "Category Navigation (N Categories)" header -> vertical list
- *    with PVC Card Printing first, followed by all categories in real order with real counts.
+ *    showing all categories in real order with real counts (including PVC Card Printing Services).
  * 3. Clicking a category expands all its services directly under it (one open at a time,
  *    no pagination inside a category). Active search/filters expand all matching categories.
  * 4. Clicking a service expands the 5 options directly under it in exact order:
@@ -148,9 +142,6 @@ export const ServicesCategoryBrowser: React.FC<ServicesCategoryBrowserProps> = (
   selectedCategoryFilter,
   selectedCategoryObj,
   onSelectCategory,
-  pvcWorkspaceOpen,
-  onSelectPvc,
-  pvcWorkspaceContent,
   subcategories,
   subcategoryCountMap,
   selectedSubcategoryFilter,
@@ -354,38 +345,6 @@ export const ServicesCategoryBrowser: React.FC<ServicesCategoryBrowserProps> = (
               </div>
             ) : (
               <>
-                {/* PVC Card Printing stays FIRST and keeps its current look & desk */}
-                <div className="rounded-lg border border-[#0D2A6C]/25 dark:border-[#0D2A6C] overflow-hidden bg-white dark:bg-[#0B132B]/90">
-                  <button
-                    type="button"
-                    onClick={onSelectPvc}
-                    aria-expanded={pvcWorkspaceOpen}
-                    className={`w-full px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-left text-xs font-semibold transition-colors cursor-pointer ${
-                      pvcWorkspaceOpen
-                        ? 'bg-[#0D2A6C] text-white dark:bg-blue-500 dark:text-white'
-                        : 'bg-[#0D2A6C]/5 dark:bg-blue-950/40 text-[#0D2A6C] dark:text-blue-300 hover:bg-[#0D2A6C]/10 dark:hover:bg-[#0D2A6C]/50'
-                    }`}
-                  >
-                    <span className="inline-flex flex-wrap items-center gap-2 min-w-0">
-                      <CreditCard className="h-4 w-4 shrink-0" />
-                      <span>PVC Card Printing</span>
-                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-black/10 dark:bg-white/15">
-                        Desk &amp; 8 Reports
-                      </span>
-                    </span>
-                    {pvcWorkspaceOpen ? (
-                      <ChevronUp className="h-4 w-4 shrink-0" />
-                    ) : (
-                      <ChevronDown className="h-4 w-4 shrink-0" />
-                    )}
-                  </button>
-                  {pvcWorkspaceOpen && (
-                    <div className="border-t border-[#0D2A6C]/20 dark:border-[#0D2A6C] p-3 sm:p-4 bg-white dark:bg-[#0B132B]/90">
-                      {pvcWorkspaceContent}
-                    </div>
-                  )}
-                </div>
-
                 {/* Empty / Seed state */}
                 {isFiltering && visibleCategories.length === 0 ? (
                   <div className="p-6 text-xs text-neutral-500 text-center bg-white dark:bg-[#0B132B]/90 rounded-lg border border-slate-200 dark:border-slate-800 space-y-3">
@@ -426,7 +385,7 @@ export const ServicesCategoryBrowser: React.FC<ServicesCategoryBrowserProps> = (
                     const catMatches = servicesByCategoryId.get(cat.id) ?? [];
                     const isOpen = isFiltering
                       ? !filterCollapsedCats.has(catIdStr)
-                      : !pvcWorkspaceOpen && String(selectedCategoryFilter) === catIdStr;
+                      : String(selectedCategoryFilter) === catIdStr;
 
                     const catSubcategories = subcategories.filter(
                       (sc) => Number(sc.categoryId) === Number(cat.id)

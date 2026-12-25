@@ -37,7 +37,6 @@ import {
 import { computeCanonicalCatalogCounts } from '../../../shared/catalogStats';
 import { resolveFieldColSpan } from '../../../shared/farmerFormHelpers';
 import { erpApi, ErpTombstonesPayload } from '../../services/erpApi';
-import { PvcPrintingPage } from '../csc/PvcPrintingPage';
 import { Button } from '../../components/Button';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
 import { Modal } from '../../components/Modal';
@@ -233,7 +232,6 @@ export const ServicesCatalogPage: React.FC<ServicesCatalogPageProps> = ({
   const [loading, setLoading] = useState(true);
   const [syncingCatalog, setSyncingCatalog] = useState(false);
   const [cleaningDuplicates, setCleaningDuplicates] = useState(false);
-  const [pvcWorkspaceOpen, setPvcWorkspaceOpen] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [configSaveError, setConfigSaveError] = useState<string | null>(null);
   const autoSyncAttemptedRef = useRef(false);
@@ -2436,19 +2434,9 @@ export const ServicesCatalogPage: React.FC<ServicesCatalogPageProps> = ({
         selectedCategoryFilter={selectedCategoryFilter}
         selectedCategoryObj={selectedCategoryObj}
         onSelectCategory={(catId) => {
-          setPvcWorkspaceOpen(false);
           setSelectedCategoryFilter((prev) => (prev === catId ? 'ALL' : catId));
           setSelectedSubcategoryFilter('ALL');
         }}
-        pvcWorkspaceOpen={pvcWorkspaceOpen}
-        onSelectPvc={() => {
-          setPvcWorkspaceOpen((prev) => !prev);
-          setSelectedCategoryFilter('ALL');
-          setSelectedSubcategoryFilter('ALL');
-        }}
-        pvcWorkspaceContent={
-          <PvcPrintingPage embedded currentUser={currentUser} onShowToast={onShowToast} />
-        }
         subcategories={subcategories}
         subcategoryCountMap={subcategoryCountMap}
         selectedSubcategoryFilter={selectedSubcategoryFilter}

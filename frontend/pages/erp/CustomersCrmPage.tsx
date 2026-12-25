@@ -136,10 +136,15 @@ import {
 } from '../../services/cloudSync';
 import { subscribeApplicationsFromFirestore, subscribePaymentsFromFirestore } from '../../services/erpFirestore';
 import { clearFormDraft, loadFormDraft, saveFormDraft } from '../../utils/formDraftStorage';
+import { WholesaleShopsPanel, isWholesaleShopComplete } from '../../components/crm/WholesaleShopsPanel';
+import { cscApi } from '../../services/cscApi';
+import { saveWholesaleShopToFirestore } from '../../services/cscFirestore';
+import type { WholesaleShop } from '../../../shared/cscTypes';
 
 interface CustomersCrmPageProps {
   currentUser: UserProfile;
   initialCustomerId?: string | null;
+  initialTab?: 'customers' | 'wholesale-shops';
   initialAiOpen?: boolean;
   initialAiSeq?: number;
   onConsumeInitialCustomer?: () => void;
@@ -165,6 +170,7 @@ const createDefaultConsentsState = (): Record<string, boolean> => ({
 export const CustomersCrmPage: React.FC<CustomersCrmPageProps> = ({
   currentUser,
   initialCustomerId = null,
+  initialTab = 'customers',
   initialAiOpen = false,
   initialAiSeq = 0,
   onConsumeInitialCustomer,
@@ -177,12 +183,24 @@ export const CustomersCrmPage: React.FC<CustomersCrmPageProps> = ({
   const [aiLoading, setAiLoading] = useState(false);
   const [aiResult, setAiResult] = useState<{ mode: string; answer: string; citations: string[] } | null>(null);
   const [aiError, setAiError] = useState<string | null>(null);
+  const [wholesaleShops, setWholesaleShops] = useState<WholesaleShop[]>([]);
 
   useEffect(() => {
     if (initialAiOpen) {
       setAiPanelOpen(true);
     }
   }, [initialAiOpen, initialAiSeq]);
+
+  useEffect(() => {
+    if (initialTab === 'wholesale-shops' && typeof document !== 'undefined') {
+      const timer = window.setTimeout(() => {
+        document
+          .getElementById('crm-wholesale-shops-section')
+          ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 150);
+      return () => window.clearTimeout(timer);
+    }
+  }, [initialTab]);
   const [apiCustomers, setApiCustomers] = useState<ErpCustomerItem[]>([]);
   const [firestoreCustomers, setFirestoreCustomers] = useState<ErpCustomerItem[]>([]);
   const [cachedCustomers, setCachedCustomers] = useState<ErpCustomerItem[]>(() =>
@@ -281,6 +299,19 @@ export const CustomersCrmPage: React.FC<CustomersCrmPageProps> = ({
     sameAsMobile: true,
     permanentAddress: '',
     segment: 'Regular' as CustomerSegment,
+    customerType: 'Individual' as 'Individual' | 'Wholesale',
+    wholesaleShopId: '',
+    wholesaleShopCode: '',
+    shopName: '',
+    shopOwner: '',
+    shopMobile: '',
+    shopWhatsapp: '',
+    shopAltMobile: '',
+    shopAddress: '',
+    shopCountry: 'India',
+    shopPinCode: '',
+    shopGstNumber: '',
+    shopRemarks: '',
     overrideDuplicateReason: '',
   };
   const [form, setForm] = useState(() => {
@@ -406,6 +437,19 @@ export const CustomersCrmPage: React.FC<CustomersCrmPageProps> = ({
     presentAddress: '',
     segment: 'Regular' as CustomerSegment,
     status: 'Active' as 'Active' | 'Inactive' | 'Blocked',
+    customerType: 'Individual' as 'Individual' | 'Wholesale',
+    wholesaleShopId: '',
+    wholesaleShopCode: '',
+    shopName: '',
+    shopOwner: '',
+    shopMobile: '',
+    shopWhatsapp: '',
+    shopAltMobile: '',
+    shopAddress: '',
+    shopCountry: 'India',
+    shopPinCode: '',
+    shopGstNumber: '',
+    shopRemarks: '',
   });
 
   const loadCustomers = useCallback(
@@ -958,6 +1002,19 @@ export const CustomersCrmPage: React.FC<CustomersCrmPageProps> = ({
       sameAsMobile: true,
       permanentAddress: '',
       segment: 'Regular',
+      customerType: 'Individual',
+      wholesaleShopId: '',
+      wholesaleShopCode: '',
+      shopName: '',
+      shopOwner: '',
+      shopMobile: '',
+      shopWhatsapp: '',
+      shopAltMobile: '',
+      shopAddress: '',
+      shopCountry: 'India',
+      shopPinCode: '',
+      shopGstNumber: '',
+      shopRemarks: '',
       overrideDuplicateReason: '',
     });
     setSelectedPhoto(null);
@@ -1007,8 +1064,117 @@ export const CustomersCrmPage: React.FC<CustomersCrmPageProps> = ({
       if (photoErr) nextErrors.photo = photoErr;
     }
 
+    if (form.customerType === 'Wholesale') {
+      const linkedShop = form.wholesaleShopId
+        ? wholesaleShops.find((s) => s.id === form.wholesaleShopId)
+        : undefined;
+      if (!isWholesaleShopComplete(linkedShop)) {
+        if (!form.shopName.trim()) {
+          nextErrors.shopName = 'Shop name is required for Wholesale customers.';
+        }
+        const effectiveShopOwner = (form.shopOwner || form.fullName).trim();
+        if (!effectiveShopOwner) {
+          nextErrors.shopOwner = 'Owner name is required for Wholesale customers.';
+        }
+        const effectiveShopMobile = (form.shopMobile || form.mobile).replace(/\D/g, '');
+        if (effectiveShopMobile.length < 10) {
+          nextErrors.shopMobile = 'Valid 10-digit shop mobile number is required.';
+        }
+        const effectiveShopAddress = (form.shopAddress || form.presentAddress || form.village).trim();
+        if (!effectiveShopAddress) {
+          nextErrors.shopAddress = 'Shop address is required for Wholesale customers.';
+        }
+        if (form.shopPinCode.trim()) {
+          const shopPinErr = validatePinCode(form.shopPinCode, false);
+          if (shopPinErr) nextErrors.shopPinCode = shopPinErr;
+        }
+      }
+    }
+
     return nextErrors;
-  }, [form, selectedPhoto]);
+  }, [form, selectedPhoto, wholesaleShops]);
+
+  const findLinkedWholesaleShop = useCallback(
+    (customerId: string, shopId?: string): WholesaleShop | undefined => {
+      const cleanShopId = String(shopId || '').trim();
+      if (cleanShopId) {
+        const byId = wholesaleShops.find((s) => s.id === cleanShopId);
+        if (byId) return byId;
+      }
+      const cleanCid = String(customerId || '').trim();
+      if (!cleanCid) return undefined;
+      return wholesaleShops.find((s) => s.customerId === cleanCid);
+    },
+    [wholesaleShops]
+  );
+
+  const syncWholesaleShopForCustomer = useCallback(
+    async (params: {
+      customerId: string;
+      existingShopId?: string;
+      shopName: string;
+      ownerName: string;
+      mobile: string;
+      whatsapp?: string;
+      altMobile?: string;
+      address: string;
+      country?: string;
+      pinCode?: string;
+      gstNumber?: string;
+      remarks?: string;
+    }): Promise<WholesaleShop> => {
+      const cleanShopId = String(params.existingShopId || '').trim();
+      const matched =
+        (cleanShopId ? wholesaleShops.find((s) => s.id === cleanShopId) : undefined) ||
+        wholesaleShops.find((s) => s.customerId === params.customerId);
+
+      const shopFields = {
+        customerId: params.customerId,
+        shopName: params.shopName.trim(),
+        ownerName: params.ownerName.trim(),
+        mobile: params.mobile.replace(/\D/g, ''),
+        whatsapp: (params.whatsapp || params.mobile).replace(/\D/g, ''),
+        altMobile: (params.altMobile || '').replace(/\D/g, ''),
+        address: params.address.trim(),
+        country: (params.country || 'India').trim() || 'India',
+        pinCode: (params.pinCode || '').trim(),
+        gstNumber: (params.gstNumber || '').trim().toUpperCase(),
+        remarks: (params.remarks || '').trim(),
+      };
+
+      let saved: WholesaleShop;
+      if (matched) {
+        const res = await cscApi.updateWholesaleShop(matched.id, shopFields);
+        saved = res.data;
+      } else {
+        // Server enforces approvalStatus = 'Pending' on registration; never auto-approve.
+        const res = await cscApi.createWholesaleShop({
+          ...shopFields,
+          registrationDate: new Date().toISOString().slice(0, 10),
+          approvalStatus: 'Pending',
+        });
+        saved = res.data;
+      }
+
+      try {
+        await saveWholesaleShopToFirestore(saved);
+      } catch {
+        // API persistence succeeded; Firestore emitter failure is non-blocking.
+      }
+      setWholesaleShops((prev) => {
+        const next = prev.filter((s) => s.id !== saved.id);
+        next.push(saved);
+        return next.sort((a, b) =>
+          String(a.shopCode || a.shopName || '').localeCompare(String(b.shopCode || b.shopName || ''))
+        );
+      });
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('mun:wholesale-shops-changed'));
+      }
+      return saved;
+    },
+    [wholesaleShops]
+  );
 
   const hasFormValidationErrors = useMemo(() => {
     return Object.keys(validateRegistrationForm()).length > 0;
@@ -1391,6 +1557,15 @@ export const CustomersCrmPage: React.FC<CustomersCrmPageProps> = ({
         photoNicVerifiedAt: null,
         photoNicVerifiedBy: null,
         segment: form.segment || 'Regular',
+        customerType: form.customerType || 'Individual',
+        wholesaleShopId:
+          form.customerType === 'Wholesale' && form.wholesaleShopId
+            ? form.wholesaleShopId
+            : undefined,
+        wholesaleShopCode:
+          form.customerType === 'Wholesale' && form.wholesaleShopCode
+            ? form.wholesaleShopCode
+            : undefined,
         consents: CONSENT_LABELS.map((c) => ({
           category: c.key,
           granted: Boolean(newConsents[c.key]),
@@ -1403,7 +1578,7 @@ export const CustomersCrmPage: React.FC<CustomersCrmPageProps> = ({
       });
       createdCustomerIdRef.current = res.data.customerId || activeReserved.customerId;
 
-      const baseCustomer: ErpCustomerItem = {
+      let baseCustomer: ErpCustomerItem = {
         ...res.data,
         customerId: res.data.customerId || activeReserved.customerId,
         referenceNo: res.data.referenceNo || activeReserved.referenceNo,
@@ -1413,6 +1588,9 @@ export const CustomersCrmPage: React.FC<CustomersCrmPageProps> = ({
         panNumber: res.data.panNumber || cleanPan || undefined,
         pan: res.data.panNumber || cleanPan || undefined,
         aadhaar: res.data.aadhaarMasked || undefined,
+        customerType: res.data.customerType || form.customerType || 'Individual',
+        wholesaleShopId: res.data.wholesaleShopId || form.wholesaleShopId || undefined,
+        wholesaleShopCode: res.data.wholesaleShopCode || form.wholesaleShopCode || undefined,
         totalBusiness: 0,
         isArchived: false,
         deletedAt: res.data.deletedAt ?? null,
@@ -1420,6 +1598,52 @@ export const CustomersCrmPage: React.FC<CustomersCrmPageProps> = ({
         segment: res.data.segment || form.segment || 'Regular',
         createdAt: res.data.createdAt || new Date().toISOString(),
       };
+
+      if (form.customerType === 'Wholesale') {
+        try {
+          const selectedExisting = form.wholesaleShopId
+            ? wholesaleShops.find((s) => s.id === form.wholesaleShopId)
+            : undefined;
+          const savedShop = await syncWholesaleShopForCustomer({
+            customerId: baseCustomer.customerId,
+            existingShopId: selectedExisting?.id || baseCustomer.wholesaleShopId,
+            shopName: form.shopName.trim() || selectedExisting?.shopName || cleanName,
+            ownerName: form.shopOwner.trim() || selectedExisting?.ownerName || cleanName,
+            mobile: form.shopMobile.trim() || selectedExisting?.mobile || cleanMobile,
+            whatsapp: form.shopWhatsapp.trim() || selectedExisting?.whatsapp || cleanWhatsapp,
+            altMobile: form.shopAltMobile.trim() || selectedExisting?.altMobile || '',
+            address:
+              form.shopAddress.trim() ||
+              selectedExisting?.address ||
+              form.presentAddress.trim() ||
+              cleanVillage,
+            country: form.shopCountry.trim() || selectedExisting?.country || form.country.trim() || 'India',
+            pinCode: form.shopPinCode.trim() || selectedExisting?.pinCode || cleanPin,
+            gstNumber: form.shopGstNumber.trim() || selectedExisting?.gstNumber || '',
+            remarks: form.shopRemarks.trim() || selectedExisting?.remarks || '',
+          });
+          const linkPatch: Partial<ErpCustomerItem> = {
+            customerType: 'Wholesale',
+            wholesaleShopId: savedShop.id,
+            wholesaleShopCode: savedShop.shopCode,
+          };
+          const linkedRes = await erpApi.updateCustomer(baseCustomer.customerId, linkPatch);
+          baseCustomer = { ...baseCustomer, ...linkedRes.data, ...linkPatch };
+          if (savedShop.approvalStatus === 'Pending') {
+            onShowToastRef.current(
+              'info',
+              'Wholesale Shop Pending Approval',
+              `${savedShop.shopName} (${savedShop.shopCode}) linked to ${baseCustomer.customerId}. Approve it in Master Settings → Wholesale Control.`
+            );
+          }
+        } catch (shopErr) {
+          onShowToastRef.current(
+            'error',
+            'Customer Saved — Wholesale Shop Sync Failed',
+            `${baseCustomer.customerId}: ${extractFriendlyErrorMessage(shopErr, 'Please edit the customer to retry linking the shop.')}`
+          );
+        }
+      }
 
       await finalizeRegisteredCustomer(baseCustomer, pendingPhoto, activeReserved.referenceNo);
     } catch (err) {
@@ -1586,6 +1810,9 @@ export const CustomersCrmPage: React.FC<CustomersCrmPageProps> = ({
     setEditPhoto(null);
     setEditPhotoUploadProgress(null);
     const resolvedBlock = resolveBlockMunicipalityDisplay(blockMasterRecords, c);
+    const linkedShop = findLinkedWholesaleShop(c.customerId, c.wholesaleShopId);
+    const resolvedType: 'Individual' | 'Wholesale' =
+      c.customerType === 'Wholesale' || Boolean(linkedShop) ? 'Wholesale' : 'Individual';
     setEditForm({
       customerId: c.customerId,
       fullName: c.fullName || c.name || '',
@@ -1605,6 +1832,19 @@ export const CustomersCrmPage: React.FC<CustomersCrmPageProps> = ({
       presentAddress: c.presentAddress || '',
       segment: c.segment || 'Regular',
       status: c.status || 'Active',
+      customerType: resolvedType,
+      wholesaleShopId: linkedShop?.id || c.wholesaleShopId || '',
+      wholesaleShopCode: linkedShop?.shopCode || c.wholesaleShopCode || '',
+      shopName: linkedShop?.shopName || '',
+      shopOwner: linkedShop?.ownerName || c.fullName || c.name || '',
+      shopMobile: linkedShop?.mobile || c.mobile || '',
+      shopWhatsapp: linkedShop?.whatsapp || c.whatsapp || c.mobile || '',
+      shopAltMobile: linkedShop?.altMobile || '',
+      shopAddress: linkedShop?.address || c.presentAddress || c.village || '',
+      shopCountry: linkedShop?.country || c.country || 'India',
+      shopPinCode: linkedShop?.pinCode || c.pinCode || '',
+      shopGstNumber: linkedShop?.gstNumber || '',
+      shopRemarks: linkedShop?.remarks || '',
     });
     setEditOpen(true);
   };
@@ -1624,6 +1864,34 @@ export const CustomersCrmPage: React.FC<CustomersCrmPageProps> = ({
       setEditPinError(pinErr);
       onShowToast('error', 'Invalid PIN Code', pinErr);
       return;
+    }
+    if (editForm.customerType === 'Wholesale') {
+      const existingShop = editForm.wholesaleShopId
+        ? wholesaleShops.find((s) => s.id === editForm.wholesaleShopId)
+        : undefined;
+      if (!isWholesaleShopComplete(existingShop)) {
+        if (!editForm.shopName.trim()) {
+          onShowToast('error', 'Shop Name Required', 'Enter the wholesale shop name.');
+          return;
+        }
+        const effMobile = (editForm.shopMobile || editForm.mobile).replace(/\D/g, '');
+        if (effMobile.length < 10) {
+          onShowToast('error', 'Invalid Shop Mobile', 'Shop mobile number must be 10 digits.');
+          return;
+        }
+        const effAddr = (editForm.shopAddress || editForm.presentAddress || editForm.village).trim();
+        if (!effAddr) {
+          onShowToast('error', 'Shop Address Required', 'Enter the wholesale shop address.');
+          return;
+        }
+      }
+      if (editForm.shopPinCode.trim()) {
+        const sPinErr = validatePinCode(editForm.shopPinCode, false);
+        if (sPinErr) {
+          onShowToast('error', 'Invalid Shop PIN Code', sPinErr);
+          return;
+        }
+      }
     }
     setSavingEdit(true);
     try {
@@ -1687,6 +1955,38 @@ export const CustomersCrmPage: React.FC<CustomersCrmPageProps> = ({
         }
       }
 
+      let linkedShopId = editForm.customerType === 'Wholesale' ? editForm.wholesaleShopId : '';
+      let linkedShopCode = editForm.customerType === 'Wholesale' ? editForm.wholesaleShopCode : '';
+      if (editForm.customerType === 'Wholesale') {
+        const selectedExisting = editForm.wholesaleShopId
+          ? wholesaleShops.find((s) => s.id === editForm.wholesaleShopId)
+          : undefined;
+        const savedShop = await syncWholesaleShopForCustomer({
+          customerId: editForm.customerId,
+          existingShopId: selectedExisting?.id || undefined,
+          shopName: editForm.shopName.trim() || selectedExisting?.shopName || editForm.fullName.trim(),
+          ownerName: editForm.shopOwner.trim() || selectedExisting?.ownerName || editForm.fullName.trim(),
+          mobile: editForm.shopMobile.trim() || selectedExisting?.mobile || editForm.mobile.trim(),
+          whatsapp:
+            editForm.shopWhatsapp.trim() ||
+            selectedExisting?.whatsapp ||
+            editForm.whatsapp.trim() ||
+            editForm.mobile.trim(),
+          altMobile: editForm.shopAltMobile.trim() || selectedExisting?.altMobile || '',
+          address:
+            editForm.shopAddress.trim() ||
+            selectedExisting?.address ||
+            editForm.presentAddress.trim() ||
+            editForm.village.trim(),
+          country: editForm.shopCountry.trim() || selectedExisting?.country || editForm.country.trim() || 'India',
+          pinCode: editForm.shopPinCode.trim() || selectedExisting?.pinCode || editForm.pinCode.trim(),
+          gstNumber: editForm.shopGstNumber.trim() || selectedExisting?.gstNumber || '',
+          remarks: editForm.shopRemarks.trim() || selectedExisting?.remarks || '',
+        });
+        linkedShopId = savedShop.id;
+        linkedShopCode = savedShop.shopCode;
+      }
+
       const updatePatch = {
         fullName: editForm.fullName.trim(),
         fatherOrHusbandName: editForm.fatherOrHusbandName.trim(),
@@ -1711,6 +2011,9 @@ export const CustomersCrmPage: React.FC<CustomersCrmPageProps> = ({
         presentAddress: editForm.presentAddress.trim(),
         segment: editForm.segment,
         status: editForm.status,
+        customerType: editForm.customerType,
+        wholesaleShopId: editForm.customerType === 'Wholesale' ? linkedShopId : '',
+        wholesaleShopCode: editForm.customerType === 'Wholesale' ? linkedShopCode : '',
         ...preservedExistingPhotoPatch,
         ...photoPatch,
       };
@@ -2459,6 +2762,14 @@ export const CustomersCrmPage: React.FC<CustomersCrmPageProps> = ({
                     Photo NIC Verified
                   </span>
                 )}
+                {r.customerType === 'Wholesale' && (
+                  <span
+                    className="inline-flex items-center px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-amber-800 dark:text-amber-200 text-[10px] font-semibold"
+                    title={r.wholesaleShopCode ? `Wholesale Shop: ${r.wholesaleShopCode}` : 'Wholesale Customer'}
+                  >
+                    Wholesale{r.wholesaleShopCode ? ` · ${r.wholesaleShopCode}` : ''}
+                  </span>
+                )}
               </div>
               <div className="text-xs text-neutral-500 dark:text-neutral-400">
                 {(() => {
@@ -3037,6 +3348,15 @@ export const CustomersCrmPage: React.FC<CustomersCrmPageProps> = ({
           csvFilename={`crm-customers-page-${safePage}.csv`}
           variant="bottom"
           ariaLabel="CRM pagination bottom"
+        />
+      </div>
+
+      {/* Registered Wholesale Partner Shops (reused existing CRM panel) */}
+      <div id="crm-wholesale-shops-section" className="mt-6">
+        <WholesaleShopsPanel
+          currentUser={currentUser}
+          onShowToast={onShowToast}
+          onShopsChange={setWholesaleShops}
         />
       </div>
 
@@ -3808,7 +4128,261 @@ export const CustomersCrmPage: React.FC<CustomersCrmPageProps> = ({
                   <option value="General">General</option>
                 </select>
               </div>
+
+              <div>
+                <label htmlFor="crm-customer-type" className="block font-medium mb-1">
+                  Customer type
+                </label>
+                <select
+                  id="crm-customer-type"
+                  value={form.customerType}
+                  onChange={(e) => {
+                    const nextType = e.target.value === 'Wholesale' ? 'Wholesale' : 'Individual';
+                    setForm((prev) => ({
+                      ...prev,
+                      customerType: nextType,
+                      shopOwner: nextType === 'Wholesale' && !prev.shopOwner ? prev.fullName : prev.shopOwner,
+                      shopMobile: nextType === 'Wholesale' && !prev.shopMobile ? prev.mobile : prev.shopMobile,
+                      shopWhatsapp:
+                        nextType === 'Wholesale' && !prev.shopWhatsapp
+                          ? prev.sameAsMobile
+                            ? prev.mobile
+                            : prev.whatsapp
+                          : prev.shopWhatsapp,
+                      shopAddress:
+                        nextType === 'Wholesale' && !prev.shopAddress
+                          ? prev.presentAddress || prev.village
+                          : prev.shopAddress,
+                      shopCountry: nextType === 'Wholesale' && !prev.shopCountry ? prev.country || 'India' : prev.shopCountry,
+                      shopPinCode: nextType === 'Wholesale' && !prev.shopPinCode ? prev.pinCode : prev.shopPinCode,
+                    }));
+                    if (nextType === 'Individual') {
+                      setFieldErrors((prev) => ({
+                        ...prev,
+                        shopName: '',
+                        shopOwner: '',
+                        shopMobile: '',
+                        shopAddress: '',
+                        shopPinCode: '',
+                      }));
+                    }
+                  }}
+                  className="w-full h-9 px-3 border border-slate-300 dark:border-neutral-700 rounded bg-white dark:bg-[#070D1F]"
+                >
+                  <option value="Individual">Individual</option>
+                  <option value="Wholesale">Wholesale</option>
+                </select>
+              </div>
             </div>
+
+            {form.customerType === 'Wholesale' && (
+              <div className="rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50/50 dark:bg-amber-950/20 p-3 space-y-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-semibold text-amber-900 dark:text-amber-200">
+                    Wholesale Shop Details (1 shop linked to this customer)
+                  </div>
+                  <span className="text-[11px] text-amber-800 dark:text-amber-300">
+                    New shops start as Pending approval (never auto-approved)
+                  </span>
+                </div>
+
+                {wholesaleShops.length > 0 && (
+                  <div>
+                    <label className="block font-medium mb-1">Link Existing Registered Shop (optional)</label>
+                    <select
+                      value={form.wholesaleShopId}
+                      onChange={(e) => {
+                        const chosen = wholesaleShops.find((s) => s.id === e.target.value);
+                        if (chosen) {
+                          setForm((prev) => ({
+                            ...prev,
+                            wholesaleShopId: chosen.id,
+                            wholesaleShopCode: chosen.shopCode || '',
+                            shopName: chosen.shopName || '',
+                            shopOwner: chosen.ownerName || prev.fullName,
+                            shopMobile: chosen.mobile || prev.mobile,
+                            shopWhatsapp: chosen.whatsapp || chosen.mobile || prev.mobile,
+                            shopAltMobile: chosen.altMobile || '',
+                            shopAddress: chosen.address || prev.presentAddress || prev.village,
+                            shopCountry: chosen.country || 'India',
+                            shopPinCode: chosen.pinCode || '',
+                            shopGstNumber: chosen.gstNumber || '',
+                            shopRemarks: chosen.remarks || '',
+                          }));
+                        } else {
+                          setForm((prev) => ({
+                            ...prev,
+                            wholesaleShopId: '',
+                            wholesaleShopCode: '',
+                          }));
+                        }
+                      }}
+                      className="w-full h-9 px-3 border border-slate-300 dark:border-neutral-700 rounded bg-white dark:bg-[#070D1F]"
+                    >
+                      <option value="">Register a new wholesale shop below</option>
+                      {wholesaleShops.map((sh) => (
+                        <option key={sh.id} value={sh.id}>
+                          {sh.shopName} ({sh.shopCode}) — {sh.approvalStatus || 'Pending'}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-medium mb-1">Shop Name *</label>
+                    <input
+                      value={form.shopName}
+                      onChange={(e) => {
+                        setForm((prev) => ({ ...prev, shopName: e.target.value }));
+                        setFieldErrors((prev) => ({ ...prev, shopName: '' }));
+                      }}
+                      placeholder="e.g., Rahman Cyber Cafe"
+                      className={`w-full h-9 px-3 border rounded bg-white dark:bg-[#070D1F] ${
+                        fieldErrors.shopName ? 'border-[#E61C24]' : 'border-slate-300 dark:border-neutral-700'
+                      }`}
+                    />
+                    {fieldErrors.shopName && (
+                      <p className="mt-1 text-[11px] text-[#E61C24]">{fieldErrors.shopName}</p>
+                    )}
+                  </div>
+                  <div>
+                    <label className="block font-medium mb-1">Owner Name *</label>
+                    <input
+                      value={form.shopOwner}
+                      onChange={(e) => {
+                        setForm((prev) => ({ ...prev, shopOwner: e.target.value }));
+                        setFieldErrors((prev) => ({ ...prev, shopOwner: '' }));
+                      }}
+                      placeholder="Owner full name"
+                      className={`w-full h-9 px-3 border rounded bg-white dark:bg-[#070D1F] ${
+                        fieldErrors.shopOwner ? 'border-[#E61C24]' : 'border-slate-300 dark:border-neutral-700'
+                      }`}
+                    />
+                    {fieldErrors.shopOwner && (
+                      <p className="mt-1 text-[11px] text-[#E61C24]">{fieldErrors.shopOwner}</p>
+                    )}
+                  </div>
+                  <div>
+                    <label className="block font-medium mb-1">Shop Mobile *</label>
+                    <input
+                      type="tel"
+                      inputMode="numeric"
+                      maxLength={10}
+                      value={form.shopMobile}
+                      onChange={(e) => {
+                        const res = sanitizeMobileInput(e.target.value);
+                        setForm((prev) => ({ ...prev, shopMobile: res.value }));
+                        setFieldErrors((prev) => ({ ...prev, shopMobile: '' }));
+                      }}
+                      placeholder="10-digit mobile"
+                      className={`w-full h-9 px-3 border rounded bg-white dark:bg-[#070D1F] font-mono ${
+                        fieldErrors.shopMobile ? 'border-[#E61C24]' : 'border-slate-300 dark:border-neutral-700'
+                      }`}
+                    />
+                    {fieldErrors.shopMobile && (
+                      <p className="mt-1 text-[11px] text-[#E61C24]">{fieldErrors.shopMobile}</p>
+                    )}
+                  </div>
+                  <div>
+                    <label className="block font-medium mb-1">Shop WhatsApp</label>
+                    <input
+                      type="tel"
+                      inputMode="numeric"
+                      maxLength={10}
+                      value={form.shopWhatsapp}
+                      onChange={(e) => {
+                        const res = sanitizeMobileInput(e.target.value);
+                        setForm((prev) => ({ ...prev, shopWhatsapp: res.value }));
+                      }}
+                      placeholder="10-digit WhatsApp"
+                      className="w-full h-9 px-3 border border-slate-300 dark:border-neutral-700 rounded bg-white dark:bg-[#070D1F] font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium mb-1">Alternate Mobile</label>
+                    <input
+                      type="tel"
+                      inputMode="numeric"
+                      maxLength={10}
+                      value={form.shopAltMobile}
+                      onChange={(e) => {
+                        const res = sanitizeMobileInput(e.target.value);
+                        setForm((prev) => ({ ...prev, shopAltMobile: res.value }));
+                      }}
+                      placeholder="Optional"
+                      className="w-full h-9 px-3 border border-slate-300 dark:border-neutral-700 rounded bg-white dark:bg-[#070D1F] font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium mb-1">GST Number</label>
+                    <input
+                      value={form.shopGstNumber}
+                      onChange={(e) =>
+                        setForm((prev) => ({ ...prev, shopGstNumber: e.target.value.toUpperCase() }))
+                      }
+                      placeholder="Optional"
+                      className="w-full h-9 px-3 border border-slate-300 dark:border-neutral-700 rounded bg-white dark:bg-[#070D1F] font-mono uppercase"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block font-medium mb-1">Shop Address *</label>
+                    <input
+                      value={form.shopAddress}
+                      onChange={(e) => {
+                        setForm((prev) => ({ ...prev, shopAddress: e.target.value }));
+                        setFieldErrors((prev) => ({ ...prev, shopAddress: '' }));
+                      }}
+                      placeholder="Full shop address"
+                      className={`w-full h-9 px-3 border rounded bg-white dark:bg-[#070D1F] ${
+                        fieldErrors.shopAddress ? 'border-[#E61C24]' : 'border-slate-300 dark:border-neutral-700'
+                      }`}
+                    />
+                    {fieldErrors.shopAddress && (
+                      <p className="mt-1 text-[11px] text-[#E61C24]">{fieldErrors.shopAddress}</p>
+                    )}
+                  </div>
+                  <div>
+                    <label className="block font-medium mb-1">Shop PIN Code</label>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={6}
+                      value={form.shopPinCode}
+                      onChange={(e) => {
+                        const res = sanitizePinCodeInput(e.target.value);
+                        setForm((prev) => ({ ...prev, shopPinCode: res.value }));
+                        setFieldErrors((prev) => ({ ...prev, shopPinCode: '' }));
+                      }}
+                      placeholder="6-digit PIN"
+                      className="w-full h-9 px-3 border border-slate-300 dark:border-neutral-700 rounded bg-white dark:bg-[#070D1F] font-mono"
+                    />
+                    {fieldErrors.shopPinCode && (
+                      <p className="mt-1 text-[11px] text-[#E61C24]">{fieldErrors.shopPinCode}</p>
+                    )}
+                  </div>
+                  <div>
+                    <label className="block font-medium mb-1">Shop Country</label>
+                    <input
+                      value={form.shopCountry}
+                      onChange={(e) => setForm((prev) => ({ ...prev, shopCountry: e.target.value }))}
+                      placeholder="India"
+                      className="w-full h-9 px-3 border border-slate-300 dark:border-neutral-700 rounded bg-white dark:bg-[#070D1F]"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="block font-medium mb-1">Remarks</label>
+                    <input
+                      value={form.shopRemarks}
+                      onChange={(e) => setForm((prev) => ({ ...prev, shopRemarks: e.target.value }))}
+                      placeholder="Optional notes about the wholesale partner"
+                      className="w-full h-9 px-3 border border-slate-300 dark:border-neutral-700 rounded bg-white dark:bg-[#070D1F]"
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
 
             <div className="border-t border-slate-200 dark:border-slate-800 pt-3">
               <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
@@ -5543,7 +6117,194 @@ export const CustomersCrmPage: React.FC<CustomersCrmPageProps> = ({
                 <option value="Blocked">Blocked</option>
               </select>
             </div>
+            <div>
+              <label className="block font-medium mb-1">Customer type</label>
+              <select
+                value={editForm.customerType}
+                onChange={(e) => {
+                  const nextType = e.target.value === 'Wholesale' ? 'Wholesale' : 'Individual';
+                  setEditForm((prev) => ({
+                    ...prev,
+                    customerType: nextType,
+                    shopOwner: nextType === 'Wholesale' && !prev.shopOwner ? prev.fullName : prev.shopOwner,
+                    shopMobile: nextType === 'Wholesale' && !prev.shopMobile ? prev.mobile : prev.shopMobile,
+                    shopWhatsapp: nextType === 'Wholesale' && !prev.shopWhatsapp ? prev.whatsapp || prev.mobile : prev.shopWhatsapp,
+                    shopAddress: nextType === 'Wholesale' && !prev.shopAddress ? prev.presentAddress || prev.village : prev.shopAddress,
+                    shopCountry: nextType === 'Wholesale' && !prev.shopCountry ? prev.country || 'India' : prev.shopCountry,
+                    shopPinCode: nextType === 'Wholesale' && !prev.shopPinCode ? prev.pinCode : prev.shopPinCode,
+                  }));
+                }}
+                className="w-full h-9 px-3 border border-slate-300 dark:border-neutral-700 rounded bg-white dark:bg-[#070D1F]"
+              >
+                <option value="Individual">Individual</option>
+                <option value="Wholesale">Wholesale</option>
+              </select>
+            </div>
           </div>
+          {editForm.customerType === 'Wholesale' && (
+            <div className="rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50/50 dark:bg-amber-950/20 p-3 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-semibold text-amber-900 dark:text-amber-200">
+                  Linked Wholesale Shop
+                </div>
+                <span className="text-[11px] text-amber-800 dark:text-amber-300">
+                  {editForm.wholesaleShopCode
+                    ? `Linked: ${editForm.wholesaleShopCode} (approval managed in Master Settings)`
+                    : 'New shops start as Pending approval'}
+                </span>
+              </div>
+              {wholesaleShops.length > 0 && (
+                <div>
+                  <label className="block font-medium mb-1">Select Existing Shop (optional)</label>
+                  <select
+                    value={editForm.wholesaleShopId}
+                    onChange={(e) => {
+                      const chosen = wholesaleShops.find((s) => s.id === e.target.value);
+                      if (chosen) {
+                        setEditForm((prev) => ({
+                          ...prev,
+                          wholesaleShopId: chosen.id,
+                          wholesaleShopCode: chosen.shopCode || '',
+                          shopName: chosen.shopName || '',
+                          shopOwner: chosen.ownerName || prev.fullName,
+                          shopMobile: chosen.mobile || prev.mobile,
+                          shopWhatsapp: chosen.whatsapp || chosen.mobile || prev.mobile,
+                          shopAltMobile: chosen.altMobile || '',
+                          shopAddress: chosen.address || prev.presentAddress || prev.village,
+                          shopCountry: chosen.country || 'India',
+                          shopPinCode: chosen.pinCode || '',
+                          shopGstNumber: chosen.gstNumber || '',
+                          shopRemarks: chosen.remarks || '',
+                        }));
+                      } else {
+                        setEditForm((prev) => ({
+                          ...prev,
+                          wholesaleShopId: '',
+                          wholesaleShopCode: '',
+                        }));
+                      }
+                    }}
+                    className="w-full h-9 px-3 border border-slate-300 dark:border-neutral-700 rounded bg-white dark:bg-[#070D1F]"
+                  >
+                    <option value="">Create / link new shop below</option>
+                    {wholesaleShops.map((sh) => (
+                      <option key={sh.id} value={sh.id}>
+                        {sh.shopName} ({sh.shopCode}) — {sh.approvalStatus || 'Pending'}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-medium mb-1">Shop Name *</label>
+                  <input
+                    value={editForm.shopName}
+                    onChange={(e) => setEditForm((prev) => ({ ...prev, shopName: e.target.value }))}
+                    className="w-full h-9 px-3 border border-slate-300 dark:border-neutral-700 rounded bg-white dark:bg-[#070D1F]"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1">Owner Name *</label>
+                  <input
+                    value={editForm.shopOwner}
+                    onChange={(e) => setEditForm((prev) => ({ ...prev, shopOwner: e.target.value }))}
+                    className="w-full h-9 px-3 border border-slate-300 dark:border-neutral-700 rounded bg-white dark:bg-[#070D1F]"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1">Shop Mobile *</label>
+                  <input
+                    type="tel"
+                    inputMode="numeric"
+                    maxLength={10}
+                    value={editForm.shopMobile}
+                    onChange={(e) => {
+                      const res = sanitizeMobileInput(e.target.value);
+                      setEditForm((prev) => ({ ...prev, shopMobile: res.value }));
+                    }}
+                    className="w-full h-9 px-3 border border-slate-300 dark:border-neutral-700 rounded bg-white dark:bg-[#070D1F] font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1">Shop WhatsApp</label>
+                  <input
+                    type="tel"
+                    inputMode="numeric"
+                    maxLength={10}
+                    value={editForm.shopWhatsapp}
+                    onChange={(e) => {
+                      const res = sanitizeMobileInput(e.target.value);
+                      setEditForm((prev) => ({ ...prev, shopWhatsapp: res.value }));
+                    }}
+                    className="w-full h-9 px-3 border border-slate-300 dark:border-neutral-700 rounded bg-white dark:bg-[#070D1F] font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1">Alternate Mobile</label>
+                  <input
+                    type="tel"
+                    inputMode="numeric"
+                    maxLength={10}
+                    value={editForm.shopAltMobile}
+                    onChange={(e) => {
+                      const res = sanitizeMobileInput(e.target.value);
+                      setEditForm((prev) => ({ ...prev, shopAltMobile: res.value }));
+                    }}
+                    className="w-full h-9 px-3 border border-slate-300 dark:border-neutral-700 rounded bg-white dark:bg-[#070D1F] font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1">GST Number</label>
+                  <input
+                    value={editForm.shopGstNumber}
+                    onChange={(e) =>
+                      setEditForm((prev) => ({ ...prev, shopGstNumber: e.target.value.toUpperCase() }))
+                    }
+                    className="w-full h-9 px-3 border border-slate-300 dark:border-neutral-700 rounded bg-white dark:bg-[#070D1F] font-mono uppercase"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block font-medium mb-1">Shop Address *</label>
+                  <input
+                    value={editForm.shopAddress}
+                    onChange={(e) => setEditForm((prev) => ({ ...prev, shopAddress: e.target.value }))}
+                    className="w-full h-9 px-3 border border-slate-300 dark:border-neutral-700 rounded bg-white dark:bg-[#070D1F]"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1">Shop PIN Code</label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    value={editForm.shopPinCode}
+                    onChange={(e) => {
+                      const res = sanitizePinCodeInput(e.target.value);
+                      setEditForm((prev) => ({ ...prev, shopPinCode: res.value }));
+                    }}
+                    className="w-full h-9 px-3 border border-slate-300 dark:border-neutral-700 rounded bg-white dark:bg-[#070D1F] font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1">Shop Country</label>
+                  <input
+                    value={editForm.shopCountry}
+                    onChange={(e) => setEditForm((prev) => ({ ...prev, shopCountry: e.target.value }))}
+                    className="w-full h-9 px-3 border border-slate-300 dark:border-neutral-700 rounded bg-white dark:bg-[#070D1F]"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block font-medium mb-1">Remarks</label>
+                  <input
+                    value={editForm.shopRemarks}
+                    onChange={(e) => setEditForm((prev) => ({ ...prev, shopRemarks: e.target.value }))}
+                    className="w-full h-9 px-3 border border-slate-300 dark:border-neutral-700 rounded bg-white dark:bg-[#070D1F]"
+                  />
+                </div>
+              </div>
+            </div>
+          )}
           <div>
             <label className="block font-medium mb-1">Present Address</label>
             <input

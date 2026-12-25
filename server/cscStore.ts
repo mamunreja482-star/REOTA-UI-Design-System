@@ -709,6 +709,7 @@ export class CscStore {
   }
 
   public createWholesaleShop(input: {
+    customerId?: string;
     shopName: string;
     ownerName: string;
     mobile: string;
@@ -723,6 +724,7 @@ export class CscStore {
     registrationDate?: string;
     remarks?: string;
   }): WholesaleShop {
+    const customerId = input.customerId ? sanitizeText(input.customerId) : undefined;
     const shopName = sanitizeText(input.shopName || '');
     const ownerName = sanitizeText(input.ownerName || '');
     const mobile = sanitizeText(input.mobile || '');
@@ -744,9 +746,30 @@ export class CscStore {
       throw new Error('Shop custom rate per card must be >= 0.');
     }
     const now = new Date().toISOString();
+
+    // Prevent duplicate wholesale shops when repeat-saving for the same CRM customer
+    if (customerId) {
+      const existing = this.wholesaleShops.find((s) => s.customerId === customerId);
+      if (existing) {
+        existing.shopName = shopName;
+        existing.ownerName = ownerName;
+        existing.mobile = mobile;
+        existing.altMobile = sanitizeText(input.altMobile || '');
+        existing.whatsapp = sanitizeText(input.whatsapp || mobile);
+        existing.address = address;
+        existing.country = sanitizeText(input.country || 'India') || 'India';
+        existing.pinCode = pinCode || undefined;
+        existing.gstNumber = input.gstNumber ? sanitizeText(input.gstNumber).toUpperCase() : undefined;
+        existing.remarks = sanitizeText(input.remarks || existing.remarks || '');
+        existing.updatedAt = now;
+        return existing;
+      }
+    }
+
     const shop: WholesaleShop = {
       id: `WSHOP-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
       shopCode: this.nextShopCode(),
+      ...(customerId ? { customerId } : {}),
       shopName,
       ownerName,
       mobile,
@@ -757,7 +780,7 @@ export class CscStore {
       pinCode: pinCode || undefined,
       gstNumber: input.gstNumber ? sanitizeText(input.gstNumber).toUpperCase() : undefined,
       customRatePerCard: customRate,
-      approvalStatus: input.approvalStatus || 'Approved',
+      approvalStatus: input.approvalStatus || 'Pending',
       registrationDate: sanitizeText(input.registrationDate || now.slice(0, 10)),
       remarks: sanitizeText(input.remarks || ''),
       active: true,
@@ -773,6 +796,7 @@ export class CscStore {
     patch: Partial<
       Pick<
         WholesaleShop,
+        | 'customerId'
         | 'shopName'
         | 'ownerName'
         | 'mobile'
@@ -793,6 +817,9 @@ export class CscStore {
     const shop = this.wholesaleShops.find((s) => s.id === id);
     if (!shop) throw new Error('Wholesale shop not found.');
     const now = new Date().toISOString();
+    if (patch.customerId !== undefined) {
+      shop.customerId = patch.customerId ? sanitizeText(patch.customerId) : undefined;
+    }
     if (patch.shopName !== undefined) shop.shopName = sanitizeText(patch.shopName);
     if (patch.ownerName !== undefined) shop.ownerName = sanitizeText(patch.ownerName);
     if (patch.mobile !== undefined) shop.mobile = sanitizeText(patch.mobile);

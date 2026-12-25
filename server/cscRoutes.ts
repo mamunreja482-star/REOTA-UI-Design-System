@@ -770,10 +770,11 @@ export function registerCscRoutes(
       const body = { ...(req.body ?? {}) };
       if (!canEditRates(actor)) {
         delete body.customRatePerCard;
-        body.approvalStatus = 'Pending';
       }
+      // Registration must never auto-approve wholesale; approval is done in Master Settings
+      body.approvalStatus = 'Pending';
       const shop = cscStore.createWholesaleShop(body);
-      return ok(res, shop, 'Wholesale shop registered.', 201);
+      return ok(res, shop, 'Wholesale shop registered (Pending approval).', 201);
     } catch (err) {
       return fail(res, err instanceof Error ? err.message : 'Unable to register shop.', 422);
     }

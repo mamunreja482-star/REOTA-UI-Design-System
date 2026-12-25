@@ -418,6 +418,7 @@ export const cscApi = {
   },
 
   createWholesaleShop(payload: {
+    customerId?: string;
     shopName: string;
     ownerName: string;
     mobile: string;

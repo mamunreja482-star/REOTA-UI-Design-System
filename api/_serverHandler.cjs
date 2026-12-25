@@ -70585,6 +70585,9 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
             photoNicVerifiedAt: typeof b.photoNicVerifiedAt === "string" && b.photoNicVerifiedAt.trim() ? sanitizeText(String(b.photoNicVerifiedAt)).slice(0, 64) : rawPhotoUrl || b.photoNicVerified ? now : null,
             photoNicVerifiedBy: typeof b.photoNicVerifiedBy === "string" && b.photoNicVerifiedBy.trim() ? sanitizeText(String(b.photoNicVerifiedBy)).slice(0, 64) : rawPhotoUrl || b.photoNicVerified ? actor.userId : null,
             segment: resolvedSegment,
+            customerType: b.customerType === "Wholesale" ? "Wholesale" : "Individual",
+            ...b.customerType === "Wholesale" && typeof b.wholesaleShopId === "string" && b.wholesaleShopId.trim() ? { wholesaleShopId: sanitizeText(b.wholesaleShopId.trim()) } : {},
+            ...b.customerType === "Wholesale" && typeof b.wholesaleShopCode === "string" && b.wholesaleShopCode.trim() ? { wholesaleShopCode: sanitizeText(b.wholesaleShopCode.trim()).toUpperCase() } : {},
             crmTag: resolvedSegment === "VIP" ? "VIP" : "New",
             status: "Active",
             verificationStatus: consents.every((c) => c.category === "PROMOTIONAL_CONSENT" || c.granted) ? "Consent Verified" : "Unverified",
@@ -70963,6 +70966,21 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
       if (["Regular", "General", "VIP", "Individual", "Corporate", "Government"].includes(String(b.segment))) {
         customer.segment = b.segment;
         if (b.segment === "VIP") customer.crmTag = "VIP";
+      }
+      if (b.customerType === "Individual") {
+        customer.customerType = "Individual";
+        delete customer.wholesaleShopId;
+        delete customer.wholesaleShopCode;
+      } else if (b.customerType === "Wholesale") {
+        customer.customerType = "Wholesale";
+        if (typeof b.wholesaleShopId === "string") {
+          const cleanShopId = sanitizeText(b.wholesaleShopId.trim());
+          customer.wholesaleShopId = cleanShopId || void 0;
+        }
+        if (typeof b.wholesaleShopCode === "string") {
+          const cleanShopCode = sanitizeText(b.wholesaleShopCode.trim()).toUpperCase();
+          customer.wholesaleShopCode = cleanShopCode || void 0;
+        }
       }
       if (typeof b.crmTag === "string") customer.crmTag = b.crmTag;
       if (["Active", "Inactive", "Blocked"].includes(String(b.status)) && b.status !== customer.status) {
@@ -85965,6 +85983,7 @@ var CscStore = class _CscStore {
     return slab;
   }
   createWholesaleShop(input) {
+    const customerId = input.customerId ? sanitizeText(input.customerId) : void 0;
     const shopName = sanitizeText(input.shopName || "");
     const ownerName = sanitizeText(input.ownerName || "");
     const mobile = sanitizeText(input.mobile || "");
@@ -85981,9 +86000,27 @@ var CscStore = class _CscStore {
       throw new Error("Shop custom rate per card must be >= 0.");
     }
     const now = (/* @__PURE__ */ new Date()).toISOString();
+    if (customerId) {
+      const existing = this.wholesaleShops.find((s2) => s2.customerId === customerId);
+      if (existing) {
+        existing.shopName = shopName;
+        existing.ownerName = ownerName;
+        existing.mobile = mobile;
+        existing.altMobile = sanitizeText(input.altMobile || "");
+        existing.whatsapp = sanitizeText(input.whatsapp || mobile);
+        existing.address = address;
+        existing.country = sanitizeText(input.country || "India") || "India";
+        existing.pinCode = pinCode || void 0;
+        existing.gstNumber = input.gstNumber ? sanitizeText(input.gstNumber).toUpperCase() : void 0;
+        existing.remarks = sanitizeText(input.remarks || existing.remarks || "");
+        existing.updatedAt = now;
+        return existing;
+      }
+    }
     const shop = {
       id: `WSHOP-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
       shopCode: this.nextShopCode(),
+      ...customerId ? { customerId } : {},
       shopName,
       ownerName,
       mobile,
@@ -85994,7 +86031,7 @@ var CscStore = class _CscStore {
       pinCode: pinCode || void 0,
       gstNumber: input.gstNumber ? sanitizeText(input.gstNumber).toUpperCase() : void 0,
       customRatePerCard: customRate,
-      approvalStatus: input.approvalStatus || "Approved",
+      approvalStatus: input.approvalStatus || "Pending",
       registrationDate: sanitizeText(input.registrationDate || now.slice(0, 10)),
       remarks: sanitizeText(input.remarks || ""),
       active: true,
@@ -86008,6 +86045,9 @@ var CscStore = class _CscStore {
     const shop = this.wholesaleShops.find((s2) => s2.id === id);
     if (!shop) throw new Error("Wholesale shop not found.");
     const now = (/* @__PURE__ */ new Date()).toISOString();
+    if (patch.customerId !== void 0) {
+      shop.customerId = patch.customerId ? sanitizeText(patch.customerId) : void 0;
+    }
     if (patch.shopName !== void 0) shop.shopName = sanitizeText(patch.shopName);
     if (patch.ownerName !== void 0) shop.ownerName = sanitizeText(patch.ownerName);
     if (patch.mobile !== void 0) shop.mobile = sanitizeText(patch.mobile);
@@ -117486,10 +117526,10 @@ function registerCscRoutes(app, securityStore, cscStore, requireAuth, persistSec
       const body = { ...req.body ?? {} };
       if (!canEditRates(actor)) {
         delete body.customRatePerCard;
-        body.approvalStatus = "Pending";
       }
+      body.approvalStatus = "Pending";
       const shop = cscStore.createWholesaleShop(body);
-      return ok8(res, shop, "Wholesale shop registered.", 201);
+      return ok8(res, shop, "Wholesale shop registered (Pending approval).", 201);
     } catch (err) {
       return fail8(res, err instanceof Error ? err.message : "Unable to register shop.", 422);
     }

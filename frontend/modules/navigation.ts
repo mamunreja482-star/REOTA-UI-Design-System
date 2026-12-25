@@ -594,6 +594,12 @@ export const SIDEBAR_SUBMENUS: Partial<Record<PageKey, NavSubItemConfig[]>> = {
       liveCountKey: 'pendingReassignments',
     },
     {
+      key: 'pvc_orders',
+      label: 'PVC Orders',
+      action: 'tab',
+      tabValue: 'pvc_orders',
+    },
+    {
       key: 'ref_config',
       label: 'Reference Fields Config',
       action: 'tab',

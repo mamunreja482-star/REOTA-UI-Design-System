@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { History, IndianRupee, Lock, Plus, RefreshCw, Sliders } from 'lucide-react';
-import { PvcRateHistoryEntry, PvcRateSlab, WholesaleShop } from '../../../shared/cscTypes';
+import { History, IndianRupee, Layers, Lock, Plus, RefreshCw, Sliders } from 'lucide-react';
+import { PvcCardType, PvcRateHistoryEntry, PvcRateSlab, WholesaleShop } from '../../../shared/cscTypes';
 import { Button } from '../../components/Button';
 import { UserProfile } from '../../modules/types';
 import { cscApi } from '../../services/cscApi';
@@ -20,12 +20,14 @@ import { formatDateTimeIST, formatIndianMobile, formatINR } from '../../services
 export interface PvcSlabsAndWholesalePanelProps {
   currentUser: UserProfile;
   isAdmin: boolean;
+  initialSubTab?: 'slabs' | 'wholesale-control' | 'cards';
   onShowToast: (type: 'success' | 'error' | 'info', title: string, description?: string) => void;
 }
 
 export const PvcSlabsAndWholesalePanel: React.FC<PvcSlabsAndWholesalePanelProps> = ({
   currentUser,
   isAdmin,
+  initialSubTab,
   onShowToast,
 }) => {
   const canEditSlabs = isAdmin || Boolean(currentUser.permissions?.['csc.rateEdit']);
@@ -33,8 +35,19 @@ export const PvcSlabsAndWholesalePanel: React.FC<PvcSlabsAndWholesalePanelProps>
   const onShowToastRef = useRef(onShowToast);
   onShowToastRef.current = onShowToast;
 
-  const [subTab, setSubTab] = useState<'slabs' | 'wholesale-control'>('slabs');
+  const [subTab, setSubTab] = useState<'slabs' | 'wholesale-control' | 'cards'>(
+    initialSubTab || 'slabs'
+  );
+  useEffect(() => {
+    if (initialSubTab) {
+      setSubTab(initialSubTab);
+    }
+  }, [initialSubTab]);
   const [loading, setLoading] = useState(true);
+  const [cardTypes, setCardTypes] = useState<PvcCardType[]>([]);
+  const [newCardName, setNewCardName] = useState('');
+  const [newCardDesc, setNewCardDesc] = useState('');
+  const [savingCardType, setSavingCardType] = useState(false);
 
   const [baseSlabs, setBaseSlabs] = useState<PvcRateSlab[]>([]);
   const [cloudSlabs, setCloudSlabs] = useState<PvcRateSlab[]>([]);
@@ -103,14 +116,16 @@ export const PvcSlabsAndWholesalePanel: React.FC<PvcSlabsAndWholesalePanelProps>
   const loadAll = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
     try {
-      const [slRes, shRes, histRes] = await Promise.all([
+      const [slRes, shRes, histRes, ctRes] = await Promise.all([
         cscApi.getPvcSlabs(),
         cscApi.getWholesaleShops(),
         cscApi.getPvcRateHistory().catch(() => ({ data: [] as PvcRateHistoryEntry[] })),
+        cscApi.getPvcCardTypes().catch(() => ({ data: [] as PvcCardType[] })),
       ]);
       setBaseSlabs(slRes.data || []);
       setBaseShops(shRes.data || []);
       setBaseRateHistory(histRes.data || []);
+      setCardTypes(ctRes.data || []);
     } catch (err) {
       if (!silent) {
         onShowToastRef.current(
@@ -373,6 +388,18 @@ export const PvcSlabsAndWholesalePanel: React.FC<PvcSlabsAndWholesalePanelProps>
             >
               <History className="h-3.5 w-3.5" />
               <span>Wholesale Control ({shops.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubTab('cards')}
+              className={`px-3 h-8 text-xs font-medium inline-flex items-center gap-1.5 border-l border-slate-200 dark:border-neutral-700 cursor-pointer ${
+                subTab === 'cards'
+                  ? 'bg-[#0B132B] text-white dark:bg-[#0D2A6C]'
+                  : 'text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800'
+              }`}
+            >
+              <Layers className="h-3.5 w-3.5" />
+              <span>Cards ({cardTypes.length})</span>
             </button>
           </div>
           <Button
@@ -816,6 +843,112 @@ export const PvcSlabsAndWholesalePanel: React.FC<PvcSlabsAndWholesalePanelProps>
                 </tbody>
               </table>
             </div>
+          </div>
+        </div>
+      )}
+
+      {subTab === 'cards' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          {isAdmin && (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!newCardName.trim()) return;
+                setSavingCardType(true);
+                try {
+                  await cscApi.createPvcCardType({
+                    name: newCardName.trim(),
+                    description: newCardDesc.trim(),
+                  });
+                  onShowToast('success', 'Card Type Added');
+                  setNewCardName('');
+                  setNewCardDesc('');
+                  await loadAll(true);
+                } catch (err) {
+                  onShowToast('error', 'Failed', extractFriendlyErrorMessage(err));
+                } finally {
+                  setSavingCardType(false);
+                }
+              }}
+              className="lg:col-span-4 bg-white dark:bg-[#0B132B]/90 border border-slate-200 dark:border-slate-800 rounded-lg p-4 space-y-3 text-xs"
+            >
+              <h4 className="text-sm font-semibold text-[#0B132B] dark:text-white">
+                Add Custom PVC Card Type
+              </h4>
+              <input
+                type="text"
+                required
+                value={newCardName}
+                onChange={(e) => setNewCardName(e.target.value)}
+                placeholder="Card type name..."
+                className="w-full h-9 px-2.5 bg-white dark:bg-[#070D1F] border border-slate-200 dark:border-neutral-700 rounded"
+              />
+              <input
+                type="text"
+                value={newCardDesc}
+                onChange={(e) => setNewCardDesc(e.target.value)}
+                placeholder="Description..."
+                className="w-full h-9 px-2.5 bg-white dark:bg-[#070D1F] border border-slate-200 dark:border-neutral-700 rounded"
+              />
+              <Button type="submit" variant="primary" size="sm" loading={savingCardType} className="w-full">
+                Add Card Type
+              </Button>
+            </form>
+          )}
+          <div
+            className={`${
+              isAdmin ? 'lg:col-span-8' : 'lg:col-span-12'
+            } bg-white dark:bg-[#0B132B]/90 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden`}
+          >
+            <table className="w-full text-left text-xs">
+              <thead className="bg-[#F4F6FA] dark:bg-[#070D1F] border-b border-slate-200 dark:border-slate-800 text-neutral-500">
+                <tr>
+                  <th className="px-4 py-2.5">Code</th>
+                  <th className="px-4 py-2.5">Card Name</th>
+                  <th className="px-4 py-2.5">Description</th>
+                  <th className="px-4 py-2.5 text-right">Status</th>
+                  {isAdmin && <th className="px-4 py-2.5 text-right">Toggle</th>}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800">
+                {cardTypes.map((ct) => (
+                  <tr key={ct.id}>
+                    <td className="px-4 py-2.5 font-mono text-neutral-500">{ct.code}</td>
+                    <td className="px-4 py-2.5 font-medium text-[#0B132B] dark:text-white">{ct.name}</td>
+                    <td className="px-4 py-2.5 text-neutral-500">{ct.description}</td>
+                    <td className="px-4 py-2.5 text-right font-mono">
+                      {ct.active ? 'ACTIVE' : 'INACTIVE'}
+                    </td>
+                    {isAdmin && (
+                      <td className="px-4 py-2.5 text-right">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={async () => {
+                            try {
+                              await cscApi.updatePvcCardType(ct.id, { active: !ct.active });
+                              onShowToast('success', 'Card Type Updated', `${ct.name} → ${!ct.active ? 'ACTIVE' : 'INACTIVE'}`);
+                              await loadAll(true);
+                            } catch (err) {
+                              onShowToast('error', 'Update Failed', extractFriendlyErrorMessage(err));
+                            }
+                          }}
+                        >
+                          {ct.active ? 'Deactivate' : 'Activate'}
+                        </Button>
+                      </td>
+                    )}
+                  </tr>
+                ))}
+                {cardTypes.length === 0 && (
+                  <tr>
+                    <td colSpan={isAdmin ? 5 : 4} className="px-4 py-8 text-center text-neutral-500">
+                      No PVC card types loaded yet.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
           </div>
         </div>
       )}

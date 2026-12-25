@@ -20,6 +20,7 @@ import {
   deleteApplicationFromFirestore,
   subscribeApplicationsFromFirestore,
 } from '../../services/erpFirestore';
+import { PvcOrdersPanel } from '../../components/pvc/PvcOrdersPanel';
 
 interface ApplicationsWorkspacePageProps {
   currentUser: UserProfile;
@@ -69,7 +70,7 @@ export const ApplicationsWorkspacePage: React.FC<ApplicationsWorkspacePageProps>
   onOpenCustomerProfile,
   onShowToast,
 }) => {
-  const [scope, setScope] = useState<'all' | 'mine' | 'unassigned' | 'pending_docs' | 'overdue' | 'reassignments' | 'ref_config'>(
+  const [scope, setScope] = useState<'all' | 'mine' | 'unassigned' | 'pending_docs' | 'overdue' | 'reassignments' | 'pvc_orders' | 'ref_config'>(
     (initialScope as 'all') || 'all'
   );
   const [query, setQuery] = useState('');
@@ -141,7 +142,7 @@ export const ApplicationsWorkspacePage: React.FC<ApplicationsWorkspacePageProps>
   useEffect(() => {
     if (!initialScope) return;
     if (
-      ['all', 'mine', 'unassigned', 'pending_docs', 'overdue', 'reassignments'].includes(initialScope) ||
+      ['all', 'mine', 'unassigned', 'pending_docs', 'overdue', 'reassignments', 'pvc_orders'].includes(initialScope) ||
       (initialScope === 'ref_config' && currentUser.role === 'ADMIN')
     ) {
       setScope(initialScope as typeof scope);
@@ -492,17 +493,58 @@ export const ApplicationsWorkspacePage: React.FC<ApplicationsWorkspacePageProps>
           Applications Management Hub
         </h2>
 
-        <Button
-          size="sm"
-          variant="primary"
-          onClick={() => setWizardOpen(true)}
-          icon={<Plus className="h-3.5 w-3.5" />}
-        >
-          New Application
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-md border border-slate-200 dark:border-neutral-700 overflow-hidden bg-[#F4F6FA] dark:bg-[#070D1F]">
+            <button
+              type="button"
+              onClick={() => {
+                setScope('all');
+                onScopeChange?.('all');
+              }}
+              className={`px-3 h-8 text-xs font-medium cursor-pointer ${
+                scope !== 'pvc_orders'
+                  ? 'bg-[#0B132B] text-white dark:bg-[#0D2A6C]'
+                  : 'text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800'
+              }`}
+            >
+              Applications
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setScope('pvc_orders');
+                onScopeChange?.('pvc_orders');
+              }}
+              className={`px-3 h-8 text-xs font-medium border-l border-slate-200 dark:border-neutral-700 cursor-pointer ${
+                scope === 'pvc_orders'
+                  ? 'bg-[#0B132B] text-white dark:bg-[#0D2A6C]'
+                  : 'text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800'
+              }`}
+            >
+              PVC Orders
+            </button>
+          </div>
+          <Button
+            size="sm"
+            variant="primary"
+            onClick={() => setWizardOpen(true)}
+            icon={<Plus className="h-3.5 w-3.5" />}
+          >
+            New Application
+          </Button>
+        </div>
       </div>
 
-      {scope === 'reassignments' ? (
+      {scope === 'pvc_orders' ? (
+        <PvcOrdersPanel
+          currentUser={currentUser}
+          onOpenParentApplication={(appNo) => {
+            setSelectedAppTab('overview');
+            setSelectedAppNo(appNo);
+          }}
+          onShowToast={onShowToast}
+        />
+      ) : scope === 'reassignments' ? (
         <div className="bg-white dark:bg-[#0B132B]/90 border border-slate-200 dark:border-slate-800 rounded-lg divide-y divide-neutral-100 dark:divide-neutral-800 text-xs">
           {reassignments.length === 0 ? (
             <div className="p-6 text-neutral-500">No reassignment requests recorded.</div>

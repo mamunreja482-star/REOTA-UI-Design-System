@@ -281,9 +281,6 @@ const CscServicesAndRatesPage = lazy(() =>
     default: m.CscServicesAndRatesPage,
   }))
 );
-const PvcPrintingPage = lazy(() =>
-  import('./pages/csc/PvcPrintingPage').then((m) => ({ default: m.PvcPrintingPage }))
-);
 const CscOrdersPage = lazy(() =>
   import('./pages/csc/CscOrdersPage').then((m) => ({ default: m.CscOrdersPage }))
 );
@@ -453,6 +450,48 @@ function resolveSystemRouteFromLocation(): SystemRouteMatch | null {
       return { page: 'feedback' };
     }
 
+    const isLegacyPvcPath =
+      pathname === '/csc/pvc' ||
+      pathname.startsWith('/csc/pvc/') ||
+      pathname === '/operations/pvc' ||
+      pathname.startsWith('/operations/pvc/') ||
+      pathname === '/pvc' ||
+      pathname.startsWith('/pvc/') ||
+      pathname === '/pvc-printing' ||
+      pathname.startsWith('/pvc-printing/') ||
+      pageParam === 'csc-pvc' ||
+      pageParam === 'pvc';
+
+    if (isLegacyPvcPath) {
+      const pathTail = pathname.split('/').filter(Boolean).pop() || '';
+      const rawPvcTab =
+        requestedSub ||
+        (pathTail && !['pvc', 'pvc-printing', 'csc', 'operations'].includes(pathTail) ? pathTail : 'orders');
+      if (rawPvcTab === 'shops' || rawPvcTab === 'wholesale-shops') {
+        return { page: 'customers', submenuKey: 'wholesale-shops', redirectTo: '/customers?tab=wholesale-shops' };
+      }
+      if (rawPvcTab === 'profiles' || rawPvcTab === 'ledger' || rawPvcTab === 'pvc-ledger') {
+        return { page: 'transactions', submenuKey: 'pvc-ledger', redirectTo: '/transactions?tab=pvc-ledger' };
+      }
+      if (rawPvcTab === 'reports' || rawPvcTab === 'pvc-reports') {
+        return { page: 'reports', submenuKey: 'PVC_CARDS', redirectTo: '/reports?module=pvc-cards' };
+      }
+      if (rawPvcTab === 'slabs' || rawPvcTab === 'pvc-slabs') {
+        return { page: 'master-settings', submenuKey: 'pvc-slabs', redirectTo: '/master-settings?tab=pvc-slabs' };
+      }
+      if (rawPvcTab === 'wholesale-rates' || rawPvcTab === 'wholesale-control' || rawPvcTab === 'pvc-wholesale-control') {
+        return {
+          page: 'master-settings',
+          submenuKey: 'pvc-wholesale-control',
+          redirectTo: '/master-settings?tab=pvc-wholesale-control',
+        };
+      }
+      if (rawPvcTab === 'cards' || rawPvcTab === 'card-types' || rawPvcTab === 'pvc-cards') {
+        return { page: 'master-settings', submenuKey: 'pvc-cards', redirectTo: '/master-settings?tab=pvc-cards' };
+      }
+      return { page: 'applications', submenuKey: 'pvc_orders', redirectTo: '/applications?tab=pvc_orders' };
+    }
+
     if (pathname === '/operations/lpg' || pathname.startsWith('/operations/lpg/') || pathname === '/lpg') {
       const pathTail = pathname.split('/').filter(Boolean).pop() || '';
       const rawTab =
@@ -525,15 +564,37 @@ function resolveSystemRouteFromLocation(): SystemRouteMatch | null {
       const aiFlag = (params.get('ai') || '').trim().toLowerCase();
       return {
         page: 'customers',
-        submenuKey: aiFlag === '1' || aiFlag === 'true' ? 'ai' : undefined,
+        submenuKey:
+          aiFlag === '1' || aiFlag === 'true'
+            ? 'ai'
+            : requestedSub === 'wholesale-shops' || requestedSub === 'shops'
+              ? 'wholesale-shops'
+              : undefined,
       };
+    }
+
+    if (pathname === '/applications' && requestedSub === 'pvc_orders') {
+      return { page: 'applications', submenuKey: 'pvc_orders' };
+    }
+
+    if (pathname === '/transactions' && (requestedSub === 'pvc-ledger' || requestedSub === 'ledger')) {
+      return { page: 'transactions', submenuKey: 'pvc-ledger' };
+    }
+
+    if (pathname === '/master-settings' && requestedSub.startsWith('pvc-')) {
+      return { page: 'master-settings', submenuKey: requestedSub };
     }
 
     if (pathname === '/reports') {
       const mod = (params.get('module') || '').trim().toLowerCase();
       return {
         page: 'reports',
-        submenuKey: mod === 'feedback' || mod === 'rewards' || mod === 'feedback-rewards' ? 'FEEDBACK_REWARDS' : undefined,
+        submenuKey:
+          mod === 'feedback' || mod === 'rewards' || mod === 'feedback-rewards'
+            ? 'FEEDBACK_REWARDS'
+            : mod === 'pvc' || mod === 'pvc-cards' || mod === 'pvc_cards'
+              ? 'PVC_CARDS'
+              : undefined,
       };
     }
     if (pathname === '/settings/notices' || pageParam === 'manage-notices') {
@@ -700,7 +761,13 @@ export function MunComputerApp() {
     startWizard?: boolean;
     scopeSeq?: number;
     wizardSeq?: number;
-  }>({});
+  }>(() => {
+    const sysRoute = initialBootstrap.initialSystemRoute;
+    if (sysRoute?.page === 'applications' && sysRoute.submenuKey) {
+      return { scope: sysRoute.submenuKey, scopeSeq: 1 };
+    }
+    return {};
+  });
   const [pageSubmenuState, setPageSubmenuState] = useState<
     Partial<Record<PageKey, { key: string; seq: number }>>
   >(() => {
@@ -720,6 +787,13 @@ export function MunComputerApp() {
         window.history.replaceState({}, '', sysRoute.redirectTo);
       }
       setActivePage(sysRoute.page);
+      if (sysRoute.page === 'applications' && sysRoute.submenuKey) {
+        setAppLaunchContext((prev) => ({
+          ...prev,
+          scope: sysRoute.submenuKey,
+          scopeSeq: (prev.scopeSeq ?? 0) + 1,
+        }));
+      }
       if (sysRoute.submenuKey) {
         setPageSubmenuState((prev) => ({
           ...prev,
@@ -2596,6 +2670,7 @@ export function MunComputerApp() {
           <CustomersCrmPage
             currentUser={user}
             initialCustomerId={pendingCustomerProfileId}
+            initialTab={pageSubmenuState.customers?.key === 'wholesale-shops' ? 'wholesale-shops' : 'customers'}
             initialAiOpen={pageSubmenuState.customers?.key === 'ai'}
             initialAiSeq={pageSubmenuState.customers?.seq}
             onConsumeInitialCustomer={handleConsumeInitialCustomer}
@@ -2698,6 +2773,7 @@ export function MunComputerApp() {
           <FinancialLedgerPage
             currentUser={user}
             mode={activePage}
+            initialSection={pageSubmenuState.transactions?.key === 'pvc-ledger' ? 'pvc-ledger' : 'default'}
             dailyCashClosings={dailyCashClosings}
             onNavigate={handleNavigate}
             onOpenApplicationBill={handleOpenApplicationBill}
@@ -3005,7 +3081,21 @@ export function MunComputerApp() {
           />
         );
       case 'csc-pvc':
-        return <PvcPrintingPage currentUser={user} onShowToast={showToast} />;
+        return (
+          <ApplicationsWorkspacePage
+            currentUser={user}
+            initialScope="pvc_orders"
+            onScopeChange={(scope) => {
+              setAppLaunchContext((prev) => ({ ...prev, scope }));
+              setSubmenuForPage('applications', scope);
+              setActivePage('applications');
+            }}
+            onPendingReassignmentsChange={setPendingReassignmentsCount}
+            onConsumeWizardLaunch={handleConsumeWizardLaunch}
+            onOpenCustomerProfile={handleOpenCustomerProfile}
+            onShowToast={showToast}
+          />
+        );
       case 'csc-grievances':
         return <GrievanceRtiPage currentUser={user} onShowToast={showToast} />;
       case 'csc-schemes':

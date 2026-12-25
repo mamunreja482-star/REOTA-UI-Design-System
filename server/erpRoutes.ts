@@ -2622,6 +2622,17 @@ export function registerErpRoutes(
                 ? actor.userId
                 : null,
             segment: resolvedSegment,
+            customerType: b.customerType === 'Wholesale' ? 'Wholesale' : 'Individual',
+            ...(b.customerType === 'Wholesale' &&
+            typeof b.wholesaleShopId === 'string' &&
+            b.wholesaleShopId.trim()
+              ? { wholesaleShopId: sanitizeText(b.wholesaleShopId.trim()) }
+              : {}),
+            ...(b.customerType === 'Wholesale' &&
+            typeof b.wholesaleShopCode === 'string' &&
+            b.wholesaleShopCode.trim()
+              ? { wholesaleShopCode: sanitizeText(b.wholesaleShopCode.trim()).toUpperCase() }
+              : {}),
             crmTag: resolvedSegment === 'VIP' ? 'VIP' : 'New',
             status: 'Active',
             verificationStatus: consents.every((c) => c.category === 'PROMOTIONAL_CONSENT' || c.granted)
@@ -3068,6 +3079,21 @@ export function registerErpRoutes(
       if (['Regular', 'General', 'VIP', 'Individual', 'Corporate', 'Government'].includes(String(b.segment))) {
         customer.segment = b.segment;
         if (b.segment === 'VIP') customer.crmTag = 'VIP';
+      }
+      if (b.customerType === 'Individual') {
+        customer.customerType = 'Individual';
+        delete customer.wholesaleShopId;
+        delete customer.wholesaleShopCode;
+      } else if (b.customerType === 'Wholesale') {
+        customer.customerType = 'Wholesale';
+        if (typeof b.wholesaleShopId === 'string') {
+          const cleanShopId = sanitizeText(b.wholesaleShopId.trim());
+          customer.wholesaleShopId = cleanShopId || undefined;
+        }
+        if (typeof b.wholesaleShopCode === 'string') {
+          const cleanShopCode = sanitizeText(b.wholesaleShopCode.trim()).toUpperCase();
+          customer.wholesaleShopCode = cleanShopCode || undefined;
+        }
       }
       if (typeof b.crmTag === 'string') customer.crmTag = b.crmTag;
 

@@ -205,6 +205,7 @@ export interface PvcRateSlab {
 export interface WholesaleShop {
   id: string;
   shopCode: string;
+  customerId?: string;
   shopName: string;
   ownerName: string;
   mobile: string;
