@@ -677,11 +677,15 @@ export const SELF_HEAL_LOG_SECTIONS: ReadonlySet<string> = new Set([
   'activities',
   'paymentAuditLogs',
   'reminderEvents',
+  'recoveryFollowUps',
+  'customerPromises',
 ]);
 
 const LOG_SECTION_ID_FIELD: Record<string, string> = {
   paymentAuditLogs: 'auditId',
   reminderEvents: 'reminderId',
+  recoveryFollowUps: 'followUpId',
+  customerPromises: 'promiseId',
 };
 
 function healArrayItems(key: string, items: unknown[]): unknown[] {
@@ -1366,6 +1370,8 @@ function setObservedAuxManifestMeta(
 const AUX_COMPANION_PREFIX_BY_SECTION: Readonly<Record<string, string>> = {
   reminderEvents: 'reminderEvent:',
   paymentAuditLogs: 'paymentAuditLog:',
+  recoveryFollowUps: 'recoveryFollowUp:',
+  customerPromises: 'customerPromise:',
 };
 
 export function extractAuxSectionKeyFromShardOp(op: PendingDocOp): string | null {

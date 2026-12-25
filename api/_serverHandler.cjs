@@ -49891,11 +49891,15 @@ var SELF_HEAL_TOMBSTONE_SECTIONS = /* @__PURE__ */ new Set([
 var SELF_HEAL_LOG_SECTIONS = /* @__PURE__ */ new Set([
   "activities",
   "paymentAuditLogs",
-  "reminderEvents"
+  "reminderEvents",
+  "recoveryFollowUps",
+  "customerPromises"
 ]);
 var LOG_SECTION_ID_FIELD = {
   paymentAuditLogs: "auditId",
-  reminderEvents: "reminderId"
+  reminderEvents: "reminderId",
+  recoveryFollowUps: "followUpId",
+  customerPromises: "promiseId"
 };
 function healArrayItems(key, items) {
   if (SELF_HEAL_TOMBSTONE_SECTIONS.has(key)) {
@@ -50110,6 +50114,8 @@ var committedCscCustomerIds = /* @__PURE__ */ new WeakMap();
 var quarantinedCustomerDocs = /* @__PURE__ */ new WeakMap();
 var quarantinedDocIdsByAnchor = /* @__PURE__ */ new WeakMap();
 var quarantinedShardedSections = /* @__PURE__ */ new WeakMap();
+var rawAuxManifestShardRefsByAnchor = /* @__PURE__ */ new WeakMap();
+var observedAuxManifestVersionByAnchor = /* @__PURE__ */ new WeakMap();
 var lastMultiBatchFailures = /* @__PURE__ */ new WeakMap();
 var tombstoneDeletedAtByAnchor = /* @__PURE__ */ new WeakMap();
 var deletedServiceCodeByAnchor = /* @__PURE__ */ new WeakMap();
@@ -50315,6 +50321,352 @@ function clearQuarantinedShardedSections(anchor, opts) {
     (rec) => opts.manifestId && rec.manifestId !== opts.manifestId || !opts.sectionKeys.has(rec.sectionKey)
   ) : [];
   setQuarantinedShardedSections(anchor, next);
+}
+function getRawAuxManifestShardRefs(anchor) {
+  const key = resolveCacheAnchor(anchor);
+  const refs = rawAuxManifestShardRefsByAnchor.get(anchor) ?? rawAuxManifestShardRefsByAnchor.get(key);
+  return refs ? structuredClone(refs) : {};
+}
+function setRawAuxManifestShardRefs(anchor, refs) {
+  const key = resolveCacheAnchor(anchor);
+  const cloned = structuredClone(refs);
+  rawAuxManifestShardRefsByAnchor.set(anchor, cloned);
+  if (key !== anchor) rawAuxManifestShardRefsByAnchor.set(key, cloned);
+}
+function getObservedAuxManifestMeta(anchor) {
+  const key = resolveCacheAnchor(anchor);
+  return observedAuxManifestVersionByAnchor.get(anchor) ?? observedAuxManifestVersionByAnchor.get(key) ?? {
+    version: 0,
+    updatedAt: null,
+    existed: false
+  };
+}
+function setObservedAuxManifestMeta(anchor, meta) {
+  const key = resolveCacheAnchor(anchor);
+  observedAuxManifestVersionByAnchor.set(anchor, { ...meta });
+  if (key !== anchor) observedAuxManifestVersionByAnchor.set(key, { ...meta });
+}
+var AUX_COMPANION_PREFIX_BY_SECTION = {
+  reminderEvents: "reminderEvent:",
+  paymentAuditLogs: "paymentAuditLog:",
+  recoveryFollowUps: "recoveryFollowUp:",
+  customerPromises: "customerPromise:"
+};
+function extractAuxSectionKeyFromShardOp(op) {
+  if (op.collection !== "masterSettingsShards") return null;
+  const cleanId = sanitizeKey(op.id);
+  if (cleanId.startsWith("erpWorkflowAux__")) {
+    const parts = cleanId.split("__");
+    if (parts[1]) return parts[1];
+  }
+  const dataSection = op.data?.sectionKey;
+  if (typeof dataSection === "string" && dataSection.trim()) {
+    return dataSection.trim();
+  }
+  return null;
+}
+function isQuarantinedAuxCompanionDocOp(op, quarantinedSections) {
+  if (op.collection !== "masterSettings") return false;
+  const cleanId = sanitizeKey(op.id);
+  for (const [sectionKey, prefix] of Object.entries(AUX_COMPANION_PREFIX_BY_SECTION)) {
+    if (quarantinedSections.has(sectionKey) && cleanId.startsWith(prefix)) {
+      return true;
+    }
+  }
+  return false;
+}
+function isErpAuxSectionQuarantined(anchor, sectionKey) {
+  if (!anchor) return false;
+  return getQuarantinedShardedSections(anchor).some(
+    (q) => q.manifestId === "erpWorkflowAux" && q.sectionKey === sectionKey
+  );
+}
+function applyErpWorkflowAuxQuarantineGuard(anchor, ops, quarantinedOverride) {
+  const quarantinedSections = quarantinedOverride ? new Set(quarantinedOverride) : new Set(
+    getQuarantinedShardedSections(anchor).filter((q) => q.manifestId === "erpWorkflowAux").map((q) => q.sectionKey)
+  );
+  const skippedOpKeys = /* @__PURE__ */ new Set();
+  if (quarantinedSections.size === 0) {
+    return { filteredOps: ops, skippedOpKeys, quarantinedSections };
+  }
+  const anchorKey = resolveCacheAnchor(anchor);
+  const hasCapturedRawRefs = rawAuxManifestShardRefsByAnchor.has(anchor) || rawAuxManifestShardRefsByAnchor.has(anchorKey);
+  const rawRefs = getRawAuxManifestShardRefs(anchor);
+  const filteredOps = [];
+  for (const op of ops) {
+    const cleanId = sanitizeKey(op.id);
+    const shardSection = extractAuxSectionKeyFromShardOp(op);
+    if (shardSection && quarantinedSections.has(shardSection)) {
+      skippedOpKeys.add(makeDocKey(op.collection, cleanId));
+      continue;
+    }
+    if (isQuarantinedAuxCompanionDocOp(op, quarantinedSections)) {
+      skippedOpKeys.add(makeDocKey(op.collection, cleanId));
+      continue;
+    }
+    if (op.collection === "masterSettings" && cleanId === "erpWorkflowAux" && !op.delete && op.data) {
+      const nextData = structuredClone(op.data);
+      const nextRefs = nextData.shardRefs && typeof nextData.shardRefs === "object" ? nextData.shardRefs : {};
+      if (hasCapturedRawRefs) {
+        for (const qKey of quarantinedSections) {
+          if (Object.prototype.hasOwnProperty.call(rawRefs, qKey)) {
+            nextRefs[qKey] = structuredClone(rawRefs[qKey]);
+          } else {
+            delete nextRefs[qKey];
+          }
+        }
+      }
+      nextData.shardRefs = nextRefs;
+      filteredOps.push({ ...op, data: nextData });
+      continue;
+    }
+    filteredOps.push(op);
+  }
+  return { filteredOps, skippedOpKeys, quarantinedSections };
+}
+function validateAuxManifestShardCountsBeforeWrite(manifestOp, shardOps, quarantinedSections) {
+  const shardRefs = manifestOp.data?.shardRefs ?? {};
+  const writtenShardsById = /* @__PURE__ */ new Map();
+  for (const op of shardOps) {
+    if (!op.delete && op.collection === "masterSettingsShards") {
+      writtenShardsById.set(sanitizeKey(op.id), op);
+    }
+  }
+  for (const [sectionKey, ref] of Object.entries(shardRefs)) {
+    if (quarantinedSections.has(sectionKey)) continue;
+    if (ref?.type !== "array" || typeof ref.count !== "number" || !Array.isArray(ref.shardIds)) {
+      continue;
+    }
+    const allPresent = ref.shardIds.every((sid) => writtenShardsById.has(sanitizeKey(sid)));
+    if (!allPresent) continue;
+    let total = 0;
+    for (const sid of ref.shardIds) {
+      const sOp = writtenShardsById.get(sanitizeKey(sid));
+      if (!sOp?.data || !Array.isArray(sOp.data.items)) {
+        throw new FirestorePersistenceError(
+          `Refusing to commit invalid shard ${sid} for erpWorkflowAux.${sectionKey}.`,
+          503,
+          "FIRESTORE_CHUNK_CORRUPT"
+        );
+      }
+      total += sOp.data.items.length;
+    }
+    if (total !== ref.count) {
+      throw new FirestorePersistenceError(
+        `Refusing to commit skewed manifest count for erpWorkflowAux.${sectionKey}: manifest count ${ref.count}, chunk items ${total}.`,
+        503,
+        "FIRESTORE_CHUNK_CORRUPT"
+      );
+    }
+  }
+}
+async function commitErpWorkflowAuxWithVersionCheck(firestore, stores, auxOps, opts) {
+  const { filteredOps, quarantinedSections } = applyErpWorkflowAuxQuarantineGuard(
+    stores,
+    auxOps,
+    opts?.quarantinedSections
+  );
+  if (filteredOps.length === 0) {
+    return {
+      committed: false,
+      newVersion: getObservedAuxManifestMeta(stores).version,
+      newUpdatedAt: getObservedAuxManifestMeta(stores).updatedAt
+    };
+  }
+  const manifestOp = filteredOps.find(
+    (op) => op.collection === "masterSettings" && sanitizeKey(op.id) === "erpWorkflowAux" && !op.delete
+  );
+  const shardOps = filteredOps.filter((op) => op.collection === "masterSettingsShards");
+  if (manifestOp) {
+    validateAuxManifestShardCountsBeforeWrite(manifestOp, shardOps, quarantinedSections);
+  }
+  validateBatchOpsSizes(filteredOps);
+  const observed = getObservedAuxManifestMeta(stores);
+  const manifestRef = firestore.collection("masterSettings").doc("erpWorkflowAux");
+  const checkRemoteConflict = (remoteExists, remoteData) => {
+    const remoteVersion = remoteExists && typeof remoteData?.manifestVersion === "number" && Number.isFinite(remoteData.manifestVersion) ? remoteData.manifestVersion : 0;
+    const remoteUpdatedAt = remoteExists && typeof remoteData?.updatedAt === "string" && remoteData.updatedAt.trim() ? remoteData.updatedAt.trim() : null;
+    if (observed.existed && !remoteExists) {
+      return `manifest deleted remotely`;
+    }
+    if (!observed.existed && remoteExists && (remoteVersion > 0 || remoteUpdatedAt !== null)) {
+      return `manifest created concurrently (remote v${remoteVersion})`;
+    }
+    if (observed.existed && remoteExists) {
+      if (remoteVersion !== observed.version) {
+        return `expected v${observed.version}, remote v${remoteVersion}`;
+      }
+      if (observed.version === 0 && observed.updatedAt && remoteUpdatedAt && remoteUpdatedAt !== observed.updatedAt) {
+        return `expected updatedAt ${observed.updatedAt}, remote ${remoteUpdatedAt}`;
+      }
+    }
+    return null;
+  };
+  let nextVersion = observed.version;
+  let nextUpdatedAt = manifestOp && typeof manifestOp.data?.updatedAt === "string" ? manifestOp.data.updatedAt : observed.updatedAt;
+  if (typeof firestore.runTransaction === "function") {
+    await firestore.runTransaction(async (tx) => {
+      const snap = await tx.get(manifestRef);
+      const remoteData = snap.exists ? snap.data() ?? {} : void 0;
+      const conflictReason = checkRemoteConflict(Boolean(snap.exists), remoteData);
+      if (conflictReason) {
+        if (opts?.markDirtyOnConflict !== false) {
+          markDomainsDirty(stores, ["erp"], { staleInstanceDetected: true });
+        }
+        throw new FirestorePersistenceError(
+          `Concurrent modification detected on masterSettings/erpWorkflowAux (${conflictReason}). Retry after rehydration.`,
+          409,
+          "FIRESTORE_CONFLICT"
+        );
+      }
+      const baseVersion = snap.exists && typeof remoteData?.manifestVersion === "number" && Number.isFinite(remoteData.manifestVersion) ? remoteData.manifestVersion : 0;
+      nextVersion = baseVersion + 1;
+      for (const op of filteredOps) {
+        const cleanId = sanitizeKey(op.id);
+        const docRef = firestore.collection(op.collection).doc(cleanId);
+        if (op.delete) {
+          tx.delete(docRef);
+        } else if (op.collection === "masterSettings" && cleanId === "erpWorkflowAux") {
+          const finalManifest = stripUndefinedDeep({
+            ...op.data ?? {},
+            manifestVersion: nextVersion
+          });
+          if (typeof finalManifest.updatedAt === "string") {
+            nextUpdatedAt = finalManifest.updatedAt;
+          }
+          tx.set(docRef, finalManifest);
+        } else {
+          tx.set(docRef, stripUndefinedDeep(op.data ?? {}));
+        }
+      }
+    });
+  } else {
+    if (typeof manifestRef.get === "function") {
+      const snap = await manifestRef.get();
+      const remoteData = snap.exists ? snap.data() ?? {} : void 0;
+      const conflictReason = checkRemoteConflict(Boolean(snap.exists), remoteData);
+      if (conflictReason) {
+        if (opts?.markDirtyOnConflict !== false) {
+          markDomainsDirty(stores, ["erp"], { staleInstanceDetected: true });
+        }
+        throw new FirestorePersistenceError(
+          `Concurrent modification detected on masterSettings/erpWorkflowAux (${conflictReason}). Retry after rehydration.`,
+          409,
+          "FIRESTORE_CONFLICT"
+        );
+      }
+      nextVersion = (snap.exists && typeof remoteData?.manifestVersion === "number" && Number.isFinite(remoteData.manifestVersion) ? remoteData.manifestVersion : 0) + 1;
+    } else {
+      nextVersion = observed.version + 1;
+    }
+    const patchedOps = filteredOps.map((op) => {
+      if (op.collection === "masterSettings" && sanitizeKey(op.id) === "erpWorkflowAux" && !op.delete) {
+        return {
+          ...op,
+          data: stripUndefinedDeep({
+            ...op.data ?? {},
+            manifestVersion: nextVersion
+          })
+        };
+      }
+      return op;
+    });
+    await assertRequiredAdminFirestoreWrite(
+      "commitErpWorkflowAux(fallback)",
+      () => writeOpsSliceBatch(firestore, patchedOps)
+    );
+  }
+  setObservedAuxManifestMeta(stores, {
+    version: nextVersion,
+    updatedAt: nextUpdatedAt,
+    existed: true
+  });
+  if (manifestOp?.data?.shardRefs && typeof manifestOp.data.shardRefs === "object") {
+    const prevRaw = getRawAuxManifestShardRefs(stores);
+    const updatedRefs = structuredClone(
+      manifestOp.data.shardRefs
+    );
+    for (const qKey of quarantinedSections) {
+      if (Object.prototype.hasOwnProperty.call(prevRaw, qKey)) {
+        updatedRefs[qKey] = structuredClone(prevRaw[qKey]);
+      } else {
+        delete updatedRefs[qKey];
+      }
+    }
+    setRawAuxManifestShardRefs(stores, updatedRefs);
+  }
+  return { committed: true, newVersion: nextVersion, newUpdatedAt: nextUpdatedAt };
+}
+function isDeletedReminderRecord(rec) {
+  if (rec.deleted === true || rec.isDeleted === true) return true;
+  if (typeof rec.deletedAt === "string" && rec.deletedAt.trim().length > 0) return true;
+  return false;
+}
+function mergeAuxAndMasterRemindersForHydration(params) {
+  const deletedAppSet = /* @__PURE__ */ new Set();
+  for (const appNo of params.deletedApplicationNos) {
+    if (typeof appNo === "string" && appNo.trim()) deletedAppSet.add(appNo.trim());
+  }
+  const deletedReminderIdSet = /* @__PURE__ */ new Set();
+  for (const rid of params.deletedReminderIds ?? []) {
+    if (typeof rid === "string" && rid.trim()) deletedReminderIdSet.add(rid.trim());
+  }
+  for (const dr of params.deletedRecordsDocs ?? []) {
+    const data = dr.data ?? {};
+    const status = String(data.recoveryStatus ?? "").trim().toUpperCase();
+    if (status === "RESTORED") continue;
+    const entityType = String(data.entityType ?? "").trim().toUpperCase();
+    const entityId = typeof data.entityId === "string" ? data.entityId.trim() : "";
+    if (!entityId) continue;
+    if (entityType === "APPLICATION") {
+      deletedAppSet.add(entityId);
+    } else if (entityType === "REMINDER_EVENT") {
+      deletedReminderIdSet.add(entityId);
+    }
+  }
+  const liveApps = params.liveApplicationNos;
+  const checkLiveAppsForOrphans = Boolean(
+    (params.isReminderSectionQuarantined || params.isDeletedAppsSectionQuarantined) && liveApps && liveApps.size > 0
+  );
+  const merged = /* @__PURE__ */ new Map();
+  const auxList = Array.isArray(params.auxReminderEvents) ? params.auxReminderEvents : [];
+  for (const item of auxList) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item;
+    const id = typeof rec.reminderId === "string" ? rec.reminderId.trim() : "";
+    const appNo = typeof rec.applicationNo === "string" ? rec.applicationNo.trim() : "";
+    if (!id || deletedReminderIdSet.has(id) || isDeletedReminderRecord(rec)) continue;
+    if (appNo && deletedAppSet.has(appNo)) continue;
+    merged.set(id, rec);
+  }
+  for (const d of params.masterSettingsDocs) {
+    if (!d.id.startsWith("reminderEvent:")) continue;
+    const rec = d.data ?? {};
+    const id = typeof rec.reminderId === "string" && rec.reminderId.trim() ? rec.reminderId.trim() : d.id.slice("reminderEvent:".length).trim();
+    const appNo = typeof rec.applicationNo === "string" ? rec.applicationNo.trim() : "";
+    if (!id || deletedReminderIdSet.has(id) || isDeletedReminderRecord(rec)) continue;
+    if (appNo && deletedAppSet.has(appNo)) continue;
+    if (checkLiveAppsForOrphans && appNo && !liveApps.has(appNo)) continue;
+    const prev = merged.get(id);
+    if (!prev) {
+      merged.set(id, rec);
+      continue;
+    }
+    const prevRev = Number(prev._rev ?? 0);
+    const nextRev = Number(rec._rev ?? 0);
+    const getTime = (r) => {
+      for (const f of ["updatedAt", "createdAt"]) {
+        if (typeof r[f] === "string" && r[f]) return String(r[f]);
+      }
+      return "";
+    };
+    if (nextRev > prevRev || nextRev === prevRev && getTime(rec) >= getTime(prev)) {
+      merged.set(id, rec);
+    }
+  }
+  return Array.from(merged.values()).sort(
+    (a, b) => String(b.createdAt ?? "").localeCompare(String(a.createdAt ?? ""))
+  );
 }
 function getLastMultiBatchFailure(anchor) {
   const info = lastMultiBatchFailures.get(anchor);
@@ -52604,7 +52956,7 @@ function buildDomainOps(domain, stores) {
           paymentCorrections: erp.paymentCorrections,
           customerPromises: erp.customerPromises,
           recoveryFollowUps: erp.recoveryFollowUps,
-          reminderEvents: erp.reminderEvents,
+          reminderEvents: healArrayItems("reminderEvents", erp.reminderEvents),
           paymentAuditLogs: erp.paymentAuditLogs,
           wbsedclTransactions: erp.wbsedclTransactions,
           activities: erp.activities,
@@ -53295,14 +53647,14 @@ async function commitDomainToFirestore(domain, stores, opts) {
       }
     }
   }
+  const quarantinedAuxSections = new Set(
+    getQuarantinedShardedSections(stores).filter((q) => q.manifestId === "erpWorkflowAux").map((q) => q.sectionKey)
+  );
   if (isHydrated && (domain === "all" || domain === "erp")) {
     const auxManifestOp = ops.find(
       (op) => op.collection === "masterSettings" && sanitizeKey(op.id) === "erpWorkflowAux" && !op.delete
     );
     const auxShardRefs = auxManifestOp?.data?.shardRefs ?? {};
-    const quarantinedAuxSections = new Set(
-      getQuarantinedShardedSections(stores).filter((q) => q.manifestId === "erpWorkflowAux").map((q) => q.sectionKey)
-    );
     const prevMasterShards = colIdMap.get("masterSettingsShards");
     if (auxManifestOp && prevMasterShards) {
       const validAuxShardIds = /* @__PURE__ */ new Set();
@@ -53328,9 +53680,40 @@ async function commitDomainToFirestore(domain, stores, opts) {
       }
     }
   }
+  const hasAuxManifestWrite = changedOps.some(
+    (op) => op.collection === "masterSettings" && sanitizeKey(op.id) === "erpWorkflowAux" && !op.delete
+  );
+  if (hasAuxManifestWrite) {
+    const presentAuxShardIds = /* @__PURE__ */ new Set();
+    for (const op of changedOps) {
+      if (op.collection === "masterSettingsShards" && !op.delete) {
+        const cleanId = sanitizeKey(op.id);
+        if (cleanId) presentAuxShardIds.add(cleanId);
+      }
+    }
+    for (const op of ops) {
+      if (op.collection !== "masterSettingsShards" || op.delete) continue;
+      const cleanId = sanitizeKey(op.id);
+      if (!cleanId || !cleanId.startsWith("erpWorkflowAux__") || presentAuxShardIds.has(cleanId)) {
+        continue;
+      }
+      presentAuxShardIds.add(cleanId);
+      changedOps.push({
+        ...op,
+        data: stripUndefinedDeep(op.data ?? {})
+      });
+    }
+  }
+  const guardResult = applyErpWorkflowAuxQuarantineGuard(
+    stores,
+    changedOps,
+    quarantinedAuxSections
+  );
+  const guardedChangedOps = guardResult.filteredOps;
+  const skippedQuarantineKeys = guardResult.skippedOpKeys;
   const auxGroupOps = [];
   const otherChangedOps = [];
-  for (const op of changedOps) {
+  for (const op of guardedChangedOps) {
     const cleanId = sanitizeKey(op.id);
     if (op.collection === "masterSettings" && cleanId === "erpWorkflowAux" || op.collection === "masterSettingsShards" && cleanId.startsWith("erpWorkflowAux__")) {
       auxGroupOps.push(op);
@@ -53338,24 +53721,23 @@ async function commitDomainToFirestore(domain, stores, opts) {
       otherChangedOps.push(op);
     }
   }
-  let orderedChangedOps = changedOps;
-  if (auxGroupOps.length > 0 && otherChangedOps.length > 0) {
-    const remainder = otherChangedOps.length % MAX_BATCH_OPS;
-    if (remainder + auxGroupOps.length > MAX_BATCH_OPS && auxGroupOps.length <= MAX_BATCH_OPS) {
-      orderedChangedOps = [...auxGroupOps, ...otherChangedOps];
-    } else {
-      orderedChangedOps = [...otherChangedOps, ...auxGroupOps];
-    }
-  }
-  if (orderedChangedOps.length === 0) {
+  if (guardedChangedOps.length === 0) {
     getPendingShardedManifestMetaMap(stores).clear();
     return 0;
   }
-  await flushOpsInBatches(firestore, orderedChangedOps, `commitDomain(${domain})`, {
-    stores,
-    domain,
-    skipAutoCompensate: opts?.skipAutoCompensate
-  });
+  if (auxGroupOps.length > 0) {
+    await commitErpWorkflowAuxWithVersionCheck(firestore, stores, auxGroupOps, {
+      quarantinedSections: quarantinedAuxSections,
+      markDirtyOnConflict: true
+    });
+  }
+  if (otherChangedOps.length > 0) {
+    await flushOpsInBatches(firestore, otherChangedOps, `commitDomain(${domain})`, {
+      stores,
+      domain,
+      skipAutoCompensate: opts?.skipAutoCompensate
+    });
+  }
   const committedManifestMeta = getShardedManifestMetaMap(stores);
   const pendingManifestMeta = getPendingShardedManifestMetaMap(stores);
   for (const [mk, mv] of pendingManifestMeta.entries()) {
@@ -53363,9 +53745,11 @@ async function commitDomainToFirestore(domain, stores, opts) {
   }
   pendingManifestMeta.clear();
   for (const [k, h] of nextHashes.entries()) {
+    if (skippedQuarantineKeys.has(k)) continue;
     hashMap.set(k, h);
   }
   for (const [k, s2] of nextRawSigs.entries()) {
+    if (skippedQuarantineKeys.has(k)) continue;
     if (s2 !== null) {
       rawSigMap.set(k, s2);
     } else {
@@ -53395,11 +53779,21 @@ async function commitDomainToFirestore(domain, stores, opts) {
           for (const id of curCscCustIds) cscCustIds.add(id);
         }
       }
+    } else if (col === "masterSettingsShards" && quarantinedAuxSections.size > 0) {
+      const existing = colIdMap.get(col) ?? /* @__PURE__ */ new Set();
+      for (const prevId of Array.from(existing)) {
+        const parts = prevId.split("__");
+        if (prevId.startsWith("erpWorkflowAux__") && quarantinedAuxSections.has(parts[1] ?? "")) {
+          ids.add(prevId);
+        }
+      }
+      colIdMap.set(col, ids);
     } else {
       colIdMap.set(col, ids);
     }
   }
   for (const d of deletedKeys) {
+    if (skippedQuarantineKeys.has(d.key)) continue;
     hashMap.delete(d.key);
     rawSigMap.delete(d.key);
     colIdMap.get(d.col)?.delete(d.id);
@@ -53410,7 +53804,7 @@ async function commitDomainToFirestore(domain, stores, opts) {
   const cacheState = getInternalCacheConsistency(stores);
   cacheState.cacheGeneration += 1;
   cacheState.lastCommittedAt = (/* @__PURE__ */ new Date()).toISOString();
-  return changedOps.length;
+  return guardedChangedOps.length;
 }
 var DEFAULT_COLLECTION_PAGE_SIZE = 500;
 var EAGER_HYDRATION_CONCURRENCY = 16;
@@ -54109,10 +54503,20 @@ async function hydrateAllStoresFromFirestore(stores, opts) {
   if (masterMap.get("integrationsConfig")) {
     stores.phase03Store.hydrateIntegrationsSnapshot(masterMap.get("integrationsConfig"));
   }
+  const rawAuxManifestDoc = masterMap.get("erpWorkflowAux");
+  setObservedAuxManifestMeta(stores, {
+    version: rawAuxManifestDoc && typeof rawAuxManifestDoc.manifestVersion === "number" && Number.isFinite(rawAuxManifestDoc.manifestVersion) ? rawAuxManifestDoc.manifestVersion : 0,
+    updatedAt: rawAuxManifestDoc && typeof rawAuxManifestDoc.updatedAt === "string" && rawAuxManifestDoc.updatedAt.trim() ? rawAuxManifestDoc.updatedAt.trim() : null,
+    existed: Boolean(rawAuxManifestDoc)
+  });
+  setRawAuxManifestShardRefs(
+    stores,
+    rawAuxManifestDoc && typeof rawAuxManifestDoc.shardRefs === "object" && rawAuxManifestDoc.shardRefs ? rawAuxManifestDoc.shardRefs : {}
+  );
   const shardedSectionQuarantineList = [];
   const erpAux = reconstructShardedBundle(
     void 0,
-    masterMap.get("erpWorkflowAux"),
+    rawAuxManifestDoc,
     masterSettingsShardDocs,
     {
       manifestCollection: "masterSettings",
@@ -54122,7 +54526,10 @@ async function hydrateAllStoresFromFirestore(stores, opts) {
         ...SELF_HEAL_TOMBSTONE_SECTIONS,
         ...SELF_HEAL_LOG_SECTIONS
       ]),
-      quarantineCorruptArraySections: SELF_HEAL_TOMBSTONE_SECTIONS,
+      quarantineCorruptArraySections: /* @__PURE__ */ new Set([
+        ...SELF_HEAL_TOMBSTONE_SECTIONS,
+        ...SELF_HEAL_LOG_SECTIONS
+      ]),
       onArrayCountRepaired: (info) => {
         console.warn(
           `[firestore-shard-self-heal] erpWorkflowAux.${info.sectionKey}: manifest expected ${info.expectedCount}, shards held ${info.rawReconstructedCount}, healed to ${info.actualCount}. No data dropped except exact duplicates.`
@@ -54131,7 +54538,7 @@ async function hydrateAllStoresFromFirestore(stores, opts) {
       onArraySectionQuarantined: (info) => {
         shardedSectionQuarantineList.push(info);
         console.warn(
-          `[firestore-shard-quarantine] ${info.manifestCollection}/${info.manifestId}.${info.sectionKey} quarantined (${info.code}): ${info.reason} Recovered ${info.recoveredCount} item(s). Customer sync continues normally.`
+          `[firestore-shard-quarantine] ${info.manifestCollection}/${info.manifestId}.${info.sectionKey} quarantined (${info.code}): ${info.reason} Recovered ${info.recoveredCount} item(s). Other workspace sections continue normally; writes to this section are blocked until repaired.`
         );
       }
     }
@@ -54285,12 +54692,22 @@ async function hydrateAllStoresFromFirestore(stores, opts) {
         "followUpId",
         ["updatedAt", "createdAt"]
       );
-      const reminderEvents = mergeAuxAndMasterDocs(
-        erpAux.reminderEvents,
-        "reminderEvent:",
-        "reminderId",
-        ["updatedAt", "createdAt"]
-      );
+      const liveApplicationNos = /* @__PURE__ */ new Set();
+      for (const appDoc of applicationsDocs) {
+        const appNo = typeof appDoc.data?.applicationNo === "string" && appDoc.data.applicationNo.trim() ? appDoc.data.applicationNo.trim() : appDoc.id;
+        if (appNo) liveApplicationNos.add(appNo);
+      }
+      const quarantinedKeys = new Set(shardedSectionQuarantineList.map((q) => q.sectionKey));
+      const reminderEvents = mergeAuxAndMasterRemindersForHydration({
+        auxReminderEvents: erpAux.reminderEvents,
+        masterSettingsDocs,
+        deletedApplicationNos: deletedAppSet,
+        deletedReminderIds: Array.isArray(erpAux.deletedReminderIds) ? erpAux.deletedReminderIds.filter((id) => typeof id === "string") : [],
+        deletedRecordsDocs,
+        liveApplicationNos,
+        isReminderSectionQuarantined: quarantinedKeys.has("reminderEvents"),
+        isDeletedAppsSectionQuarantined: quarantinedKeys.has("deletedApplicationNos")
+      });
       const paymentAuditLogs = mergeAuxAndMasterDocs(
         erpAux.paymentAuditLogs,
         "paymentAuditLog:",
@@ -54529,7 +54946,11 @@ async function hydrateAllStoresFromFirestore(stores, opts) {
     }
   }
   if (shardedSectionQuarantineList.length > 0) {
-    const alertTitle = `Quarantined Corrupted Tombstone Shard Section(s): ${shardedSectionQuarantineList.map((q) => q.sectionKey).join(", ")}`;
+    const hasOnlyTombstones = shardedSectionQuarantineList.every(
+      (q) => SELF_HEAL_TOMBSTONE_SECTIONS.has(q.sectionKey)
+    );
+    const alertPrefix = hasOnlyTombstones ? "Quarantined Corrupted Tombstone Shard Section(s):" : "Quarantined Corrupted Auxiliary Shard Section(s):";
+    const alertTitle = `${alertPrefix} ${shardedSectionQuarantineList.map((q) => q.sectionKey).join(", ")}`;
     const alreadyOpen = stores.phase08Store.securityAlerts.some(
       (a) => a.status === "OPEN" && a.title === alertTitle
     );
@@ -54538,14 +54959,14 @@ async function hydrateAllStoresFromFirestore(stores, opts) {
         category: "SECURITY_INCIDENT",
         severity: "MEDIUM",
         title: alertTitle,
-        description: shardedSectionQuarantineList.map((q) => `${q.manifestId}.${q.sectionKey} (${q.code}): ${q.reason} Recovered ${q.recoveredCount} item(s).`).join(" | ")
+        description: shardedSectionQuarantineList.map((q) => `${q.manifestId}.${q.sectionKey} (${q.code}): ${q.reason} Recovered ${q.recoveredCount} item(s). Writes to this section are blocked until repaired.`).join(" | ")
       });
     }
     for (const q of shardedSectionQuarantineList) {
       stores.phase08Store.recordBeforeAfterAudit({
         userId: "SYSTEM",
         userRole: "ADMIN",
-        actionType: "QUARANTINE_CORRUPT_TOMBSTONE_SHARD",
+        actionType: SELF_HEAL_TOMBSTONE_SECTIONS.has(q.sectionKey) ? "QUARANTINE_CORRUPT_TOMBSTONE_SHARD" : "QUARANTINE_CORRUPT_AUX_SHARD",
         module: "tombstone_hydration",
         recordId: `${q.manifestCollection}/${q.manifestId}.${q.sectionKey}`,
         beforeValues: { expectedCount: q.expectedCount, shardIds: q.shardIds },
@@ -55103,7 +55524,35 @@ function extractExpectedRevision(req) {
 }
 async function commitRecordRevisionsAtomic(opts) {
   const now = (/* @__PURE__ */ new Date()).toISOString();
-  const normalized = opts.entries.map((entry) => {
+  const storeBundle = opts.req?.app?.locals?.storeBundle;
+  const quarantinedAuxSections = storeBundle ? new Set(
+    getQuarantinedShardedSections(storeBundle).filter((q) => q.manifestId === "erpWorkflowAux").map((q) => q.sectionKey)
+  ) : /* @__PURE__ */ new Set();
+  const skippedQuarantinedCompanionIds = [];
+  const effectiveEntries = quarantinedAuxSections.size > 0 ? opts.entries.filter((entry) => {
+    const isBlocked = isQuarantinedAuxCompanionDocOp(
+      { collection: entry.collection, id: entry.docId },
+      quarantinedAuxSections
+    );
+    if (isBlocked) {
+      skippedQuarantinedCompanionIds.push(`${entry.collection}/${sanitizeKey(String(entry.docId || "").trim())}`);
+      return false;
+    }
+    return true;
+  }) : opts.entries;
+  if (skippedQuarantinedCompanionIds.length > 0 && effectiveEntries.length === 0) {
+    throw new FirestorePersistenceError(
+      `Refusing to write quarantined auxiliary companion document(s) (${skippedQuarantinedCompanionIds.join(", ")}) until the section is repaired.`,
+      409,
+      "SECTION_QUARANTINED"
+    );
+  }
+  if (skippedQuarantinedCompanionIds.length > 0) {
+    console.warn(
+      `[firestore-shard-quarantine] Skipped direct write(s) to quarantined companion doc(s): ${skippedQuarantinedCompanionIds.join(", ")}`
+    );
+  }
+  const normalized = effectiveEntries.map((entry) => {
     const cleanId = sanitizeKey(String(entry.docId || "").trim());
     if (!cleanId) {
       throw new FirestorePersistenceError(
@@ -56533,10 +56982,12 @@ async function repairTombstoneChunksInFirestore(stores, opts) {
   ];
   if (backup.source === "firestore") {
     const firestore = await requireAdminFirestore("tombstone chunk repair");
-    await flushOpsInBatches(firestore, allWriteOps, "repairTombstoneChunks(erpWorkflowAux)", {
-      stores,
-      domain: "erp",
-      skipAutoCompensate: false
+    const nonTombstoneQuarantined = new Set(
+      getQuarantinedShardedSections(stores).filter((q) => q.manifestId === "erpWorkflowAux" && !SELF_HEAL_TOMBSTONE_SECTIONS.has(q.sectionKey)).map((q) => q.sectionKey)
+    );
+    await commitErpWorkflowAuxWithVersionCheck(firestore, stores, allWriteOps, {
+      quarantinedSections: nonTombstoneQuarantined,
+      markDirtyOnConflict: true
     });
     const hashMap = getHashMap(stores);
     const rawSigMap = getRawSigMap(stores);
@@ -83626,11 +84077,17 @@ function registerPaymentRecoveryRoutes(app, securityStore, erp, requireAuth) {
         }
       ]
     });
-    return ok2(res, {
-      promise: promiseRec,
-      followUp: fu,
-      row: buildRowForApp(application, todayKolkata)
-    }, isReschedule ? "Promise date rescheduled; previous date preserved." : "Promise date saved.");
+    const reminderPersistencePaused = touchedReminders.length > 0 && isErpAuxSectionQuarantined(req.app?.locals?.storeBundle, "reminderEvents");
+    return ok2(
+      res,
+      {
+        promise: promiseRec,
+        followUp: fu,
+        row: buildRowForApp(application, todayKolkata),
+        ...reminderPersistencePaused ? { reminderPersistencePaused: true } : {}
+      },
+      reminderPersistencePaused ? "Promise date saved, but reminder creation/update was paused because reminderEvents is quarantined." : isReschedule ? "Promise date rescheduled; previous date preserved." : "Promise date saved."
+    );
   });
   app.post("/api/erp/recovery/follow-ups", requireAuth, async (req, res) => {
     const actor = req.authUser;
@@ -83937,6 +84394,14 @@ function registerPaymentRecoveryRoutes(app, securityStore, erp, requireAuth) {
     if (actor.role !== "ADMIN" && actor.role !== "MANAGER") {
       return fail2(res, "Forbidden: running reminder sweeps requires ADMIN or MANAGER role.", 403);
     }
+    if (isErpAuxSectionQuarantined(req.app?.locals?.storeBundle, "reminderEvents")) {
+      return fail2(
+        res,
+        "Reminder section (reminderEvents) is currently quarantined due to a Firestore chunk count mismatch. Reminder sweep and SMS sending are paused so no reminders are lost or duplicated.",
+        409,
+        "SECTION_QUARANTINED"
+      );
+    }
     const prevAuditLen = erp.paymentAuditLogs.length;
     const result = await runReminderSweep({
       actorUserId: actor.userId,
@@ -83976,6 +84441,14 @@ function registerPaymentRecoveryRoutes(app, securityStore, erp, requireAuth) {
     const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
     if (!timingSafeSecretEqual(token, cronSecret)) {
       return fail2(res, "Unauthorized cron invocation.", 401);
+    }
+    if (isErpAuxSectionQuarantined(req.app?.locals?.storeBundle, "reminderEvents")) {
+      return fail2(
+        res,
+        "Reminder section (reminderEvents) is currently quarantined due to a Firestore chunk count mismatch. Scheduled reminder cron is paused so no reminders are lost or duplicated.",
+        409,
+        "SECTION_QUARANTINED"
+      );
     }
     const prevAuditLen = erp.paymentAuditLogs.length;
     const result = await runReminderSweep({

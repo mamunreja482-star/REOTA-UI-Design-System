@@ -1044,3 +1044,192 @@ test('commitDomainToFirestore commits unchanged erpWorkflowAux shards whenever m
   );
 });
 
+test('Quarantines recoveryFollowUps count mismatch, blocks shards and recoveryFollowUp:* writes, and recovers companion docs via hydration', async (t) => {
+  const mockDb = createFullMockFirestore();
+  t.after(() => setFirestoreTestAdapter(null));
+
+  const followUps = Array.from({ length: 4 }, (_, i) => ({
+    followUpId: `FU-${i + 1}`,
+    applicationNo: `APP-${i + 1}`,
+    createdAt: `2026-12-0${i + 1}T10:00:00.000Z`,
+    updatedAt: `2026-12-0${i + 1}T10:00:00.000Z`,
+  }));
+  const { manifest, shardDocs } = buildAuxFixture({
+    recoveryFollowUps: followUps,
+    activities: [{ id: 1, action: 'ok' }],
+  });
+  (manifest.shardRefs as Record<string, { count: number }>).recoveryFollowUps.count = 5;
+
+  // Strict mode still throws
+  assert.throws(
+    () => reconstructShardedBundle(undefined, manifest, shardDocs),
+    (err: unknown) =>
+      err instanceof FirestorePersistenceError &&
+      err.code === 'FIRESTORE_CHUNK_CORRUPT' &&
+      err.message.includes('recoveryFollowUps: expected 5, reconstructed 4')
+  );
+
+  // SELF_HEAL_LOG_SECTIONS quarantines recoveryFollowUps without blocking other sections
+  const quarantined: ShardedSectionQuarantineRecord[] = [];
+  const rebuilt = reconstructShardedBundle(undefined, manifest, shardDocs, {
+    manifestCollection: 'masterSettings',
+    manifestId: 'erpWorkflowAux',
+    shardCollection: 'masterSettingsShards',
+    selfHealArraySections: new Set([...SELF_HEAL_TOMBSTONE_SECTIONS, ...SELF_HEAL_LOG_SECTIONS]),
+    quarantineCorruptArraySections: new Set([
+      ...SELF_HEAL_TOMBSTONE_SECTIONS,
+      ...SELF_HEAL_LOG_SECTIONS,
+    ]),
+    onArraySectionQuarantined: (info) => quarantined.push(info),
+  });
+  assert.equal((rebuilt.recoveryFollowUps as unknown[]).length, 4);
+  assert.deepEqual(rebuilt.activities, [{ id: 1, action: 'ok' }]);
+  assert.equal(quarantined.length, 1);
+  assert.equal(quarantined[0].sectionKey, 'recoveryFollowUps');
+
+  // Hydration merges missing 5th item from masterSettings/recoveryFollowUp:FU-5
+  mockDb.setDoc('masterSettings', 'erpWorkflowAux', manifest);
+  for (const s of shardDocs) mockDb.setDoc('masterSettingsShards', s.id, s.data);
+  mockDb.setDoc('masterSettings', 'recoveryFollowUp:FU-5', {
+    followUpId: 'FU-5',
+    applicationNo: 'APP-5',
+    createdAt: '2026-12-05T10:00:00.000Z',
+    updatedAt: '2026-12-05T10:00:00.000Z',
+  });
+
+  const bundle = createStoreBundleForMock(mockDb.firestore);
+  await hydrateAllStoresFromFirestore(bundle, { includeDeferredArchives: false });
+  assert.equal(isErpAuxSectionQuarantined(bundle, 'recoveryFollowUps'), true);
+  assert.equal(bundle.erpStore.recoveryFollowUps.length, 5);
+  assert.ok(bundle.erpStore.recoveryFollowUps.some((f) => f.followUpId === 'FU-5'));
+
+  // Quarantine guard blocks shard and recoveryFollowUp:* companion writes/deletes
+  const guard = applyErpWorkflowAuxQuarantineGuard(bundle, [
+    { collection: 'masterSettingsShards', id: 'erpWorkflowAux__recoveryFollowUps__0000', data: { items: [] } },
+    { collection: 'masterSettings', id: 'recoveryFollowUp:FU-NEW', data: { followUpId: 'FU-NEW' } },
+    { collection: 'masterSettings', id: 'recoveryFollowUp:FU-5', delete: true },
+  ]);
+  assert.equal(guard.skippedOpKeys.size, 3);
+
+  // Direct-write guard blocks companion-only write with 409 SECTION_QUARANTINED
+  const fakeReq = {
+    app: { locals: { storeBundle: bundle } },
+    headers: {},
+    body: {},
+  } as unknown as Parameters<typeof commitRecordRevisionsAtomic>[0]['req'];
+  await assert.rejects(
+    () =>
+      commitRecordRevisionsAtomic({
+        req: fakeReq,
+        actorUserId: 'ADMIN-1',
+        entries: [
+          {
+            collection: 'masterSettings',
+            docId: 'recoveryFollowUp:FU-DIRECT',
+            record: { followUpId: 'FU-DIRECT', applicationNo: 'APP-1' },
+            requireExpectedIfExisting: false,
+          },
+        ],
+      }),
+    (err: unknown) =>
+      err instanceof FirestorePersistenceError &&
+      err.statusCode === 409 &&
+      err.code === 'SECTION_QUARANTINED'
+  );
+});
+
+test('Quarantines customerPromises count mismatch, blocks shards and customerPromise:* writes, and recovers companion docs via hydration', async (t) => {
+  const mockDb = createFullMockFirestore();
+  t.after(() => setFirestoreTestAdapter(null));
+
+  const promises = Array.from({ length: 3 }, (_, i) => ({
+    promiseId: `PR-${i + 1}`,
+    applicationNo: `APP-${i + 1}`,
+    createdAt: `2026-12-0${i + 1}T10:00:00.000Z`,
+    updatedAt: `2026-12-0${i + 1}T10:00:00.000Z`,
+  }));
+  const { manifest, shardDocs } = buildAuxFixture({
+    customerPromises: promises,
+    activities: [{ id: 1, action: 'ok' }],
+  });
+  (manifest.shardRefs as Record<string, { count: number }>).customerPromises.count = 4;
+
+  // Strict mode still throws
+  assert.throws(
+    () => reconstructShardedBundle(undefined, manifest, shardDocs),
+    (err: unknown) =>
+      err instanceof FirestorePersistenceError &&
+      err.code === 'FIRESTORE_CHUNK_CORRUPT' &&
+      err.message.includes('customerPromises: expected 4, reconstructed 3')
+  );
+
+  // SELF_HEAL_LOG_SECTIONS quarantines customerPromises without blocking other sections
+  const quarantined: ShardedSectionQuarantineRecord[] = [];
+  const rebuilt = reconstructShardedBundle(undefined, manifest, shardDocs, {
+    manifestCollection: 'masterSettings',
+    manifestId: 'erpWorkflowAux',
+    shardCollection: 'masterSettingsShards',
+    selfHealArraySections: new Set([...SELF_HEAL_TOMBSTONE_SECTIONS, ...SELF_HEAL_LOG_SECTIONS]),
+    quarantineCorruptArraySections: new Set([
+      ...SELF_HEAL_TOMBSTONE_SECTIONS,
+      ...SELF_HEAL_LOG_SECTIONS,
+    ]),
+    onArraySectionQuarantined: (info) => quarantined.push(info),
+  });
+  assert.equal((rebuilt.customerPromises as unknown[]).length, 3);
+  assert.deepEqual(rebuilt.activities, [{ id: 1, action: 'ok' }]);
+  assert.equal(quarantined.length, 1);
+  assert.equal(quarantined[0].sectionKey, 'customerPromises');
+
+  // Hydration merges missing 4th item from masterSettings/customerPromise:PR-4
+  mockDb.setDoc('masterSettings', 'erpWorkflowAux', manifest);
+  for (const s of shardDocs) mockDb.setDoc('masterSettingsShards', s.id, s.data);
+  mockDb.setDoc('masterSettings', 'customerPromise:PR-4', {
+    promiseId: 'PR-4',
+    applicationNo: 'APP-4',
+    createdAt: '2026-12-04T10:00:00.000Z',
+    updatedAt: '2026-12-04T10:00:00.000Z',
+  });
+
+  const bundle = createStoreBundleForMock(mockDb.firestore);
+  await hydrateAllStoresFromFirestore(bundle, { includeDeferredArchives: false });
+  assert.equal(isErpAuxSectionQuarantined(bundle, 'customerPromises'), true);
+  assert.equal(bundle.erpStore.customerPromises.length, 4);
+  assert.ok(bundle.erpStore.customerPromises.some((p) => p.promiseId === 'PR-4'));
+
+  // Quarantine guard blocks shard and customerPromise:* companion writes/deletes
+  const guard = applyErpWorkflowAuxQuarantineGuard(bundle, [
+    { collection: 'masterSettingsShards', id: 'erpWorkflowAux__customerPromises__0000', data: { items: [] } },
+    { collection: 'masterSettings', id: 'customerPromise:PR-NEW', data: { promiseId: 'PR-NEW' } },
+    { collection: 'masterSettings', id: 'customerPromise:PR-4', delete: true },
+  ]);
+  assert.equal(guard.skippedOpKeys.size, 3);
+
+  // Direct-write guard blocks companion-only write with 409 SECTION_QUARANTINED
+  const fakeReq = {
+    app: { locals: { storeBundle: bundle } },
+    headers: {},
+    body: {},
+  } as unknown as Parameters<typeof commitRecordRevisionsAtomic>[0]['req'];
+  await assert.rejects(
+    () =>
+      commitRecordRevisionsAtomic({
+        req: fakeReq,
+        actorUserId: 'ADMIN-1',
+        entries: [
+          {
+            collection: 'masterSettings',
+            docId: 'customerPromise:PR-DIRECT',
+            record: { promiseId: 'PR-DIRECT', applicationNo: 'APP-1' },
+            requireExpectedIfExisting: false,
+          },
+        ],
+      }),
+    (err: unknown) =>
+      err instanceof FirestorePersistenceError &&
+      err.statusCode === 409 &&
+      err.code === 'SECTION_QUARANTINED'
+  );
+});
+
+
