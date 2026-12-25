@@ -44,6 +44,7 @@ import { LanguageCode, useLanguage } from '../i18n/translations';
 import { useCloudSync } from '../services/cloudSync';
 import { cacheUiPrefs } from '../services/firebase';
 import { financeApi } from '../services/financeApi';
+import { lpgApi, type LpgConnectionSearchRow } from '../services/lpgApi';
 import {
   API_SYNC_TOPICS,
   hasActiveApiSession,
@@ -118,6 +119,7 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [searchEmployees, setSearchEmployees] = useState<any[]>([]);
   const [searchPayrollRuns, setSearchPayrollRuns] = useState<any[]>([]);
+  const [searchLpgConnections, setSearchLpgConnections] = useState<LpgConnectionSearchRow[]>([]);
   const searchRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const mobileSearchInputRef = useRef<HTMLInputElement>(null);
@@ -160,6 +162,24 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
       }
     );
   }, [user.role, user.permissions, cloudSync.appAuthenticated]);
+
+  useEffect(() => {
+    if (user.role === 'CUSTOMER' || !hasActiveApiSession()) {
+      setSearchLpgConnections([]);
+      return;
+    }
+    return subscribeApiResource<LpgConnectionSearchRow[]>(
+      [API_SYNC_TOPICS.lpg, API_SYNC_TOPICS.customers],
+      async () => lpgApi.listConnections(),
+      (rows) => {
+        setSearchLpgConnections(Array.isArray(rows) ? rows : []);
+      },
+      () => {
+        // Non-blocking preload failure for header global search
+      },
+      { resourceKey: 'header-lpg-search', pollIntervalMs: 30_000 }
+    );
+  }, [user.role, cloudSync.appAuthenticated]);
 
   useEffect(() => {
     const focusSearch = () => {
@@ -330,7 +350,7 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
         },
         [cust.customerCode],
         [cust.fullName],
-        [cust.email, cust.segment, cust.status, cust.phone],
+        [cust.email, cust.segment, cust.status, cust.phone, cust.lpgProfile?.consumerNumber, cust.lpgProfile?.lpgId, cust.lpgProfile?.svNumber],
         [cust.phone]
       );
     });
@@ -434,6 +454,23 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
           );
         });
       });
+      // 7. LPG Connections (sanitized single-source records — never indexes passwords)
+      searchLpgConnections.forEach((cn) => {
+        pushIfMatch(
+          {
+            id: `lpg-${cn.connectionId}`,
+            type: 'LPG',
+            title: `${cn.consumerNumber} — ${cn.customerName || cn.customerId}`,
+            subtitle: `CRM ${cn.customerId} · ${cn.connectionType} · ${cn.appRegistrationStatus}`,
+            targetPage: 'indianoil-lpg',
+            submenuKey: 'connections',
+            recordCode: cn.consumerNumber,
+          },
+          [cn.consumerNumber, cn.lpgId, cn.svNumber, cn.customerId, cn.connectionId],
+          [cn.customerName, cn.consumerNumber],
+          [cn.connectionType, cn.category, cn.appRegistrationStatus]
+        );
+      });
     }
 
     ranked.sort((a, b) => {
@@ -456,6 +493,7 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
     transactions,
     searchEmployees,
     searchPayrollRuns,
+    searchLpgConnections,
     user,
     t,
   ]);

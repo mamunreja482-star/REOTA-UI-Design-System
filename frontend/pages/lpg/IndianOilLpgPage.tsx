@@ -10,6 +10,7 @@ import {
 import type { LpgCaseRecord } from '../../../shared/lpgTypes';
 import { erpApi } from '../../services/erpApi';
 import { loadCachedCustomers } from '../../services/customerLocalCache';
+import { API_SYNC_TOPICS, subscribeApiResource } from '../../services/realtimeApiSync';
 import type { PageKey } from '../../modules/types';
 import { LpgSubPanelsA, type LpgTabKey } from './LpgSubPanelsA';
 import { LpgSubPanelsB } from './LpgSubPanelsB';
@@ -17,7 +18,6 @@ import { NewLpgCaseModal } from './NewLpgCaseModal';
 
 export const LPG_TABS: Array<{ id: LpgTabKey; label: string }> = [
   { id: 'overview', label: 'Overview' },
-  { id: 'consumers', label: 'Consumer Management' },
   { id: 'connections', label: 'LPG Connections' },
   { id: 'bookings', label: 'Booking Management' },
   { id: 'booking-ref', label: 'Booking Reference' },
@@ -35,6 +35,7 @@ export const LPG_TABS: Array<{ id: LpgTabKey; label: string }> = [
 
 export function normalizeLpgTabKey(raw?: string | null): LpgTabKey {
   const key = String(raw || '').trim().toLowerCase();
+  if (key === 'consumers') return 'connections';
   if (key === 'services-products') return 'services';
   if (key === 'replacements') return 'replacement';
   if (LPG_TABS.some((t) => t.id === key)) return key as LpgTabKey;
@@ -73,6 +74,8 @@ function mapRawCustomerToLpgSnapshot(raw: Record<string, any>): LpgCrmConsumerSn
     status: String(raw.status || 'Active'),
     smsConsent: Boolean(raw.smsConsent ?? raw.consents?.SMS_CONSENT),
     whatsappConsent: Boolean(raw.whatsappConsent ?? raw.consents?.WHATSAPP_CONSENT),
+    lpgProfile: raw.lpgProfile ?? null,
+    hasIndianOilAppPassword: Boolean(raw.hasIndianOilAppPassword),
   };
 }
 
@@ -92,9 +95,17 @@ export const IndianOilLpgPage: React.FC<IndianOilLpgPageProps> = ({
   const [activeTab, setActiveTab] = useState<LpgTabKey>(() => normalizeLpgTabKey(initialTab));
   useEffect(() => {
     if (initialTab) {
-      setActiveTab(normalizeLpgTabKey(initialTab));
+      const normalized = normalizeLpgTabKey(initialTab);
+      setActiveTab(normalized);
+      if (String(initialTab).toLowerCase() === 'consumers' && typeof window !== 'undefined') {
+        const nextUrl = '/operations/lpg?tab=connections';
+        if (`${window.location.pathname}${window.location.search}` !== nextUrl) {
+          window.history.replaceState({}, '', nextUrl);
+        }
+        onTabChange?.('connections');
+      }
     }
-  }, [initialTab, initialTabSeq]);
+  }, [initialTab, initialTabSeq, onTabChange]);
 
   const [data, setData] = useState<LpgOverviewPayload | null>(null);
   const [consumers, setConsumers] = useState<LpgCrmConsumerSnapshot[]>([]);
@@ -194,6 +205,23 @@ export const IndianOilLpgPage: React.FC<IndianOilLpgPageProps> = ({
     void loadAll();
   }, [loadAll]);
 
+  useEffect(() => {
+    return subscribeApiResource(
+      [API_SYNC_TOPICS.lpg, API_SYNC_TOPICS.customers],
+      async () => {
+        await loadAll();
+        return true;
+      },
+      () => {
+        // State is updated inside loadAll
+      },
+      () => {
+        // Keep current workspace visible if background refresh fails
+      },
+      { immediate: false, pollIntervalMs: 25_000, resourceKey: 'lpg-workspace-live' }
+    );
+  }, [loadAll]);
+
   const handleSearchConsumers = async (q: string) => {
     setErrorMsg('');
     if (endpointMissing404) {
@@ -219,6 +247,7 @@ export const IndianOilLpgPage: React.FC<IndianOilLpgPageProps> = ({
   const role = data?.role || 'STAFF';
   const canOperate = role === 'ADMIN' || role === 'MANAGER' || role === 'STAFF';
   const canManage = role === 'ADMIN' || role === 'MANAGER';
+  const isAdmin = role === 'ADMIN';
 
   return (
     <div className="space-y-4" data-route="/operations/lpg">
@@ -315,6 +344,7 @@ export const IndianOilLpgPage: React.FC<IndianOilLpgPageProps> = ({
             onRetryCustomers={() => loadFallbackCrmCustomers('')}
             canOperate={canOperate}
             canManage={canManage}
+            isAdmin={isAdmin}
             onRefresh={loadAll}
             onError={setErrorMsg}
             onNavigateTab={(nextTab) => {
@@ -333,6 +363,7 @@ export const IndianOilLpgPage: React.FC<IndianOilLpgPageProps> = ({
             consumers={consumers}
             canOperate={canOperate}
             canManage={canManage}
+            isAdmin={isAdmin}
             onRefresh={loadAll}
             onError={setErrorMsg}
           />

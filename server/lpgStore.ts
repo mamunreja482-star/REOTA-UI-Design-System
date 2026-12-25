@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  LPG_CREDENTIALS_COLLECTION,
   LpgAiAuditLogRecord,
   LpgAuditLogRecord,
   LpgBookingEventRecord,
@@ -10,12 +11,15 @@ import {
   LpgCashRegisterRecord,
   LpgCollectionRecord,
   LpgComplaintRecord,
+  LpgConnectionCredentialRecord,
   LpgConnectionRecord,
+  LpgCustomerProfile,
   LpgDeliveryRecord,
   LpgDistributorRecord,
   LpgExpenseRecord,
   LpgFollowUpRecord,
   LpgNotificationRecord,
+  LpgPaymentMode,
   LpgPaymentTransactionRecord,
   LpgProductHistoryRecord,
   LpgProductRecord,
@@ -25,8 +29,11 @@ import {
   LpgSettingsRecord,
   LpgStateSnapshot,
   computeLpgExpectedClosingCash,
+  diffIsoDays,
   getFinancialYearLabel,
+  istTodayIso,
 } from '../shared/lpgTypes.js';
+import type { ErpCustomer } from './erpTypes.js';
 import {
   getFirebaseAdminFirestore,
   isTestRuntimeWithoutEmulator,
@@ -71,6 +78,7 @@ function createInitialState(): LpgStateSnapshot {
     complaints: [],
     aiAuditLogs: [],
     auditLogs: [],
+    connectionCredentials: {},
     settings: {
       moduleEnabled: true,
       officialChargeDisclaimer:
@@ -138,6 +146,7 @@ export class LpgStore {
       this.state = {
         ...base,
         ...raw,
+        connectionCredentials: { ...(raw.connectionCredentials ?? {}) },
         settings: { ...base.settings, ...(raw.settings ?? {}) },
         sequences: { ...base.sequences, ...(raw.sequences ?? {}) },
       };
@@ -202,6 +211,7 @@ export class LpgStore {
         complaints,
         aiAuditLogs,
         auditLogs,
+        credentialDocs,
       ] = await Promise.all([
         readCol<LpgDistributorRecord>('lpg_distributors'),
         readCol<LpgConnectionRecord>('lpg_connections'),
@@ -222,6 +232,7 @@ export class LpgStore {
         readCol<LpgComplaintRecord>('lpg_complaints'),
         readCol<LpgAiAuditLogRecord>('lpg_ai_audit_logs'),
         readCol<LpgAuditLogRecord>('lpg_audit_logs'),
+        readCol<LpgConnectionCredentialRecord>(LPG_CREDENTIALS_COLLECTION),
       ]);
       const settingsSnap = await db.collection('lpg_settings').doc('default').get();
 
@@ -247,6 +258,13 @@ export class LpgStore {
         this.state.complaints = complaints;
         this.state.aiAuditLogs = aiAuditLogs;
         this.state.auditLogs = auditLogs;
+        const credMap: Record<string, LpgConnectionCredentialRecord> = {};
+        for (const cred of credentialDocs) {
+          if (cred && cred.connectionId) {
+            credMap[cred.connectionId] = cred;
+          }
+        }
+        this.state.connectionCredentials = credMap;
         if (settingsSnap.exists) {
           this.state.settings = { ...this.state.settings, ...(settingsSnap.data() as Partial<LpgSettingsRecord>) };
         }
@@ -279,17 +297,105 @@ export class LpgStore {
     s.sequences.audit = Math.max(s.sequences.audit, s.auditLogs.length);
   }
 
-  private sanitizeConnectionForClient(conn: LpgConnectionRecord): LpgConnectionRecord {
-    const { indianOilAppPassword, ...rest } = conn;
+  toLpgCustomerProfile(conn: LpgConnectionRecord): LpgCustomerProfile {
+    return {
+      connectionId: conn.connectionId,
+      consumerNumber: conn.consumerNumber,
+      lpgId: conn.lpgId,
+      svNumber: conn.svNumber,
+      connectionType: conn.connectionType,
+      category: conn.category,
+      distributorId: conn.distributorId,
+      appRegistrationStatus: conn.appRegistrationStatus,
+      activeStatus: conn.activeStatus,
+      lastDeliveredDate: conn.lastDeliveredDate,
+      updatedAt: conn.updatedAt,
+    };
+  }
+
+  getPrimaryConnectionByCustomerId(customerId: string): LpgConnectionRecord | undefined {
+    const id = String(customerId || '').trim();
+    if (!id) return undefined;
+    return this.state.connections.find((c) => c.customerId === id);
+  }
+
+  getEncryptedAppPassword(connectionId: string): string | null {
+    const dedicated = this.state.connectionCredentials?.[connectionId]?.encryptedPassword;
+    if (typeof dedicated === 'string' && dedicated.trim()) {
+      return dedicated.trim();
+    }
+    // Read-only fallback for legacy documents that stored ciphertext on lpg_connections
+    const legacy = this.getConnectionById(connectionId)?.indianOilAppPassword;
+    if (typeof legacy === 'string' && legacy.trim()) {
+      return legacy.trim();
+    }
+    return null;
+  }
+
+  getCredentialRecord(connectionId: string): LpgConnectionCredentialRecord | undefined {
+    return this.state.connectionCredentials?.[connectionId];
+  }
+
+  hasAppPassword(connectionId: string): boolean {
+    return Boolean(this.getEncryptedAppPassword(connectionId));
+  }
+
+  private syncConnectionTransaction(
+    conn: LpgConnectionRecord,
+    erpCustomer: ErpCustomer | undefined,
+    credAction:
+      | { type: 'none' }
+      | { type: 'set'; record: LpgConnectionCredentialRecord }
+      | { type: 'delete' }
+  ): void {
+    const profile = this.toLpgCustomerProfile(conn);
+    if (erpCustomer) {
+      erpCustomer.lpgProfile = profile;
+      erpCustomer.updatedAt = conn.updatedAt;
+    }
+    if (!this.enableFirestoreSync) return;
+    const db = getFirebaseAdminFirestore();
+    if (!db) return;
+
+    const { indianOilAppPassword: _legacyStrip, hasIndianOilAppPassword: _hasStrip, ...cleanConn } = conn;
+    const connPayload = stripUndefinedDeep(cleanConn) as Record<string, unknown>;
+    const connRef = db.collection('lpg_connections').doc(conn.connectionId);
+    const credRef = db.collection(LPG_CREDENTIALS_COLLECTION).doc(conn.connectionId);
+    const customerRef = erpCustomer ? db.collection('customers').doc(erpCustomer.customerId) : null;
+
+    void db
+      .runTransaction(async (tx) => {
+        tx.set(connRef, connPayload, { merge: false });
+        if (customerRef) {
+          tx.set(
+            customerRef,
+            stripUndefinedDeep({ lpgProfile: profile, updatedAt: conn.updatedAt }) as Record<string, unknown>,
+            { merge: true }
+          );
+        }
+        if (credAction.type === 'set') {
+          tx.set(credRef, stripUndefinedDeep(credAction.record) as unknown as Record<string, unknown>, { merge: false });
+        } else if (credAction.type === 'delete') {
+          tx.delete(credRef);
+        }
+      })
+      .catch((err: unknown) => {
+        logSafeFirestoreSyncError(`LPG_TX_CONNECTION:${conn.connectionId}`, err);
+      });
+  }
+
+  sanitizeConnectionForClient(conn: LpgConnectionRecord): LpgConnectionRecord {
+    const { indianOilAppPassword: _legacyStrip, ...rest } = conn;
     return {
       ...rest,
-      hasIndianOilAppPassword: Boolean(typeof indianOilAppPassword === 'string' && indianOilAppPassword.trim()),
+      hasIndianOilAppPassword: this.hasAppPassword(conn.connectionId),
     };
   }
 
   getSnapshot(): LpgStateSnapshot {
+    const { connectionCredentials: _secretStrip, ...safeState } = this.state;
     return {
-      ...this.state,
+      ...safeState,
       connections: this.state.connections.map((conn) => this.sanitizeConnectionForClient(conn)),
       settings: {
         ...this.state.settings,
@@ -332,6 +438,10 @@ export class LpgStore {
     return record;
   }
 
+  getDistributorById(distributorId: string): LpgDistributorRecord | undefined {
+    return this.state.distributors.find((d) => d.distributorId === distributorId);
+  }
+
   createDistributor(
     input: Omit<LpgDistributorRecord, 'distributorId' | 'createdAt' | 'updatedAt' | 'active'>,
     actor: string,
@@ -341,6 +451,15 @@ export class LpgStore {
     const now = new Date().toISOString();
     const record: LpgDistributorRecord = {
       ...input,
+      name: input.name.trim(),
+      code: input.code.trim(),
+      contactPerson: input.contactPerson.trim(),
+      phone: input.phone.trim(),
+      areaCovered: input.areaCovered.trim(),
+      areaOfficeName: String(input.areaOfficeName || '').trim(),
+      areaOfficeAddress: String(input.areaOfficeAddress || '').trim(),
+      serviceWindow: input.serviceWindow.trim(),
+      notes: input.notes.trim(),
       distributorId: `DIST-${String(this.state.sequences.distributor).padStart(4, '0')}`,
       active: true,
       createdAt: now,
@@ -353,10 +472,88 @@ export class LpgStore {
     return record;
   }
 
+  updateDistributor(
+    distributorId: string,
+    patch: Partial<
+      Pick<
+        LpgDistributorRecord,
+        'name' | 'code' | 'contactPerson' | 'phone' | 'areaCovered' | 'areaOfficeName' | 'areaOfficeAddress' | 'serviceWindow' | 'notes'
+      >
+    >,
+    actor: string,
+    role: string
+  ): LpgDistributorRecord {
+    const existing = this.getDistributorById(distributorId);
+    if (!existing) {
+      throw this.httpError(404, 'DISTRIBUTOR_NOT_FOUND', 'Distributor not found.');
+    }
+    const nextName = patch.name !== undefined ? String(patch.name).trim() : existing.name;
+    if (!nextName) {
+      throw this.httpError(400, 'NAME_REQUIRED', 'Distributor name is required.');
+    }
+
+    const fieldLabels: Array<[keyof typeof nextValues, string]> = [
+      ['name', 'Name'],
+      ['code', 'Code'],
+      ['phone', 'Phone'],
+      ['areaCovered', 'Area Covered'],
+      ['areaOfficeName', 'Area Office Name'],
+      ['areaOfficeAddress', 'Area Office Address'],
+      ['contactPerson', 'Contact Person'],
+      ['serviceWindow', 'Service Window'],
+      ['notes', 'Notes'],
+    ];
+    const nextValues = {
+      name: nextName,
+      code: patch.code !== undefined ? String(patch.code).trim() : existing.code || '',
+      contactPerson:
+        patch.contactPerson !== undefined ? String(patch.contactPerson).trim() : existing.contactPerson || '',
+      phone: patch.phone !== undefined ? String(patch.phone).trim() : existing.phone || '',
+      areaCovered:
+        patch.areaCovered !== undefined ? String(patch.areaCovered).trim() : existing.areaCovered || '',
+      areaOfficeName:
+        patch.areaOfficeName !== undefined
+          ? String(patch.areaOfficeName).trim()
+          : existing.areaOfficeName || '',
+      areaOfficeAddress:
+        patch.areaOfficeAddress !== undefined
+          ? String(patch.areaOfficeAddress).trim()
+          : existing.areaOfficeAddress || '',
+      serviceWindow:
+        patch.serviceWindow !== undefined ? String(patch.serviceWindow).trim() : existing.serviceWindow || '',
+      notes: patch.notes !== undefined ? String(patch.notes).trim() : existing.notes || '',
+    };
+
+    const diffs: string[] = [];
+    for (const [key, label] of fieldLabels) {
+      const before = String(existing[key] || '');
+      const after = String(nextValues[key] || '');
+      if (before !== after) {
+        diffs.push(`${label}: "${before || '—'}" → "${after || '—'}"`);
+      }
+    }
+
+    const now = new Date().toISOString();
+    Object.assign(existing, nextValues, { updatedAt: now });
+    this.saveToDisk();
+    this.syncDoc('lpg_distributors', existing.distributorId, existing);
+    this.appendAudit(
+      actor,
+      role,
+      'DISTRIBUTOR_UPDATED',
+      existing.distributorId,
+      diffs.length > 0
+        ? `Updated ${existing.distributorId} (${existing.name}): ${diffs.join('; ')}`
+        : `Updated ${existing.distributorId} (${existing.name}): no field changes`
+    );
+    return existing;
+  }
+
   createConnection(
     input: Omit<LpgConnectionRecord, 'connectionId' | 'createdBy' | 'createdAt' | 'updatedAt' | 'activeStatus' | 'lastDeliveredDate'>,
     actor: string,
-    role: string
+    role: string,
+    erpCustomer?: ErpCustomer
   ): LpgConnectionRecord {
     const consumerUpper = input.consumerNumber.trim().toUpperCase();
     if (!consumerUpper) {
@@ -386,7 +583,6 @@ export class LpgStore {
         : undefined;
     const record: LpgConnectionRecord = {
       ...baseInput,
-      ...(safeEncryptedPassword ? { indianOilAppPassword: safeEncryptedPassword } : {}),
       connectionId: `LPGC-${String(this.state.sequences.connection).padStart(6, '0')}`,
       consumerNumber: consumerUpper,
       lpgId: cleanLpgId,
@@ -397,10 +593,147 @@ export class LpgStore {
       updatedAt: now,
     };
     this.state.connections.unshift(record);
+
+    let credAction: { type: 'none' } | { type: 'set'; record: LpgConnectionCredentialRecord } = { type: 'none' };
+    if (safeEncryptedPassword) {
+      if (!this.state.connectionCredentials) this.state.connectionCredentials = {};
+      const credRecord: LpgConnectionCredentialRecord = {
+        connectionId: record.connectionId,
+        customerId: record.customerId,
+        consumerNumber: record.consumerNumber,
+        encryptedPassword: safeEncryptedPassword,
+        updatedBy: actor,
+        updatedAt: now,
+      };
+      this.state.connectionCredentials[record.connectionId] = credRecord;
+      credAction = { type: 'set', record: credRecord };
+    }
+
     this.saveToDisk();
-    this.syncDoc('lpg_connections', record.connectionId, record);
-    this.appendAudit(actor, role, 'CONNECTION_CREATED', record.connectionId, `Linked ${record.consumerNumber} (${record.connectionType}) to CRM customer ${record.customerId}.`);
+    this.syncConnectionTransaction(record, erpCustomer, credAction);
+    this.appendAudit(
+      actor,
+      role,
+      'CONNECTION_CREATED',
+      record.connectionId,
+      `Linked ${record.consumerNumber} (${record.connectionType}) to CRM customer ${record.customerId}.`
+    );
     return this.sanitizeConnectionForClient(record);
+  }
+
+  updateConnection(
+    connectionId: string,
+    patch: {
+      customerId?: string;
+      consumerNumber?: string;
+      lpgId?: string;
+      connectionType?: LpgConnectionRecord['connectionType'];
+      category?: LpgConnectionRecord['category'];
+      distributorId?: string;
+      svNumber?: string;
+      kycStatus?: LpgConnectionRecord['kycStatus'];
+      appRegistrationStatus?: LpgConnectionRecord['appRegistrationStatus'];
+      appRegistrationNote?: string;
+      indianOilAppPassword?: string;
+      clearAppPassword?: boolean;
+    },
+    erpCustomer: ErpCustomer | undefined,
+    actor: string,
+    role: string
+  ): LpgConnectionRecord {
+    const conn = this.getConnectionById(connectionId);
+    if (!conn) {
+      throw this.httpError(404, 'CONNECTION_NOT_FOUND', 'LPG connection not found.');
+    }
+
+    const nextConsumerNumber =
+      patch.consumerNumber !== undefined ? patch.consumerNumber.trim().toUpperCase() : conn.consumerNumber;
+    if (!nextConsumerNumber) {
+      throw this.httpError(400, 'CONSUMER_NUMBER_REQUIRED', 'Consumer Number is required.');
+    }
+    if (
+      this.state.connections.some(
+        (c) => c.connectionId !== connectionId && c.consumerNumber.trim().toUpperCase() === nextConsumerNumber
+      )
+    ) {
+      throw this.httpError(409, 'DUPLICATE_CONSUMER_NUMBER', `Consumer Number "${nextConsumerNumber}" is already registered.`);
+    }
+
+    const nextLpgId = patch.lpgId !== undefined ? patch.lpgId.trim() : conn.lpgId;
+    if (nextLpgId) {
+      if (!/^\d{17}$/.test(nextLpgId)) {
+        throw this.httpError(400, 'INVALID_LPG_ID', 'LPG ID must be exactly 17 digits when provided.');
+      }
+      if (this.state.connections.some((c) => c.connectionId !== connectionId && c.lpgId === nextLpgId)) {
+        throw this.httpError(409, 'DUPLICATE_LPG_ID', `LPG ID "${nextLpgId}" is already registered.`);
+      }
+    }
+
+    const now = new Date().toISOString();
+    const prevStatus = conn.appRegistrationStatus;
+    const nextStatus = patch.appRegistrationStatus ?? conn.appRegistrationStatus;
+    const hadPassword = this.hasAppPassword(connectionId);
+
+    conn.customerId = patch.customerId ? patch.customerId.trim() : conn.customerId;
+    conn.consumerNumber = nextConsumerNumber;
+    conn.lpgId = nextLpgId;
+    if (patch.connectionType !== undefined) conn.connectionType = patch.connectionType;
+    if (patch.category !== undefined) conn.category = patch.category;
+    if (patch.distributorId !== undefined) conn.distributorId = patch.distributorId.trim();
+    if (patch.svNumber !== undefined) conn.svNumber = patch.svNumber.trim();
+    if (patch.kycStatus !== undefined) conn.kycStatus = patch.kycStatus;
+    conn.appRegistrationStatus = nextStatus;
+    if (patch.appRegistrationNote !== undefined) conn.appRegistrationNote = patch.appRegistrationNote.trim();
+    conn.updatedAt = now;
+    // Always strip any legacy inline password field from lpg_connections on write
+    delete conn.indianOilAppPassword;
+
+    let credAction:
+      | { type: 'none' }
+      | { type: 'set'; record: LpgConnectionCredentialRecord }
+      | { type: 'delete' } = { type: 'none' };
+    let passwordCleared = false;
+
+    if (!this.state.connectionCredentials) this.state.connectionCredentials = {};
+
+    if (nextStatus !== 'Registered' || patch.clearAppPassword === true) {
+      if (hadPassword || this.state.connectionCredentials[connectionId]) {
+        delete this.state.connectionCredentials[connectionId];
+        credAction = { type: 'delete' };
+        passwordCleared = true;
+      }
+    } else if (typeof patch.indianOilAppPassword === 'string' && patch.indianOilAppPassword.trim()) {
+      const credRecord: LpgConnectionCredentialRecord = {
+        connectionId: conn.connectionId,
+        customerId: conn.customerId,
+        consumerNumber: conn.consumerNumber,
+        encryptedPassword: patch.indianOilAppPassword.trim(),
+        updatedBy: actor,
+        updatedAt: now,
+      };
+      this.state.connectionCredentials[connectionId] = credRecord;
+      credAction = { type: 'set', record: credRecord };
+    }
+
+    this.saveToDisk();
+    this.syncConnectionTransaction(conn, erpCustomer, credAction);
+    this.appendAudit(
+      actor,
+      role,
+      'CONNECTION_UPDATED',
+      conn.connectionId,
+      `Updated ${conn.consumerNumber} (${prevStatus} -> ${nextStatus}) for CRM customer ${conn.customerId}.`
+    );
+    if (passwordCleared) {
+      this.appendAudit(
+        actor,
+        role,
+        'APP_PASSWORD_CLEARED',
+        conn.connectionId,
+        `Cleared stored app password for ${conn.consumerNumber} (${prevStatus} -> ${nextStatus}).`
+      );
+    }
+    return this.sanitizeConnectionForClient(conn);
   }
 
   getConnectionById(connectionId: string): LpgConnectionRecord | undefined {
@@ -437,6 +770,57 @@ export class LpgStore {
     this.syncDoc('lpg_booking_events', ev.eventId, ev);
   }
 
+  checkBookingDuplicateWarnings(connectionId: string, bookingDate: string): {
+    warnings: Array<{ code: 'OPEN_BOOKING_EXISTS' | 'MIN_BOOKING_GAP'; message: string; bookingId: string; internalErpRef: string }>;
+    minBookingGapDays: number | null;
+  } {
+    const rawGap = this.state.settings.minBookingGapDays;
+    const minBookingGapDays =
+      typeof rawGap === 'number' && Number.isFinite(rawGap) && rawGap > 0 ? Math.trunc(rawGap) : null;
+    const warnings: Array<{
+      code: 'OPEN_BOOKING_EXISTS' | 'MIN_BOOKING_GAP';
+      message: string;
+      bookingId: string;
+      internalErpRef: string;
+    }> = [];
+
+    const connBookings = this.state.bookings.filter((b) => b.connectionId === connectionId);
+    // Cancelled and Delivered bookings MUST NOT count as open
+    const openBooking = connBookings.find(
+      (b) => b.status === 'Draft' || b.status === 'Booked' || b.status === 'Pending Verification'
+    );
+    if (openBooking) {
+      warnings.push({
+        code: 'OPEN_BOOKING_EXISTS',
+        message: `Open booking ${openBooking.internalErpRef} (${openBooking.status}) already exists for this connection.`,
+        bookingId: openBooking.bookingId,
+        internalErpRef: openBooking.internalErpRef,
+      });
+    }
+
+    // Only enforce minimum gap when explicitly configured in Settings (never invent a value)
+    if (minBookingGapDays !== null) {
+      const targetDate = bookingDate || istTodayIso();
+      const nonCancelled = connBookings
+        .filter((b) => b.status !== 'Cancelled' && b.status !== 'Draft')
+        .sort((a, b) => (b.bookingDate || '').localeCompare(a.bookingDate || ''));
+      const latest = nonCancelled[0];
+      if (latest && latest.bookingDate) {
+        const gapDays = Math.abs(diffIsoDays(latest.bookingDate, targetDate));
+        if (gapDays < minBookingGapDays) {
+          warnings.push({
+            code: 'MIN_BOOKING_GAP',
+            message: `Only ${gapDays} day(s) since booking ${latest.internalErpRef} (${latest.bookingDate}); configured minimum gap is ${minBookingGapDays} day(s).`,
+            bookingId: latest.bookingId,
+            internalErpRef: latest.internalErpRef,
+          });
+        }
+      }
+    }
+
+    return { warnings, minBookingGapDays };
+  }
+
   createBooking(
     input: {
       connectionId: string;
@@ -449,15 +833,56 @@ export class LpgStore {
       serviceFee: number;
       paymentMode: LpgBookingRecord['paymentMode'];
       notes?: string;
+      adminOverride?: boolean;
+      overrideReason?: string;
     },
     actor: string,
     role: string,
-    universalRef?: string
+    universalRef?: string,
+    erpCustomer?: ErpCustomer
   ): LpgBookingRecord {
     const conn = this.getConnectionById(input.connectionId);
     if (!conn) {
       throw this.httpError(404, 'CONNECTION_NOT_FOUND', 'LPG connection not found.');
     }
+
+    const effectiveBookingDate = input.bookingDate || istTodayIso();
+    let overrideAppliedReason = '';
+    let overrideWarningSummary = '';
+
+    // Guard non-cancelled new bookings on the server (never UI-only)
+    if (input.status !== 'Cancelled') {
+      const { warnings } = this.checkBookingDuplicateWarnings(conn.connectionId, effectiveBookingDate);
+      if (warnings.length > 0) {
+        overrideWarningSummary = warnings.map((w) => w.message).join(' | ');
+        if (!input.adminOverride) {
+          const err = this.httpError(
+            409,
+            'DUPLICATE_BOOKING_WARNING',
+            overrideWarningSummary
+          ) as Error & { details?: Record<string, unknown> };
+          err.details = { warnings, requiresAdminOverride: true };
+          throw err;
+        }
+        if (role.toUpperCase() !== 'ADMIN') {
+          throw this.httpError(
+            403,
+            'OVERRIDE_ADMIN_ONLY',
+            'Only an Admin can override a duplicate or minimum-gap booking warning.'
+          );
+        }
+        const cleanOverrideReason = String(input.overrideReason || '').trim();
+        if (!cleanOverrideReason) {
+          throw this.httpError(
+            400,
+            'OVERRIDE_REASON_REQUIRED',
+            'An override reason is required when Admin bypasses a booking warning.'
+          );
+        }
+        overrideAppliedReason = cleanOverrideReason;
+      }
+    }
+
     this.state.sequences.booking += 1;
     const now = new Date().toISOString();
     const fy = getFinancialYearLabel(new Date(now));
@@ -480,8 +905,8 @@ export class LpgStore {
       connectionId: conn.connectionId,
       customerId: conn.customerId,
       cylinderType: input.cylinderType,
-      bookingDate: input.bookingDate || now.slice(0, 10),
-      deliveryDate: input.status === 'Delivered' ? now.slice(0, 10) : null,
+      bookingDate: effectiveBookingDate,
+      deliveryDate: input.status === 'Delivered' ? istTodayIso(new Date(now)) : null,
       status: input.status,
       cylinderAmount: cylAmt,
       serviceFee: feeAmt,
@@ -496,6 +921,25 @@ export class LpgStore {
     this.state.bookings.unshift(booking);
     this.appendBookingEvent(booking, 'CREATED', '', `${booking.status} (${refVerificationStatus})`, actor, role, `Created ${internalErpRef}`);
 
+    if (overrideAppliedReason) {
+      this.appendBookingEvent(
+        booking,
+        'CREATED',
+        'WARNING',
+        'ADMIN_OVERRIDE',
+        actor,
+        role,
+        `Override reason: ${overrideAppliedReason} (${overrideWarningSummary})`
+      );
+      this.appendAudit(
+        actor,
+        role,
+        'BOOKING_DUPLICATE_OVERRIDDEN',
+        booking.internalErpRef,
+        `Admin override for ${conn.consumerNumber}. Warning: ${overrideWarningSummary}. Reason: ${overrideAppliedReason}`
+      );
+    }
+
     if (booking.status !== 'Draft' && booking.status !== 'Cancelled' && (cylAmt + feeAmt) > 0) {
       this.recordCollection(booking.customerId, booking.bookingId, 'Cylinder Value', cylAmt);
       if (feeAmt > 0) {
@@ -506,7 +950,8 @@ export class LpgStore {
     if (booking.status === 'Delivered') {
       conn.lastDeliveredDate = booking.deliveryDate;
       conn.updatedAt = now;
-      this.syncDoc('lpg_connections', conn.connectionId, conn);
+      delete conn.indianOilAppPassword;
+      this.syncConnectionTransaction(conn, erpCustomer, { type: 'none' });
     }
 
     this.saveToDisk();
@@ -552,7 +997,8 @@ export class LpgStore {
     status: LpgBookingStatus,
     deliveryDate: string | null | undefined,
     actor: string,
-    role: string
+    role: string,
+    erpCustomer?: ErpCustomer
   ): LpgBookingRecord {
     const booking = this.getBookingById(bookingId);
     if (!booking) throw this.httpError(404, 'BOOKING_NOT_FOUND', 'Booking not found.');
@@ -574,7 +1020,8 @@ export class LpgStore {
       if (conn) {
         conn.lastDeliveredDate = booking.deliveryDate;
         conn.updatedAt = now;
-        this.syncDoc('lpg_connections', conn.connectionId, conn);
+        delete conn.indianOilAppPassword;
+        this.syncConnectionTransaction(conn, erpCustomer, { type: 'none' });
       }
     }
 
@@ -873,6 +1320,12 @@ export class LpgStore {
     this.syncDoc('lpg_collections', rec.collectionId, rec);
   }
 
+  isDayClosed(date: string): boolean {
+    const cleanDate = String(date || '').trim();
+    if (!cleanDate) return false;
+    return this.state.cashClosings.some((c) => c.date === cleanDate && !c.reopenedAt);
+  }
+
   recordPayment(
     input: {
       customerId: string;
@@ -880,7 +1333,7 @@ export class LpgStore {
       bookingId?: string | null;
       category: LpgPaymentTransactionRecord['category'];
       amount: number;
-      mode: LpgPaymentTransactionRecord['mode'];
+      mode: LpgPaymentMode;
       remarks?: string;
       date?: string;
       erpReceiptNo?: string;
@@ -892,8 +1345,12 @@ export class LpgStore {
     if (amount <= 0) {
       throw this.httpError(400, 'INVALID_AMOUNT', 'Payment amount must be greater than zero.');
     }
-    this.state.sequences.payment += 1;
     const now = new Date().toISOString();
+    const entryDate = input.date || istTodayIso(new Date(now));
+    if (this.isDayClosed(entryDate)) {
+      throw this.httpError(409, 'DAY_CLOSED', `Cash day ${entryDate} is closed. Only Admin can reopen a closed day.`);
+    }
+    this.state.sequences.payment += 1;
     const fy = getFinancialYearLabel(new Date(now));
     const rec: LpgPaymentTransactionRecord = {
       paymentId: `LPGPAY-${String(this.state.sequences.payment).padStart(6, '0')}`,
@@ -904,7 +1361,7 @@ export class LpgStore {
       category: input.category,
       amount,
       mode: input.mode,
-      date: input.date || now.slice(0, 10),
+      date: entryDate,
       remarks: (input.remarks ?? '').trim(),
       recordedBy: actor,
       createdAt: now,
@@ -928,6 +1385,76 @@ export class LpgStore {
     return rec;
   }
 
+  reversePayment(
+    paymentId: string,
+    reason: string,
+    actor: string,
+    role: string
+  ): LpgPaymentTransactionRecord {
+    const cleanReason = reason.trim();
+    if (!cleanReason) {
+      throw this.httpError(400, 'REASON_REQUIRED', 'A reversal reason is required.');
+    }
+    const orig = this.state.paymentTransactions.find((p) => p.paymentId === paymentId);
+    if (!orig) {
+      throw this.httpError(404, 'PAYMENT_NOT_FOUND', 'Payment entry not found.');
+    }
+    if (orig.isReversal) {
+      throw this.httpError(409, 'CANNOT_REVERSE_REVERSAL', 'A reversal entry cannot be reversed.');
+    }
+    if (orig.reversedByPaymentId) {
+      throw this.httpError(409, 'ALREADY_REVERSED', `Payment ${orig.erpReceiptNo} has already been reversed.`);
+    }
+    if (this.isDayClosed(orig.date)) {
+      throw this.httpError(409, 'DAY_CLOSED', `Cash day ${orig.date} is closed. Reopen the day before reversing this entry.`);
+    }
+
+    const now = new Date().toISOString();
+    const fy = getFinancialYearLabel(new Date(now));
+    this.state.sequences.payment += 1;
+    const rev: LpgPaymentTransactionRecord = {
+      paymentId: `LPGPAY-${String(this.state.sequences.payment).padStart(6, '0')}`,
+      erpReceiptNo: `MCR-${fy}-R${String(this.state.sequences.payment).padStart(5, '0')}`,
+      customerId: orig.customerId,
+      customerName: orig.customerName,
+      bookingId: orig.bookingId,
+      category: 'Refund',
+      amount: orig.amount,
+      mode: orig.mode,
+      date: orig.date,
+      remarks: `REVERSAL of ${orig.erpReceiptNo}: ${cleanReason}`,
+      recordedBy: actor,
+      createdAt: now,
+      reversalOfPaymentId: orig.paymentId,
+      isReversal: true,
+      reversalReason: cleanReason,
+    };
+    orig.reversedByPaymentId = rev.paymentId;
+    this.state.paymentTransactions.unshift(rev);
+
+    if (orig.bookingId && orig.category !== 'Refund') {
+      const booking = this.getBookingById(orig.bookingId);
+      if (booking) {
+        booking.paidAmount = Math.max(0, booking.paidAmount - orig.amount);
+        booking.updatedAt = now;
+        this.syncDoc('lpg_bookings', booking.bookingId, booking);
+      }
+    }
+
+    this.recalculateCashRegister(rev.date, actor);
+    this.saveToDisk();
+    this.syncDoc('lpg_payment_transactions', orig.paymentId, orig);
+    this.syncDoc('lpg_payment_transactions', rev.paymentId, rev);
+    this.appendAudit(
+      actor,
+      role,
+      'CASH_ENTRY_REVERSED',
+      orig.erpReceiptNo,
+      `Reversed via ${rev.erpReceiptNo} (₹${orig.amount} ${orig.mode}). Reason: ${cleanReason}`
+    );
+    return rev;
+  }
+
   recordExpense(
     input: { date?: string; category: string; description: string; amount: number; mode: LpgExpenseRecord['mode'] },
     actor: string,
@@ -935,11 +1462,15 @@ export class LpgStore {
   ): LpgExpenseRecord {
     const amount = Math.max(0, Number(input.amount) || 0);
     if (amount <= 0) throw this.httpError(400, 'INVALID_AMOUNT', 'Expense amount must be greater than zero.');
-    this.state.sequences.expense += 1;
     const now = new Date().toISOString();
+    const entryDate = input.date || istTodayIso(new Date(now));
+    if (this.isDayClosed(entryDate)) {
+      throw this.httpError(409, 'DAY_CLOSED', `Cash day ${entryDate} is closed. Only Admin can reopen a closed day.`);
+    }
+    this.state.sequences.expense += 1;
     const rec: LpgExpenseRecord = {
       expenseId: `LPGEXP-${String(this.state.sequences.expense).padStart(6, '0')}`,
-      date: input.date || now.slice(0, 10),
+      date: entryDate,
       category: input.category.trim(),
       description: input.description.trim(),
       amount,
@@ -953,6 +1484,18 @@ export class LpgStore {
     this.syncDoc('lpg_expenses', rec.expenseId, rec);
     this.appendAudit(actor, role, 'EXPENSE_RECORDED', rec.expenseId, `${rec.category}: ₹${rec.amount}`);
     return rec;
+  }
+
+  private computeRegisterRefunds(
+    existing: LpgCashRegisterRecord | undefined,
+    paymentRefunds: number
+  ): { manualRefunds: number; refunds: number } {
+    if (existing && typeof existing.manualRefunds === 'number' && Number.isFinite(existing.manualRefunds)) {
+      const manualRefunds = Math.max(0, existing.manualRefunds);
+      return { manualRefunds, refunds: manualRefunds + paymentRefunds };
+    }
+    const legacyTotal = Math.max(existing?.refunds ?? 0, paymentRefunds);
+    return { manualRefunds: Math.max(0, legacyTotal - paymentRefunds), refunds: legacyTotal };
   }
 
   getOrBuildCashRegister(date: string): LpgCashRegisterRecord {
@@ -970,7 +1513,7 @@ export class LpgStore {
     const openingBalance = existing?.openingBalance ?? 0;
     const otherReceipts = existing?.otherReceipts ?? 0;
     const expenses = Math.max(existing?.expenses ?? 0, expenseCash);
-    const refunds = (existing?.refunds ?? 0) + paymentRefunds;
+    const { manualRefunds, refunds } = this.computeRegisterRefunds(existing, paymentRefunds);
     const bankDeposits = existing?.bankDeposits ?? 0;
 
     return {
@@ -980,6 +1523,7 @@ export class LpgStore {
       otherReceipts,
       expenses,
       refunds,
+      manualRefunds,
       bankDeposits,
       expectedClosingCash: computeLpgExpectedClosingCash({
         openingBalance,
@@ -1015,6 +1559,7 @@ export class LpgStore {
         otherReceipts: 0,
         expenses: expenseCash,
         refunds: paymentRefunds,
+        manualRefunds: 0,
         bankDeposits: 0,
         expectedClosingCash: 0,
         notes: '',
@@ -1023,9 +1568,11 @@ export class LpgStore {
       };
       this.state.cashRegisters.unshift(reg);
     } else {
+      const { manualRefunds, refunds } = this.computeRegisterRefunds(reg, paymentRefunds);
       reg.cashReceived = cashReceived;
       reg.expenses = Math.max(reg.expenses, expenseCash);
-      reg.refunds = paymentRefunds;
+      reg.manualRefunds = manualRefunds;
+      reg.refunds = refunds;
       reg.updatedBy = actor;
       reg.updatedAt = new Date().toISOString();
     }
@@ -1047,16 +1594,26 @@ export class LpgStore {
     actor: string,
     role: string
   ): LpgCashRegisterRecord {
+    if (this.isDayClosed(input.date)) {
+      throw this.httpError(409, 'DAY_CLOSED', `Cash day ${input.date} is closed. Only Admin can reopen a closed day.`);
+    }
     const cashReceived = this.state.paymentTransactions
       .filter((p) => p.date === input.date && p.mode === 'Cash' && p.category !== 'Refund')
       .reduce((sum, p) => sum + p.amount, 0);
+    const paymentRefunds = this.state.paymentTransactions
+      .filter((p) => p.date === input.date && p.mode === 'Cash' && p.category === 'Refund')
+      .reduce((sum, p) => sum + p.amount, 0);
+    const enteredRefunds = Math.max(0, Number(input.refunds) || 0);
+    const manualRefunds = Math.max(0, enteredRefunds - paymentRefunds);
+    const totalRefunds = manualRefunds + paymentRefunds;
     const rec: LpgCashRegisterRecord = {
       date: input.date,
       openingBalance: Math.max(0, Number(input.openingBalance) || 0),
       cashReceived,
       otherReceipts: Math.max(0, Number(input.otherReceipts) || 0),
       expenses: Math.max(0, Number(input.expenses) || 0),
-      refunds: Math.max(0, Number(input.refunds) || 0),
+      refunds: totalRefunds,
+      manualRefunds,
       bankDeposits: Math.max(0, Number(input.bankDeposits) || 0),
       expectedClosingCash: 0,
       notes: (input.notes ?? '').trim(),
@@ -1080,6 +1637,9 @@ export class LpgStore {
     actor: string,
     role: string
   ): LpgCashClosingRecord {
+    if (this.isDayClosed(date)) {
+      throw this.httpError(409, 'DAY_CLOSED', `Cash day ${date} is already closed. Only Admin can reopen a closed day.`);
+    }
     const reg = this.getOrBuildCashRegister(date);
     this.state.sequences.closing += 1;
     const counted = Math.max(0, Number(actualCountedCash) || 0);
@@ -1104,6 +1664,39 @@ export class LpgStore {
     this.saveToDisk();
     this.syncDoc('lpg_cash_closings', closing.closingId, closing);
     this.appendAudit(actor, role, 'CASH_CLOSED', closing.closingId, `Date ${date}; Expected ₹${closing.expectedClosingCash}; Counted ₹${counted}; Variance ₹${closing.variance}`);
+    return closing;
+  }
+
+  reopenClosedDay(
+    closingId: string,
+    reason: string,
+    actor: string,
+    role: string
+  ): LpgCashClosingRecord {
+    const cleanReason = reason.trim();
+    if (!cleanReason) {
+      throw this.httpError(400, 'REASON_REQUIRED', 'A reason is required to reopen a closed day.');
+    }
+    const closing = this.state.cashClosings.find((c) => c.closingId === closingId);
+    if (!closing) {
+      throw this.httpError(404, 'CLOSING_NOT_FOUND', 'Cash closing record not found.');
+    }
+    if (closing.reopenedAt) {
+      throw this.httpError(409, 'ALREADY_REOPENED', `Cash closing ${closingId} has already been reopened.`);
+    }
+    const now = new Date().toISOString();
+    closing.reopenedAt = now;
+    closing.reopenedBy = actor;
+    closing.reopenReason = cleanReason;
+    this.saveToDisk();
+    this.syncDoc('lpg_cash_closings', closing.closingId, closing);
+    this.appendAudit(
+      actor,
+      role,
+      'DAY_REOPENED',
+      closing.closingId,
+      `Reopened closed cash day ${closing.date}. Reason: ${cleanReason}`
+    );
     return closing;
   }
 
@@ -1168,13 +1761,34 @@ export class LpgStore {
   }
 
   updateSettings(
-    patch: Partial<Pick<LpgSettingsRecord, 'moduleEnabled' | 'officialChargeDisclaimer' | 'requireRefVerificationBeforeDelivery'>>,
+    patch: Partial<
+      Pick<
+        LpgSettingsRecord,
+        'moduleEnabled' | 'officialChargeDisclaimer' | 'requireRefVerificationBeforeDelivery' | 'minBookingGapDays'
+      >
+    >,
     actor: string,
     role: string
   ): LpgSettingsRecord {
+    const nextPatch = { ...patch };
+    if (nextPatch.minBookingGapDays !== undefined) {
+      if (nextPatch.minBookingGapDays === null || nextPatch.minBookingGapDays === ('' as unknown as null)) {
+        nextPatch.minBookingGapDays = null;
+      } else {
+        const parsed = Math.trunc(Number(nextPatch.minBookingGapDays));
+        if (!Number.isFinite(parsed) || parsed < 1 || parsed > 365) {
+          throw this.httpError(
+            400,
+            'INVALID_MIN_BOOKING_GAP',
+            'Minimum booking gap must be between 1 and 365 days, or left blank.'
+          );
+        }
+        nextPatch.minBookingGapDays = parsed;
+      }
+    }
     this.state.settings = {
       ...this.state.settings,
-      ...patch,
+      ...nextPatch,
       updatedBy: actor,
       updatedAt: new Date().toISOString(),
     };

@@ -630,7 +630,6 @@ export const SIDEBAR_SUBMENUS: Partial<Record<PageKey, NavSubItemConfig[]>> = {
   ],
   'indianoil-lpg': [
     { key: 'overview', label: 'Overview', action: 'tab', tabValue: 'overview', isDefault: true },
-    { key: 'consumers', label: 'Consumer Management', action: 'tab', tabValue: 'consumers' },
     { key: 'connections', label: 'LPG Connections', action: 'tab', tabValue: 'connections' },
     { key: 'bookings', label: 'Booking Management', action: 'tab', tabValue: 'bookings' },
     { key: 'booking-ref', label: 'Booking Reference', action: 'tab', tabValue: 'booking-ref' },

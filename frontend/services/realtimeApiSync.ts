@@ -33,6 +33,7 @@ export const API_SYNC_TOPICS = {
   annapurna: 'mun:annapurna-changed',
   rewards: 'mun:rewards-changed',
   users: 'mun:users-changed',
+  lpg: 'mun:lpg-changed',
 } as const;
 
 interface ServerApiSessionState {

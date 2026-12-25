@@ -14,8 +14,9 @@ import {
   LpgReminderScope,
   assertNoIndianOilCredentials,
   calculateLpgReminders,
+  istTodayIso,
 } from '../shared/lpgTypes.js';
-import { encryptSensitiveField } from './crypto.js';
+import { decryptSensitiveField, encryptSensitiveField } from './crypto.js';
 import { ErpStore } from './erpStore.js';
 import { ErpCustomer } from './erpTypes.js';
 import { LpgStore } from './lpgStore.js';
@@ -56,13 +57,14 @@ function sendErr(res: Response, status: number, code: string, message: string, e
 }
 
 function handleErr(res: Response, err: unknown): void {
-  const e = err as { statusCode?: number; code?: string; message?: string };
+  const e = err as { statusCode?: number; code?: string; message?: string; details?: Record<string, unknown> };
   const status = e.statusCode && e.statusCode >= 400 && e.statusCode < 600 ? e.statusCode : 500;
   sendErr(
     res,
     status,
     e.code || 'LPG_ERROR',
-    status === 500 ? 'Internal LPG service error.' : e.message || 'Request failed.'
+    status === 500 ? 'Internal LPG service error.' : e.message || 'Request failed.',
+    e.details
   );
 }
 
@@ -82,7 +84,9 @@ function requireRoles(allowed: string[]): RequestHandler {
   };
 }
 
-function buildCustomerSnapshot(c: ErpCustomer) {
+function buildCustomerSnapshot(c: ErpCustomer, lpgStore: LpgStore) {
+  const primaryConn = lpgStore.getPrimaryConnectionByCustomerId(c.customerId);
+  const lpgProfile = c.lpgProfile ?? (primaryConn ? lpgStore.toLpgCustomerProfile(primaryConn) : null);
   return {
     customerId: c.customerId,
     erpRefNo: deriveCustomerReferenceNo(c.customerId, c.referenceNo),
@@ -97,6 +101,8 @@ function buildCustomerSnapshot(c: ErpCustomer) {
     status: c.status,
     smsConsent: Boolean(c.consents?.find((x) => x.category === 'SMS_CONSENT')?.granted),
     whatsappConsent: Boolean(c.consents?.find((x) => x.category === 'WHATSAPP_CONSENT')?.granted),
+    lpgProfile,
+    hasIndianOilAppPassword: primaryConn ? lpgStore.hasAppPassword(primaryConn.connectionId) : false,
   };
 }
 
@@ -116,7 +122,28 @@ export function registerLpgRoutes(
   const canRead = requireRoles(['ADMIN', 'MANAGER', 'STAFF', 'AUDITOR']);
   const canOperate = requireRoles(['ADMIN', 'MANAGER', 'STAFF']);
   const canManage = requireRoles(['ADMIN', 'MANAGER']);
+  const canAdmin = requireRoles(['ADMIN']);
   const canReadAudit = requireRoles(['ADMIN', 'MANAGER', 'AUDITOR']);
+  const DISTRIBUTOR_ADMIN_NAMES = new Set(['SK SARMINA KHATUN', 'SARMINA KHATUN', 'MAMUN REJA']);
+  const isDistributorAdmin = (req: AuthedRequest): boolean => {
+    const { role, actor } = actorOf(req);
+    if (role === 'ADMIN') return true;
+    if (role === 'MANAGER' && DISTRIBUTOR_ADMIN_NAMES.has(actor.trim().toUpperCase())) return true;
+    return false;
+  };
+  const canEditDistributor: RequestHandler = (req, res, next) => {
+    if (!isDistributorAdmin(req as AuthedRequest)) {
+      const { role } = actorOf(req as AuthedRequest);
+      sendErr(
+        res,
+        403,
+        'LPG_FORBIDDEN',
+        `Role "${role || 'UNKNOWN'}" is not permitted to edit LPG distributors. Admin access required.`
+      );
+      return;
+    }
+    next();
+  };
 
   const assertNoIndianOilAppPasswordKey = (input: unknown): void => {
     if (!input || typeof input !== 'object') return;
@@ -182,11 +209,12 @@ export function registerLpgRoutes(
       customerNamesById: nameMap,
       rule: activeRule,
     });
-    const today = new Date().toISOString().slice(0, 10);
+    const today = istTodayIso();
     const cashRegister = lpgStore.getOrBuildCashRegister(today);
 
     sendOk(res, {
       role,
+      canEditDistributors: isDistributorAdmin(req),
       distributors: snap.distributors,
       connections: snap.connections,
       bookings: snap.bookings,
@@ -212,22 +240,27 @@ export function registerLpgRoutes(
   });
 
   // Read-only search against EXISTING Customer CRM Master (NO second registration!)
-  app.get('/api/v1/lpg/consumers', requireAuth, canRead, (req, res) => {
+  app.get('/api/v1/lpg/consumers', requireAuth, canRead, ensureHydrated, (req, res) => {
     const q = String(req.query.q || '').trim().toLowerCase();
     const all = erpStore.customers;
     const matched = q
-      ? all.filter((c) =>
-          [
+      ? all.filter((c) => {
+          const primaryConn = lpgStore.getPrimaryConnectionByCustomerId(c.customerId);
+          const profile = c.lpgProfile ?? (primaryConn ? lpgStore.toLpgCustomerProfile(primaryConn) : null);
+          return [
             c.customerId,
             c.referenceNo || '',
             c.fullName || c.name || '',
             c.mobile || '',
             c.village || '',
             c.presentAddress || '',
-          ].some((val) => val.toLowerCase().includes(q))
-        )
+            profile?.consumerNumber || '',
+            profile?.lpgId || '',
+            profile?.svNumber || '',
+          ].some((val) => val.toLowerCase().includes(q));
+        })
       : all;
-    sendOk(res, matched.slice(0, 50).map(buildCustomerSnapshot));
+    sendOk(res, matched.slice(0, 50).map((c) => buildCustomerSnapshot(c, lpgStore)));
   });
 
   // Explicit guard: prevent any attempt to create duplicate CRM customers through LPG API
@@ -244,7 +277,8 @@ export function registerLpgRoutes(
   app.post('/api/v1/lpg/distributors', requireAuth, canManage, rejectCredentials, (req: AuthedRequest, res) => {
     try {
       const { actor, role } = actorOf(req);
-      const { name, code, contactPerson, phone, areaCovered, serviceWindow, notes } = req.body ?? {};
+      const { name, code, contactPerson, phone, areaCovered, areaOfficeName, areaOfficeAddress, serviceWindow, notes } =
+        req.body ?? {};
       if (!String(name || '').trim()) {
         sendErr(res, 400, 'NAME_REQUIRED', 'Distributor name is required.');
         return;
@@ -256,6 +290,8 @@ export function registerLpgRoutes(
           contactPerson: String(contactPerson || '').trim(),
           phone: String(phone || '').trim(),
           areaCovered: String(areaCovered || '').trim(),
+          areaOfficeName: String(areaOfficeName || '').trim(),
+          areaOfficeAddress: String(areaOfficeAddress || '').trim(),
           serviceWindow: String(serviceWindow || '').trim(),
           notes: String(notes || '').trim(),
         },
@@ -268,8 +304,46 @@ export function registerLpgRoutes(
     }
   });
 
+  app.patch('/api/v1/lpg/distributors/:distributorId', requireAuth, canEditDistributor, rejectCredentials, ensureHydrated, (req: AuthedRequest, res) => {
+    try {
+      const { actor, role } = actorOf(req);
+      const distributorId = String(req.params.distributorId || '').trim();
+      const b = req.body ?? {};
+      const updated = lpgStore.updateDistributor(
+        distributorId,
+        {
+          ...(b.name !== undefined ? { name: String(b.name) } : {}),
+          ...(b.code !== undefined ? { code: String(b.code) } : {}),
+          ...(b.contactPerson !== undefined ? { contactPerson: String(b.contactPerson) } : {}),
+          ...(b.phone !== undefined ? { phone: String(b.phone) } : {}),
+          ...(b.areaCovered !== undefined ? { areaCovered: String(b.areaCovered) } : {}),
+          ...(b.areaOfficeName !== undefined ? { areaOfficeName: String(b.areaOfficeName) } : {}),
+          ...(b.areaOfficeAddress !== undefined ? { areaOfficeAddress: String(b.areaOfficeAddress) } : {}),
+          ...(b.serviceWindow !== undefined ? { serviceWindow: String(b.serviceWindow) } : {}),
+          ...(b.notes !== undefined ? { notes: String(b.notes) } : {}),
+        },
+        actor,
+        role
+      );
+      sendOk(res, updated, 'Distributor updated');
+    } catch (err) {
+      handleErr(res, err);
+    }
+  });
+
+  // Sanitized connections list for Global Search and live sync (NEVER includes password ciphertext or plaintext)
+  app.get('/api/v1/lpg/connections', requireAuth, canRead, ensureHydrated, (_req, res) => {
+    const snap = lpgStore.getSnapshot();
+    const nameMap = new Map(erpStore.customers.map((c) => [c.customerId, c.fullName || c.name || c.customerId]));
+    const rows = snap.connections.map((conn) => ({
+      ...conn,
+      customerName: nameMap.get(conn.customerId) || conn.customerId,
+    }));
+    sendOk(res, rows);
+  });
+
   // LPG Connections (multiple per CRM customer allowed; unique on consumerNumber & optional lpgId)
-  app.post('/api/v1/lpg/connections', requireAuth, canOperate, rejectDisallowedConnectionCredentials, (req: AuthedRequest, res) => {
+  app.post('/api/v1/lpg/connections', requireAuth, canOperate, rejectDisallowedConnectionCredentials, ensureHydrated, (req: AuthedRequest, res) => {
     try {
       const { actor, role } = actorOf(req);
       const b = req.body ?? {};
@@ -324,9 +398,119 @@ export function registerLpgRoutes(
           ...(encryptedAppPassword ? { indianOilAppPassword: encryptedAppPassword } : {}),
         },
         actor,
-        role
+        role,
+        customer
       );
       sendOk(res, record, 'Connection created', 201);
+    } catch (err) {
+      handleErr(res, err);
+    }
+  });
+
+  // Update LPG Connection atomically (syncs CRM customer lpgProfile + server-only credential doc)
+  app.patch('/api/v1/lpg/connections/:connectionId', requireAuth, canOperate, rejectDisallowedConnectionCredentials, ensureHydrated, (req: AuthedRequest, res) => {
+    try {
+      const { actor, role } = actorOf(req);
+      const connectionId = String(req.params.connectionId || '').trim();
+      const existing = lpgStore.getConnectionById(connectionId);
+      if (!existing) {
+        sendErr(res, 404, 'CONNECTION_NOT_FOUND', 'LPG connection not found.');
+        return;
+      }
+      const b = req.body ?? {};
+      const targetCustomerId = String(b.customerId || existing.customerId);
+      const customer = findCrmCustomer(erpStore, targetCustomerId);
+      if (!customer) {
+        sendErr(res, 404, 'CRM_CUSTOMER_NOT_FOUND', 'Select a valid customer from Existing Customer CRM first.');
+        return;
+      }
+      const nextStatus =
+        b.appRegistrationStatus === 'Registered' ||
+        b.appRegistrationStatus === 'Assisted Setup Pending' ||
+        b.appRegistrationStatus === 'Not Using App'
+          ? b.appRegistrationStatus
+          : existing.appRegistrationStatus;
+
+      let encryptedAppPassword: string | undefined;
+      if (
+        nextStatus === 'Registered' &&
+        b.indianOilAppPassword !== undefined &&
+        b.indianOilAppPassword !== null
+      ) {
+        if (typeof b.indianOilAppPassword !== 'string') {
+          sendErr(res, 400, 'INVALID_APP_PASSWORD', 'IndianOil App Password must be text.');
+          return;
+        }
+        const trimmedPassword = b.indianOilAppPassword.trim();
+        if (trimmedPassword.length > 128) {
+          sendErr(res, 400, 'INVALID_APP_PASSWORD', 'IndianOil App Password cannot exceed 128 characters.');
+          return;
+        }
+        if (trimmedPassword) {
+          encryptedAppPassword = encryptSensitiveField(trimmedPassword);
+        }
+      }
+
+      const updated = lpgStore.updateConnection(
+        connectionId,
+        {
+          customerId: customer.customerId,
+          ...(b.consumerNumber !== undefined ? { consumerNumber: String(b.consumerNumber) } : {}),
+          ...(b.lpgId !== undefined ? { lpgId: String(b.lpgId) } : {}),
+          ...(b.connectionType !== undefined ? { connectionType: b.connectionType as LpgConnectionType } : {}),
+          ...(b.category !== undefined ? { category: b.category as LpgCategory } : {}),
+          ...(b.distributorId !== undefined ? { distributorId: String(b.distributorId) } : {}),
+          ...(b.svNumber !== undefined ? { svNumber: String(b.svNumber) } : {}),
+          ...(b.kycStatus !== undefined
+            ? {
+                kycStatus:
+                  b.kycStatus === 'Verified' || b.kycStatus === 'Incomplete' ? b.kycStatus : 'Pending',
+              }
+            : {}),
+          appRegistrationStatus: nextStatus,
+          ...(b.appRegistrationNote !== undefined ? { appRegistrationNote: String(b.appRegistrationNote) } : {}),
+          ...(encryptedAppPassword ? { indianOilAppPassword: encryptedAppPassword } : {}),
+          clearAppPassword: Boolean(b.clearAppPassword),
+        },
+        customer,
+        actor,
+        role
+      );
+      sendOk(res, updated, 'Connection updated');
+    } catch (err) {
+      handleErr(res, err);
+    }
+  });
+
+  // Authorised-only (ADMIN ONLY) IndianOil App Password reveal — strictly audited & never cached
+  app.post('/api/v1/lpg/connections/:connectionId/reveal-password', requireAuth, canAdmin, ensureHydrated, (req: AuthedRequest, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+      const { actor, role } = actorOf(req);
+      const connectionId = String(req.params.connectionId || '').trim();
+      const conn = lpgStore.getConnectionById(connectionId);
+      if (!conn) {
+        sendErr(res, 404, 'CONNECTION_NOT_FOUND', 'LPG connection not found.');
+        return;
+      }
+      const encrypted = lpgStore.getEncryptedAppPassword(connectionId);
+      if (!encrypted) {
+        sendErr(res, 404, 'APP_PASSWORD_NOT_SET', 'No IndianOil app password is stored for this connection.');
+        return;
+      }
+      const password = decryptSensitiveField(encrypted);
+      lpgStore.appendAudit(
+        actor,
+        role,
+        'APP_PASSWORD_REVEALED',
+        conn.connectionId,
+        `Admin reveal of IndianOil app password for consumer ${conn.consumerNumber} (CRM ${conn.customerId}).`
+      );
+      sendOk(res, {
+        connectionId: conn.connectionId,
+        consumerNumber: conn.consumerNumber,
+        password,
+      });
     } catch (err) {
       handleErr(res, err);
     }
@@ -351,39 +535,120 @@ export function registerLpgRoutes(
     sendOk(res, matched);
   });
 
+  // Idempotency store so two rapid clicks on Save NEVER create two bookings or allocate two MC-LP numbers
+  const bookingIdempotencyCache = new Map<
+    string,
+    { expiresAt: number; promise: Promise<unknown> }
+  >();
+  const IDEMPOTENCY_TTL_MS = 10 * 60_000;
+
   // Bookings (strict separation between internalErpRef and officialBookingRef)
   app.post('/api/v1/lpg/bookings', requireAuth, canOperate, rejectCredentials, async (req: AuthedRequest, res) => {
-    try {
+    const b = req.body ?? {};
+    const rawIdemKey = String(req.header('idempotency-key') || b.idempotencyKey || '').trim();
+    const idemKey = rawIdemKey ? rawIdemKey.slice(0, 128) : '';
+
+    if (idemKey) {
+      const nowMs = Date.now();
+      for (const [k, entry] of bookingIdempotencyCache.entries()) {
+        if (entry.expiresAt <= nowMs) bookingIdempotencyCache.delete(k);
+      }
+      const existing = bookingIdempotencyCache.get(idemKey);
+      if (existing) {
+        try {
+          const cached = await existing.promise;
+          sendOk(res, cached, 'Booking already created (idempotent replay)', 200);
+          return;
+        } catch (err) {
+          bookingIdempotencyCache.delete(idemKey);
+          handleErr(res, err);
+          return;
+        }
+      }
+    }
+
+    const workPromise = (async () => {
       const { actor, role } = actorOf(req);
-      const b = req.body ?? {};
       const allowedStatuses: LpgBookingStatus[] = ['Draft', 'Booked', 'Pending Verification', 'Delivered', 'Cancelled'];
       const status: LpgBookingStatus = allowedStatuses.includes(b.status) ? b.status : 'Pending Verification';
       const connectionId = String(b.connectionId || '');
-      // Check connection exists BEFORE allocating so invalid requests do not consume an LP serial
+      const targetConn = lpgStore.getConnectionById(connectionId);
+      const effectiveDate = String(b.bookingDate || istTodayIso());
+
+      // Validate duplicate / min-gap guard BEFORE allocating MC-LP so blocked requests NEVER waste a serial!
+      if (targetConn && status !== 'Cancelled') {
+        const { warnings } = lpgStore.checkBookingDuplicateWarnings(targetConn.connectionId, effectiveDate);
+        if (warnings.length > 0) {
+          if (!b.adminOverride) {
+            const err = new Error(warnings.map((w) => w.message).join(' | ')) as Error & {
+              statusCode?: number;
+              code?: string;
+              details?: Record<string, unknown>;
+            };
+            err.statusCode = 409;
+            err.code = 'DUPLICATE_BOOKING_WARNING';
+            err.details = { warnings, requiresAdminOverride: true };
+            throw err;
+          }
+          if (role.toUpperCase() !== 'ADMIN') {
+            const err = new Error(
+              'Only an Admin can override a duplicate or minimum-gap booking warning.'
+            ) as Error & { statusCode?: number; code?: string };
+            err.statusCode = 403;
+            err.code = 'OVERRIDE_ADMIN_ONLY';
+            throw err;
+          }
+          if (!String(b.overrideReason || '').trim()) {
+            const err = new Error(
+              'An override reason is required when Admin bypasses a booking warning.'
+            ) as Error & { statusCode?: number; code?: string };
+            err.statusCode = 400;
+            err.code = 'OVERRIDE_REASON_REQUIRED';
+            throw err;
+          }
+        }
+      }
+
       let universalRef: string | undefined;
       const refs = phase03Store?.docSequence;
-      if (refs?.universal.isNewReferenceEnabled('LP') && lpgStore.getConnectionById(connectionId)) {
+      if (refs?.universal.isNewReferenceEnabled('LP') && targetConn) {
         universalRef = (await refs.allocateUniversal('LP', { actorUserId: req.authUser?.userId })).referenceNo;
       }
-      const booking = lpgStore.createBooking(
+      const bookingCustomer = targetConn ? findCrmCustomer(erpStore, targetConn.customerId) : undefined;
+      return lpgStore.createBooking(
         {
           connectionId,
           customerId: String(b.customerId || ''),
           cylinderType: b.cylinderType || '14.2 kg Domestic',
-          bookingDate: String(b.bookingDate || new Date().toISOString().slice(0, 10)),
+          bookingDate: effectiveDate,
           status,
           officialBookingRef: String(b.officialBookingRef || ''),
           cylinderAmount: Number(b.cylinderAmount) || 0,
           serviceFee: Number(b.serviceFee) || 0,
           paymentMode: b.paymentMode || 'Due',
           notes: String(b.notes || ''),
+          adminOverride: Boolean(b.adminOverride),
+          overrideReason: String(b.overrideReason || ''),
         },
         actor,
         role,
-        universalRef
+        universalRef,
+        bookingCustomer
       );
+    })();
+
+    if (idemKey) {
+      bookingIdempotencyCache.set(idemKey, {
+        expiresAt: Date.now() + IDEMPOTENCY_TTL_MS,
+        promise: workPromise,
+      });
+    }
+
+    try {
+      const booking = await workPromise;
       sendOk(res, booking, 'Booking created', 201);
     } catch (err) {
+      if (idemKey) bookingIdempotencyCache.delete(idemKey);
       handleErr(res, err);
     }
   });
@@ -421,12 +686,17 @@ export function registerLpgRoutes(
         sendErr(res, 400, 'INVALID_STATUS', 'Invalid booking status.');
         return;
       }
+      const existingBooking = lpgStore.getBookingById(String(req.params.bookingId));
+      const bookingCustomer = existingBooking
+        ? findCrmCustomer(erpStore, existingBooking.customerId)
+        : undefined;
       const updated = lpgStore.updateBookingStatus(
         String(req.params.bookingId),
         b.status,
         b.deliveryDate === undefined ? undefined : b.deliveryDate ? String(b.deliveryDate) : null,
         actor,
-        role
+        role,
+        bookingCustomer
       );
       sendOk(res, updated, 'Booking status updated');
     } catch (err) {
@@ -652,7 +922,7 @@ export function registerLpgRoutes(
     }
   });
 
-  app.delete('/api/v1/lpg/product-history/:historyId', requireAuth, canRead, (_req, res) => {
+  app.delete('/api/v1/lpg/product-history/:historyId', requireAuth, canAdmin, (_req, res) => {
     sendErr(
       res,
       403,
@@ -696,6 +966,28 @@ export function registerLpgRoutes(
     }
   });
 
+  // Admin-only payment reversal (never deletes or edits original payment)
+  app.post('/api/v1/lpg/payments/:paymentId/reverse', requireAuth, canAdmin, rejectCredentials, ensureHydrated, (req: AuthedRequest, res) => {
+    try {
+      const { actor, role } = actorOf(req);
+      const paymentId = String(req.params.paymentId || '').trim();
+      const reason = String(req.body?.reason || '').trim();
+      const rev = lpgStore.reversePayment(paymentId, reason, actor, role);
+      sendOk(res, rev, 'Payment reversed', 201);
+    } catch (err) {
+      handleErr(res, err);
+    }
+  });
+
+  app.delete('/api/v1/lpg/payments/:paymentId', requireAuth, canAdmin, (_req, res) => {
+    sendErr(
+      res,
+      403,
+      'IMMUTABLE_PAYMENT',
+      'Payment entries cannot be deleted. Use Admin reversal instead.'
+    );
+  });
+
   app.post('/api/v1/lpg/expenses', requireAuth, canOperate, rejectCredentials, (req: AuthedRequest, res) => {
     try {
       const { actor, role } = actorOf(req);
@@ -722,7 +1014,7 @@ export function registerLpgRoutes(
     try {
       const { actor, role } = actorOf(req);
       const b = req.body ?? {};
-      const date = String(b.date || new Date().toISOString().slice(0, 10));
+      const date = String(b.date || istTodayIso());
       const updated = lpgStore.updateCashRegister(
         {
           date,
@@ -746,7 +1038,7 @@ export function registerLpgRoutes(
     try {
       const { actor, role } = actorOf(req);
       const b = req.body ?? {};
-      const date = String(b.date || new Date().toISOString().slice(0, 10));
+      const date = String(b.date || istTodayIso());
       const closing = lpgStore.closeCashRegister(
         date,
         Number(b.actualCountedCash) || 0,
@@ -758,6 +1050,28 @@ export function registerLpgRoutes(
     } catch (err) {
       handleErr(res, err);
     }
+  });
+
+  // Admin-only reopen closed cash day (preserves original closing snapshot as immutable history)
+  app.post('/api/v1/lpg/cash-closings/:closingId/reopen', requireAuth, canAdmin, rejectCredentials, ensureHydrated, (req: AuthedRequest, res) => {
+    try {
+      const { actor, role } = actorOf(req);
+      const closingId = String(req.params.closingId || '').trim();
+      const reason = String(req.body?.reason || '').trim();
+      const reopened = lpgStore.reopenClosedDay(closingId, reason, actor, role);
+      sendOk(res, reopened, 'Closed day reopened');
+    } catch (err) {
+      handleErr(res, err);
+    }
+  });
+
+  app.delete('/api/v1/lpg/cash-closings/:closingId', requireAuth, canAdmin, (_req, res) => {
+    sendErr(
+      res,
+      403,
+      'IMMUTABLE_CLOSING',
+      'Cash closing records cannot be deleted. Only Admin can reopen a closed day with a reason.'
+    );
   });
 
   // Consent-gated notifications (never fakes SMS/WhatsApp delivery)
@@ -876,6 +1190,9 @@ export function registerLpgRoutes(
           ...(typeof b.officialChargeDisclaimer === 'string'
             ? { officialChargeDisclaimer: b.officialChargeDisclaimer.trim() }
             : {}),
+          ...(b.minBookingGapDays !== undefined
+            ? { minBookingGapDays: b.minBookingGapDays === null || b.minBookingGapDays === '' ? null : Number(b.minBookingGapDays) }
+            : {}),
         },
         actor,
         role
@@ -891,7 +1208,7 @@ export function registerLpgRoutes(
     sendOk(res, lpgStore.getSnapshot().auditLogs);
   });
 
-  app.delete('/api/v1/lpg/audit-logs/:auditId', requireAuth, canRead, (_req, res) => {
+  app.delete('/api/v1/lpg/audit-logs/:auditId', requireAuth, canAdmin, (_req, res) => {
     sendErr(
       res,
       403,

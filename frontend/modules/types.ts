@@ -3,7 +3,8 @@ import type {
   ServiceAppointmentSetting,
 } from '../../shared/appointmentHelpers';
 import type { WbsedclApplicationSnapshot } from '../../shared/wbsedclConfig';
-export type { WbsedclApplicationSnapshot };
+import type { LpgCustomerProfile } from '../../shared/lpgTypes';
+export type { WbsedclApplicationSnapshot, LpgCustomerProfile };
 export type { AppointmentHolidayRecord, ServiceAppointmentSetting };
 export type {
   CanonicalPaymentStatus,
@@ -340,6 +341,7 @@ export interface CustomerRecord {
   totalSpent: number;
   status: CustomerStatus;
   createdAt: string;
+  lpgProfile?: LpgCustomerProfile | null;
 }
 
 export interface ApplicationRecord {
@@ -422,7 +424,7 @@ export interface ApiResponseEnvelope<T> {
 
 export interface GlobalSearchResult {
   id: string;
-  type: 'Page' | 'Customer' | 'Application' | 'Transaction' | 'Employee' | 'Payroll' | 'Voucher';
+  type: 'Page' | 'Customer' | 'Application' | 'Transaction' | 'Employee' | 'Payroll' | 'Voucher' | 'LPG';
   title: string;
   subtitle: string;
   targetPage: PageKey;

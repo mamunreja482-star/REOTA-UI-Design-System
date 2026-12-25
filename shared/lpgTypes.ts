@@ -73,10 +73,35 @@ export interface LpgDistributorRecord {
   contactPerson: string;
   phone: string;
   areaCovered: string;
+  areaOfficeName?: string;
+  areaOfficeAddress?: string;
   serviceWindow: string;
   notes: string;
   active: boolean;
   createdAt: string;
+  updatedAt: string;
+}
+
+export interface LpgCustomerProfile {
+  connectionId: string;
+  consumerNumber: string;
+  lpgId: string;
+  svNumber: string;
+  connectionType: LpgConnectionType;
+  category: LpgCategory;
+  distributorId: string;
+  appRegistrationStatus: LpgAppRegStatus;
+  activeStatus: 'Active' | 'Suspended' | 'Transferred';
+  lastDeliveredDate: string | null;
+  updatedAt: string;
+}
+
+export interface LpgConnectionCredentialRecord {
+  connectionId: string;
+  customerId: string;
+  consumerNumber: string;
+  encryptedPassword: string;
+  updatedBy: string;
   updatedAt: string;
 }
 
@@ -92,8 +117,9 @@ export interface LpgConnectionRecord {
   connectionDate: string;
   kycStatus: LpgKycStatus;
   appRegistrationStatus: LpgAppRegStatus;
-  appRegistrationNote: string; // Never contains OTPs, MPIN, PIN, or tokens (optional app password stored encrypted server-side only)
-  indianOilAppPassword?: string | null; // AES-256-GCM encrypted server-side when appRegistrationStatus === 'Registered'; never returned to client
+  appRegistrationNote: string; // Never contains passwords, OTPs, MPIN, PIN, or tokens
+  /** @deprecated Read-only legacy compatibility field; new writes go strictly to server-only lpg_connection_credentials. */
+  indianOilAppPassword?: string | null;
   hasIndianOilAppPassword?: boolean; // Safe read-only indicator returned to clients
   activeStatus: 'Active' | 'Suspended' | 'Transferred';
   lastDeliveredDate: string | null;
@@ -270,6 +296,10 @@ export interface LpgPaymentTransactionRecord {
   remarks: string;
   recordedBy: string;
   createdAt: string;
+  reversalOfPaymentId?: string | null;
+  isReversal?: boolean;
+  reversedByPaymentId?: string | null;
+  reversalReason?: string;
 }
 
 export interface LpgCashRegisterRecord {
@@ -279,6 +309,7 @@ export interface LpgCashRegisterRecord {
   otherReceipts: number;
   expenses: number;
   refunds: number;
+  manualRefunds?: number;
   bankDeposits: number;
   expectedClosingCash: number;
   notes: string;
@@ -302,6 +333,9 @@ export interface LpgCashClosingRecord {
   closedAt: string;
   notes: string;
   immutableLock: true;
+  reopenedAt?: string | null;
+  reopenedBy?: string | null;
+  reopenReason?: string | null;
 }
 
 export interface LpgExpenseRecord {
@@ -371,6 +405,7 @@ export interface LpgSettingsRecord {
   smsProviderConfigured: boolean;
   whatsappProviderConfigured: boolean;
   requireRefVerificationBeforeDelivery: boolean;
+  minBookingGapDays?: number | null;
   updatedBy: string;
   updatedAt: string;
 }
@@ -396,6 +431,8 @@ export interface LpgStateSnapshot {
   aiAuditLogs: LpgAiAuditLogRecord[];
   auditLogs: LpgAuditLogRecord[];
   settings: LpgSettingsRecord;
+  /** Server-internal encrypted credentials map; always stripped from API snapshots/responses. */
+  connectionCredentials?: Record<string, LpgConnectionCredentialRecord>;
   sequences: {
     connection: number;
     booking: number;
@@ -440,6 +477,11 @@ export const LPG_FIRESTORE_COLLECTIONS = [
   'lpg_audit_logs',
   'lpg_settings',
 ] as const;
+
+// Dedicated server-only collection for AES-256-GCM encrypted IndianOil app passwords.
+// Intentionally kept outside LPG_FIRESTORE_COLLECTIONS so existing rules-lock checks stay intact;
+// unmatched paths in Firestore Rules v2 are denied to clients by default.
+export const LPG_CREDENTIALS_COLLECTION = 'lpg_connection_credentials' as const;
 
 const FORBIDDEN_CREDENTIAL_KEY_REGEX =
   /^(?:password|indianoilpassword|apppassword|otp|indianoilotp|mpin|pin|apppin|accesstoken|refreshtoken|bearertoken|sessiontoken|indianoiltoken|apikey|secret|credential)$/i;

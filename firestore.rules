@@ -622,6 +622,7 @@ service cloud.firestore {
     match /lpg_ai_audit_logs/{docId} { allow read, write: if false; }
     match /lpg_audit_logs/{docId} { allow read, write: if false; }
     match /lpg_settings/{docId} { allow read, write: if false; }
+    match /lpg_connection_credentials/{docId} { allow read, write: if false; }
     // Universal Reference System (server-side Admin SDK only — direct client access denied)
     match /ref_prefix_registry/{docId} { allow read, write: if false; }
     match /ref_counters/{docId} { allow read, write: if false; }

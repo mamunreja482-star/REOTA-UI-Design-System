@@ -449,7 +449,7 @@ export const LpgOverviewDashboard: React.FC<LpgOverviewDashboardProps> = ({
         status: cs.status || 'Open',
         statusTone: cs.syncState === 'synced' ? 'blue' : 'amber',
         actionType: 'view',
-        targetTab: 'consumers',
+        targetTab: 'connections',
         sortTime: parseTimestamp(cs.updatedAt || cs.createdAt),
       });
     }
@@ -593,13 +593,6 @@ export const LpgOverviewDashboard: React.FC<LpgOverviewDashboardProps> = ({
               <Plus className="h-3.5 w-3.5 stroke-[2.5]" /> New LPG Booking
             </button>
           )}
-          <button
-            type="button"
-            onClick={() => onNavigateTab('consumers')}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 text-xs font-semibold shadow-[0_1px_2px_rgba(15,23,42,0.03)] transition-colors cursor-pointer whitespace-nowrap"
-          >
-            <Plus className="h-3.5 w-3.5" /> Add Consumer
-          </button>
           <button
             type="button"
             onClick={() => onNavigateTab('cash-register')}

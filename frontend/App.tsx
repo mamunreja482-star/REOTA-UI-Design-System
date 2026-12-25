@@ -472,6 +472,13 @@ function resolveSystemRouteFromLocation(): SystemRouteMatch | null {
       if (rawTab === 'audit' || rawTab === 'audit-logs' || rawTab === 'security') {
         return { page: 'security-logs', redirectTo: '/settings/audit-logs' };
       }
+      if (rawTab === 'consumers') {
+        return {
+          page: 'indianoil-lpg',
+          submenuKey: 'connections',
+          redirectTo: '/operations/lpg?tab=connections',
+        };
+      }
       const normalizedLpgTab =
         rawTab === 'services-products'
           ? 'services'
@@ -480,7 +487,6 @@ function resolveSystemRouteFromLocation(): SystemRouteMatch | null {
             : rawTab || 'overview';
       const validLpgTabs = new Set([
         'overview',
-        'consumers',
         'connections',
         'bookings',
         'booking-ref',

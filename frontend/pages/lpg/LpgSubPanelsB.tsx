@@ -1,10 +1,28 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Download, Lock, Printer } from 'lucide-react';
+import { Download, Lock, Pencil, Printer, RotateCcw } from 'lucide-react';
+import { Modal } from '../../components/Modal';
+import { Button } from '../../components/Button';
 import type { LpgCrmConsumerSnapshot, LpgOverviewPayload } from '../../services/lpgApi';
 import { lpgApi } from '../../services/lpgApi';
 import { resolveLpgCustomerName, type LpgTabKey } from './LpgSubPanelsA';
-import type { LpgComplaintRecord, LpgPaymentCategory, LpgPaymentMode } from '../../../shared/lpgTypes';
+import {
+  istTodayIso,
+  type LpgComplaintRecord,
+  type LpgDistributorRecord,
+  type LpgPaymentCategory,
+  type LpgPaymentMode,
+} from '../../../shared/lpgTypes';
 import { FormField, LPG_FORM_GRID_CLASS, LPG_INPUT_CLASS } from './FormField';
+import { LpgDistributorReceiptModal } from './LpgDistributorReceiptModal';
+import { LpgReceiptModal } from './LpgReceiptModal';
+import {
+  LpgCustomerLabel,
+  LpgCustomerSelector,
+  LpgTableToolbar,
+  buildFollowUpReceiptInput,
+  useLpgPagination,
+  type LpgReceiptInput,
+} from './LpgSharedComponents';
 
 interface PanelsBProps {
   tab: LpgTabKey;
@@ -12,6 +30,7 @@ interface PanelsBProps {
   consumers: LpgCrmConsumerSnapshot[];
   canOperate: boolean;
   canManage: boolean;
+  isAdmin?: boolean;
   onRefresh: (msg?: string) => Promise<void>;
   onError: (msg: string) => void;
 }
@@ -22,13 +41,17 @@ export const LpgSubPanelsB: React.FC<PanelsBProps> = ({
   consumers,
   canOperate,
   canManage,
+  isAdmin = false,
   onRefresh,
   onError,
 }) => {
   // Follow-up
+  const [fuCustId, setFuCustId] = useState('');
   const [fuConnId, setFuConnId] = useState('');
   const [fuChannel, setFuChannel] = useState<'Phone Call' | 'SMS' | 'WhatsApp' | 'Walk-in'>('Phone Call');
   const [fuNote, setFuNote] = useState('');
+  const [opReceiptTarget, setOpReceiptTarget] = useState<LpgReceiptInput | null>(null);
+  const fuPagination = useLpgPagination(data.followUps, 10);
 
   // Services / Products
   const [svcName, setSvcName] = useState('');
@@ -68,6 +91,14 @@ export const LpgSubPanelsB: React.FC<PanelsBProps> = ({
     setCashActual(String(data.cashRegister.expectedClosingCash));
   }, [data.cashRegister.date, data.cashRegister.updatedAt, data.cashRegister.expectedClosingCash]);
 
+  // Admin-only reversal / reopen modals
+  const [reverseTarget, setReverseTarget] = useState<{ paymentId: string; erpReceiptNo: string; amount: number } | null>(null);
+  const [reverseReason, setReverseReason] = useState('');
+  const [reversing, setReversing] = useState(false);
+  const [reopenTarget, setReopenTarget] = useState<{ closingId: string; date: string } | null>(null);
+  const [reopenReason, setReopenReason] = useState('');
+  const [reopening, setReopening] = useState(false);
+
   // Passbook
   const [pbCustId, setPbCustId] = useState('');
 
@@ -76,6 +107,19 @@ export const LpgSubPanelsB: React.FC<PanelsBProps> = ({
   const [dCode, setDCode] = useState('');
   const [dPhone, setDPhone] = useState('');
   const [dArea, setDArea] = useState('');
+  const [dAreaOfficeName, setDAreaOfficeName] = useState('');
+  const [dAreaOfficeAddress, setDAreaOfficeAddress] = useState('');
+  const distPagination = useLpgPagination(data.distributors, 10);
+  const [editDistTarget, setEditDistTarget] = useState<LpgDistributorRecord | null>(null);
+  const [editDistName, setEditDistName] = useState('');
+  const [editDistCode, setEditDistCode] = useState('');
+  const [editDistPhone, setEditDistPhone] = useState('');
+  const [editDistArea, setEditDistArea] = useState('');
+  const [editDistOfficeName, setEditDistOfficeName] = useState('');
+  const [editDistOfficeAddress, setEditDistOfficeAddress] = useState('');
+  const [savingDistEdit, setSavingDistEdit] = useState(false);
+  const [receiptDist, setReceiptDist] = useState<LpgDistributorRecord | null>(null);
+  const canEditDistributors = Boolean(data.canEditDistributors ?? isAdmin);
 
   // Complaint
   const [cmpConnId, setCmpConnId] = useState('');
@@ -84,8 +128,36 @@ export const LpgSubPanelsB: React.FC<PanelsBProps> = ({
   // Notifications
   const [ntfCustId, setNtfCustId] = useState('');
   const [ntfChannel, setNtfChannel] = useState<'SMS' | 'WhatsApp'>('WhatsApp');
+  const [minGapDraft, setMinGapDraft] = useState(
+    data.settings.minBookingGapDays ? String(data.settings.minBookingGapDays) : ''
+  );
+  const [savingMinGap, setSavingMinGap] = useState(false);
+  useEffect(() => {
+    setMinGapDraft(data.settings.minBookingGapDays ? String(data.settings.minBookingGapDays) : '');
+  }, [data.settings.minBookingGapDays]);
 
   const customerMap = useMemo(() => new Map(consumers.map((c) => [c.customerId, c])), [consumers]);
+  const connectionMap = useMemo(
+    () => new Map(data.connections.map((c) => [c.connectionId, c])),
+    [data.connections]
+  );
+  const distributorMap = useMemo(
+    () => new Map(data.distributors.map((d) => [d.distributorId, d])),
+    [data.distributors]
+  );
+  const consumerNoByCustomerId = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const c of data.connections) {
+      if (c.customerId && c.consumerNumber && !map.has(c.customerId)) {
+        map.set(c.customerId, c.consumerNumber);
+      }
+    }
+    return map;
+  }, [data.connections]);
+  const connectionsForSelectedFuCust = useMemo(
+    () => (fuCustId ? data.connections.filter((c) => c.customerId === fuCustId) : data.connections),
+    [fuCustId, data.connections]
+  );
 
   const handleCsvExport = () => {
     const header = ['Internal ERP Ref', 'Official Booking Ref', 'Verification', 'Date', 'Status', 'Cylinder', 'Local Fee', 'Paid'];
@@ -119,10 +191,18 @@ export const LpgSubPanelsB: React.FC<PanelsBProps> = ({
             <form
               onSubmit={(e) => {
                 e.preventDefault();
+                const targetConn =
+                  (fuConnId ? connectionMap.get(fuConnId) : undefined) ||
+                  (fuCustId ? data.connections.find((c) => c.customerId === fuCustId) : undefined) ||
+                  data.connections[0];
+                if (!targetConn) {
+                  onError('Select a CRM customer with a linked LPG connection first.');
+                  return;
+                }
                 void lpgApi.createFollowUp({
-                  connectionId: fuConnId || data.connections[0]?.connectionId || '',
+                  connectionId: targetConn.connectionId,
                   channel: fuChannel,
-                  scheduledDate: new Date().toISOString().slice(0, 10),
+                  scheduledDate: istTodayIso(),
                   outcome: 'Open',
                   note: fuNote,
                 }).then(() => { setFuNote(''); return onRefresh('Follow-up logged.'); }).catch((err) => onError((err as Error).message));
@@ -131,20 +211,49 @@ export const LpgSubPanelsB: React.FC<PanelsBProps> = ({
             >
               <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Log Customer Follow-up</h2>
               <div className={LPG_FORM_GRID_CLASS}>
-                <FormField label="LPG Connection" htmlFor="fu-conn-id" required>
-                  <select
-                    id="fu-conn-id"
-                    value={fuConnId || data.connections[0]?.connectionId || ''}
-                    onChange={(e) => setFuConnId(e.target.value)}
-                    className={LPG_INPUT_CLASS}
-                  >
-                    <option value="">Select Connection...</option>
-                    {data.connections.map((c) => (
-                      <option key={c.connectionId} value={c.connectionId}>
-                        {c.consumerNumber}
-                      </option>
-                    ))}
-                  </select>
+                <FormField
+                  label="Select CRM Customer &amp; Linked Connection"
+                  htmlFor="fu-cust-search"
+                  required
+                  className="md:col-span-2"
+                >
+                  <LpgCustomerSelector
+                    id="fu-cust-search"
+                    customers={consumers}
+                    value={fuCustId}
+                    onChange={(nextCustId) => {
+                      setFuCustId(nextCustId);
+                      const matching = nextCustId
+                        ? data.connections.filter((c) => c.customerId === nextCustId)
+                        : [];
+                      setFuConnId(matching[0]?.connectionId || '');
+                    }}
+                    consumerNoByCustomerId={consumerNoByCustomerId}
+                  />
+                  {fuCustId && connectionsForSelectedFuCust.length === 0 && (
+                    <p className="mt-1 text-[11px] text-amber-700 dark:text-amber-400">
+                      No LPG connection linked to this CRM customer yet. Link one under Connections first.
+                    </p>
+                  )}
+                  {connectionsForSelectedFuCust.length > 1 && (
+                    <div className="mt-2">
+                      <label htmlFor="fu-conn-id" className="block text-[11px] font-medium text-slate-600 dark:text-slate-300 mb-1">
+                        Choose Linked Connection
+                      </label>
+                      <select
+                        id="fu-conn-id"
+                        value={fuConnId || connectionsForSelectedFuCust[0]?.connectionId || ''}
+                        onChange={(e) => setFuConnId(e.target.value)}
+                        className={LPG_INPUT_CLASS}
+                      >
+                        {connectionsForSelectedFuCust.map((c) => (
+                          <option key={c.connectionId} value={c.connectionId}>
+                            {c.consumerNumber} ({c.connectionType} · {c.category})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
                 </FormField>
                 <FormField label="Follow-up Channel" htmlFor="fu-channel" required>
                   <select
@@ -159,7 +268,7 @@ export const LpgSubPanelsB: React.FC<PanelsBProps> = ({
                     <option>Walk-in</option>
                   </select>
                 </FormField>
-                <FormField label="Follow-up Note" htmlFor="fu-note" required className="md:col-span-2">
+                <FormField label="Follow-up Note" htmlFor="fu-note" required>
                   <input
                     id="fu-note"
                     value={fuNote}
@@ -179,17 +288,81 @@ export const LpgSubPanelsB: React.FC<PanelsBProps> = ({
               </div>
             </form>
           )}
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800">
-                <tr><th className="px-4 py-2.5">ID</th><th className="px-4 py-2.5">Customer</th><th className="px-4 py-2.5">Channel</th><th className="px-4 py-2.5">Outcome</th><th className="px-4 py-2.5">Note</th></tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {data.followUps.length === 0 ? <tr><td colSpan={5} className="px-4 py-8 text-center text-slate-500">No follow-ups logged yet.</td></tr> : data.followUps.map((f) => (
-                  <tr key={f.followUpId}><td className="px-4 py-2.5 font-mono">{f.followUpId}</td><td className="px-4 py-2.5">{resolveLpgCustomerName(f as any, customerMap)}</td><td className="px-4 py-2.5">{f.channel}</td><td className="px-4 py-2.5">{f.outcome}</td><td className="px-4 py-2.5">{f.note}</td></tr>
-                ))}
-              </tbody>
-            </table>
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
+            <LpgTableToolbar
+              idPrefix="lpg-followups"
+              pageSize={fuPagination.pageSize}
+              onPageSizeChange={fuPagination.setPageSize}
+              page={fuPagination.page}
+              totalPages={fuPagination.totalPages}
+              startIndex={fuPagination.startIndex}
+              endIndex={fuPagination.endIndex}
+              total={fuPagination.total}
+              onPageChange={fuPagination.setPage}
+            />
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800">
+                  <tr>
+                    <th className="px-4 py-2.5">ID</th>
+                    <th className="px-4 py-2.5">Customer</th>
+                    <th className="px-4 py-2.5">Channel</th>
+                    <th className="px-4 py-2.5">Outcome</th>
+                    <th className="px-4 py-2.5">Note</th>
+                    <th className="px-4 py-2.5 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {fuPagination.slice.length === 0 ? (
+                    <tr><td colSpan={6} className="px-4 py-8 text-center text-slate-500">No follow-ups logged yet.</td></tr>
+                  ) : fuPagination.slice.map((f) => {
+                    const conn = connectionMap.get(f.connectionId);
+                    const cust = customerMap.get(f.customerId) || {
+                      customerId: f.customerId,
+                      fullName: f.customerName,
+                      consumerNumber: conn?.consumerNumber,
+                    };
+                    const dist = conn?.distributorId ? distributorMap.get(conn.distributorId) : undefined;
+                    return (
+                      <tr key={f.followUpId}>
+                        <td className="px-4 py-2.5 font-mono whitespace-nowrap">{f.followUpId}</td>
+                        <td className="px-4 py-2.5 min-w-[220px] max-w-[340px]">
+                          <LpgCustomerLabel customer={cust} consumerNumber={conn?.consumerNumber} compact />
+                        </td>
+                        <td className="px-4 py-2.5 whitespace-nowrap">{f.channel}</td>
+                        <td className="px-4 py-2.5 whitespace-nowrap">{f.outcome}</td>
+                        <td className="px-4 py-2.5 max-w-[260px] break-words [overflow-wrap:anywhere]">{f.note}</td>
+                        <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setOpReceiptTarget(
+                                buildFollowUpReceiptInput({
+                                  followUpId: f.followUpId,
+                                  connectionId: f.connectionId,
+                                  consumerNumber: conn?.consumerNumber,
+                                  lpgId: conn?.lpgId,
+                                  svNumber: conn?.svNumber,
+                                  distributorLabel: dist ? `${dist.name}${dist.code ? ` (${dist.code})` : ''}` : '',
+                                  customer: cust,
+                                  channel: f.channel,
+                                  outcome: f.outcome,
+                                  note: f.note,
+                                  scheduledDate: f.scheduledDate,
+                                })
+                              )
+                            }
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-[11px] font-semibold cursor-pointer"
+                          >
+                            <Printer className="h-3 w-3" /> Receipt
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       )}
@@ -528,15 +701,125 @@ export const LpgSubPanelsB: React.FC<PanelsBProps> = ({
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800">
-                <tr><th className="px-4 py-2.5">Receipt</th><th className="px-4 py-2.5">Customer</th><th className="px-4 py-2.5">Category</th><th className="px-4 py-2.5">Mode</th><th className="px-4 py-2.5 text-right">Amount</th></tr>
+                <tr>
+                  <th className="px-4 py-2.5">Receipt</th>
+                  <th className="px-4 py-2.5">Customer</th>
+                  <th className="px-4 py-2.5">Category</th>
+                  <th className="px-4 py-2.5">Mode</th>
+                  <th className="px-4 py-2.5 text-right">Amount</th>
+                  {isAdmin && <th className="px-4 py-2.5 text-right">Action</th>}
+                </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {data.paymentTransactions.length === 0 ? <tr><td colSpan={5} className="px-4 py-8 text-center text-slate-500">No payment entries yet.</td></tr> : data.paymentTransactions.map((p) => (
-                  <tr key={p.paymentId}><td className="px-4 py-2.5 font-mono">{p.erpReceiptNo}</td><td className="px-4 py-2.5">{p.customerName}</td><td className="px-4 py-2.5">{p.category}</td><td className="px-4 py-2.5">{p.mode}</td><td className="px-4 py-2.5 text-right font-mono tabular-nums">₹{p.amount.toLocaleString('en-IN')}</td></tr>
-                ))}
+                {data.paymentTransactions.length === 0 ? (
+                  <tr>
+                    <td colSpan={isAdmin ? 6 : 5} className="px-4 py-8 text-center text-slate-500">
+                      No payment entries yet.
+                    </td>
+                  </tr>
+                ) : (
+                  data.paymentTransactions.map((p) => (
+                    <tr key={p.paymentId} className={p.isReversal ? 'bg-red-50/40 dark:bg-red-950/20' : undefined}>
+                      <td className="px-4 py-2.5 font-mono">
+                        <div>{p.erpReceiptNo}</div>
+                        {p.isReversal && (
+                          <div className="text-[10px] font-sans font-semibold text-red-700 dark:text-red-400">
+                            Reversal Entry
+                          </div>
+                        )}
+                        {p.reversedByPaymentId && (
+                          <div className="text-[10px] font-sans text-amber-700 dark:text-amber-400">
+                            Reversed
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-4 py-2.5">{p.customerName}</td>
+                      <td className="px-4 py-2.5">{p.category}</td>
+                      <td className="px-4 py-2.5">{p.mode}</td>
+                      <td className="px-4 py-2.5 text-right font-mono tabular-nums">
+                        {p.isReversal ? '−' : ''}₹{p.amount.toLocaleString('en-IN')}
+                      </td>
+                      {isAdmin && (
+                        <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                          {!p.isReversal && !p.reversedByPaymentId ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setReverseReason('');
+                                setReverseTarget({
+                                  paymentId: p.paymentId,
+                                  erpReceiptNo: p.erpReceiptNo,
+                                  amount: p.amount,
+                                });
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-red-300 dark:border-red-800 text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 text-[11px] font-semibold cursor-pointer"
+                            >
+                              <RotateCcw className="h-3 w-3" /> Reverse
+                            </button>
+                          ) : (
+                            <span className="text-slate-400">—</span>
+                          )}
+                        </td>
+                      )}
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
           </div>
+          <Modal
+            isOpen={reverseTarget !== null}
+            onClose={() => {
+              if (!reversing) setReverseTarget(null);
+            }}
+            title={`Reverse Payment ${reverseTarget?.erpReceiptNo ?? ''}`}
+            size="sm"
+            footer={
+              <>
+                <Button variant="outline" size="sm" onClick={() => setReverseTarget(null)} disabled={reversing}>
+                  Cancel
+                </Button>
+                <Button
+                  variant="danger"
+                  size="sm"
+                  loading={reversing}
+                  disabled={!reverseReason.trim()}
+                  onClick={() => {
+                    if (!reverseTarget || !reverseReason.trim()) return;
+                    setReversing(true);
+                    void lpgApi
+                      .reversePayment(reverseTarget.paymentId, reverseReason.trim())
+                      .then(() => {
+                        setReverseTarget(null);
+                        setReverseReason('');
+                        return onRefresh('Payment reversed with immutable audit trail.');
+                      })
+                      .catch((err) => onError((err as Error).message))
+                      .finally(() => setReversing(false));
+                  }}
+                >
+                  Confirm Reversal
+                </Button>
+              </>
+            }
+          >
+            <div className="space-y-3 text-xs">
+              <p className="text-slate-600 dark:text-slate-300">
+                This appends an immutable reversing entry of{' '}
+                <strong className="font-mono">₹{reverseTarget?.amount.toLocaleString('en-IN')}</strong>. The original
+                payment record is preserved.
+              </p>
+              <FormField label="Reversal Reason" htmlFor="lpg-reverse-reason" required>
+                <input
+                  id="lpg-reverse-reason"
+                  value={reverseReason}
+                  onChange={(e) => setReverseReason(e.target.value)}
+                  placeholder="Enter reason for reversal"
+                  className={LPG_INPUT_CLASS}
+                />
+              </FormField>
+            </div>
+          </Modal>
         </div>
       )}
 
@@ -670,6 +953,118 @@ export const LpgSubPanelsB: React.FC<PanelsBProps> = ({
               </button>
             </div>
           )}
+          {data.cashClosings.length > 0 && (
+            <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-2">
+              <h3 className="text-xs font-semibold text-slate-900 dark:text-white">Closed Day History</h3>
+              <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-md">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800">
+                    <tr>
+                      <th className="px-3 py-2">Closing ID</th>
+                      <th className="px-3 py-2">Date</th>
+                      <th className="px-3 py-2 text-right">Expected</th>
+                      <th className="px-3 py-2 text-right">Counted</th>
+                      <th className="px-3 py-2">Status</th>
+                      {isAdmin && <th className="px-3 py-2 text-right">Action</th>}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {data.cashClosings.map((cl) => (
+                      <tr key={cl.closingId}>
+                        <td className="px-3 py-2 font-mono">{cl.closingId}</td>
+                        <td className="px-3 py-2 font-mono tabular-nums">{cl.date}</td>
+                        <td className="px-3 py-2 text-right font-mono tabular-nums">
+                          ₹{cl.expectedClosingCash.toLocaleString('en-IN')}
+                        </td>
+                        <td className="px-3 py-2 text-right font-mono tabular-nums">
+                          ₹{cl.actualCountedCash.toLocaleString('en-IN')}
+                        </td>
+                        <td className="px-3 py-2">
+                          {cl.reopenedAt ? (
+                            <span className="text-amber-700 dark:text-amber-400 font-semibold">Reopened</span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 font-semibold">
+                              <Lock className="h-3 w-3" /> Locked
+                            </span>
+                          )}
+                        </td>
+                        {isAdmin && (
+                          <td className="px-3 py-2 text-right whitespace-nowrap">
+                            {!cl.reopenedAt ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setReopenReason('');
+                                  setReopenTarget({ closingId: cl.closingId, date: cl.date });
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-amber-300 dark:border-amber-800 text-amber-800 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40 text-[11px] font-semibold cursor-pointer"
+                              >
+                                <RotateCcw className="h-3 w-3" /> Reopen Day
+                              </button>
+                            ) : (
+                              <span className="text-slate-400">—</span>
+                            )}
+                          </td>
+                        )}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+          <Modal
+            isOpen={reopenTarget !== null}
+            onClose={() => {
+              if (!reopening) setReopenTarget(null);
+            }}
+            title={`Reopen Closed Day ${reopenTarget?.date ?? ''}`}
+            size="sm"
+            footer={
+              <>
+                <Button variant="outline" size="sm" onClick={() => setReopenTarget(null)} disabled={reopening}>
+                  Cancel
+                </Button>
+                <Button
+                  variant="danger"
+                  size="sm"
+                  loading={reopening}
+                  disabled={!reopenReason.trim()}
+                  onClick={() => {
+                    if (!reopenTarget || !reopenReason.trim()) return;
+                    setReopening(true);
+                    void lpgApi
+                      .reopenCashClosing(reopenTarget.closingId, reopenReason.trim())
+                      .then(() => {
+                        setReopenTarget(null);
+                        setReopenReason('');
+                        return onRefresh('Closed day reopened (original closing snapshot preserved).');
+                      })
+                      .catch((err) => onError((err as Error).message))
+                      .finally(() => setReopening(false));
+                  }}
+                >
+                  Confirm Reopen
+                </Button>
+              </>
+            }
+          >
+            <div className="space-y-3 text-xs">
+              <p className="text-slate-600 dark:text-slate-300">
+                Only Admin can reopen a locked day. The original closing record{' '}
+                <strong className="font-mono">{reopenTarget?.closingId}</strong> remains preserved for audit.
+              </p>
+              <FormField label="Reopen Reason" htmlFor="lpg-reopen-reason" required>
+                <input
+                  id="lpg-reopen-reason"
+                  value={reopenReason}
+                  onChange={(e) => setReopenReason(e.target.value)}
+                  placeholder="Enter reason for reopening"
+                  className={LPG_INPUT_CLASS}
+                />
+              </FormField>
+            </div>
+          </Modal>
         </div>
       )}
 
@@ -705,89 +1100,341 @@ export const LpgSubPanelsB: React.FC<PanelsBProps> = ({
           </div>
           <div className="bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg p-6 text-xs space-y-3">
             <h2 className="text-base font-bold text-slate-900 dark:text-white">MUN COMPUTER — LPG Digital Passbook</h2>
-            {selectedPbCust ? (
-              <>
-                <p className="font-semibold">{selectedPbCust.fullName} · {selectedPbCust.customerId} · {selectedPbCust.mobile}</p>
-                <p>Connections: {data.connections.filter((c) => c.customerId === selectedPbCust.customerId).length} · Bookings: {data.bookings.filter((b) => b.customerId === selectedPbCust.customerId).length} · Payments: {data.paymentTransactions.filter((p) => p.customerId === selectedPbCust.customerId).length}</p>
-              </>
-            ) : <p className="text-slate-500">Select an existing CRM customer to generate passbook.</p>}
+            {selectedPbCust ? (() => {
+              const primaryConn = data.connections.find((c) => c.customerId === selectedPbCust.customerId);
+              const prof = selectedPbCust.lpgProfile ?? primaryConn;
+              const distName = prof?.distributorId
+                ? data.distributors.find((d) => d.distributorId === prof.distributorId)?.name || prof.distributorId
+                : '—';
+              return (
+                <>
+                  <p className="font-semibold">{selectedPbCust.fullName} · {selectedPbCust.customerId} · {selectedPbCust.mobile}</p>
+                  {prof && (
+                    <p className="text-slate-700 dark:text-slate-300 font-mono text-[11px]">
+                      Consumer: {prof.consumerNumber || '—'} · LPG ID: {prof.lpgId || '—'} · SV: {prof.svNumber || '—'} · {prof.connectionType} / {prof.category} · Distributor: {distName} · App: {prof.appRegistrationStatus}
+                    </p>
+                  )}
+                  <p>Connections: {data.connections.filter((c) => c.customerId === selectedPbCust.customerId).length} · Bookings: {data.bookings.filter((b) => b.customerId === selectedPbCust.customerId).length} · Payments: {data.paymentTransactions.filter((p) => p.customerId === selectedPbCust.customerId).length}</p>
+                </>
+              );
+            })() : <p className="text-slate-500">Select an existing CRM customer to generate passbook.</p>}
           </div>
         </div>
       )}
 
-      {tab === 'distributors' && (
-        <div className="space-y-4">
-          {canManage && (
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                void lpgApi.createDistributor({ name: dName, code: dCode, contactPerson: '', phone: dPhone, areaCovered: dArea, serviceWindow: '', notes: '' }).then(() => { setDName(''); setDCode(''); setDPhone(''); setDArea(''); return onRefresh('Distributor saved.'); }).catch((err) => onError((err as Error).message));
-              }}
-              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-4 space-y-3 text-xs"
+      {tab === 'distributors' && (() => {
+        const pagedDistributors = distPagination.slice;
+        const openEditDist = (d: LpgDistributorRecord) => {
+          setEditDistTarget(d);
+          setEditDistName(d.name || '');
+          setEditDistCode(d.code || '');
+          setEditDistPhone(d.phone || '');
+          setEditDistArea(d.areaCovered || '');
+          setEditDistOfficeName(d.areaOfficeName || '');
+          setEditDistOfficeAddress(d.areaOfficeAddress || '');
+        };
+        return (
+          <div className="space-y-4">
+            {canManage && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void lpgApi
+                    .createDistributor({
+                      name: dName,
+                      code: dCode,
+                      contactPerson: '',
+                      phone: dPhone,
+                      areaCovered: dArea,
+                      areaOfficeName: dAreaOfficeName,
+                      areaOfficeAddress: dAreaOfficeAddress,
+                      serviceWindow: '',
+                      notes: '',
+                    })
+                    .then(() => {
+                      setDName('');
+                      setDCode('');
+                      setDPhone('');
+                      setDArea('');
+                      setDAreaOfficeName('');
+                      setDAreaOfficeAddress('');
+                      distPagination.resetPage();
+                      return onRefresh('Distributor saved.');
+                    })
+                    .catch((err) => onError((err as Error).message));
+                }}
+                className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-4 space-y-3 text-xs"
+              >
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Add LPG Distributor / Agency</h2>
+                <div className={LPG_FORM_GRID_CLASS}>
+                  <FormField label="Distributor Name" htmlFor="dist-name" required>
+                    <input
+                      id="dist-name"
+                      required
+                      value={dName}
+                      onChange={(e) => setDName(e.target.value)}
+                      placeholder="Enter distributor / agency name"
+                      className={LPG_INPUT_CLASS}
+                    />
+                  </FormField>
+                  <FormField label="Distributor Code" htmlFor="dist-code" hint="Optional">
+                    <input
+                      id="dist-code"
+                      value={dCode}
+                      onChange={(e) => setDCode(e.target.value)}
+                      placeholder="Agency code"
+                      className={`${LPG_INPUT_CLASS} font-mono`}
+                    />
+                  </FormField>
+                  <FormField label="Phone Number" htmlFor="dist-phone">
+                    <input
+                      id="dist-phone"
+                      value={dPhone}
+                      onChange={(e) => setDPhone(e.target.value)}
+                      placeholder="Contact phone number"
+                      className={`${LPG_INPUT_CLASS} font-mono`}
+                    />
+                  </FormField>
+                  <FormField label="Area Covered" htmlFor="dist-area">
+                    <input
+                      id="dist-area"
+                      value={dArea}
+                      onChange={(e) => setDArea(e.target.value)}
+                      placeholder="Villages / wards / block"
+                      className={LPG_INPUT_CLASS}
+                    />
+                  </FormField>
+                  <FormField label="Area Office Name" htmlFor="dist-area-office-name" hint="Optional">
+                    <input
+                      id="dist-area-office-name"
+                      value={dAreaOfficeName}
+                      onChange={(e) => setDAreaOfficeName(e.target.value)}
+                      placeholder="IndianOil / Area Office name"
+                      className={LPG_INPUT_CLASS}
+                    />
+                  </FormField>
+                  <FormField label="Area Office Address" htmlFor="dist-area-office-address" hint="Optional">
+                    <input
+                      id="dist-area-office-address"
+                      value={dAreaOfficeAddress}
+                      onChange={(e) => setDAreaOfficeAddress(e.target.value)}
+                      placeholder="Area office full address"
+                      className={LPG_INPUT_CLASS}
+                    />
+                  </FormField>
+                </div>
+                <div className="pt-1 flex flex-wrap items-center gap-2">
+                  <button
+                    type="submit"
+                    className="px-4 py-2 rounded bg-[#0D2A6C] hover:bg-[#091f50] text-white font-semibold cursor-pointer"
+                  >
+                    Add Distributor
+                  </button>
+                </div>
+              </form>
+            )}
+
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
+              <LpgTableToolbar
+                idPrefix="dist"
+                pageSize={distPagination.pageSize}
+                onPageSizeChange={distPagination.setPageSize}
+                page={distPagination.page}
+                totalPages={distPagination.totalPages}
+                startIndex={distPagination.startIndex}
+                endIndex={distPagination.endIndex}
+                total={distPagination.total}
+                onPageChange={distPagination.setPage}
+              />
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800">
+                    <tr>
+                      <th className="px-4 py-2.5">ID</th>
+                      <th className="px-4 py-2.5">Name</th>
+                      <th className="px-4 py-2.5">Code</th>
+                      <th className="px-4 py-2.5">Phone</th>
+                      <th className="px-4 py-2.5">Area Covered</th>
+                      <th className="px-4 py-2.5">Area Office</th>
+                      <th className="px-4 py-2.5 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {pagedDistributors.length === 0 ? (
+                      <tr>
+                        <td colSpan={7} className="px-4 py-8 text-center text-slate-500">
+                          No distributors configured yet.
+                        </td>
+                      </tr>
+                    ) : (
+                      pagedDistributors.map((d) => (
+                        <tr key={d.distributorId} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/30">
+                          <td className="px-4 py-2.5 font-mono whitespace-nowrap">{d.distributorId}</td>
+                          <td className="px-4 py-2.5 font-medium">{d.name}</td>
+                          <td className="px-4 py-2.5 font-mono">{d.code || '—'}</td>
+                          <td className="px-4 py-2.5 font-mono whitespace-nowrap">{d.phone || '—'}</td>
+                          <td className="px-4 py-2.5">{d.areaCovered || '—'}</td>
+                          <td className="px-4 py-2.5 max-w-[260px]">
+                            {d.areaOfficeName || d.areaOfficeAddress ? (
+                              <div className="space-y-0.5 leading-snug">
+                                {d.areaOfficeName && (
+                                  <div className="font-medium text-slate-900 dark:text-slate-100">
+                                    {d.areaOfficeName}
+                                  </div>
+                                )}
+                                {d.areaOfficeAddress && (
+                                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                    {d.areaOfficeAddress}
+                                  </div>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="text-slate-400">—</span>
+                            )}
+                          </td>
+                          <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              {canEditDistributors && (
+                                <button
+                                  type="button"
+                                  onClick={() => openEditDist(d)}
+                                  title="Edit distributor (Admin only, audited)"
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/30 hover:bg-amber-100 dark:hover:bg-amber-900/40 text-amber-800 dark:text-amber-300 text-[11px] font-semibold cursor-pointer"
+                                >
+                                  <Pencil className="h-3 w-3" /> Edit
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => setReceiptDist(d)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-semibold cursor-pointer"
+                              >
+                                <Printer className="h-3 w-3" /> Receipt
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <Modal
+              isOpen={Boolean(editDistTarget)}
+              onClose={() => !savingDistEdit && setEditDistTarget(null)}
+              title="Edit LPG Distributor"
+              subtitle={
+                editDistTarget
+                  ? `${editDistTarget.distributorId} · Changes are saved with a before/after Audit Log entry.`
+                  : undefined
+              }
+              size="lg"
+              footer={
+                <>
+                  <Button
+                    variant="secondary"
+                    disabled={savingDistEdit}
+                    onClick={() => setEditDistTarget(null)}
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    variant="primary"
+                    disabled={savingDistEdit || !editDistName.trim()}
+                    onClick={() => {
+                      if (!editDistTarget) return;
+                      setSavingDistEdit(true);
+                      void lpgApi
+                        .updateDistributor(editDistTarget.distributorId, {
+                          name: editDistName.trim(),
+                          code: editDistCode.trim(),
+                          phone: editDistPhone.trim(),
+                          areaCovered: editDistArea.trim(),
+                          areaOfficeName: editDistOfficeName.trim(),
+                          areaOfficeAddress: editDistOfficeAddress.trim(),
+                        })
+                        .then(() => {
+                          setEditDistTarget(null);
+                          return onRefresh(`Updated ${editDistTarget.distributorId} with audit log.`);
+                        })
+                        .catch((err) => onError((err as Error).message))
+                        .finally(() => setSavingDistEdit(false));
+                    }}
+                  >
+                    {savingDistEdit ? 'Saving...' : 'Save Changes'}
+                  </Button>
+                </>
+              }
             >
-              <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Add LPG Distributor / Agency</h2>
               <div className={LPG_FORM_GRID_CLASS}>
-                <FormField label="Distributor Name" htmlFor="dist-name" required>
+                <FormField label="Distributor Name" htmlFor="edit-dist-name" required>
                   <input
-                    id="dist-name"
-                    value={dName}
-                    onChange={(e) => setDName(e.target.value)}
+                    id="edit-dist-name"
+                    value={editDistName}
+                    onChange={(e) => setEditDistName(e.target.value)}
                     placeholder="Enter distributor / agency name"
                     className={LPG_INPUT_CLASS}
                   />
                 </FormField>
-                <FormField label="Distributor Code" htmlFor="dist-code" hint="Optional">
+                <FormField label="Distributor Code" htmlFor="edit-dist-code" hint="Optional">
                   <input
-                    id="dist-code"
-                    value={dCode}
-                    onChange={(e) => setDCode(e.target.value)}
+                    id="edit-dist-code"
+                    value={editDistCode}
+                    onChange={(e) => setEditDistCode(e.target.value)}
                     placeholder="Agency code"
                     className={`${LPG_INPUT_CLASS} font-mono`}
                   />
                 </FormField>
-                <FormField label="Phone Number" htmlFor="dist-phone">
+                <FormField label="Phone Number" htmlFor="edit-dist-phone">
                   <input
-                    id="dist-phone"
-                    value={dPhone}
-                    onChange={(e) => setDPhone(e.target.value)}
+                    id="edit-dist-phone"
+                    value={editDistPhone}
+                    onChange={(e) => setEditDistPhone(e.target.value)}
                     placeholder="Contact phone number"
                     className={`${LPG_INPUT_CLASS} font-mono`}
                   />
                 </FormField>
-                <FormField label="Area Covered" htmlFor="dist-area">
+                <FormField label="Area Covered" htmlFor="edit-dist-area">
                   <input
-                    id="dist-area"
-                    value={dArea}
-                    onChange={(e) => setDArea(e.target.value)}
+                    id="edit-dist-area"
+                    value={editDistArea}
+                    onChange={(e) => setEditDistArea(e.target.value)}
                     placeholder="Villages / wards / block"
                     className={LPG_INPUT_CLASS}
                   />
                 </FormField>
+                <FormField label="Area Office Name" htmlFor="edit-dist-office-name" hint="Optional">
+                  <input
+                    id="edit-dist-office-name"
+                    value={editDistOfficeName}
+                    onChange={(e) => setEditDistOfficeName(e.target.value)}
+                    placeholder="IndianOil / Area Office name"
+                    className={LPG_INPUT_CLASS}
+                  />
+                </FormField>
+                <FormField label="Area Office Address" htmlFor="edit-dist-office-address" hint="Optional">
+                  <input
+                    id="edit-dist-office-address"
+                    value={editDistOfficeAddress}
+                    onChange={(e) => setEditDistOfficeAddress(e.target.value)}
+                    placeholder="Area office full address"
+                    className={LPG_INPUT_CLASS}
+                  />
+                </FormField>
               </div>
-              <div className="pt-1 flex flex-wrap items-center gap-2">
-                <button
-                  type="submit"
-                  className="px-4 py-2 rounded bg-[#0D2A6C] hover:bg-[#091f50] text-white font-semibold cursor-pointer"
-                >
-                  Add Distributor
-                </button>
-              </div>
-            </form>
-          )}
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800">
-                <tr><th className="px-4 py-2.5">ID</th><th className="px-4 py-2.5">Name</th><th className="px-4 py-2.5">Code</th><th className="px-4 py-2.5">Phone</th><th className="px-4 py-2.5">Area</th></tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {data.distributors.length === 0 ? <tr><td colSpan={5} className="px-4 py-8 text-center text-slate-500">No distributors configured yet.</td></tr> : data.distributors.map((d) => (
-                  <tr key={d.distributorId}><td className="px-4 py-2.5 font-mono">{d.distributorId}</td><td className="px-4 py-2.5 font-medium">{d.name}</td><td className="px-4 py-2.5 font-mono">{d.code}</td><td className="px-4 py-2.5 font-mono">{d.phone}</td><td className="px-4 py-2.5">{d.areaCovered}</td></tr>
-                ))}
-              </tbody>
-            </table>
+            </Modal>
+
+            <LpgDistributorReceiptModal
+              distributor={receiptDist}
+              data={data}
+              onClose={() => setReceiptDist(null)}
+            />
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {tab === 'complaints' && (
         <div className="space-y-4">
@@ -941,16 +1588,96 @@ export const LpgSubPanelsB: React.FC<PanelsBProps> = ({
             )}
           </div>
           {canManage && (
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-4 flex items-center justify-between gap-4">
-              <span>Require Official IndianOil Booking Ref verification before marking Delivered</span>
-              <button
-                type="button"
-                onClick={() => void lpgApi.updateSettings({ requireRefVerificationBeforeDelivery: !data.settings.requireRefVerificationBeforeDelivery }).then(() => onRefresh('Policy updated.')).catch((err) => onError((err as Error).message))}
-                className={`px-3 py-1.5 rounded font-semibold cursor-pointer ${data.settings.requireRefVerificationBeforeDelivery ? 'bg-emerald-700 text-white' : 'border border-slate-300 dark:border-slate-700'}`}
-              >
-                {data.settings.requireRefVerificationBeforeDelivery ? 'Enabled' : 'Disabled'}
-              </button>
-            </div>
+            <>
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-4 flex items-center justify-between gap-4">
+                <span>Require Official IndianOil Booking Ref verification before marking Delivered</span>
+                <button
+                  type="button"
+                  onClick={() => void lpgApi.updateSettings({ requireRefVerificationBeforeDelivery: !data.settings.requireRefVerificationBeforeDelivery }).then(() => onRefresh('Policy updated.')).catch((err) => onError((err as Error).message))}
+                  className={`px-3 py-1.5 rounded font-semibold cursor-pointer ${data.settings.requireRefVerificationBeforeDelivery ? 'bg-emerald-700 text-white' : 'border border-slate-300 dark:border-slate-700'}`}
+                >
+                  {data.settings.requireRefVerificationBeforeDelivery ? 'Enabled' : 'Disabled'}
+                </button>
+              </div>
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-4 space-y-3">
+                <div className="flex flex-wrap items-end gap-3">
+                  <div className="w-full sm:w-72">
+                    <FormField
+                      label="Minimum Booking Gap (Days, Optional)"
+                      htmlFor="lpg-min-booking-gap"
+                      hint="Leave blank to warn only when an open booking exists."
+                    >
+                      <input
+                        id="lpg-min-booking-gap"
+                        type="number"
+                        min={1}
+                        max={365}
+                        step={1}
+                        value={minGapDraft}
+                        onChange={(e) => setMinGapDraft(e.target.value)}
+                        placeholder="Unset (open-booking warning only)"
+                        className={`${LPG_INPUT_CLASS} font-mono tabular-nums`}
+                      />
+                    </FormField>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={savingMinGap}
+                      onClick={() => {
+                        const trimmed = minGapDraft.trim();
+                        const nextVal = trimmed === '' ? null : Number(trimmed);
+                        if (nextVal !== null && (!Number.isInteger(nextVal) || nextVal < 1 || nextVal > 365)) {
+                          onError('Minimum booking gap must be a whole number between 1 and 365 days, or left blank.');
+                          return;
+                        }
+                        setSavingMinGap(true);
+                        void lpgApi
+                          .updateSettings({ minBookingGapDays: nextVal })
+                          .then(() =>
+                            onRefresh(
+                              nextVal === null
+                                ? 'Minimum booking gap cleared (open-booking warning only).'
+                                : `Minimum booking gap set to ${nextVal} days.`
+                            )
+                          )
+                          .catch((err) => onError((err as Error).message))
+                          .finally(() => setSavingMinGap(false));
+                      }}
+                      className="px-4 py-2 rounded bg-[#0D2A6C] hover:bg-[#091f50] text-white font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      {savingMinGap ? 'Saving...' : 'Save'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={savingMinGap || (minGapDraft === '' && !data.settings.minBookingGapDays)}
+                      onClick={() => {
+                        setSavingMinGap(true);
+                        void lpgApi
+                          .updateSettings({ minBookingGapDays: null })
+                          .then(() => {
+                            setMinGapDraft('');
+                            return onRefresh('Minimum booking gap cleared (open-booking warning only).');
+                          })
+                          .catch((err) => onError((err as Error).message))
+                          .finally(() => setSavingMinGap(false));
+                      }}
+                      className="px-3 py-2 rounded border border-slate-300 dark:border-slate-700 font-semibold cursor-pointer disabled:opacity-40"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                </div>
+                <p className="text-[11px] text-slate-500">
+                  Current status:{' '}
+                  <strong>
+                    {data.settings.minBookingGapDays
+                      ? `${data.settings.minBookingGapDays} days`
+                      : 'Unset (warns only when an open booking exists)'}
+                  </strong>
+                </p>
+              </div>
+            </>
           )}
         </div>
       )}
@@ -975,6 +1702,11 @@ export const LpgSubPanelsB: React.FC<PanelsBProps> = ({
           </table>
         </div>
       )}
+      <LpgReceiptModal
+        isOpen={opReceiptTarget !== null}
+        onClose={() => setOpReceiptTarget(null)}
+        receipt={opReceiptTarget}
+      />
     </>
   );
 };

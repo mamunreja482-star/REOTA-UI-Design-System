@@ -457,11 +457,21 @@ export const NewLpgCaseModal: React.FC<NewLpgCaseModalProps> = ({
     setWhatsappConsentGranted(Boolean(cust.whatsappConsent));
     setSubmitError('');
 
-    // Pre-fill consumer ID if customer already has an active LPG connection
+    // Pre-fill LPG fields from synced CRM lpgProfile (falling back to existing connection)
     const existingConn = existingConnections.find((c) => c.customerId === cust.customerId);
-    if (existingConn && !consumerId) {
-      const digits = existingConn.consumerNumber.replace(/\D/g, '').slice(0, 9);
-      if (digits) setConsumerId(digits);
+    const lpgSource = cust.lpgProfile ?? existingConn;
+    if (lpgSource) {
+      if (!consumerId && lpgSource.consumerNumber) {
+        const digits = lpgSource.consumerNumber.replace(/\D/g, '').slice(0, 9);
+        if (digits) setConsumerId(digits);
+      }
+      if (!installationNo && lpgSource.svNumber) {
+        const svDigits = lpgSource.svNumber.replace(/\D/g, '').slice(0, 8);
+        if (svDigits) setInstallationNo(svDigits);
+      }
+      if (!distributorId && lpgSource.distributorId) {
+        setDistributorId(lpgSource.distributorId);
+      }
     }
   };
 

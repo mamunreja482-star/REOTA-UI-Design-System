@@ -1,4 +1,5 @@
 import { securityRequest } from './securityApi';
+import { API_SYNC_TOPICS, emitApiSyncTopic } from './realtimeApiSync';
 import type {
   LpgAiAuditLogRecord,
   LpgAuditLogRecord,
@@ -11,6 +12,7 @@ import type {
   LpgCollectionRecord,
   LpgComplaintRecord,
   LpgConnectionRecord,
+  LpgCustomerProfile,
   LpgDeliveryRecord,
   LpgDistributorRecord,
   LpgExpenseRecord,
@@ -54,10 +56,17 @@ export interface LpgCrmConsumerSnapshot {
   status: string;
   smsConsent: boolean;
   whatsappConsent: boolean;
+  lpgProfile?: LpgCustomerProfile | null;
+  hasIndianOilAppPassword?: boolean;
+}
+
+export interface LpgConnectionSearchRow extends LpgConnectionRecord {
+  customerName?: string;
 }
 
 export interface LpgOverviewPayload {
   role: string;
+  canEditDistributors?: boolean;
   distributors: LpgDistributorRecord[];
   connections: LpgConnectionRecord[];
   bookings: LpgBookingRecord[];
@@ -177,6 +186,8 @@ export const lpgApi = {
     contactPerson: string;
     phone: string;
     areaCovered: string;
+    areaOfficeName?: string;
+    areaOfficeAddress?: string;
     serviceWindow: string;
     notes: string;
   }): Promise<LpgDistributorRecord> {
@@ -184,6 +195,39 @@ export const lpgApi = {
       method: 'POST',
       body: JSON.stringify(payload),
     });
+    const saved = unwrap(res);
+    emitApiSyncTopic([API_SYNC_TOPICS.lpg], { distributorId: saved.distributorId });
+    return saved;
+  },
+
+  async updateDistributor(
+    distributorId: string,
+    payload: {
+      name?: string;
+      code?: string;
+      contactPerson?: string;
+      phone?: string;
+      areaCovered?: string;
+      areaOfficeName?: string;
+      areaOfficeAddress?: string;
+      serviceWindow?: string;
+      notes?: string;
+    }
+  ): Promise<LpgDistributorRecord> {
+    const res = await securityRequest<LpgDistributorRecord>(
+      `/api/v1/lpg/distributors/${encodeURIComponent(distributorId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }
+    );
+    const saved = unwrap(res);
+    emitApiSyncTopic([API_SYNC_TOPICS.lpg], { distributorId: saved.distributorId });
+    return saved;
+  },
+
+  async listConnections(): Promise<LpgConnectionSearchRow[]> {
+    const res = await securityRequest<LpgConnectionSearchRow[]>('/api/v1/lpg/connections');
     return unwrap(res);
   },
 
@@ -205,6 +249,52 @@ export const lpgApi = {
       method: 'POST',
       body: JSON.stringify(payload),
     });
+    const saved = unwrap(res);
+    emitApiSyncTopic([API_SYNC_TOPICS.lpg, API_SYNC_TOPICS.customers], { connectionId: saved.connectionId });
+    return saved;
+  },
+
+  async updateConnection(
+    connectionId: string,
+    payload: {
+      customerId?: string;
+      consumerNumber?: string;
+      lpgId?: string;
+      connectionType?: LpgConnectionRecord['connectionType'];
+      category?: LpgConnectionRecord['category'];
+      distributorId?: string;
+      svNumber?: string;
+      kycStatus?: LpgConnectionRecord['kycStatus'];
+      appRegistrationStatus?: LpgConnectionRecord['appRegistrationStatus'];
+      appRegistrationNote?: string;
+      indianOilAppPassword?: string;
+      clearAppPassword?: boolean;
+    }
+  ): Promise<LpgConnectionRecord> {
+    const res = await securityRequest<LpgConnectionRecord>(
+      `/api/v1/lpg/connections/${encodeURIComponent(connectionId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }
+    );
+    const saved = unwrap(res);
+    emitApiSyncTopic([API_SYNC_TOPICS.lpg, API_SYNC_TOPICS.customers], { connectionId: saved.connectionId });
+    return saved;
+  },
+
+  async revealConnectionPassword(connectionId: string): Promise<{
+    connectionId: string;
+    consumerNumber: string;
+    password: string;
+  }> {
+    const res = await securityRequest<{
+      connectionId: string;
+      consumerNumber: string;
+      password: string;
+    }>(`/api/v1/lpg/connections/${encodeURIComponent(connectionId)}/reveal-password`, {
+      method: 'POST',
+    });
     return unwrap(res);
   },
 
@@ -219,12 +309,18 @@ export const lpgApi = {
     serviceFee: number;
     paymentMode: LpgBookingRecord['paymentMode'];
     notes: string;
+    idempotencyKey?: string;
+    adminOverride?: boolean;
+    overrideReason?: string;
   }): Promise<LpgBookingRecord> {
     const res = await securityRequest<LpgBookingRecord>('/api/v1/lpg/bookings', {
       method: 'POST',
+      headers: payload.idempotencyKey ? { 'Idempotency-Key': payload.idempotencyKey } : undefined,
       body: JSON.stringify(payload),
     });
-    return unwrap(res);
+    const saved = unwrap(res);
+    emitApiSyncTopic([API_SYNC_TOPICS.lpg], { bookingId: saved.bookingId });
+    return saved;
   },
 
   async updateBookingRef(
@@ -246,7 +342,9 @@ export const lpgApi = {
       method: 'PATCH',
       body: JSON.stringify(payload),
     });
-    return unwrap(res);
+    const saved = unwrap(res);
+    emitApiSyncTopic([API_SYNC_TOPICS.lpg, API_SYNC_TOPICS.customers], { bookingId: saved.bookingId });
+    return saved;
   },
 
   async saveReminderRule(payload: {
@@ -364,6 +462,19 @@ export const lpgApi = {
     return unwrap(res);
   },
 
+  async reversePayment(paymentId: string, reason: string): Promise<LpgPaymentTransactionRecord> {
+    const res = await securityRequest<LpgPaymentTransactionRecord>(
+      `/api/v1/lpg/payments/${encodeURIComponent(paymentId)}/reverse`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ reason }),
+      }
+    );
+    const saved = unwrap(res);
+    emitApiSyncTopic([API_SYNC_TOPICS.lpg], { paymentId: saved.paymentId });
+    return saved;
+  },
+
   async updateCashRegister(payload: {
     date: string;
     openingBalance: number;
@@ -385,7 +496,22 @@ export const lpgApi = {
       method: 'POST',
       body: JSON.stringify(payload),
     });
-    return unwrap(res);
+    const saved = unwrap(res);
+    emitApiSyncTopic([API_SYNC_TOPICS.lpg], { closingId: saved.closingId });
+    return saved;
+  },
+
+  async reopenCashClosing(closingId: string, reason: string): Promise<LpgCashClosingRecord> {
+    const res = await securityRequest<LpgCashClosingRecord>(
+      `/api/v1/lpg/cash-closings/${encodeURIComponent(closingId)}/reopen`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ reason }),
+      }
+    );
+    const saved = unwrap(res);
+    emitApiSyncTopic([API_SYNC_TOPICS.lpg], { closingId: saved.closingId });
+    return saved;
   },
 
   async sendNotification(payload: { customerId: string; channel: 'SMS' | 'WhatsApp'; template: string }): Promise<LpgNotificationRecord> {
@@ -417,7 +543,7 @@ export const lpgApi = {
     return unwrap(res);
   },
 
-  async updateSettings(payload: Partial<Pick<LpgSettingsRecord, 'moduleEnabled' | 'officialChargeDisclaimer' | 'requireRefVerificationBeforeDelivery'>>): Promise<LpgSettingsRecord> {
+  async updateSettings(payload: Partial<Pick<LpgSettingsRecord, 'moduleEnabled' | 'officialChargeDisclaimer' | 'requireRefVerificationBeforeDelivery' | 'minBookingGapDays'>>): Promise<LpgSettingsRecord> {
     const res = await securityRequest<LpgSettingsRecord>('/api/v1/lpg/settings', {
       method: 'PATCH',
       body: JSON.stringify(payload),

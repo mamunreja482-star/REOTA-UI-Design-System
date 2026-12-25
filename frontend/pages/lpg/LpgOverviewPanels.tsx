@@ -125,7 +125,6 @@ export const LpgOverviewPanels: React.FC<LpgOverviewPanelsProps> = ({
           <div className="flex flex-wrap gap-2 pt-1">
             {(
               [
-                ['consumers', 'Consumer Management'],
                 ['connections', 'LPG Connections'],
                 ['bookings', 'Booking Management'],
                 ['deliveries', 'Delivery Management'],

@@ -377,13 +377,15 @@ export class ReportDataEngine {
   ) {}
 
   public getEnabledBusinessModules() {
-    const hasLpg = this.finance.products.some(
-      (p) =>
-        p.status === 'active' &&
-        (p.category.toLowerCase().includes('lpg') ||
-          p.name.toLowerCase().includes('lpg') ||
-          p.name.toLowerCase().includes('cylinder'))
-    );
+    const hasLpg =
+      this.erp.customers.some((c) => Boolean(c.lpgProfile)) ||
+      this.finance.products.some(
+        (p) =>
+          p.status === 'active' &&
+          (p.category.toLowerCase().includes('lpg') ||
+            p.name.toLowerCase().includes('lpg') ||
+            p.name.toLowerCase().includes('cylinder'))
+      );
 
     const hasPurchase = this.finance.supplierBills.length > 0 || this.finance.suppliers.length > 0;
     const hasInventory = this.finance.products.length > 0;

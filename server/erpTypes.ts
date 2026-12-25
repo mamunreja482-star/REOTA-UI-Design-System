@@ -4,7 +4,8 @@ import type {
   ServiceAppointmentSetting,
 } from '../shared/appointmentHelpers.js';
 import type { WbsedclApplicationSnapshot } from '../shared/wbsedclConfig.js';
-export type { WbsedclApplicationSnapshot };
+import type { LpgCustomerProfile } from '../shared/lpgTypes.js';
+export type { WbsedclApplicationSnapshot, LpgCustomerProfile };
 export type { AppointmentHolidayRecord, AppointmentServiceItem, ServiceAppointmentSetting };
 export type {
   CanonicalPaymentStatus,
@@ -167,6 +168,7 @@ export interface ErpCustomer {
   referralLocked?: boolean;
   portalUid?: string | null;
   isArchived?: boolean;
+  lpgProfile?: LpgCustomerProfile | null;
   deletedAt: string | null;
   deletedBy?: string | null;
   createdBy: string;
