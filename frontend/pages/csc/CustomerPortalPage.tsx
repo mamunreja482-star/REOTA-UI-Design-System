@@ -36,6 +36,8 @@ import {
 } from '../../../shared/appointmentHelpers';
 import { saveCscDocumentToFirestore } from '../../services/cscFirestore';
 import { AnnapurnaBookingBundleCard } from '../../components/annapurna/AnnapurnaBookingBundleCard';
+import { RequiredDocumentsNotice } from '../../components/RequiredDocumentsNotice';
+import { collectRequiredDocumentsSnapshot } from '../../../shared/requiredDocuments';
 import { subscribeAnnapurnaServiceConfig } from '../../services/annapurnaFirestore';
 import {
   AnnapurnaServiceConfigDoc,
@@ -1083,6 +1085,25 @@ export const CustomerPortalPage: React.FC<CustomerPortalPageProps> = ({
                 })}
               </div>
             </div>
+
+            {bookServiceIds.length > 0 && (
+              <RequiredDocumentsNotice
+                compact
+                documents={collectRequiredDocumentsSnapshot({
+                  serviceRefs: bookServiceIds.map((id) => {
+                    const svc = availableServices.find((s) => s.serviceId === id);
+                    return {
+                      serviceId: id,
+                      serviceCode: svc?.serviceCode,
+                      name: svc?.name,
+                      requiredDocuments: svc?.requiredDocuments,
+                    };
+                  }),
+                  servicesCatalog: availableServices,
+                  includeAnnapurnaDocs: hasPortalAnnapurnaSelected,
+                })}
+              />
+            )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>

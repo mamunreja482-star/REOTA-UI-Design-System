@@ -4,6 +4,7 @@ import {
   ServiceSubcategoryItem,
 } from '../modules/types';
 import { erpApi } from './erpApi';
+import { normalizeRequiredDocuments } from '../../shared/requiredDocuments';
 import { optionalTimestampToIso } from './firebase';
 import { recordCloudSyncSuccess } from './cloudSync';
 import {
@@ -238,9 +239,7 @@ export function mapFirestoreServiceDoc(
       escalateToManagerAtWarning: true,
       escalateToAdminAtBreach: true,
     },
-    requiredDocuments: Array.isArray(data.requiredDocuments)
-      ? (data.requiredDocuments as ErpServiceItem['requiredDocuments'])
-      : [],
+    requiredDocuments: normalizeRequiredDocuments(data.requiredDocuments),
     currentFormVersion:
       typeof data.currentFormVersion === 'number' ? data.currentFormVersion : 1,
     formVersions: Array.isArray(data.formVersions)

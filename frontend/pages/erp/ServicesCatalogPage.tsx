@@ -35,6 +35,7 @@ import {
   normalizeServiceName,
 } from '../../../shared/serviceDedupe';
 import { computeCanonicalCatalogCounts } from '../../../shared/catalogStats';
+import { normalizeRequiredDocuments } from '../../../shared/requiredDocuments';
 import { resolveFieldColSpan } from '../../../shared/farmerFormHelpers';
 import { erpApi, ErpTombstonesPayload } from '../../services/erpApi';
 import { Button } from '../../components/Button';
@@ -100,8 +101,6 @@ const ALL_FIELD_TYPES: Array<{ value: DynamicFieldType; label: string }> = [
   { value: 'pan', label: 'PAN Card Number' },
   { value: 'address', label: 'Postal Address' },
 ];
-
-const DOC_FORMATS: Array<'PDF' | 'JPG' | 'JPEG' | 'PNG'> = ['PDF', 'JPG', 'JPEG', 'PNG'];
 
 const PAUSE_STATUS_OPTIONS: ErpApplicationStatus[] = [
   'Pending Customer',
@@ -538,10 +537,9 @@ export const ServicesCatalogPage: React.FC<ServicesCatalogPageProps> = ({
   const [createDocs, setCreateDocs] = useState<ServiceRequiredDocumentDef[]>([]);
   const [createDocInput, setCreateDocInput] = useState({
     label: '',
-    category: 'Identity Proof',
+    category: '',
     required: true,
-    maxSizeMb: 5,
-    instructions: 'Upload clear readable scan.',
+    instructions: '',
   });
   const [createSla, setCreateSla] = useState<ServiceSlaConfig>(DEFAULT_CREATE_SLA);
   const [createRules, setCreateRules] = useState<ServiceAutomationRule[]>([]);
@@ -575,16 +573,13 @@ export const ServicesCatalogPage: React.FC<ServicesCatalogPageProps> = ({
   });
   const [editingFieldIdx, setEditingFieldIdx] = useState<number | null>(null);
 
-  // 2) Required Documents
+  // 2) Required Documents (Information-Only Checklist)
   const [draftDocs, setDraftDocs] = useState<ServiceRequiredDocumentDef[]>([]);
   const [newDocForm, setNewDocForm] = useState({
     label: '',
-    category: 'Identity / Support',
+    category: '',
     required: true,
-    allowMultiple: false,
-    allowedFormats: ['PDF', 'JPG', 'JPEG', 'PNG'] as Array<'PDF' | 'JPG' | 'JPEG' | 'PNG'>,
-    maxSizeMb: 10,
-    instructions: 'Upload valid clear copy.',
+    instructions: '',
   });
   const [editingDocIdx, setEditingDocIdx] = useState<number | null>(null);
 
@@ -675,16 +670,7 @@ export const ServicesCatalogPage: React.FC<ServicesCatalogPageProps> = ({
     setDraftFields(activeVer ? activeVer.fields.map((f) => ({ ...f })) : []);
     setEditingFieldIdx(null);
 
-    setDraftDocs(
-      Array.isArray(svc.requiredDocuments)
-        ? svc.requiredDocuments.map((d) => ({
-            ...d,
-            allowedFormats: Array.isArray(d.allowedFormats)
-              ? [...d.allowedFormats]
-              : ['PDF', 'JPG', 'JPEG', 'PNG'],
-          }))
-        : []
-    );
+    setDraftDocs(normalizeRequiredDocuments(svc.requiredDocuments));
     setEditingDocIdx(null);
 
     setDraftRules(
@@ -729,14 +715,7 @@ export const ServicesCatalogPage: React.FC<ServicesCatalogPageProps> = ({
     setEditSlaEscBreach(svc.sla?.escalateToAdminAtBreach !== false);
 
     const nextFields = activeVer ? activeVer.fields.map((f) => ({ ...f })) : [];
-    const nextDocs = Array.isArray(svc.requiredDocuments)
-      ? svc.requiredDocuments.map((d) => ({
-          ...d,
-          allowedFormats: Array.isArray(d.allowedFormats)
-            ? [...d.allowedFormats]
-            : ['PDF', 'JPG', 'JPEG', 'PNG'],
-        }))
-      : [];
+    const nextDocs = normalizeRequiredDocuments(svc.requiredDocuments);
     const nextRules = Array.isArray(svc.automationRules)
       ? svc.automationRules.map((r) => ({ ...r }))
       : [];
@@ -1544,22 +1523,18 @@ export const ServicesCatalogPage: React.FC<ServicesCatalogPageProps> = ({
     }
   };
 
-  // ======================== REQUIRED DOCUMENTS BUILDER ========================
+  // ======================== REQUIRED DOCUMENTS BUILDER (INFO-ONLY) ========================
   const handleAddOrUpdateDraftDoc = () => {
     if (!newDocForm.label.trim()) {
-      onShowToast('error', 'Document Label Required', 'Enter a document name.');
+      onShowToast('error', 'Document Name Required', 'Enter a document name.');
       return;
     }
     const nextItem: ServiceRequiredDocumentDef = stripUndefinedDeep({
       docKey: slugifyKey(newDocForm.label, `doc_${draftDocs.length + 1}`),
       label: newDocForm.label.trim(),
-      category: newDocForm.category.trim() || 'Identity / Support',
+      category: newDocForm.category.trim(),
       required: newDocForm.required,
-      allowMultiple: newDocForm.allowMultiple,
-      allowedFormats:
-        newDocForm.allowedFormats.length > 0 ? [...newDocForm.allowedFormats] : ['PDF', 'JPG'],
-      maxSizeMb: Math.max(1, Math.min(25, Number(newDocForm.maxSizeMb) || 10)),
-      instructions: newDocForm.instructions.trim() || 'Upload clear readable copy.',
+      instructions: newDocForm.instructions.trim(),
       enabled: true,
     });
 
@@ -1573,12 +1548,9 @@ export const ServicesCatalogPage: React.FC<ServicesCatalogPageProps> = ({
     }
     setNewDocForm({
       label: '',
-      category: 'Identity / Support',
+      category: '',
       required: true,
-      allowMultiple: false,
-      allowedFormats: ['PDF', 'JPG', 'JPEG', 'PNG'],
-      maxSizeMb: 10,
-      instructions: 'Upload valid clear copy.',
+      instructions: '',
     });
   };
 
@@ -1587,7 +1559,7 @@ export const ServicesCatalogPage: React.FC<ServicesCatalogPageProps> = ({
     setSavingDocs(true);
     setConfigSaveError(null);
     try {
-      const sanitizedDocs = draftDocs.map((d) => stripUndefinedDeep(d));
+      const sanitizedDocs = normalizeRequiredDocuments(draftDocs).map((d) => stripUndefinedDeep(d));
       const res = await erpApi.updateService(selectedService.serviceId, {
         requiredDocuments: sanitizedDocs,
       });
@@ -1874,7 +1846,7 @@ export const ServicesCatalogPage: React.FC<ServicesCatalogPageProps> = ({
             ? Math.floor(Number(srvForm.dailyBookingLimit))
             : null,
         fields: createFields.map((f, idx) => stripUndefinedDeep({ ...f, displayOrder: idx + 1 })),
-        requiredDocuments: createDocs.map((d) => stripUndefinedDeep(d)),
+        requiredDocuments: normalizeRequiredDocuments(createDocs).map((d) => stripUndefinedDeep(d)),
         sla: stripUndefinedDeep(createSla),
         automationRules: createRules.map((r) => stripUndefinedDeep(r)),
       });
@@ -2911,13 +2883,13 @@ export const ServicesCatalogPage: React.FC<ServicesCatalogPageProps> = ({
                                 {d.required ? 'Mandatory' : 'Optional'}
                               </span>
                             </div>
-                            <div className="text-neutral-500 text-[11px] mt-0.5">
-                              {d.category || 'Identity / Support'} · Formats:{' '}
-                              {(d.allowedFormats || ['PDF', 'JPG']).join(', ')} · Max{' '}
-                              {d.maxSizeMb ?? 10} MB
-                            </div>
+                            {d.category && (
+                              <div className="text-neutral-500 dark:text-neutral-400 text-[11px] mt-0.5">
+                                {d.category}
+                              </div>
+                            )}
                             {d.instructions && (
-                              <div className="text-[11px] text-neutral-400 mt-0.5 truncate">
+                              <div className="text-[11px] text-neutral-600 dark:text-neutral-300 mt-0.5">
                                 {d.instructions}
                               </div>
                             )}
@@ -2935,7 +2907,7 @@ export const ServicesCatalogPage: React.FC<ServicesCatalogPageProps> = ({
                                 }
                                 className="px-2 py-1 text-[10px] border rounded hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer"
                               >
-                                {d.required ? 'Req' : 'Opt'}
+                                {d.required ? 'Mandatory' : 'Optional'}
                               </button>
                               <button
                                 type="button"
@@ -2943,18 +2915,12 @@ export const ServicesCatalogPage: React.FC<ServicesCatalogPageProps> = ({
                                   setEditingDocIdx(i);
                                   setNewDocForm({
                                     label: d.label,
-                                    category: d.category || 'Identity / Support',
+                                    category: d.category || '',
                                     required: d.required,
-                                    allowMultiple: Boolean(d.allowMultiple),
-                                    allowedFormats:
-                                      d.allowedFormats?.length > 0
-                                        ? [...d.allowedFormats]
-                                        : ['PDF', 'JPG'],
-                                    maxSizeMb: d.maxSizeMb || 10,
                                     instructions: d.instructions || '',
                                   });
                                 }}
-                                className="p-1 text-neutral-500 hover:text-neutral-900 cursor-pointer"
+                                className="p-1 text-neutral-500 hover:text-neutral-900 dark:hover:text-white cursor-pointer"
                                 title="Edit Document Requirement"
                               >
                                 <Edit3 className="h-3.5 w-3.5" />
@@ -2983,7 +2949,7 @@ export const ServicesCatalogPage: React.FC<ServicesCatalogPageProps> = ({
                           ? `Edit Required Document #${editingDocIdx + 1}`
                           : 'Add Required Document'}
                       </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                         <input
                           value={newDocForm.label}
                           onChange={(e) =>
@@ -2997,28 +2963,20 @@ export const ServicesCatalogPage: React.FC<ServicesCatalogPageProps> = ({
                           onChange={(e) =>
                             setNewDocForm({ ...newDocForm, category: e.target.value })
                           }
-                          placeholder="Category (e.g. Identity Proof)"
+                          placeholder="Category / Group (optional, e.g. Identity / Support)"
                           className="h-8 px-2 border rounded bg-white dark:bg-[#0B132B]/90 text-xs"
                         />
-                        <div className="flex items-center gap-2">
-                          <label className="text-[11px] text-neutral-500 shrink-0">Max MB:</label>
-                          <input
-                            type="number"
-                            min={1}
-                            max={25}
-                            value={newDocForm.maxSizeMb}
-                            onChange={(e) =>
-                              setNewDocForm({
-                                ...newDocForm,
-                                maxSizeMb: Number(e.target.value),
-                              })
-                            }
-                            className="h-8 w-16 px-2 border rounded font-mono bg-white dark:bg-[#0B132B]/90 text-xs"
-                          />
-                        </div>
                       </div>
+                      <input
+                        value={newDocForm.instructions}
+                        onChange={(e) =>
+                          setNewDocForm({ ...newDocForm, instructions: e.target.value })
+                        }
+                        placeholder="Note / Description (optional, e.g. Original + 1 photocopy)"
+                        className="w-full h-8 px-2 border rounded bg-white dark:bg-[#0B132B]/90 text-xs"
+                      />
                       <div className="flex flex-wrap items-center gap-4">
-                        <label className="flex items-center gap-1.5">
+                        <label className="flex items-center gap-1.5 cursor-pointer">
                           <input
                             type="checkbox"
                             checked={newDocForm.required}
@@ -3026,45 +2984,9 @@ export const ServicesCatalogPage: React.FC<ServicesCatalogPageProps> = ({
                               setNewDocForm({ ...newDocForm, required: e.target.checked })
                             }
                           />
-                          Mandatory Document
+                          <span>Mandatory Document (uncheck for Optional)</span>
                         </label>
-                        <label className="flex items-center gap-1.5">
-                          <input
-                            type="checkbox"
-                            checked={newDocForm.allowMultiple}
-                            onChange={(e) =>
-                              setNewDocForm({ ...newDocForm, allowMultiple: e.target.checked })
-                            }
-                          />
-                          Allow Multiple Files
-                        </label>
-                        <div className="flex items-center gap-2">
-                          <span className="text-neutral-500">Formats:</span>
-                          {DOC_FORMATS.map((fmt) => (
-                            <label key={fmt} className="flex items-center gap-1 font-mono text-[11px]">
-                              <input
-                                type="checkbox"
-                                checked={newDocForm.allowedFormats.includes(fmt)}
-                                onChange={(e) => {
-                                  const next = e.target.checked
-                                    ? [...newDocForm.allowedFormats, fmt]
-                                    : newDocForm.allowedFormats.filter((x) => x !== fmt);
-                                  setNewDocForm({ ...newDocForm, allowedFormats: next });
-                                }}
-                              />
-                              {fmt}
-                            </label>
-                          ))}
-                        </div>
                       </div>
-                      <input
-                        value={newDocForm.instructions}
-                        onChange={(e) =>
-                          setNewDocForm({ ...newDocForm, instructions: e.target.value })
-                        }
-                        placeholder="Document upload instructions..."
-                        className="w-full h-8 px-2 border rounded bg-white dark:bg-[#0B132B]/90 text-xs"
-                      />
                       <div className="flex items-center gap-2">
                         <Button
                           type="button"
@@ -3084,12 +3006,9 @@ export const ServicesCatalogPage: React.FC<ServicesCatalogPageProps> = ({
                               setEditingDocIdx(null);
                               setNewDocForm({
                                 label: '',
-                                category: 'Identity / Support',
+                                category: '',
                                 required: true,
-                                allowMultiple: false,
-                                allowedFormats: ['PDF', 'JPG', 'JPEG', 'PNG'],
-                                maxSizeMb: 10,
-                                instructions: 'Upload valid clear copy.',
+                                instructions: '',
                               });
                             }}
                           >
@@ -4309,15 +4228,20 @@ export const ServicesCatalogPage: React.FC<ServicesCatalogPageProps> = ({
                   </div>
                 ) : (
                   createDocs.map((d, i) => (
-                    <div key={`${d.docKey}-${i}`} className="p-2 flex items-center justify-between">
-                      <span>
-                        <span className="font-semibold">{d.label}</span> ({d.category} ·{' '}
-                        {d.required ? 'Mandatory' : 'Optional'} · {d.maxSizeMb}MB)
-                      </span>
+                    <div key={`${d.docKey}-${i}`} className="p-2 flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <span className="font-semibold">{d.label}</span>{' '}
+                        <span className="text-[11px] text-neutral-500">
+                          ({[d.category, d.required ? 'Mandatory' : 'Optional'].filter(Boolean).join(' · ')})
+                        </span>
+                        {d.instructions && (
+                          <div className="text-[11px] text-neutral-500 truncate">{d.instructions}</div>
+                        )}
+                      </div>
                       <button
                         type="button"
                         onClick={() => setCreateDocs((prev) => prev.filter((_, idx) => idx !== i))}
-                        className="text-[#E61C24] p-1 cursor-pointer"
+                        className="text-[#E61C24] p-1 cursor-pointer shrink-0"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
@@ -4325,13 +4249,13 @@ export const ServicesCatalogPage: React.FC<ServicesCatalogPageProps> = ({
                   ))
                 )}
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <input
                   value={createDocInput.label}
                   onChange={(e) =>
                     setCreateDocInput({ ...createDocInput, label: e.target.value })
                   }
-                  placeholder="Document Label..."
+                  placeholder="Document Name *"
                   className="h-8 px-2 border rounded bg-white dark:bg-[#0B132B]/90 text-xs"
                 />
                 <input
@@ -4339,20 +4263,28 @@ export const ServicesCatalogPage: React.FC<ServicesCatalogPageProps> = ({
                   onChange={(e) =>
                     setCreateDocInput({ ...createDocInput, category: e.target.value })
                   }
-                  placeholder="Document Category"
+                  placeholder="Category / Group (optional)"
                   className="h-8 px-2 border rounded bg-white dark:bg-[#0B132B]/90 text-xs"
                 />
-                <label className="flex items-center gap-1.5">
-                  <input
-                    type="checkbox"
-                    checked={createDocInput.required}
-                    onChange={(e) =>
-                      setCreateDocInput({ ...createDocInput, required: e.target.checked })
-                    }
-                  />
-                  Mandatory Document
-                </label>
               </div>
+              <input
+                value={createDocInput.instructions}
+                onChange={(e) =>
+                  setCreateDocInput({ ...createDocInput, instructions: e.target.value })
+                }
+                placeholder="Note / Description (optional, e.g. Original + 1 photocopy)"
+                className="w-full h-8 px-2 border rounded bg-white dark:bg-[#0B132B]/90 text-xs"
+              />
+              <label className="flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={createDocInput.required}
+                  onChange={(e) =>
+                    setCreateDocInput({ ...createDocInput, required: e.target.checked })
+                  }
+                />
+                Mandatory Document
+              </label>
               <Button
                 type="button"
                 size="sm"
@@ -4364,21 +4296,17 @@ export const ServicesCatalogPage: React.FC<ServicesCatalogPageProps> = ({
                     {
                       docKey: slugifyKey(createDocInput.label, `doc_${prev.length + 1}`),
                       label: createDocInput.label.trim(),
-                      category: createDocInput.category.trim() || 'Identity Proof',
+                      category: createDocInput.category.trim(),
                       required: createDocInput.required,
-                      allowMultiple: false,
-                      allowedFormats: ['PDF', 'JPG', 'JPEG', 'PNG'],
-                      maxSizeMb: createDocInput.maxSizeMb || 5,
-                      instructions: createDocInput.instructions,
+                      instructions: createDocInput.instructions.trim(),
                       enabled: true,
                     },
                   ]);
                   setCreateDocInput({
                     label: '',
-                    category: 'Identity Proof',
+                    category: '',
                     required: true,
-                    maxSizeMb: 5,
-                    instructions: 'Upload clear readable scan.',
+                    instructions: '',
                   });
                 }}
                 icon={<Plus className="h-3 w-3" />}

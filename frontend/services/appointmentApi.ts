@@ -17,6 +17,7 @@ import type {
   ServiceDailyLimitStatus,
   SlotCapMode,
 } from '../../shared/appointmentHelpers';
+import type { NormalizedRequiredDocument } from '../../shared/requiredDocuments';
 
 export type {
   BulkRescheduleMessageItem,
@@ -150,7 +151,7 @@ export interface AppointmentConfirmationSlip extends BaseAppointmentConfirmation
     locked: boolean;
     order: number;
   }>;
-  requiredDocuments?: string[];
+  requiredDocuments?: Array<string | NormalizedRequiredDocument>;
   appliedMinutesPerPerson?: number;
   familyMemberCount?: number;
   totalMinutes?: number;
@@ -268,6 +269,7 @@ export interface PublicAppointmentServiceItem {
   appointmentSettings?: ServiceAppointmentSetting | null;
   isDailyLimitEnabled?: boolean;
   dailyBookingLimit?: number | null;
+  requiredDocuments?: NormalizedRequiredDocument[];
 }
 
 export interface PublicAppointmentConfig {

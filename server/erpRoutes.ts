@@ -8,6 +8,7 @@ import {
 } from '../shared/referenceRegistry.js';
 import { Express, Request, Response } from 'express';
 import { normalizeServiceDailyLimitConfig } from '../shared/appointmentHelpers.js';
+import { normalizeRequiredDocuments } from '../shared/requiredDocuments.js';
 import crypto from 'node:crypto';
 import { SecurityStore } from './securityStore.js';
 import { Phase03Store } from './phase03Store.js';
@@ -4867,34 +4868,16 @@ export function registerErpRoutes(
   };
 
   const sanitizeRequiredDocuments = (rawDocs: unknown[]): ServiceRequiredDocumentDef[] => {
-    const allowedFmtSet = new Set(['PDF', 'JPG', 'JPEG', 'PNG']);
-    return rawDocs.slice(0, 30).map((raw, idx) => {
-      const d = (raw && typeof raw === 'object' ? raw : {}) as Partial<ServiceRequiredDocumentDef>;
-      const label = sanitizeText(String(d.label || `Document ${idx + 1}`)).slice(0, 120);
-      const rawKey = sanitizeText(String(d.docKey || label || `doc_${idx + 1}`))
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, '_')
-        .replace(/^_+|_+$/g, '');
-      const rawFormats = Array.isArray(d.allowedFormats)
-        ? d.allowedFormats
-            .map((fmt) => String(fmt).toUpperCase())
-            .filter((fmt): fmt is 'PDF' | 'JPG' | 'JPEG' | 'PNG' => allowedFmtSet.has(fmt))
-        : [];
-      return {
-        docKey: rawKey || `doc_${idx + 1}`,
-        label: label || `Document ${idx + 1}`,
-        category: sanitizeText(String(d.category || 'Identity / Support')).slice(0, 80),
+    return normalizeRequiredDocuments(rawDocs, { skipDisabled: false, maxItems: 30 }).map(
+      (d) => ({
+        docKey: d.docKey,
+        label: sanitizeText(d.label).slice(0, 120) || d.label,
+        category: sanitizeText(d.category).slice(0, 80),
         required: d.required !== false,
-        allowMultiple: Boolean(d.allowMultiple),
-        allowedFormats: rawFormats.length > 0 ? rawFormats : ['PDF', 'JPG', 'JPEG', 'PNG'],
-        maxSizeMb:
-          d.maxSizeMb !== undefined && Number.isFinite(Number(d.maxSizeMb))
-            ? Math.min(25, Math.max(1, Number(d.maxSizeMb)))
-            : 10,
-        instructions: sanitizeText(String(d.instructions || 'Upload clear readable scan.')).slice(0, 300),
+        instructions: sanitizeText(d.instructions).slice(0, 300),
         enabled: d.enabled !== false,
-      };
-    });
+      })
+    );
   };
 
   const VALID_RULE_TRIGGERS = new Set([
@@ -5546,6 +5529,7 @@ export function registerErpRoutes(
       .sort((a, b) => (a.displayOrder ?? a.id) - (b.displayOrder ?? b.id) || a.id - b.id)
       .map((s) => ({
         ...erp.withServiceSerial(s, serialMap),
+        requiredDocuments: normalizeRequiredDocuments(s.requiredDocuments),
         applicationCount: appCountByService.get(s.serviceId) ?? 0,
       }));
 
@@ -5800,11 +5784,17 @@ export function registerErpRoutes(
     const rawId = req.params.serviceId;
     const svc = erp.services.find((s) => !s.deletedAt && matchesServiceIdentifier(s, rawId));
     if (svc) {
-      return ok(res, erp.withServiceSerial(svc));
+      return ok(res, {
+        ...erp.withServiceSerial(svc),
+        requiredDocuments: normalizeRequiredDocuments(svc.requiredDocuments),
+      });
     }
     const unified = req.app?.locals?.unifiedServicesStore?.getServiceById?.(rawId, true);
     if (unified) {
-      return ok(res, unified);
+      return ok(res, {
+        ...unified,
+        requiredDocuments: normalizeRequiredDocuments(unified.requiredDocuments),
+      });
     }
     return fail(res, 'Service not found.', 404);
   });

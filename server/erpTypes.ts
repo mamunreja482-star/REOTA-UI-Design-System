@@ -256,9 +256,9 @@ export interface ServiceRequiredDocumentDef {
   label: string;
   category: string;
   required: boolean;
-  allowMultiple: boolean;
-  allowedFormats: Array<'PDF' | 'JPG' | 'JPEG' | 'PNG'>;
-  maxSizeMb: number;
+  allowMultiple?: boolean;
+  allowedFormats?: Array<'PDF' | 'JPG' | 'JPEG' | 'PNG'>;
+  maxSizeMb?: number;
   instructions: string;
   enabled: boolean;
 }
@@ -986,6 +986,14 @@ export interface AppointmentRecord {
   totalDurationMinutes?: number;
   totalCapacityUnits?: number;
   reservedSlots?: string[];
+  requiredDocuments?: Array<{
+    docKey: string;
+    label: string;
+    category: string;
+    required: boolean;
+    instructions: string;
+    enabled: boolean;
+  }>;
   configVersion?: number;
   appliedServices?: Array<{
     key: string;

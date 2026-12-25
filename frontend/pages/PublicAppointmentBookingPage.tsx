@@ -32,7 +32,6 @@ import {
 import { triggerIsolatedA4Print } from '../services/printAcknowledgement';
 import {
   buildThermalAppointmentReceiptProps,
-  extractRequiredDocsFromServices,
 } from '../components/print/ThermalReceipt58';
 import { useThermalPrint } from '../hooks/useThermalPrint';
 import {
@@ -76,6 +75,13 @@ import {
 } from '../services/serviceConfigLive';
 import { AppointmentConfirmationSlipCard } from '../components/AppointmentConfirmationSlipCard';
 import { AppointmentSlipViewer } from '../components/AppointmentSlipViewer';
+import { RequiredDocumentsNotice } from '../components/RequiredDocumentsNotice';
+import {
+  buildAppointmentSummaryMessage,
+  collectRequiredDocumentsSnapshot,
+  normalizeRequiredDocuments,
+  resolveAppointmentRequiredDocuments,
+} from '../../shared/requiredDocuments';
 import {
   formatAppointmentDateDDMMYYYY,
   formatINR,
@@ -268,6 +274,7 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
   const [confirmedSlip, setConfirmedSlip] = useState<AppointmentConfirmationSlip | null>(null);
   const [confirmedTrackingToken, setConfirmedTrackingToken] = useState<string | null>(null);
   const [trackingTokenCopied, setTrackingTokenCopied] = useState(false);
+  const [summaryCopied, setSummaryCopied] = useState(false);
   const [downloadingPdf, setDownloadingPdf] = useState(false);
   const { printThermalReceipt } = useThermalPrint();
 
@@ -445,12 +452,20 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
           svc.customerCharge ??
           0
       );
+      const resolvedRequiredDocs =
+        Array.isArray(svc.requiredDocuments) && svc.requiredDocuments.length > 0
+          ? normalizeRequiredDocuments(svc.requiredDocuments, { skipDisabled: true })
+          : normalizeRequiredDocuments(
+              (live as { requiredDocuments?: unknown } | undefined)?.requiredDocuments,
+              { skipDisabled: true }
+            );
       if (!live) {
         return {
           ...svc,
           price: livePrice,
           totalCustomerCharge: livePrice,
           customerCharge: livePrice,
+          requiredDocuments: resolvedRequiredDocs,
         };
       }
       return {
@@ -460,6 +475,7 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
         price: livePrice,
         totalCustomerCharge: livePrice,
         customerCharge: livePrice,
+        requiredDocuments: resolvedRequiredDocs,
       };
     });
     return mapped.filter((svc) => {
@@ -1451,6 +1467,44 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                   Print HOIN 58mm Receipt
                 </Button>
                 <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    const msgDocs = resolveAppointmentRequiredDocuments({
+                      snapshot: confirmedSlip.requiredDocuments,
+                      serviceRefs: (confirmedSlip.serviceItems || []).map((i) => ({
+                        serviceId: i.serviceId,
+                        serviceCode: i.serviceCode,
+                        name: i.serviceName,
+                      })),
+                      servicesCatalog: mergedConfigServices,
+                      includeAnnapurnaDocs:
+                        Array.isArray(confirmedSlip.appliedServices) &&
+                        confirmedSlip.appliedServices.length > 0,
+                    });
+                    const summary = buildAppointmentSummaryMessage({
+                      appointmentId: confirmedSlip.appointmentId,
+                      tokenNumber: confirmedSlip.tokenNumber,
+                      customerName: confirmedSlip.customerName,
+                      serviceName: confirmedSlip.serviceName,
+                      serviceNames: (confirmedSlip.serviceItems || []).map((i) => i.serviceName).filter(Boolean),
+                      appointmentDateDisplay: formatAppointmentDateDDMMYYYY(confirmedSlip.appointmentDate),
+                      slotLabel: confirmedSlip.slotRangeIst || formatTimeIST(confirmedSlip.slotStartTime),
+                      totalFee: Number(confirmedSlip.totalFee ?? confirmedSlip.estimatedCharge ?? 0),
+                      requiredDocuments: msgDocs,
+                      companyName: confirmedSlip.company?.companyName,
+                      companyPhone: confirmedSlip.company?.mobile,
+                    });
+                    if (navigator.clipboard?.writeText) {
+                      void navigator.clipboard.writeText(summary);
+                      setSummaryCopied(true);
+                      window.setTimeout(() => setSummaryCopied(false), 2200);
+                    }
+                  }}
+                >
+                  {summaryCopied ? 'Copied Summary' : 'Copy WhatsApp/SMS'}
+                </Button>
+                <Button
                   variant="primary"
                   size="sm"
                   loading={downloadingPdf}
@@ -1497,44 +1551,61 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
               </div>
             )}
 
-            <AppointmentConfirmationSlipCard
-              slip={confirmedSlip}
-              expectedAppUrl={expectedAppUrl}
-              requiredDocuments={extractRequiredDocsFromServices({
+            {(() => {
+              const slipDocs = resolveAppointmentRequiredDocuments({
+                snapshot: confirmedSlip.requiredDocuments,
                 serviceRefs: (confirmedSlip.serviceItems || []).map((i) => ({
                   serviceId: i.serviceId,
                   serviceCode: i.serviceCode,
                   name: i.serviceName,
                 })),
-                servicesCatalog: unifiedServices,
+                servicesCatalog: mergedConfigServices,
                 includeAnnapurnaDocs:
                   Array.isArray(confirmedSlip.appliedServices) &&
                   confirmedSlip.appliedServices.length > 0,
-              })}
-            />
-
-            {typeof document !== 'undefined' &&
-              createPortal(
-                <div id="print-acknowledgement" aria-hidden="true">
+              });
+              return (
+                <>
                   <AppointmentConfirmationSlipCard
                     slip={confirmedSlip}
                     expectedAppUrl={expectedAppUrl}
-                    requiredDocuments={extractRequiredDocsFromServices({
-                      serviceRefs: (confirmedSlip.serviceItems || []).map((i) => ({
-                        serviceId: i.serviceId,
-                        serviceCode: i.serviceCode,
-                        name: i.serviceName,
-                      })),
-                      servicesCatalog: unifiedServices,
-                      includeAnnapurnaDocs:
-                        Array.isArray(confirmedSlip.appliedServices) &&
-                        confirmedSlip.appliedServices.length > 0,
-                    })}
-                    className="mun-print-sheet"
+                    requiredDocuments={slipDocs}
                   />
-                </div>,
-                document.body
-              )}
+
+                  {typeof document !== 'undefined' &&
+                    createPortal(
+                      <div id="print-acknowledgement" aria-hidden="true">
+                        <div className="mun-print-sheet mun-dual-copy-sheet">
+                          <div className="mun-dual-copy-panel rounded-lg">
+                            <AppointmentConfirmationSlipCard
+                              slip={confirmedSlip}
+                              expectedAppUrl={expectedAppUrl}
+                              requiredDocuments={slipDocs}
+                              copyLabel="CUSTOMER COPY"
+                              compact
+                              className="border-0 shadow-none p-0"
+                            />
+                          </div>
+                          <div className="mun-cut-divider border-t border-dashed border-neutral-500 text-center text-[8px] font-mono tracking-widest text-neutral-600 pt-0.5">
+                            ✂ CUT HERE · CUSTOMER COPY ABOVE / OFFICE COPY BELOW ✂
+                          </div>
+                          <div className="mun-dual-copy-panel rounded-lg">
+                            <AppointmentConfirmationSlipCard
+                              slip={confirmedSlip}
+                              expectedAppUrl={expectedAppUrl}
+                              requiredDocuments={slipDocs}
+                              copyLabel="OFFICE COPY"
+                              compact
+                              className="border-0 shadow-none p-0"
+                            />
+                          </div>
+                        </div>
+                      </div>,
+                      document.body
+                    )}
+                </>
+              );
+            })()}
           </div>
         ) : tab === 'track' ? (
           /* PUBLIC TRACK & DOWNLOAD SLIP */
@@ -2093,6 +2164,21 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                     </div>
                   )}
                 </div>
+
+                {resolvedSelectedServices.length > 0 && (
+                  <RequiredDocumentsNotice
+                    documents={collectRequiredDocumentsSnapshot({
+                      serviceRefs: resolvedSelectedServices.map((s) => ({
+                        serviceId: s.serviceId,
+                        serviceCode: s.serviceCode,
+                        name: s.name,
+                        requiredDocuments: s.requiredDocuments,
+                      })),
+                      servicesCatalog: mergedConfigServices,
+                      includeAnnapurnaDocs: hasAnnapurnaSelected,
+                    })}
+                  />
+                )}
 
                 {hasAnnapurnaSelected && (
                   <AnnapurnaBookingBundleCard

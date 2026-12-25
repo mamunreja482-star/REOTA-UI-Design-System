@@ -466,11 +466,21 @@ export function buildThermalAppointmentReceiptProps(params: {
       });
     }
   }
-  const requiredDocs = extractRequiredDocsFromServices({
-    serviceRefs: docRefs,
-    servicesCatalog,
-    includeAnnapurnaDocs: hasAnnapurnaBundle,
-  });
+  const snapDocs = Array.isArray(record?.requiredDocuments)
+    ? record.requiredDocuments
+    : Array.isArray(slip?.requiredDocuments)
+      ? slip.requiredDocuments
+      : null;
+  const requiredDocs =
+    snapDocs && snapDocs.length > 0
+      ? snapDocs
+          .map((d) => (typeof d === 'string' ? d.trim() : d && d.enabled !== false ? String(d.label || '').trim() : ''))
+          .filter(Boolean)
+      : extractRequiredDocsFromServices({
+          serviceRefs: docRefs,
+          servicesCatalog,
+          includeAnnapurnaDocs: hasAnnapurnaBundle,
+        });
 
   const bookedAt = slip?.bookedAt || record?.createdAt || src.appointmentDate || new Date();
   const resolvedStaff =

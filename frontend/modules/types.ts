@@ -1016,9 +1016,9 @@ export interface ServiceRequiredDocumentDef {
   label: string;
   category: string;
   required: boolean;
-  allowMultiple: boolean;
-  allowedFormats: Array<'PDF' | 'JPG' | 'JPEG' | 'PNG'>;
-  maxSizeMb: number;
+  allowMultiple?: boolean;
+  allowedFormats?: Array<'PDF' | 'JPG' | 'JPEG' | 'PNG'>;
+  maxSizeMb?: number;
   instructions: string;
   enabled: boolean;
 }
@@ -1617,6 +1617,14 @@ export interface AppointmentRecord {
   slotLabelDisplay?: string;
   slotDurationMinutes: number;
   reservedSlots?: string[];
+  requiredDocuments?: Array<{
+    docKey: string;
+    label: string;
+    category: string;
+    required: boolean;
+    instructions: string;
+    enabled: boolean;
+  }>;
   customerName: string;
   fatherOrHusbandName?: string;
   mobile: string;

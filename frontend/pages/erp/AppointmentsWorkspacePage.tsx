@@ -40,7 +40,6 @@ import {
 import { triggerIsolatedA4Print } from '../../services/printAcknowledgement';
 import {
   buildThermalAppointmentReceiptProps,
-  extractRequiredDocsFromServices,
 } from '../../components/print/ThermalReceipt58';
 import { useThermalPrint } from '../../hooks/useThermalPrint';
 import { erpApi } from '../../services/erpApi';
@@ -110,6 +109,13 @@ import { Button } from '../../components/Button';
 import { Modal } from '../../components/Modal';
 import { AppointmentConfirmationSlipCard } from '../../components/AppointmentConfirmationSlipCard';
 import { AppointmentSlipViewer } from '../../components/AppointmentSlipViewer';
+import { RequiredDocumentsNotice } from '../../components/RequiredDocumentsNotice';
+import {
+  buildAppointmentSummaryMessage,
+  collectRequiredDocumentsSnapshot,
+  normalizeRequiredDocuments,
+  resolveAppointmentRequiredDocuments,
+} from '../../../shared/requiredDocuments';
 import { AmPmTimePicker } from '../../components/annapurna/AmPmTimePicker';
 import {
   formatAppointmentDateDDMMYYYY,
@@ -648,6 +654,21 @@ const MultiServiceSelector: React.FC<MultiServiceSelectorProps> = ({
             </span>
           </div>
         </div>
+      )}
+
+      {selectedServices.length > 0 && (
+        <RequiredDocumentsNotice
+          compact
+          documents={collectRequiredDocumentsSnapshot({
+            serviceRefs: selectedServices.map((s) => ({
+              serviceId: s.serviceId,
+              serviceCode: s.serviceCode,
+              name: s.name,
+              requiredDocuments: s.requiredDocuments,
+            })),
+            servicesCatalog: services,
+          })}
+        />
       )}
     </div>
   );
@@ -1315,7 +1336,9 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
               warningThresholdPct: 80,
               breachThresholdHours: 24,
             },
-            requiredDocuments: [],
+            requiredDocuments: normalizeRequiredDocuments(
+              (u as { requiredDocuments?: unknown }).requiredDocuments
+            ),
             currentFormVersion: 1,
             formVersions: [],
             automationRules: [],
@@ -4016,92 +4039,149 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
         title={`Appointment Slip & Audit — ${inspectTarget?.appointmentId || ''}`}
         size="lg"
       >
-        {inspectTarget && (
-          <div className="space-y-5 text-xs">
-            <AppointmentConfirmationSlipCard
-              record={inspectTarget}
-              auditLogs={inspectAuditLogs}
-              auditLoading={inspectAuditLoading}
-              showLegacyAuditDetail
-              requiredDocuments={extractRequiredDocsFromServices({
-                serviceRefs: synthesizeAppointmentServiceItems(inspectTarget).map((i) => ({
-                  serviceId: i.serviceId,
-                  serviceCode: i.serviceCode,
-                  name: i.serviceName,
-                })),
-                servicesCatalog: activeServices,
-                includeAnnapurnaDocs:
-                  Array.isArray(inspectTarget.appliedServices) &&
-                  inspectTarget.appliedServices.length > 0,
-              })}
-            />
+        {inspectTarget && (() => {
+          const inspectDocs = resolveAppointmentRequiredDocuments({
+            snapshot: inspectTarget.requiredDocuments,
+            serviceRefs: synthesizeAppointmentServiceItems(inspectTarget).map((i) => ({
+              serviceId: i.serviceId,
+              serviceCode: i.serviceCode,
+              name: i.serviceName,
+            })),
+            servicesCatalog: activeServices,
+            includeAnnapurnaDocs:
+              Array.isArray(inspectTarget.appliedServices) &&
+              inspectTarget.appliedServices.length > 0,
+          });
+          const summaryMessage = buildAppointmentSummaryMessage({
+            appointmentId: inspectTarget.appointmentId,
+            tokenNumber: inspectTarget.tokenNumber,
+            customerName: inspectTarget.customerName,
+            serviceName: inspectTarget.serviceName,
+            serviceNames: synthesizeAppointmentServiceItems(inspectTarget)
+              .map((i) => i.serviceName)
+              .filter(Boolean),
+            appointmentDateDisplay: formatAppointmentDateDDMMYYYY(inspectTarget.appointmentDate),
+            slotLabel: inspectTarget.slotEndTime
+              ? formatSlotRange12h(inspectTarget.slotStartTime, inspectTarget.slotEndTime)
+              : formatTimeIST(inspectTarget.slotStartTime),
+            totalFee: Number(inspectTarget.totalFee ?? inspectTarget.estimatedCharge ?? 0),
+            requiredDocuments: inspectDocs,
+            companyName: companyProfile?.companyName,
+            companyPhone: companyProfile?.mobile,
+          });
+          const cleanMobile = String(inspectTarget.mobile || '').replace(/\D/g, '').slice(-10);
+          const waHref =
+            cleanMobile.length === 10
+              ? `https://wa.me/91${cleanMobile}?text=${encodeURIComponent(summaryMessage)}`
+              : '';
+          return (
+            <div className="space-y-5 text-xs">
+              <AppointmentConfirmationSlipCard
+                record={inspectTarget}
+                auditLogs={inspectAuditLogs}
+                auditLoading={inspectAuditLoading}
+                showLegacyAuditDetail
+                requiredDocuments={inspectDocs}
+              />
 
-            <div className="flex justify-end gap-2 print:hidden flex-wrap">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => {
-                  void triggerIsolatedA4Print({
-                    containerId: 'print-acknowledgement',
-                    bodyClass: 'mun-printing-acknowledgement',
-                  });
-                }}
-                icon={<Printer className="h-3.5 w-3.5" />}
-              >
-                Print A4
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => {
-                  const receiptData = buildThermalAppointmentReceiptProps({
-                    record: inspectTarget,
-                    staffId: currentUser?.userId,
-                    servicesCatalog: activeServices,
-                  });
-                  if (!receiptData) return;
-                  void printThermalReceipt(receiptData);
-                }}
-                icon={<Printer className="h-3.5 w-3.5" />}
-              >
-                Print HOIN 58mm Receipt
-              </Button>
-              <Button
-                variant="primary"
-                size="sm"
-                onClick={() => void handleDownloadSlip(inspectTarget.appointmentId)}
-                icon={<Download className="h-3.5 w-3.5" />}
-              >
-                Download PDF Slip
-              </Button>
-            </div>
-
-            {typeof document !== 'undefined' &&
-              createPortal(
-                <div id="print-acknowledgement" aria-hidden="true">
-                  <AppointmentConfirmationSlipCard
-                    record={inspectTarget}
-                    auditLogs={inspectAuditLogs}
-                    auditLoading={inspectAuditLoading}
-                    showLegacyAuditDetail
-                    requiredDocuments={extractRequiredDocsFromServices({
-                      serviceRefs: synthesizeAppointmentServiceItems(inspectTarget).map((i) => ({
-                        serviceId: i.serviceId,
-                        serviceCode: i.serviceCode,
-                        name: i.serviceName,
-                      })),
+              <div className="flex justify-end gap-2 print:hidden flex-wrap">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    if (navigator.clipboard?.writeText) {
+                      void navigator.clipboard.writeText(summaryMessage);
+                      onShowToast(
+                        'success',
+                        'Summary Copied',
+                        'WhatsApp/SMS booking summary with Documents to Bring copied.'
+                      );
+                    }
+                  }}
+                >
+                  Copy WhatsApp/SMS
+                </Button>
+                {waHref && (
+                  <a
+                    href={waHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center justify-center px-3 py-1.5 rounded-md border border-emerald-600 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 text-xs font-semibold transition-colors"
+                  >
+                    Share on WhatsApp
+                  </a>
+                )}
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    void triggerIsolatedA4Print({
+                      containerId: 'print-acknowledgement',
+                      bodyClass: 'mun-printing-acknowledgement',
+                    });
+                  }}
+                  icon={<Printer className="h-3.5 w-3.5" />}
+                >
+                  Print 2-Copy A4
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    const receiptData = buildThermalAppointmentReceiptProps({
+                      record: inspectTarget,
+                      staffId: currentUser?.userId,
                       servicesCatalog: activeServices,
-                      includeAnnapurnaDocs:
-                        Array.isArray(inspectTarget.appliedServices) &&
-                        inspectTarget.appliedServices.length > 0,
-                    })}
-                    className="mun-print-sheet"
-                  />
-                </div>,
-                document.body
-              )}
-          </div>
-        )}
+                    });
+                    if (!receiptData) return;
+                    void printThermalReceipt(receiptData);
+                  }}
+                  icon={<Printer className="h-3.5 w-3.5" />}
+                >
+                  Print HOIN 58mm Receipt
+                </Button>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={() => void handleDownloadSlip(inspectTarget.appointmentId)}
+                  icon={<Download className="h-3.5 w-3.5" />}
+                >
+                  Download PDF Slip
+                </Button>
+              </div>
+
+              {typeof document !== 'undefined' &&
+                createPortal(
+                  <div id="print-acknowledgement" aria-hidden="true">
+                    <div className="mun-print-sheet mun-dual-copy-sheet">
+                      <div className="mun-dual-copy-panel rounded-lg">
+                        <AppointmentConfirmationSlipCard
+                          record={inspectTarget}
+                          requiredDocuments={inspectDocs}
+                          copyLabel="CUSTOMER COPY"
+                          compact
+                          className="border-0 shadow-none p-0"
+                        />
+                      </div>
+                      <div className="mun-cut-divider border-t border-dashed border-neutral-500 text-center text-[8px] font-mono tracking-widest text-neutral-600 pt-0.5">
+                        ✂ CUT HERE · CUSTOMER COPY ABOVE / OFFICE COPY BELOW ✂
+                      </div>
+                      <div className="mun-dual-copy-panel rounded-lg">
+                        <AppointmentConfirmationSlipCard
+                          record={inspectTarget}
+                          requiredDocuments={inspectDocs}
+                          copyLabel="OFFICE COPY"
+                          compact
+                          className="border-0 shadow-none p-0"
+                        />
+                      </div>
+                    </div>
+                  </div>,
+                  document.body
+                )}
+            </div>
+          );
+        })()}
       </Modal>
 
       {/* Modal 7: Customer Appointment History */}

@@ -20,6 +20,11 @@ import {
   validateAnnapurnaBookingTotals,
 } from '../shared/annapurnaTypes.js';
 import {
+  collectRequiredDocumentsSnapshot,
+  normalizeRequiredDocuments,
+  resolveAppointmentRequiredDocuments,
+} from '../shared/requiredDocuments.js';
+import {
   AppointmentRecord,
   AppointmentSettings,
   AppointmentSlotInfo,
@@ -589,16 +594,27 @@ function buildConfirmationSlip(
       'Carry original identity proof and supporting service documents.',
       `Present Appointment ID (${record.appointmentId}) or Token (${record.tokenNumber}) at the MUN COMPUTER counter.`,
     ],
-    ...((Array.isArray(record.appliedServices) && record.appliedServices.length > 0) ||
-    serviceItems.some((item) =>
-      isAnnapurnaServiceCandidate({
-        serviceId: item.serviceId,
-        serviceCode: item.serviceCode,
-        name: item.serviceName,
-      })
-    )
-      ? { requiredDocuments: [...ANNAPURNA_REQUIRED_DOCUMENTS] }
-      : {}),
+    ...(Array.isArray(record.requiredDocuments)
+      ? { requiredDocuments: normalizeRequiredDocuments(record.requiredDocuments, { skipDisabled: true }) }
+      : (Array.isArray(record.appliedServices) && record.appliedServices.length > 0) ||
+          serviceItems.some((item) =>
+            isAnnapurnaServiceCandidate({
+              serviceId: item.serviceId,
+              serviceCode: item.serviceCode,
+              name: item.serviceName,
+            })
+          )
+        ? {
+            requiredDocuments: resolveAppointmentRequiredDocuments({
+              serviceRefs: serviceItems.map((item) => ({
+                serviceId: item.serviceId,
+                serviceCode: item.serviceCode,
+                name: item.serviceName,
+              })),
+              includeAnnapurnaDocs: true,
+            }),
+          }
+        : {}),
   };
 }
 
@@ -674,8 +690,8 @@ function buildPublicConfirmationSlip(
     auditHistory: full.auditHistory,
     company: full.company,
     instructions: full.instructions,
-    ...(Array.isArray((full as { requiredDocuments?: string[] }).requiredDocuments)
-      ? { requiredDocuments: (full as { requiredDocuments?: string[] }).requiredDocuments }
+    ...(Array.isArray((full as { requiredDocuments?: unknown[] }).requiredDocuments)
+      ? { requiredDocuments: (full as { requiredDocuments?: unknown[] }).requiredDocuments }
       : {}),
   };
 }
@@ -1433,9 +1449,25 @@ async function generateAppointmentSlipPdfBuffer(
 
     let nextY = svcTop + svcBoxH + 10;
 
-    // Automatic Required Documents Box for Annapurna Yojana Bundle
-    if (hasAnnapurnaPdf) {
-      const docsBoxH = 60;
+    // Documents to Bring Box (All services with required documents, snapshot-first)
+    const pdfRequiredDocs = resolveAppointmentRequiredDocuments({
+      snapshot:
+        Array.isArray(record.requiredDocuments)
+          ? record.requiredDocuments
+          : (slip as { requiredDocuments?: unknown }).requiredDocuments,
+      serviceRefs: serviceItems.map((item) => ({
+        serviceId: item.serviceId,
+        serviceCode: item.serviceCode,
+        name: item.serviceName,
+      })),
+      includeAnnapurnaDocs: hasAnnapurnaPdf,
+    });
+    if (pdfRequiredDocs.length > 0) {
+      const colLeft = pdfRequiredDocs.filter((_, idx) => idx % 2 === 0);
+      const colRight = pdfRequiredDocs.filter((_, idx) => idx % 2 === 1);
+      const rowCount = Math.max(colLeft.length, colRight.length);
+      const docLineH = 21;
+      const docsBoxH = Math.max(46, 26 + rowCount * docLineH + 6);
       doc
         .roundedRect(40, nextY, 515, docsBoxH, 5)
         .fillAndStroke('#fffbeb', '#fcd34d');
@@ -1443,26 +1475,49 @@ async function generateAppointmentSlipPdfBuffer(
         .font('Helvetica-Bold')
         .fontSize(8.2)
         .fillColor('#78350f')
-        .text('REQUIRED DOCUMENTS — ANNAPURNA YOJANA', 52, nextY + 8, { width: 490 });
-      const colLeft = ANNAPURNA_REQUIRED_DOCUMENTS.slice(0, 3);
-      const colRight = ANNAPURNA_REQUIRED_DOCUMENTS.slice(3);
-      let dy = nextY + 22;
-      for (let i = 0; i < Math.max(colLeft.length, colRight.length); i += 1) {
-        if (colLeft[i]) {
+        .text(
+          hasAnnapurnaPdf
+            ? 'DOCUMENTS TO BRING — ANNAPURNA YOJANA'
+            : 'DOCUMENTS TO BRING',
+          52,
+          nextY + 8,
+          { width: 490 }
+        );
+      let dy = nextY + 23;
+      for (let i = 0; i < rowCount; i += 1) {
+        const leftDoc = colLeft[i];
+        if (leftDoc) {
+          const badge = leftDoc.required ? 'Mandatory' : 'Optional';
           doc
-            .font('Helvetica')
-            .fontSize(8)
+            .font('Helvetica-Bold')
+            .fontSize(7.6)
             .fillColor('#78350f')
-            .text(`• ${colLeft[i]}`, 52, dy, { width: 240 });
+            .text(`• ${leftDoc.label} (${badge})`, 52, dy, { width: 242, lineBreak: false, ellipsis: true });
+          if (leftDoc.instructions) {
+            doc
+              .font('Helvetica')
+              .fontSize(6.8)
+              .fillColor('#92400e')
+              .text(leftDoc.instructions, 60, dy + 9, { width: 234, lineBreak: false, ellipsis: true });
+          }
         }
-        if (colRight[i]) {
+        const rightDoc = colRight[i];
+        if (rightDoc) {
+          const badge = rightDoc.required ? 'Mandatory' : 'Optional';
           doc
-            .font('Helvetica')
-            .fontSize(8)
+            .font('Helvetica-Bold')
+            .fontSize(7.6)
             .fillColor('#78350f')
-            .text(`• ${colRight[i]}`, 300, dy, { width: 240 });
+            .text(`• ${rightDoc.label} (${badge})`, 302, dy, { width: 242, lineBreak: false, ellipsis: true });
+          if (rightDoc.instructions) {
+            doc
+              .font('Helvetica')
+              .fontSize(6.8)
+              .fillColor('#92400e')
+              .text(rightDoc.instructions, 310, dy + 9, { width: 234, lineBreak: false, ellipsis: true });
+          }
         }
-        dy += 11;
+        dy += docLineH;
       }
       nextY += docsBoxH + 10;
     }
@@ -2122,6 +2177,7 @@ export function registerAppointmentRoutes(
             typeof s.dailyBookingLimit === 'number' && s.dailyBookingLimit > 0
               ? Math.floor(s.dailyBookingLimit)
               : null,
+          requiredDocuments: normalizeRequiredDocuments(s.requiredDocuments, { skipDisabled: true }),
           appointmentSettings: override ?? null,
         };
       });
@@ -3492,6 +3548,15 @@ export function registerAppointmentRoutes(
         totalDurationMinutes,
         totalCapacityUnits,
         reservedSlots: deriveReservedSlots(slotAllocations),
+        requiredDocuments: collectRequiredDocumentsSnapshot({
+          serviceRefs: serviceItems.map((item) => ({
+            serviceId: item.serviceId,
+            serviceCode: item.serviceCode,
+            name: item.serviceName,
+          })),
+          servicesCatalog: erp.services,
+          includeAnnapurnaDocs: Boolean(annapurnaBundleSnap),
+        }),
         ...(annapurnaBundleSnap
           ? {
               configVersion: annapurnaBundleSnap.configVersion,
@@ -6527,6 +6592,15 @@ export function registerAppointmentRoutes(
         totalDurationMinutes,
         totalCapacityUnits: deltaUnits,
         reservedSlots,
+        requiredDocuments: collectRequiredDocumentsSnapshot({
+          serviceRefs: serviceItems.map((item) => ({
+            serviceId: item.serviceId,
+            serviceCode: item.serviceCode,
+            name: item.serviceName,
+          })),
+          servicesCatalog: erp.services,
+          includeAnnapurnaDocs: Boolean(annapurnaBundleSnap),
+        }),
         ...(annapurnaBundleSnap
           ? {
               configVersion: annapurnaBundleSnap.configVersion,
@@ -8633,6 +8707,17 @@ export function registerAppointmentRoutes(
         slotDurationMinutes: portalTotalDurationMinutes,
         totalDurationMinutes: portalTotalDurationMinutes,
         totalCapacityUnits: deltaUnits,
+        requiredDocuments: collectRequiredDocumentsSnapshot({
+          serviceRefs: [
+            {
+              serviceId: service.serviceId,
+              serviceCode: service.serviceCode,
+              name: service.name,
+            },
+          ],
+          servicesCatalog: erp.services,
+          includeAnnapurnaDocs: Boolean(portalBundleSnap),
+        }),
         ...(portalBundleSnap
           ? {
               configVersion: portalBundleSnap.configVersion,

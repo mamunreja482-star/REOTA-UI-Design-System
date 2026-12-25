@@ -22,11 +22,14 @@ import { Button } from './Button';
 import { AppointmentConfirmationSlipCard } from './AppointmentConfirmationSlipCard';
 import {
   buildThermalAppointmentReceiptProps,
-  extractRequiredDocsFromServices,
 } from './print/ThermalReceipt58';
 import { useThermalPrint } from '../hooks/useThermalPrint';
 import { triggerIsolatedA4Print } from '../services/printAcknowledgement';
 import { useOptionalServicesStore } from '../services/servicesStore';
+import {
+  buildAppointmentSummaryMessage,
+  resolveAppointmentRequiredDocuments,
+} from '../../shared/requiredDocuments';
 
 export interface AppointmentSlipViewerProps {
   mode: 'public' | 'staff';
@@ -494,7 +497,44 @@ export const AppointmentSlipViewer: React.FC<AppointmentSlipViewerProps> = ({
               {activeMatch.slip.appointmentId} · {activeMatch.slip.status}
               {activeMatch.masked ? ' · Masked Public Copy' : ' · Full Staff Copy'}
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  const msgDocs = resolveAppointmentRequiredDocuments({
+                    snapshot: activeMatch.slip.requiredDocuments,
+                    serviceRefs: (activeMatch.slip.serviceItems || []).map((i) => ({
+                      serviceId: i.serviceId,
+                      serviceCode: i.serviceCode,
+                      name: i.serviceName,
+                    })),
+                    servicesCatalog: optionalServicesStore?.services,
+                    includeAnnapurnaDocs:
+                      Array.isArray(activeMatch.slip.appliedServices) &&
+                      activeMatch.slip.appliedServices.length > 0,
+                  });
+                  const summary = buildAppointmentSummaryMessage({
+                    appointmentId: activeMatch.slip.appointmentId,
+                    tokenNumber: activeMatch.slip.tokenNumber,
+                    customerName: activeMatch.slip.customerName,
+                    serviceName: activeMatch.slip.serviceName,
+                    serviceNames: (activeMatch.slip.serviceItems || []).map((i) => i.serviceName).filter(Boolean),
+                    appointmentDateDisplay: formatAppointmentDateDDMMYYYY(activeMatch.slip.appointmentDate),
+                    slotLabel: activeMatch.slip.slotRangeIst || formatTimeIST(activeMatch.slip.slotStartTime),
+                    totalFee: Number(activeMatch.slip.totalFee ?? activeMatch.slip.estimatedCharge ?? 0),
+                    requiredDocuments: msgDocs,
+                    companyName: activeMatch.slip.company?.companyName,
+                    companyPhone: activeMatch.slip.company?.mobile,
+                  });
+                  if (navigator.clipboard?.writeText) {
+                    void navigator.clipboard.writeText(summary);
+                  }
+                }}
+              >
+                Copy WhatsApp/SMS
+              </Button>
               <Button
                 type="button"
                 variant="outline"
@@ -502,7 +542,7 @@ export const AppointmentSlipViewer: React.FC<AppointmentSlipViewerProps> = ({
                 onClick={handlePrint}
                 icon={<Printer className="h-3.5 w-3.5" />}
               >
-                Print Slip
+                Print 2-Copy A4
               </Button>
               <Button
                 type="button"
@@ -586,7 +626,8 @@ export const AppointmentSlipViewer: React.FC<AppointmentSlipViewerProps> = ({
             paidAmount={activeMatch.ledger?.totalPaid}
             balanceDue={activeMatch.ledger?.totalDue}
             paymentStatus={activeMatch.ledger?.paymentStatus}
-            requiredDocuments={extractRequiredDocsFromServices({
+            requiredDocuments={resolveAppointmentRequiredDocuments({
+              snapshot: activeMatch.slip.requiredDocuments,
               serviceRefs: (activeMatch.slip.serviceItems || []).map((i) => ({
                 serviceId: i.serviceId,
                 serviceCode: i.serviceCode,
@@ -641,14 +682,9 @@ export const AppointmentSlipViewer: React.FC<AppointmentSlipViewerProps> = ({
           {typeof document !== 'undefined' &&
             createPortal(
               <div id="print-acknowledgement" aria-hidden="true">
-                <AppointmentConfirmationSlipCard
-                  slip={activeMatch.slip}
-                  expectedAppUrl={expectedAppUrl}
-                  showLegacyAuditDetail={mode === 'staff'}
-                  paidAmount={activeMatch.ledger?.totalPaid}
-                  balanceDue={activeMatch.ledger?.totalDue}
-                  paymentStatus={activeMatch.ledger?.paymentStatus}
-                  requiredDocuments={extractRequiredDocsFromServices({
+                {(() => {
+                  const slipDocs = resolveAppointmentRequiredDocuments({
+                    snapshot: activeMatch.slip.requiredDocuments,
                     serviceRefs: (activeMatch.slip.serviceItems || []).map((i) => ({
                       serviceId: i.serviceId,
                       serviceCode: i.serviceCode,
@@ -658,9 +694,41 @@ export const AppointmentSlipViewer: React.FC<AppointmentSlipViewerProps> = ({
                     includeAnnapurnaDocs:
                       Array.isArray(activeMatch.slip.appliedServices) &&
                       activeMatch.slip.appliedServices.length > 0,
-                  })}
-                  className="mun-print-sheet"
-                />
+                  });
+                  return (
+                    <div className="mun-print-sheet mun-dual-copy-sheet">
+                      <div className="mun-dual-copy-panel rounded-lg">
+                        <AppointmentConfirmationSlipCard
+                          slip={activeMatch.slip}
+                          expectedAppUrl={expectedAppUrl}
+                          paidAmount={activeMatch.ledger?.totalPaid}
+                          balanceDue={activeMatch.ledger?.totalDue}
+                          paymentStatus={activeMatch.ledger?.paymentStatus}
+                          requiredDocuments={slipDocs}
+                          copyLabel="CUSTOMER COPY"
+                          compact
+                          className="border-0 shadow-none p-0"
+                        />
+                      </div>
+                      <div className="mun-cut-divider border-t border-dashed border-neutral-500 text-center text-[8px] font-mono tracking-widest text-neutral-600 pt-0.5">
+                        ✂ CUT HERE · CUSTOMER COPY ABOVE / OFFICE COPY BELOW ✂
+                      </div>
+                      <div className="mun-dual-copy-panel rounded-lg">
+                        <AppointmentConfirmationSlipCard
+                          slip={activeMatch.slip}
+                          expectedAppUrl={expectedAppUrl}
+                          paidAmount={activeMatch.ledger?.totalPaid}
+                          balanceDue={activeMatch.ledger?.totalDue}
+                          paymentStatus={activeMatch.ledger?.paymentStatus}
+                          requiredDocuments={slipDocs}
+                          copyLabel="OFFICE COPY"
+                          compact
+                          className="border-0 shadow-none p-0"
+                        />
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>,
               document.body
             )}

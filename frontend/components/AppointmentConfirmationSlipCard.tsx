@@ -13,9 +13,13 @@ import {
   synthesizeAppointmentServiceItems,
 } from '../../shared/appointmentHelpers';
 import {
-  ANNAPURNA_REQUIRED_DOCUMENTS,
   isAnnapurnaServiceCandidate,
 } from '../../shared/annapurnaTypes';
+import {
+  NormalizedRequiredDocument,
+  normalizeRequiredDocuments,
+  resolveAppointmentRequiredDocuments,
+} from '../../shared/requiredDocuments';
 import { ShopLogoContainer } from './PrintLayout';
 import {
   formatAppointmentDateDDMMYYYY,
@@ -57,7 +61,9 @@ export interface AppointmentConfirmationSlipCardProps {
   paidAmount?: number;
   balanceDue?: number;
   paymentStatus?: string;
-  requiredDocuments?: string[];
+  requiredDocuments?: Array<string | NormalizedRequiredDocument>;
+  copyLabel?: 'CUSTOMER COPY' | 'OFFICE COPY';
+  compact?: boolean;
   className?: string;
 }
 
@@ -104,6 +110,8 @@ export const AppointmentConfirmationSlipCard: React.FC<AppointmentConfirmationSl
   balanceDue,
   paymentStatus,
   requiredDocuments,
+  copyLabel,
+  compact = false,
   className = '',
 }) => {
   const appointmentId = slip?.appointmentId || record?.appointmentId || '';
@@ -209,27 +217,28 @@ export const AppointmentConfirmationSlipCard: React.FC<AppointmentConfirmationSl
         )
       : false);
 
-  const resolvedRequiredDocs: string[] = (() => {
-    const out: string[] = [];
-    const seen = new Set<string>();
-    const pushDoc = (raw: string | null | undefined) => {
-      const clean = String(raw || '').trim();
-      if (!clean) return;
-      const key = clean.toLowerCase();
-      if (seen.has(key)) return;
-      seen.add(key);
-      out.push(clean);
-    };
-    if (Array.isArray(requiredDocuments)) {
-      for (const d of requiredDocuments) pushDoc(d);
+  const resolvedRequiredDocs: NormalizedRequiredDocument[] = (() => {
+    const snap = Array.isArray(record?.requiredDocuments)
+      ? record.requiredDocuments
+      : Array.isArray(slip?.requiredDocuments)
+        ? slip.requiredDocuments
+        : undefined;
+    if (Array.isArray(snap)) {
+      const normalizedSnap = normalizeRequiredDocuments(snap, { skipDisabled: true });
+      if (normalizedSnap.length > 0) return normalizedSnap;
+      if (!hasAnnapurnaBundle) return [];
     }
-    if (Array.isArray(slip?.requiredDocuments)) {
-      for (const d of slip.requiredDocuments) pushDoc(d);
+    if (Array.isArray(requiredDocuments) && requiredDocuments.length > 0) {
+      return normalizeRequiredDocuments(requiredDocuments, { skipDisabled: true });
     }
-    if (hasAnnapurnaBundle) {
-      for (const d of ANNAPURNA_REQUIRED_DOCUMENTS) pushDoc(d);
-    }
-    return out;
+    return resolveAppointmentRequiredDocuments({
+      serviceRefs: serviceItems.map((item) => ({
+        serviceId: item.serviceId,
+        serviceCode: item.serviceCode,
+        name: item.serviceName,
+      })),
+      includeAnnapurnaDocs: hasAnnapurnaBundle,
+    });
   })();
 
   const resolvedPaidAmount =
@@ -320,44 +329,63 @@ export const AppointmentConfirmationSlipCard: React.FC<AppointmentConfirmationSl
 
   return (
     <section
-      className={`bg-white text-neutral-950 border border-slate-300 rounded-xl p-5 sm:p-7 shadow-sm print:shadow-none print:border-neutral-950 print:rounded-none space-y-5 text-xs ${className}`}
+      className={`bg-white text-neutral-950 border border-slate-300 rounded-xl ${
+        compact ? 'p-3 space-y-2 text-[10px]' : 'p-5 sm:p-7 space-y-5 text-xs'
+      } shadow-sm print:shadow-none print:border-neutral-950 print:rounded-none ${className}`}
     >
       {/* Official Unified Header */}
-      <header className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 border-b-2 border-neutral-950 pb-4">
-        <div className="flex items-start gap-3.5 min-w-0">
+      <header
+        className={`flex flex-col sm:flex-row sm:items-start justify-between ${
+          compact ? 'gap-2 pb-2' : 'gap-4 pb-4'
+        } border-b-2 border-neutral-950`}
+      >
+        <div className="flex items-start gap-3 min-w-0">
           <ShopLogoContainer
             logoUrl={logoUrl}
             alt="MUN COMPUTER Logo"
-            sizeClass="h-12 w-[88px] sm:h-14 sm:w-[100px]"
+            sizeClass={compact ? 'h-9 w-[66px]' : 'h-12 w-[88px] sm:h-14 sm:w-[100px]'}
           />
           <div className="min-w-0">
-            <h1 className="text-base sm:text-lg font-bold tracking-tight text-neutral-950 uppercase">
+            <h1
+              className={`${
+                compact ? 'text-xs' : 'text-base sm:text-lg'
+              } font-bold tracking-tight text-neutral-950 uppercase`}
+            >
               {MUN_OFFICIAL_SLIP_COMPANY.companyName}
             </h1>
-            <p className="text-[11px] leading-snug text-neutral-700 mt-0.5">
+            <p className={`${compact ? 'text-[9px]' : 'text-[11px]'} leading-snug text-neutral-700 mt-0.5`}>
               {MUN_OFFICIAL_SLIP_COMPANY.fullAddress}
             </p>
-            <p className="text-[11px] font-mono text-neutral-700 mt-0.5">
+            <p className={`${compact ? 'text-[9px]' : 'text-[11px]'} font-mono text-neutral-700 mt-0.5`}>
               Mob: {MUN_OFFICIAL_SLIP_COMPANY.mobile} · Email: {MUN_OFFICIAL_SLIP_COMPANY.email}
             </p>
           </div>
         </div>
 
         <div className="text-left sm:text-right shrink-0">
-          <div className="text-xs font-bold uppercase tracking-wider text-neutral-950">
-            APPOINTMENT CONFIRMATION SLIP
+          <div className="flex sm:justify-end items-center gap-1.5 flex-wrap">
+            <span className={`${compact ? 'text-[10px]' : 'text-xs'} font-bold uppercase tracking-wider text-neutral-950`}>
+              APPOINTMENT SLIP
+            </span>
+            {copyLabel && (
+              <span className="px-1.5 py-0.5 border border-neutral-950 bg-neutral-100 text-[9px] font-mono font-bold uppercase rounded-sm text-neutral-950">
+                {copyLabel}
+              </span>
+            )}
           </div>
-          <div className="text-sm sm:text-base font-bold font-mono text-neutral-950 mt-1">
+          <div className={`${compact ? 'text-xs mt-0.5' : 'text-sm sm:text-base mt-1'} font-bold font-mono text-neutral-950`}>
             {appointmentId}
           </div>
-          <div className="text-[11px] font-mono font-semibold text-[#0A2E8A]">
+          <div className={`${compact ? 'text-[9.5px]' : 'text-[11px]'} font-mono font-semibold text-[#0A2E8A]`}>
             Token {tokenNumber}
           </div>
-          <div className="text-[11px] font-mono text-neutral-600 mt-0.5 tabular-nums">
+          <div className={`${compact ? 'text-[9px]' : 'text-[11px]'} font-mono text-neutral-600 mt-0.5 tabular-nums`}>
             Date: {formatDateIST(appointmentDate || new Date())} · {financialYear}
           </div>
           <div
-            className={`mt-1 inline-block px-2 py-0.5 border text-[10px] font-mono font-bold uppercase rounded ${statusBadgeClass}`}
+            className={`mt-1 inline-block px-2 py-0.5 border ${
+              compact ? 'text-[8.5px]' : 'text-[10px]'
+            } font-mono font-bold uppercase rounded ${statusBadgeClass}`}
           >
             {status}
           </div>
@@ -607,16 +635,44 @@ export const AppointmentConfirmationSlipCard: React.FC<AppointmentConfirmationSl
           })()}
         </div>
 
-        {/* Required Documents (Dynamic + Automatic Annapurna Yojana Bundle Docs) */}
+        {/* Documents to Bring (Snapshot-first, Info-Only, All Services) */}
         {resolvedRequiredDocs.length > 0 && (
-          <div className="p-3 rounded-lg border border-amber-300 bg-amber-50/70 space-y-1.5 print-avoid-break">
-            <div className="font-bold uppercase tracking-wide text-[11px] text-amber-950">
-              Required Documents{hasAnnapurnaBundle ? ' — Annapurna Yojana' : ''}
+          <div
+            className={`${compact ? 'p-2 space-y-1' : 'p-3 space-y-1.5'} rounded-lg border border-amber-300 bg-amber-50/75 print-avoid-break`}
+          >
+            <div className="flex flex-wrap items-baseline justify-between gap-1">
+              <div className={`font-bold uppercase tracking-wide ${compact ? 'text-[9.5px]' : 'text-[11px]'} text-amber-950`}>
+                Documents to Bring{hasAnnapurnaBundle ? ' — Annapurna Yojana' : ''}
+              </div>
+              <div className={`${compact ? 'text-[8.5px]' : 'text-[10px]'} font-medium text-amber-900`}>
+                অ্যাপয়েন্টমেন্টের সময় নিয়ে আসবেন
+              </div>
             </div>
-            <ul className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 list-disc pl-4 text-[11px] text-amber-950">
-              {resolvedRequiredDocs.map((docLabel) => (
-                <li key={docLabel} className="font-medium">
-                  {docLabel}
+            <ul className={`grid grid-cols-1 sm:grid-cols-2 ${compact ? 'gap-x-3 gap-y-0.5 text-[9px]' : 'gap-x-4 gap-y-1.5 text-[11px]'} text-amber-950`}>
+              {resolvedRequiredDocs.map((docItem, idx) => (
+                <li
+                  key={`${docItem.docKey || docItem.label}-${idx}`}
+                  className="flex flex-col leading-snug"
+                >
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-semibold">• {docItem.label}</span>
+                    <span
+                      className={`font-mono font-bold uppercase px-1 py-0 rounded border ${
+                        compact ? 'text-[7.5px]' : 'text-[9px]'
+                      } ${
+                        docItem.required
+                          ? 'border-[#0D2A6C]/40 bg-[#0D2A6C]/10 text-[#0D2A6C]'
+                          : 'border-slate-300 bg-white text-slate-700'
+                      }`}
+                    >
+                      {docItem.required ? 'Mandatory' : 'Optional'}
+                    </span>
+                  </div>
+                  {docItem.instructions && (
+                    <span className={`${compact ? 'text-[8px]' : 'text-[10px]'} text-amber-900/90 pl-2.5`}>
+                      {docItem.instructions}
+                    </span>
+                  )}
                 </li>
               ))}
             </ul>
@@ -636,78 +692,95 @@ export const AppointmentConfirmationSlipCard: React.FC<AppointmentConfirmationSl
           <div
             data-qr-box="true"
             data-qr-state={qrDataUrl ? 'ready' : 'loading'}
-            className="text-center p-4 border border-slate-200 rounded-lg bg-slate-50/40 min-w-[200px] print-avoid-break"
+            className={`text-center ${
+              compact ? 'p-2 min-w-[120px]' : 'p-4 min-w-[200px]'
+            } border border-slate-200 rounded-lg bg-slate-50/40 print-avoid-break`}
           >
             {qrDataUrl ? (
               <img
                 src={qrDataUrl}
                 alt={`QR code for ${appointmentId}`}
                 data-qr-ready="true"
-                className="h-32 w-32 mx-auto bg-white p-1 border border-slate-200 rounded"
+                className={`${
+                  compact ? 'h-16 w-16' : 'h-32 w-32'
+                } mx-auto bg-white p-1 border border-slate-200 rounded`}
               />
             ) : (
-              <div className="h-32 w-32 mx-auto bg-slate-100 border border-slate-200 rounded flex items-center justify-center text-[11px] text-slate-400">
+              <div
+                className={`${
+                  compact ? 'h-16 w-16 text-[9px]' : 'h-32 w-32 text-[11px]'
+                } mx-auto bg-slate-100 border border-slate-200 rounded flex items-center justify-center text-slate-400`}
+              >
                 QR Loading...
               </div>
             )}
-            <div className="text-[11px] font-mono font-semibold text-neutral-700 mt-2">
+            <div className={`${compact ? 'text-[9px] mt-1' : 'text-[11px] mt-2'} font-mono font-semibold text-neutral-700`}>
               {appointmentId}
             </div>
           </div>
         </div>
       </div>
 
-      {/* Footer: Audit History */}
-      <footer className="pt-3 border-t border-slate-200 space-y-2">
-        <div className="flex items-center justify-between gap-2">
-          <div className="font-bold text-neutral-900">
-            Audit History{' '}
-            <span className="text-[11px] font-normal text-neutral-500">
-              ({bookingSource})
-            </span>
-          </div>
-          {auditLoading && (
-            <span className="text-[11px] text-neutral-500">Loading audit logs...</span>
-          )}
+      {/* Footer: Audit History (omitted in compact 2-copy A4 mode so both copies fit on 1 page) */}
+      {compact ? (
+        <div className="pt-1.5 border-t border-slate-300 flex items-center justify-between text-[9px] text-neutral-600">
+          <span>{bookingSource}</span>
+          <span className="font-semibold text-neutral-900">
+            {copyLabel === 'OFFICE COPY' ? 'Office Copy · Counter Signature' : 'Customer Copy · Authorised Signatory'}
+          </span>
         </div>
-        <div className="max-h-52 overflow-y-auto print:max-h-none print:overflow-visible divide-y divide-neutral-100 border border-slate-200 rounded-md">
-          {resolvedAuditEntries.map((ev, idx) => (
-            <div
-              key={ev.key || `${ev.action}-${idx}`}
-              className="p-2.5 flex items-start justify-between gap-3"
-            >
-              <div className="min-w-0">
-                <span className="font-mono font-bold text-neutral-900">{ev.action}</span>
-                {ev.actorUserId && (
-                  <>
-                    {' '}
-                    by <span className="font-mono text-neutral-700">{ev.actorUserId}</span>
-                  </>
-                )}
-                {ev.actorRole && (
-                  <span className="text-[10px] text-neutral-500"> ({ev.actorRole})</span>
-                )}
-                {ev.reason && <div className="text-neutral-700 mt-0.5">Reason: {ev.reason}</div>}
-                {ev.notes && <div className="text-neutral-600 mt-0.5">{ev.notes}</div>}
-                {showLegacyAuditDetail && (ev.before || ev.after) && (
-                  <div className="mt-1 text-[10px] font-mono text-neutral-500 break-words">
-                    {ev.before
-                      ? `Before: ${String(ev.before.status || '')} ${String(ev.before.appointmentDate || '')} ${String(ev.before.slotStartTime || '')}`.trim()
-                      : 'Before: (new)'}
-                    {' -> '}
-                    {ev.after
-                      ? `After: ${String(ev.after.status || '')} ${String(ev.after.appointmentDate || '')} ${String(ev.after.slotStartTime || '')}`.trim()
-                      : 'After: (none)'}
-                  </div>
-                )}
-              </div>
-              <div className="text-[11px] font-mono text-neutral-500 tabular-nums shrink-0">
-                {formatDateTimeIST(ev.at)}
-              </div>
+      ) : (
+        <footer className="pt-3 border-t border-slate-200 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <div className="font-bold text-neutral-900">
+              Audit History{' '}
+              <span className="text-[11px] font-normal text-neutral-500">
+                ({bookingSource})
+              </span>
             </div>
-          ))}
-        </div>
-      </footer>
+            {auditLoading && (
+              <span className="text-[11px] text-neutral-500">Loading audit logs...</span>
+            )}
+          </div>
+          <div className="max-h-52 overflow-y-auto print:max-h-none print:overflow-visible divide-y divide-neutral-100 border border-slate-200 rounded-md">
+            {resolvedAuditEntries.map((ev, idx) => (
+              <div
+                key={ev.key || `${ev.action}-${idx}`}
+                className="p-2.5 flex items-start justify-between gap-3"
+              >
+                <div className="min-w-0">
+                  <span className="font-mono font-bold text-neutral-900">{ev.action}</span>
+                  {ev.actorUserId && (
+                    <>
+                      {' '}
+                      by <span className="font-mono text-neutral-700">{ev.actorUserId}</span>
+                    </>
+                  )}
+                  {ev.actorRole && (
+                    <span className="text-[10px] text-neutral-500"> ({ev.actorRole})</span>
+                  )}
+                  {ev.reason && <div className="text-neutral-700 mt-0.5">Reason: {ev.reason}</div>}
+                  {ev.notes && <div className="text-neutral-600 mt-0.5">{ev.notes}</div>}
+                  {showLegacyAuditDetail && (ev.before || ev.after) && (
+                    <div className="mt-1 text-[10px] font-mono text-neutral-500 break-words">
+                      {ev.before
+                        ? `Before: ${String(ev.before.status || '')} ${String(ev.before.appointmentDate || '')} ${String(ev.before.slotStartTime || '')}`.trim()
+                        : 'Before: (new)'}
+                      {' -> '}
+                      {ev.after
+                        ? `After: ${String(ev.after.status || '')} ${String(ev.after.appointmentDate || '')} ${String(ev.after.slotStartTime || '')}`.trim()
+                        : 'After: (none)'}
+                    </div>
+                  )}
+                </div>
+                <div className="text-[11px] font-mono text-neutral-500 tabular-nums shrink-0">
+                  {formatDateTimeIST(ev.at)}
+                </div>
+              </div>
+            ))}
+          </div>
+        </footer>
+      )}
     </section>
   );
 };

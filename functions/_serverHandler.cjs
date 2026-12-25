@@ -65396,6 +65396,810 @@ function registerPhase03Routes(app, securityStore, p3, requireAuth, persistSecur
   );
 }
 
+// shared/annapurnaTypes.ts
+var CASE_MANAGEMENT_DEFAULT_STATUSES = [
+  "New Application",
+  "Under Process",
+  "Under Further Verification",
+  "Document Verification Pending",
+  "Sent to Higher Authority",
+  "Approved",
+  "Rejected",
+  "Payment Pending",
+  "Payment Released",
+  "Disposed / Closed"
+];
+var ALL_ANNAPURNA_CASE_STATUSES = [
+  ...CASE_MANAGEMENT_DEFAULT_STATUSES,
+  "Draft",
+  "Submitted",
+  "Document Verification",
+  "Verified",
+  "Disbursed",
+  "Completed",
+  "On Hold"
+];
+var ALLOWED_ANNAPURNA_TRANSITIONS = {
+  // Legacy transitions preserved for existing test suites
+  Draft: ["Submitted", "Document Verification", "On Hold", "Rejected"],
+  Submitted: ["Document Verification", "Verified", "On Hold", "Rejected"],
+  "Document Verification": ["Verified", "Approved", "On Hold", "Rejected"],
+  Verified: ["Approved", "On Hold", "Rejected"],
+  Approved: [
+    "Payment Pending",
+    "Payment Released",
+    "Disposed / Closed",
+    "Disbursed",
+    "Completed",
+    "On Hold",
+    "Rejected"
+  ],
+  Disbursed: ["Disbursed", "Completed", "Disposed / Closed", "On Hold"],
+  "On Hold": ["Submitted", "Document Verification", "Verified", "Approved", "Rejected"],
+  Completed: [],
+  Rejected: [],
+  // Case Management workflow transitions
+  "New Application": [
+    "Under Process",
+    "Under Further Verification",
+    "Document Verification Pending",
+    "Sent to Higher Authority",
+    "Approved",
+    "Rejected",
+    "Disposed / Closed"
+  ],
+  "Under Process": [
+    "Under Further Verification",
+    "Document Verification Pending",
+    "Sent to Higher Authority",
+    "Approved",
+    "Rejected",
+    "Payment Pending",
+    "Disposed / Closed"
+  ],
+  "Under Further Verification": [
+    "Under Process",
+    "Document Verification Pending",
+    "Sent to Higher Authority",
+    "Approved",
+    "Rejected",
+    "Disposed / Closed"
+  ],
+  "Document Verification Pending": [
+    "Under Process",
+    "Under Further Verification",
+    "Sent to Higher Authority",
+    "Approved",
+    "Rejected",
+    "Disposed / Closed"
+  ],
+  "Sent to Higher Authority": [
+    "Under Further Verification",
+    "Document Verification Pending",
+    "Approved",
+    "Rejected",
+    "Payment Pending",
+    "Disposed / Closed"
+  ],
+  "Payment Pending": ["Payment Released", "Disposed / Closed"],
+  "Payment Released": ["Disposed / Closed"],
+  "Disposed / Closed": []
+};
+var ADMIN_MANAGER_ONLY_ANNAPURNA_STATUSES = /* @__PURE__ */ new Set([
+  "Approved",
+  "Payment Released",
+  "Disbursed",
+  "Completed",
+  "Disposed / Closed",
+  "Rejected"
+]);
+var CASE_MANAGEMENT_RATION_CATEGORIES = [
+  "PHH",
+  "AAY",
+  "SPHH",
+  "RKSY-I",
+  "RKSY-II"
+];
+var RATION_CARD_CATEGORIES = [
+  "PHH",
+  "AAY",
+  "SPHH",
+  "RKSY-I",
+  "RKSY-II",
+  "Annapurna",
+  "BPL"
+];
+var DEFAULT_ANNAPURNA_CHECKLIST = [
+  { key: "ration_card", label: "Valid Digital Ration Card", required: true, verified: false },
+  { key: "aadhaar_ekyc", label: "Aadhaar e-KYC Verification (Last 4 Only)", required: true, verified: false },
+  { key: "age_proof", label: "Eligibility & Identity Document Check", required: true, verified: false },
+  { key: "income_cert", label: "Head of Family / Address Verification", required: false, verified: false },
+  { key: "bank_passbook", label: "Supporting Portal Receipt / Acknowledgement", required: false, verified: false }
+];
+function maskRationCardNumber(raw) {
+  const clean = String(raw || "").trim();
+  if (!clean) return "";
+  if (clean.length <= 4) return clean;
+  return `${"X".repeat(Math.max(4, clean.length - 4))}${clean.slice(-4)}`;
+}
+var MERGED_WCD_SWM_DEPT_CODE = "WCD_SOCIAL_WELFARE_MAIL";
+var MERGED_WCD_SWM_DEPT_NAME = "Women & Child Department / Social Welfare Mail";
+function isWcdSocialWelfareDepartment(value) {
+  const clean = String(value || "").trim();
+  if (!clean) return false;
+  const upper = clean.toUpperCase();
+  const normalizedCode = upper.replace(/[^A-Z0-9]+/g, "_").replace(/^_|_$/g, "");
+  if (normalizedCode === "WCD" || normalizedCode === "SOCIAL_WELFARE_MAIL" || normalizedCode === MERGED_WCD_SWM_DEPT_CODE) {
+    return true;
+  }
+  const lower = clean.toLowerCase().replace(/\s+/g, " ");
+  return lower === "women & child development" || lower === "women and child development" || lower === "social welfare mail" || lower === "women & child department / social welfare mail" || lower === "women and child department / social welfare mail";
+}
+function isWbsedclDepartment(value) {
+  const clean = String(value || "").trim();
+  if (!clean) return false;
+  const upper = clean.toUpperCase();
+  const normalizedCode = upper.replace(/[^A-Z0-9]+/g, "_").replace(/^_|_$/g, "");
+  if (normalizedCode === "WBSEDCL") return true;
+  const lower = clean.toLowerCase().replace(/\s+/g, " ");
+  return lower.includes("wbsedcl") || lower.includes("electricity office");
+}
+function filterSelectableAnnapurnaPortalDepartments(departments) {
+  const list = Array.isArray(departments) ? departments : [];
+  return list.filter(
+    (d) => d && d.active !== false && !d.archivedAt && !isWbsedclDepartment(d.code) && !isWbsedclDepartment(d.name)
+  );
+}
+function normalizePortalDepartmentScope(scope) {
+  const upper = String(scope || "").trim().toUpperCase();
+  if (!upper) return "";
+  if (isWcdSocialWelfareDepartment(upper)) {
+    return MERGED_WCD_SWM_DEPT_CODE;
+  }
+  return upper;
+}
+function mergeWcdAndSocialWelfareDepartments(departments, nowIso = (/* @__PURE__ */ new Date()).toISOString()) {
+  const list = Array.isArray(departments) ? departments : [];
+  const matching = list.filter(
+    (d) => isWcdSocialWelfareDepartment(d.code) || isWcdSocialWelfareDepartment(d.name)
+  );
+  if (matching.length === 0) {
+    return { departments: [...list], changed: false };
+  }
+  const alreadySingleCanonical = matching.length === 1 && String(matching[0].code || "").trim().toUpperCase() === MERGED_WCD_SWM_DEPT_CODE && String(matching[0].name || "").trim() === MERGED_WCD_SWM_DEPT_NAME;
+  if (alreadySingleCanonical) {
+    return { departments: [...list], changed: false };
+  }
+  const contactMethods = [];
+  const seenMethods = /* @__PURE__ */ new Set();
+  for (const d of matching) {
+    for (const m of d.contactMethods || []) {
+      const cleanM = String(m || "").trim();
+      if (cleanM && !seenMethods.has(cleanM.toLowerCase())) {
+        seenMethods.add(cleanM.toLowerCase());
+        contactMethods.push(cleanM);
+      }
+    }
+  }
+  for (const defM of [
+    "Official Email",
+    "Department Portal",
+    "District Office Mail",
+    "Block Office Submission"
+  ]) {
+    if (!seenMethods.has(defM.toLowerCase())) {
+      seenMethods.add(defM.toLowerCase());
+      contactMethods.push(defM);
+    }
+  }
+  const existingCanonical = matching.find(
+    (d) => String(d.code || "").trim().toUpperCase() === MERGED_WCD_SWM_DEPT_CODE
+  );
+  const firstInterval = matching.find(
+    (d) => d.defaultFollowUpIntervalDays !== null && d.defaultFollowUpIntervalDays !== void 0
+  )?.defaultFollowUpIntervalDays ?? 10;
+  const firstEmail = matching.map((d) => String(d.defaultRecipientEmail || "").trim()).find(Boolean) || "";
+  const anyActive = matching.some((d) => d.active !== false && !d.archivedAt);
+  const minDisplayOrder = matching.reduce(
+    (min, d) => Math.min(min, Number(d.displayOrder) || 999),
+    999
+  );
+  const mergedEntry = {
+    ...existingCanonical || matching[0],
+    code: MERGED_WCD_SWM_DEPT_CODE,
+    name: MERGED_WCD_SWM_DEPT_NAME,
+    contactMethods,
+    defaultFollowUpIntervalDays: firstInterval,
+    ...firstEmail ? { defaultRecipientEmail: firstEmail } : {},
+    active: anyActive,
+    archivedAt: anyActive ? null : matching[0]?.archivedAt || nowIso,
+    displayOrder: minDisplayOrder === 999 ? 5 : minDisplayOrder,
+    updatedAt: nowIso
+  };
+  let inserted = false;
+  const nextList = [];
+  for (const d of list) {
+    if (isWcdSocialWelfareDepartment(d.code) || isWcdSocialWelfareDepartment(d.name)) {
+      if (!inserted) {
+        nextList.push(mergedEntry);
+        inserted = true;
+      }
+    } else {
+      nextList.push(d);
+    }
+  }
+  return { departments: nextList, changed: true };
+}
+function createDefaultAnnapurnaDepartments() {
+  const now = "2026-04-01T00:00:00.000Z";
+  return [
+    {
+      code: "CMO",
+      name: "CMO",
+      contactMethods: ["CMO Portal", "Official Email", "Physical Grievance"],
+      defaultFollowUpIntervalDays: 7,
+      active: true,
+      displayOrder: 1,
+      updatedAt: now
+    },
+    {
+      code: "MLA",
+      name: "MLA",
+      contactMethods: ["MLA Office Letter", "In Person", "Email"],
+      defaultFollowUpIntervalDays: 7,
+      active: true,
+      displayOrder: 2,
+      updatedAt: now
+    },
+    {
+      code: "CPGRAMS",
+      name: "CPGRAMS",
+      contactMethods: ["CPGRAMS Online Portal"],
+      defaultFollowUpIntervalDays: 15,
+      active: true,
+      displayOrder: 3,
+      updatedAt: now
+    },
+    {
+      code: "RTI_FILE",
+      name: "RTI File",
+      contactMethods: ["RTI Online Portal", "Registered Post / Speed Post"],
+      defaultFollowUpIntervalDays: 30,
+      active: true,
+      displayOrder: 4,
+      updatedAt: now
+    },
+    {
+      code: MERGED_WCD_SWM_DEPT_CODE,
+      name: MERGED_WCD_SWM_DEPT_NAME,
+      contactMethods: [
+        "Official Email",
+        "Department Portal",
+        "District Office Mail",
+        "Block Office Submission"
+      ],
+      defaultFollowUpIntervalDays: 10,
+      defaultRecipientEmail: "",
+      active: true,
+      displayOrder: 5,
+      updatedAt: now
+    },
+    {
+      code: "OTHER",
+      name: "Other",
+      contactMethods: ["Admin Listed Channel", "Official Portal", "Written Application"],
+      defaultFollowUpIntervalDays: 7,
+      isOtherType: true,
+      otherSubOptions: ["BDO Office Desk", "SDO Office Desk", "DM Grievance Cell", "Food & Supplies Inspector"],
+      active: true,
+      displayOrder: 6,
+      updatedAt: now
+    }
+  ];
+}
+function createDefaultAnnapurnaStatuses() {
+  const now = "2026-04-01T00:00:00.000Z";
+  return CASE_MANAGEMENT_DEFAULT_STATUSES.map((label, index) => ({
+    code: label.toUpperCase().replace(/[^A-Z0-9]+/g, "_").replace(/^_|_$/g, ""),
+    label,
+    displayOrder: index + 1,
+    isDefault: label === "New Application",
+    isTerminal: label === "Disposed / Closed",
+    isRejected: label === "Rejected",
+    allowsReappeal: label === "Rejected",
+    requiresConfirmation: label === "Approved" || label === "Payment Released",
+    requiresApprovalPermission: label === "Approved" || label === "Payment Released" || label === "Disposed / Closed" || label === "Rejected",
+    active: true,
+    updatedAt: now
+  }));
+}
+function createDefaultAnnapurnaSettings() {
+  const now = "2026-04-01T00:00:00.000Z";
+  return {
+    rationCardMode: "OPTIONAL",
+    defaultServiceCharge: null,
+    defaultGovtFee: null,
+    departments: createDefaultAnnapurnaDepartments(),
+    statuses: createDefaultAnnapurnaStatuses(),
+    calendar: {
+      weeklyOffDays: [0],
+      // Sunday full-day off
+      halfDayRules: {
+        5: {
+          enabled: true,
+          startTime: "09:00",
+          endTime: "13:00",
+          tiffinEnabled: false
+        }
+      },
+      holidays: [],
+      updatedAt: now,
+      updatedBy: "SYSTEM"
+    },
+    permissionMatrix: {
+      manageSettings: ["ADMIN"],
+      createCase: ["ADMIN", "MANAGER", "STAFF"],
+      editCase: ["ADMIN", "MANAGER", "STAFF"],
+      archiveCase: ["ADMIN", "MANAGER"],
+      createReference: ["ADMIN", "MANAGER", "STAFF"],
+      createFollowUp: ["ADMIN", "MANAGER", "STAFF"],
+      approveStatus: ["ADMIN", "MANAGER"],
+      duplicateOverride: ["ADMIN", "MANAGER"],
+      viewFullRationCard: ["ADMIN", "MANAGER"],
+      viewFamilyDetails: ["ADMIN", "MANAGER", "STAFF"],
+      bookAppointment: ["ADMIN", "MANAGER", "STAFF"],
+      viewAuditLogs: ["ADMIN", "MANAGER", "AUDITOR"]
+    },
+    updatedAt: now,
+    updatedBy: "SYSTEM"
+  };
+}
+var SERVICE_CONFIGS_COLLECTION = "serviceConfigs";
+var ANNAPURNA_SERVICE_CONFIG_ID = "annapurna_yojana_case_registration";
+var ANNAPURNA_SERVICE_CONFIG_NAME = "Annapurna Yojana Case Registration";
+var MAX_BUNDLED_SERVICES = 30;
+var MAX_FAMILY_MEMBER_COUNT = 25;
+var DEFAULT_BUNDLED_SLOT_UNIT_MINUTES = 15;
+var ANNAPURNA_REQUIRED_DOCUMENTS = [
+  "Self & Family Head Aadhaar Card",
+  "Ration Card",
+  "Voter Card",
+  "Latest Voter Slip",
+  "Registered Mobile Number",
+  "Valid Gmail ID"
+];
+function createDefaultAnnapurnaBundledServices() {
+  return [
+    { key: "rti_filing", label: "RTI Filing", minutes: 15, locked: true, active: true, order: 1 },
+    { key: "cmo_complaint", label: "CMO Complaint", minutes: 10, locked: true, active: true, order: 2 },
+    { key: "mla_complaint", label: "MLA Complaint", minutes: 10, locked: true, active: true, order: 3 },
+    {
+      key: "cpgrams_complaint",
+      label: "CPGRAMS / Citizen Portal Complaint",
+      minutes: 15,
+      locked: true,
+      active: true,
+      order: 4
+    }
+  ];
+}
+function createDefaultAnnapurnaServiceConfig(overrides) {
+  return {
+    id: ANNAPURNA_SERVICE_CONFIG_ID,
+    name: ANNAPURNA_SERVICE_CONFIG_NAME,
+    departmentEmail: "",
+    linkedCaseTrackingRefs: [],
+    version: 1,
+    updatedAt: "2026-04-01T00:00:00.000Z",
+    updatedBy: "SYSTEM",
+    bundledServices: createDefaultAnnapurnaBundledServices(),
+    ...overrides || {}
+  };
+}
+function isValidBundledServiceKey(raw) {
+  return /^[a-z0-9][a-z0-9_-]{1,47}$/.test(String(raw || "").trim());
+}
+function isAnnapurnaServiceCandidate(service) {
+  if (!service) return false;
+  const id = String(service.serviceId || "").trim().toLowerCase();
+  const code = String(service.serviceCode || "").trim().toUpperCase();
+  const name = String(service.name || "").trim().toLowerCase();
+  if (id === ANNAPURNA_SERVICE_CONFIG_ID) return true;
+  if (code === "MC2627SRV-001" || id === "mc2627srv-001") return true;
+  return name.includes("annapurna yojana") || name.includes("annapurna case");
+}
+function normalizeBundledServices(items) {
+  if (!Array.isArray(items)) return [];
+  const seen = /* @__PURE__ */ new Set();
+  const normalized = [];
+  for (let i = 0; i < items.length; i += 1) {
+    const raw = items[i] ?? {};
+    const key = String(raw.key || "").trim().toLowerCase();
+    const label = String(raw.label || "").trim();
+    const minutes = Math.round(Number(raw.minutes));
+    if (!isValidBundledServiceKey(key) || seen.has(key) || !label || !Number.isFinite(minutes) || minutes < 1) {
+      continue;
+    }
+    const rawFee = raw.fee !== void 0 && raw.fee !== null && raw.fee !== "" ? Number(raw.fee) : NaN;
+    const fee = Number.isFinite(rawFee) && rawFee >= 0 ? Math.round(rawFee * 100) / 100 : void 0;
+    seen.add(key);
+    normalized.push({
+      key,
+      label: label.slice(0, 120),
+      minutes: Math.min(480, Math.max(1, minutes)),
+      ...fee !== void 0 ? { fee } : {},
+      locked: Boolean(raw.locked),
+      active: raw.active !== false,
+      order: Number.isFinite(Number(raw.order)) ? Math.round(Number(raw.order)) : i + 1
+    });
+  }
+  return normalized.sort((a, b) => a.order - b.order || a.key.localeCompare(b.key)).map((item, idx) => ({ ...item, order: idx + 1 }));
+}
+function normalizeAnnapurnaServiceConfig(raw, fallback = createDefaultAnnapurnaServiceConfig()) {
+  if (!raw || typeof raw !== "object") return fallback;
+  const obj = raw;
+  const rawBundled = Array.isArray(obj.bundledServices) ? obj.bundledServices : null;
+  const bundledServices = rawBundled ? normalizeBundledServices(rawBundled) : fallback.bundledServices;
+  const versionRaw = Number(obj.version);
+  const version = Number.isFinite(versionRaw) && versionRaw >= 1 ? Math.trunc(versionRaw) : fallback.version;
+  const rawUpdatedAt = obj.updatedAt;
+  let updatedAt = fallback.updatedAt;
+  if (typeof rawUpdatedAt === "string" && rawUpdatedAt.trim()) {
+    updatedAt = rawUpdatedAt.trim();
+  } else if (rawUpdatedAt && typeof rawUpdatedAt === "object" && "toDate" in rawUpdatedAt && typeof rawUpdatedAt.toDate === "function") {
+    updatedAt = rawUpdatedAt.toDate().toISOString();
+  }
+  const refs = Array.isArray(obj.linkedCaseTrackingRefs) ? Array.from(
+    new Set(
+      obj.linkedCaseTrackingRefs.map((r) => String(r || "").trim().slice(0, 120)).filter(Boolean)
+    )
+  ).slice(0, 30) : fallback.linkedCaseTrackingRefs || [];
+  return {
+    id: ANNAPURNA_SERVICE_CONFIG_ID,
+    name: typeof obj.name === "string" && obj.name.trim() ? obj.name.trim().slice(0, 120) : ANNAPURNA_SERVICE_CONFIG_NAME,
+    departmentEmail: typeof obj.departmentEmail === "string" ? obj.departmentEmail.trim().slice(0, 160) : fallback.departmentEmail || "",
+    linkedCaseTrackingRefs: refs,
+    version,
+    updatedAt,
+    updatedBy: typeof obj.updatedBy === "string" && obj.updatedBy.trim() ? obj.updatedBy.trim().slice(0, 80) : fallback.updatedBy,
+    bundledServices
+  };
+}
+function clampFamilyMemberCount(raw) {
+  const n = Math.trunc(Number(raw));
+  if (!Number.isFinite(n) || n < 1) return 1;
+  return Math.min(MAX_FAMILY_MEMBER_COUNT, n);
+}
+function computeAnnapurnaBundleTotals(params) {
+  const familyMemberCount = clampFamilyMemberCount(params.familyMemberCount ?? 1);
+  const slotUnitMinutes = Math.max(
+    1,
+    Math.round(Number(params.baseSlotMinutes || DEFAULT_BUNDLED_SLOT_UNIT_MINUTES))
+  );
+  const sortedActive = [...params.config.bundledServices || []].filter((item) => item && item.active !== false).sort((a, b) => a.order - b.order || a.key.localeCompare(b.key));
+  const lockedServices = sortedActive.filter((item) => Boolean(item.locked));
+  const optionalServices = sortedActive.filter((item) => !item.locked);
+  const optionalSet = Array.isArray(params.selectedOptionalKeys) ? new Set(params.selectedOptionalKeys.map((k) => String(k || "").trim().toLowerCase()).filter(Boolean)) : null;
+  const appliedSource = sortedActive.filter((item) => {
+    if (item.locked) return true;
+    if (optionalSet === null) return true;
+    return optionalSet.has(item.key.toLowerCase());
+  });
+  const appliedServices = appliedSource.map((item) => {
+    const rawFee = item.fee !== void 0 && item.fee !== null ? Number(item.fee) : NaN;
+    const fee = Number.isFinite(rawFee) && rawFee >= 0 ? Math.round(rawFee * 100) / 100 : void 0;
+    return {
+      key: item.key,
+      label: item.label,
+      minutes: Math.max(1, Math.round(Number(item.minutes || 1))),
+      ...fee !== void 0 ? { fee } : {},
+      locked: Boolean(item.locked),
+      order: item.order
+    };
+  });
+  const hasItemFees = appliedServices.some((item) => typeof item.fee === "number" && item.fee > 0);
+  const configuredFeeSum = Math.round(
+    appliedServices.reduce((sum, item) => sum + (typeof item.fee === "number" ? item.fee : 0), 0) * 100
+  ) / 100;
+  const minutesPerPerson = appliedServices.reduce((sum, item) => sum + item.minutes, 0);
+  const totalMinutes = minutesPerPerson * familyMemberCount;
+  const totalTasks = appliedServices.length * familyMemberCount;
+  const totalSlots = totalMinutes > 0 ? Math.max(1, Math.ceil(totalMinutes / slotUnitMinutes)) : 0;
+  return {
+    configId: params.config.id || ANNAPURNA_SERVICE_CONFIG_ID,
+    configVersion: Math.max(1, Math.trunc(Number(params.config.version || 1))),
+    familyMemberCount,
+    activeServices: sortedActive,
+    lockedServices,
+    optionalServices,
+    appliedServices,
+    minutesPerPerson,
+    totalMinutes,
+    totalSlots,
+    totalTasks,
+    slotUnitMinutes,
+    configuredFeeSum,
+    hasItemFees
+  };
+}
+function validateAnnapurnaBookingTotals(params) {
+  const expected = computeAnnapurnaBundleTotals({
+    config: params.config,
+    familyMemberCount: params.familyMemberCount,
+    selectedOptionalKeys: params.selectedOptionalKeys,
+    baseSlotMinutes: params.baseSlotMinutes
+  });
+  const errors = [];
+  const extraMinutes = Math.max(0, Math.round(Number(params.extraServiceMinutes || 0)));
+  const extraTasks = Math.max(0, Math.trunc(Number(params.extraTaskCount || 0)));
+  const expectedTotalMinutes = expected.totalMinutes + extraMinutes;
+  const expectedTotalTasks = expected.totalTasks + extraTasks;
+  if (params.clientTotalMinutes !== void 0 && params.clientTotalMinutes !== null && params.clientTotalMinutes !== "") {
+    const val = Number(params.clientTotalMinutes);
+    if (!Number.isFinite(val) || Math.round(val) !== expectedTotalMinutes) {
+      errors.push(
+        `totalMinutes mismatch: received ${String(params.clientTotalMinutes)}, expected ${expectedTotalMinutes} for config v${expected.configVersion}.`
+      );
+    }
+  }
+  if (params.clientTotalTasks !== void 0 && params.clientTotalTasks !== null && params.clientTotalTasks !== "") {
+    const val = Number(params.clientTotalTasks);
+    if (!Number.isFinite(val) || Math.trunc(val) !== expectedTotalTasks) {
+      errors.push(
+        `totalTasks mismatch: received ${String(params.clientTotalTasks)}, expected ${expectedTotalTasks} for config v${expected.configVersion}.`
+      );
+    }
+  }
+  if (params.clientMinutesPerPerson !== void 0 && params.clientMinutesPerPerson !== null && params.clientMinutesPerPerson !== "") {
+    const val = Number(params.clientMinutesPerPerson);
+    if (!Number.isFinite(val) || Math.round(val) !== expected.minutesPerPerson) {
+      errors.push(
+        `appliedMinutesPerPerson mismatch: received ${String(params.clientMinutesPerPerson)}, expected ${expected.minutesPerPerson}.`
+      );
+    }
+  }
+  if (params.clientConfigVersion !== void 0 && params.clientConfigVersion !== null && params.clientConfigVersion !== "") {
+    const val = Number(params.clientConfigVersion);
+    if (!Number.isFinite(val) || Math.trunc(val) !== expected.configVersion) {
+      errors.push(
+        `configVersion mismatch: received ${String(params.clientConfigVersion)}, current live version is ${expected.configVersion}.`
+      );
+    }
+  }
+  if (Array.isArray(params.clientAppliedServiceKeys)) {
+    const submitted = new Set(
+      params.clientAppliedServiceKeys.map((k) => String(k || "").trim().toLowerCase()).filter(Boolean)
+    );
+    for (const reqItem of expected.lockedServices) {
+      if (!submitted.has(reqItem.key.toLowerCase())) {
+        errors.push(`Missing locked bundled service "${reqItem.label}" (${reqItem.key}).`);
+      }
+    }
+  }
+  return { ok: errors.length === 0, errors, expected };
+}
+function validateAnnapurnaServiceConfigInput(input) {
+  if (!input || typeof input !== "object") {
+    return { ok: false, error: "Request payload must be an object." };
+  }
+  const obj = input;
+  const name = typeof obj.name === "string" && obj.name.trim() ? obj.name.trim().slice(0, 120) : ANNAPURNA_SERVICE_CONFIG_NAME;
+  const departmentEmail = String(obj.departmentEmail ?? "").trim().slice(0, 160);
+  if (departmentEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(departmentEmail)) {
+    return { ok: false, error: "Please provide a valid Annapurna Yojana Department email address." };
+  }
+  const linkedCaseTrackingRefs = Array.isArray(obj.linkedCaseTrackingRefs) ? Array.from(
+    new Set(
+      obj.linkedCaseTrackingRefs.map((r) => String(r || "").trim().slice(0, 120)).filter(Boolean)
+    )
+  ).slice(0, 30) : [];
+  if (!Array.isArray(obj.bundledServices)) {
+    return { ok: false, error: "bundledServices array is required." };
+  }
+  if (obj.bundledServices.length > MAX_BUNDLED_SERVICES) {
+    return { ok: false, error: `Maximum ${MAX_BUNDLED_SERVICES} bundled services are allowed.` };
+  }
+  const seenKeys = /* @__PURE__ */ new Set();
+  const cleaned = [];
+  for (let i = 0; i < obj.bundledServices.length; i += 1) {
+    const raw = obj.bundledServices[i] ?? {};
+    const key = String(raw.key || "").trim().toLowerCase();
+    const label = String(raw.label || "").trim();
+    const minutes = Math.round(Number(raw.minutes));
+    if (!isValidBundledServiceKey(key)) {
+      return {
+        ok: false,
+        error: `Service #${i + 1} key "${key}" must use lowercase letters, numbers, underscores, or hyphens (2-48 chars).`
+      };
+    }
+    if (seenKeys.has(key)) {
+      return { ok: false, error: `Duplicate bundled service key "${key}". Each key must be unique.` };
+    }
+    if (!label || label.length < 2 || label.length > 120) {
+      return { ok: false, error: `Service "${key}" label must be between 2 and 120 characters.` };
+    }
+    if (!Number.isFinite(minutes) || minutes < 1 || minutes > 480) {
+      return { ok: false, error: `Service "${label}" minutes must be a whole number between 1 and 480.` };
+    }
+    const rawFee = raw.fee !== void 0 && raw.fee !== null && raw.fee !== "" ? Number(raw.fee) : NaN;
+    if (raw.fee !== void 0 && raw.fee !== null && raw.fee !== "" && (!Number.isFinite(rawFee) || rawFee < 0 || rawFee > 1e6)) {
+      return { ok: false, error: `Service "${label}" fee must be a non-negative number.` };
+    }
+    const fee = Number.isFinite(rawFee) && rawFee >= 0 ? Math.round(rawFee * 100) / 100 : void 0;
+    const order = Number.isFinite(Number(raw.order)) ? Math.round(Number(raw.order)) : i + 1;
+    seenKeys.add(key);
+    cleaned.push({
+      key,
+      label,
+      minutes,
+      ...fee !== void 0 ? { fee } : {},
+      locked: Boolean(raw.locked),
+      active: raw.active !== false,
+      order
+    });
+  }
+  cleaned.sort((a, b) => a.order - b.order || a.key.localeCompare(b.key));
+  const reordered = cleaned.map((item, idx) => ({ ...item, order: idx + 1 }));
+  return {
+    ok: true,
+    name,
+    departmentEmail,
+    linkedCaseTrackingRefs,
+    bundledServices: reordered
+  };
+}
+
+// shared/requiredDocuments.ts
+var LEGACY_UPLOAD_DEFAULT_NOTES = /* @__PURE__ */ new Set([
+  "upload clear readable scan.",
+  "upload valid clear copy.",
+  "upload clear readable copy.",
+  "upload clear copy.",
+  "upload readable scan."
+]);
+function slugifyDocKey(value, fallback) {
+  const slug = String(value || "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+  return slug || fallback;
+}
+function cleanNote(raw) {
+  const text = String(raw ?? "").trim().slice(0, 300);
+  if (!text) return "";
+  if (LEGACY_UPLOAD_DEFAULT_NOTES.has(text.toLowerCase())) return "";
+  return text;
+}
+function normalizeRequiredDocument(raw, idx = 0, opts) {
+  if (raw === null || raw === void 0) return null;
+  if (typeof raw === "string") {
+    const label2 = raw.trim().slice(0, 120);
+    if (!label2) return null;
+    return {
+      docKey: slugifyDocKey(label2, `doc_${idx + 1}`),
+      label: label2,
+      category: "",
+      required: true,
+      instructions: "",
+      enabled: true
+    };
+  }
+  if (typeof raw !== "object") return null;
+  const d = raw;
+  const enabled = d.enabled !== false;
+  if (opts?.skipDisabled && !enabled) return null;
+  const label = String(d.label || d.name || "").trim().slice(0, 120);
+  if (!label) return null;
+  const required = typeof d.required === "boolean" ? d.required : typeof d.mandatory === "boolean" ? d.mandatory : true;
+  const category = String(d.category || "").trim().slice(0, 80);
+  const instructions = cleanNote(d.instructions ?? d.note ?? d.description ?? "");
+  const docKey = slugifyDocKey(String(d.docKey || d.id || label), `doc_${idx + 1}`);
+  return {
+    docKey,
+    label,
+    category,
+    required,
+    instructions,
+    enabled
+  };
+}
+function normalizeRequiredDocuments(rawList, opts) {
+  if (!Array.isArray(rawList)) return [];
+  const limit = opts?.maxItems ?? 40;
+  const out = [];
+  const seen = /* @__PURE__ */ new Map();
+  for (let i = 0; i < rawList.length; i += 1) {
+    const item = normalizeRequiredDocument(rawList[i], i, opts);
+    if (!item) continue;
+    const dedupeKey = item.label.toLowerCase();
+    const existingIdx = seen.get(dedupeKey);
+    if (existingIdx !== void 0) {
+      const existing = out[existingIdx];
+      existing.required = existing.required || item.required;
+      if (!existing.category && item.category) existing.category = item.category;
+      if (!existing.instructions && item.instructions) existing.instructions = item.instructions;
+      continue;
+    }
+    if (out.length >= limit) break;
+    seen.set(dedupeKey, out.length);
+    out.push(item);
+  }
+  return out;
+}
+function collectRequiredDocumentsSnapshot(params) {
+  const { serviceRefs, servicesCatalog, includeAnnapurnaDocs } = params;
+  const byKey = /* @__PURE__ */ new Map();
+  if (Array.isArray(servicesCatalog)) {
+    for (const svc of servicesCatalog) {
+      for (const rawKey2 of [svc.serviceId, svc.id, svc.serviceCode, svc.service_code]) {
+        const key = String(rawKey2 ?? "").trim().toLowerCase();
+        if (key) byKey.set(key, svc);
+      }
+    }
+  }
+  const collected = [];
+  const seen = /* @__PURE__ */ new Map();
+  const pushDoc = (raw) => {
+    const item = normalizeRequiredDocument(raw, collected.length, { skipDisabled: true });
+    if (!item) return;
+    const key = item.label.toLowerCase();
+    const existingIdx = seen.get(key);
+    if (existingIdx !== void 0) {
+      const existing = collected[existingIdx];
+      existing.required = existing.required || item.required;
+      if (!existing.category && item.category) existing.category = item.category;
+      if (!existing.instructions && item.instructions) existing.instructions = item.instructions;
+      return;
+    }
+    seen.set(key, collected.length);
+    collected.push(item);
+  };
+  let hasAnnapurna = Boolean(includeAnnapurnaDocs);
+  for (const ref of serviceRefs || []) {
+    if (!hasAnnapurna && isAnnapurnaServiceCandidate({
+      serviceId: ref.serviceId,
+      serviceCode: ref.serviceCode,
+      name: ref.name
+    })) {
+      hasAnnapurna = true;
+    }
+    if (Array.isArray(ref.requiredDocuments)) {
+      for (const d of ref.requiredDocuments) pushDoc(d);
+    }
+    const idKey = String(ref.serviceId || "").trim().toLowerCase();
+    const codeKey = String(ref.serviceCode || "").trim().toLowerCase();
+    const match = idKey && byKey.get(idKey) || codeKey && byKey.get(codeKey) || void 0;
+    if (match) {
+      if (!hasAnnapurna && isAnnapurnaServiceCandidate({
+        serviceId: match.serviceId || (match.id !== void 0 ? String(match.id) : void 0),
+        serviceCode: match.serviceCode || match.service_code,
+        name: match.name
+      })) {
+        hasAnnapurna = true;
+      }
+      if (Array.isArray(match.requiredDocuments)) {
+        for (const d of match.requiredDocuments) pushDoc(d);
+      }
+    }
+  }
+  if (hasAnnapurna) {
+    for (const label of ANNAPURNA_REQUIRED_DOCUMENTS) {
+      pushDoc({ label, category: "Annapurna Yojana", required: true });
+    }
+  }
+  return collected;
+}
+function resolveAppointmentRequiredDocuments(params) {
+  if (Array.isArray(params.snapshot)) {
+    const normalizedSnap = normalizeRequiredDocuments(params.snapshot, { skipDisabled: true });
+    if (normalizedSnap.length > 0 || !params.includeAnnapurnaDocs) {
+      return normalizedSnap;
+    }
+  }
+  return collectRequiredDocumentsSnapshot({
+    serviceRefs: params.serviceRefs || [],
+    servicesCatalog: params.servicesCatalog,
+    includeAnnapurnaDocs: params.includeAnnapurnaDocs
+  });
+}
+
 // server/erpRoutes.ts
 var import_node_crypto13 = __toESM(require("node:crypto"), 1);
 
@@ -72913,24 +73717,16 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
     });
   };
   const sanitizeRequiredDocuments = (rawDocs) => {
-    const allowedFmtSet = /* @__PURE__ */ new Set(["PDF", "JPG", "JPEG", "PNG"]);
-    return rawDocs.slice(0, 30).map((raw, idx) => {
-      const d = raw && typeof raw === "object" ? raw : {};
-      const label = sanitizeText(String(d.label || `Document ${idx + 1}`)).slice(0, 120);
-      const rawKey2 = sanitizeText(String(d.docKey || label || `doc_${idx + 1}`)).toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
-      const rawFormats = Array.isArray(d.allowedFormats) ? d.allowedFormats.map((fmt) => String(fmt).toUpperCase()).filter((fmt) => allowedFmtSet.has(fmt)) : [];
-      return {
-        docKey: rawKey2 || `doc_${idx + 1}`,
-        label: label || `Document ${idx + 1}`,
-        category: sanitizeText(String(d.category || "Identity / Support")).slice(0, 80),
+    return normalizeRequiredDocuments(rawDocs, { skipDisabled: false, maxItems: 30 }).map(
+      (d) => ({
+        docKey: d.docKey,
+        label: sanitizeText(d.label).slice(0, 120) || d.label,
+        category: sanitizeText(d.category).slice(0, 80),
         required: d.required !== false,
-        allowMultiple: Boolean(d.allowMultiple),
-        allowedFormats: rawFormats.length > 0 ? rawFormats : ["PDF", "JPG", "JPEG", "PNG"],
-        maxSizeMb: d.maxSizeMb !== void 0 && Number.isFinite(Number(d.maxSizeMb)) ? Math.min(25, Math.max(1, Number(d.maxSizeMb))) : 10,
-        instructions: sanitizeText(String(d.instructions || "Upload clear readable scan.")).slice(0, 300),
+        instructions: sanitizeText(d.instructions).slice(0, 300),
         enabled: d.enabled !== false
-      };
-    });
+      })
+    );
   };
   const VALID_RULE_TRIGGERS = /* @__PURE__ */ new Set([
     "APPLICATION_CREATED",
@@ -73467,6 +74263,7 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
       return s2.name.toLowerCase().includes(search) || s2.serviceCode.toLowerCase().includes(search) || s2.serviceId.toLowerCase().includes(search) || serialNo.includes(search) || s2.categoryName.toLowerCase().includes(search) || (s2.subcategoryName || "").toLowerCase().includes(search);
     }).sort((a, b) => (a.displayOrder ?? a.id) - (b.displayOrder ?? b.id) || a.id - b.id).map((s2) => ({
       ...erp.withServiceSerial(s2, serialMap),
+      requiredDocuments: normalizeRequiredDocuments(s2.requiredDocuments),
       applicationCount: appCountByService.get(s2.serviceId) ?? 0
     }));
     return ok(res, list);
@@ -73666,11 +74463,17 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
     const rawId = req.params.serviceId;
     const svc = erp.services.find((s2) => !s2.deletedAt && matchesServiceIdentifier(s2, rawId));
     if (svc) {
-      return ok(res, erp.withServiceSerial(svc));
+      return ok(res, {
+        ...erp.withServiceSerial(svc),
+        requiredDocuments: normalizeRequiredDocuments(svc.requiredDocuments)
+      });
     }
     const unified = req.app?.locals?.unifiedServicesStore?.getServiceById?.(rawId, true);
     if (unified) {
-      return ok(res, unified);
+      return ok(res, {
+        ...unified,
+        requiredDocuments: normalizeRequiredDocuments(unified.requiredDocuments)
+      });
     }
     return fail(res, "Service not found.", 404);
   });
@@ -85255,659 +86058,6 @@ function normalizeIndianMobile10(value) {
 var import_node_crypto16 = __toESM(require("node:crypto"), 1);
 var import_qrcode = __toESM(require_lib3(), 1);
 
-// shared/annapurnaTypes.ts
-var CASE_MANAGEMENT_DEFAULT_STATUSES = [
-  "New Application",
-  "Under Process",
-  "Under Further Verification",
-  "Document Verification Pending",
-  "Sent to Higher Authority",
-  "Approved",
-  "Rejected",
-  "Payment Pending",
-  "Payment Released",
-  "Disposed / Closed"
-];
-var ALL_ANNAPURNA_CASE_STATUSES = [
-  ...CASE_MANAGEMENT_DEFAULT_STATUSES,
-  "Draft",
-  "Submitted",
-  "Document Verification",
-  "Verified",
-  "Disbursed",
-  "Completed",
-  "On Hold"
-];
-var ALLOWED_ANNAPURNA_TRANSITIONS = {
-  // Legacy transitions preserved for existing test suites
-  Draft: ["Submitted", "Document Verification", "On Hold", "Rejected"],
-  Submitted: ["Document Verification", "Verified", "On Hold", "Rejected"],
-  "Document Verification": ["Verified", "Approved", "On Hold", "Rejected"],
-  Verified: ["Approved", "On Hold", "Rejected"],
-  Approved: [
-    "Payment Pending",
-    "Payment Released",
-    "Disposed / Closed",
-    "Disbursed",
-    "Completed",
-    "On Hold",
-    "Rejected"
-  ],
-  Disbursed: ["Disbursed", "Completed", "Disposed / Closed", "On Hold"],
-  "On Hold": ["Submitted", "Document Verification", "Verified", "Approved", "Rejected"],
-  Completed: [],
-  Rejected: [],
-  // Case Management workflow transitions
-  "New Application": [
-    "Under Process",
-    "Under Further Verification",
-    "Document Verification Pending",
-    "Sent to Higher Authority",
-    "Approved",
-    "Rejected",
-    "Disposed / Closed"
-  ],
-  "Under Process": [
-    "Under Further Verification",
-    "Document Verification Pending",
-    "Sent to Higher Authority",
-    "Approved",
-    "Rejected",
-    "Payment Pending",
-    "Disposed / Closed"
-  ],
-  "Under Further Verification": [
-    "Under Process",
-    "Document Verification Pending",
-    "Sent to Higher Authority",
-    "Approved",
-    "Rejected",
-    "Disposed / Closed"
-  ],
-  "Document Verification Pending": [
-    "Under Process",
-    "Under Further Verification",
-    "Sent to Higher Authority",
-    "Approved",
-    "Rejected",
-    "Disposed / Closed"
-  ],
-  "Sent to Higher Authority": [
-    "Under Further Verification",
-    "Document Verification Pending",
-    "Approved",
-    "Rejected",
-    "Payment Pending",
-    "Disposed / Closed"
-  ],
-  "Payment Pending": ["Payment Released", "Disposed / Closed"],
-  "Payment Released": ["Disposed / Closed"],
-  "Disposed / Closed": []
-};
-var ADMIN_MANAGER_ONLY_ANNAPURNA_STATUSES = /* @__PURE__ */ new Set([
-  "Approved",
-  "Payment Released",
-  "Disbursed",
-  "Completed",
-  "Disposed / Closed",
-  "Rejected"
-]);
-var CASE_MANAGEMENT_RATION_CATEGORIES = [
-  "PHH",
-  "AAY",
-  "SPHH",
-  "RKSY-I",
-  "RKSY-II"
-];
-var RATION_CARD_CATEGORIES = [
-  "PHH",
-  "AAY",
-  "SPHH",
-  "RKSY-I",
-  "RKSY-II",
-  "Annapurna",
-  "BPL"
-];
-var DEFAULT_ANNAPURNA_CHECKLIST = [
-  { key: "ration_card", label: "Valid Digital Ration Card", required: true, verified: false },
-  { key: "aadhaar_ekyc", label: "Aadhaar e-KYC Verification (Last 4 Only)", required: true, verified: false },
-  { key: "age_proof", label: "Eligibility & Identity Document Check", required: true, verified: false },
-  { key: "income_cert", label: "Head of Family / Address Verification", required: false, verified: false },
-  { key: "bank_passbook", label: "Supporting Portal Receipt / Acknowledgement", required: false, verified: false }
-];
-function maskRationCardNumber(raw) {
-  const clean = String(raw || "").trim();
-  if (!clean) return "";
-  if (clean.length <= 4) return clean;
-  return `${"X".repeat(Math.max(4, clean.length - 4))}${clean.slice(-4)}`;
-}
-var MERGED_WCD_SWM_DEPT_CODE = "WCD_SOCIAL_WELFARE_MAIL";
-var MERGED_WCD_SWM_DEPT_NAME = "Women & Child Department / Social Welfare Mail";
-function isWcdSocialWelfareDepartment(value) {
-  const clean = String(value || "").trim();
-  if (!clean) return false;
-  const upper = clean.toUpperCase();
-  const normalizedCode = upper.replace(/[^A-Z0-9]+/g, "_").replace(/^_|_$/g, "");
-  if (normalizedCode === "WCD" || normalizedCode === "SOCIAL_WELFARE_MAIL" || normalizedCode === MERGED_WCD_SWM_DEPT_CODE) {
-    return true;
-  }
-  const lower = clean.toLowerCase().replace(/\s+/g, " ");
-  return lower === "women & child development" || lower === "women and child development" || lower === "social welfare mail" || lower === "women & child department / social welfare mail" || lower === "women and child department / social welfare mail";
-}
-function isWbsedclDepartment(value) {
-  const clean = String(value || "").trim();
-  if (!clean) return false;
-  const upper = clean.toUpperCase();
-  const normalizedCode = upper.replace(/[^A-Z0-9]+/g, "_").replace(/^_|_$/g, "");
-  if (normalizedCode === "WBSEDCL") return true;
-  const lower = clean.toLowerCase().replace(/\s+/g, " ");
-  return lower.includes("wbsedcl") || lower.includes("electricity office");
-}
-function filterSelectableAnnapurnaPortalDepartments(departments) {
-  const list = Array.isArray(departments) ? departments : [];
-  return list.filter(
-    (d) => d && d.active !== false && !d.archivedAt && !isWbsedclDepartment(d.code) && !isWbsedclDepartment(d.name)
-  );
-}
-function normalizePortalDepartmentScope(scope) {
-  const upper = String(scope || "").trim().toUpperCase();
-  if (!upper) return "";
-  if (isWcdSocialWelfareDepartment(upper)) {
-    return MERGED_WCD_SWM_DEPT_CODE;
-  }
-  return upper;
-}
-function mergeWcdAndSocialWelfareDepartments(departments, nowIso = (/* @__PURE__ */ new Date()).toISOString()) {
-  const list = Array.isArray(departments) ? departments : [];
-  const matching = list.filter(
-    (d) => isWcdSocialWelfareDepartment(d.code) || isWcdSocialWelfareDepartment(d.name)
-  );
-  if (matching.length === 0) {
-    return { departments: [...list], changed: false };
-  }
-  const alreadySingleCanonical = matching.length === 1 && String(matching[0].code || "").trim().toUpperCase() === MERGED_WCD_SWM_DEPT_CODE && String(matching[0].name || "").trim() === MERGED_WCD_SWM_DEPT_NAME;
-  if (alreadySingleCanonical) {
-    return { departments: [...list], changed: false };
-  }
-  const contactMethods = [];
-  const seenMethods = /* @__PURE__ */ new Set();
-  for (const d of matching) {
-    for (const m of d.contactMethods || []) {
-      const cleanM = String(m || "").trim();
-      if (cleanM && !seenMethods.has(cleanM.toLowerCase())) {
-        seenMethods.add(cleanM.toLowerCase());
-        contactMethods.push(cleanM);
-      }
-    }
-  }
-  for (const defM of [
-    "Official Email",
-    "Department Portal",
-    "District Office Mail",
-    "Block Office Submission"
-  ]) {
-    if (!seenMethods.has(defM.toLowerCase())) {
-      seenMethods.add(defM.toLowerCase());
-      contactMethods.push(defM);
-    }
-  }
-  const existingCanonical = matching.find(
-    (d) => String(d.code || "").trim().toUpperCase() === MERGED_WCD_SWM_DEPT_CODE
-  );
-  const firstInterval = matching.find(
-    (d) => d.defaultFollowUpIntervalDays !== null && d.defaultFollowUpIntervalDays !== void 0
-  )?.defaultFollowUpIntervalDays ?? 10;
-  const firstEmail = matching.map((d) => String(d.defaultRecipientEmail || "").trim()).find(Boolean) || "";
-  const anyActive = matching.some((d) => d.active !== false && !d.archivedAt);
-  const minDisplayOrder = matching.reduce(
-    (min, d) => Math.min(min, Number(d.displayOrder) || 999),
-    999
-  );
-  const mergedEntry = {
-    ...existingCanonical || matching[0],
-    code: MERGED_WCD_SWM_DEPT_CODE,
-    name: MERGED_WCD_SWM_DEPT_NAME,
-    contactMethods,
-    defaultFollowUpIntervalDays: firstInterval,
-    ...firstEmail ? { defaultRecipientEmail: firstEmail } : {},
-    active: anyActive,
-    archivedAt: anyActive ? null : matching[0]?.archivedAt || nowIso,
-    displayOrder: minDisplayOrder === 999 ? 5 : minDisplayOrder,
-    updatedAt: nowIso
-  };
-  let inserted = false;
-  const nextList = [];
-  for (const d of list) {
-    if (isWcdSocialWelfareDepartment(d.code) || isWcdSocialWelfareDepartment(d.name)) {
-      if (!inserted) {
-        nextList.push(mergedEntry);
-        inserted = true;
-      }
-    } else {
-      nextList.push(d);
-    }
-  }
-  return { departments: nextList, changed: true };
-}
-function createDefaultAnnapurnaDepartments() {
-  const now = "2026-04-01T00:00:00.000Z";
-  return [
-    {
-      code: "CMO",
-      name: "CMO",
-      contactMethods: ["CMO Portal", "Official Email", "Physical Grievance"],
-      defaultFollowUpIntervalDays: 7,
-      active: true,
-      displayOrder: 1,
-      updatedAt: now
-    },
-    {
-      code: "MLA",
-      name: "MLA",
-      contactMethods: ["MLA Office Letter", "In Person", "Email"],
-      defaultFollowUpIntervalDays: 7,
-      active: true,
-      displayOrder: 2,
-      updatedAt: now
-    },
-    {
-      code: "CPGRAMS",
-      name: "CPGRAMS",
-      contactMethods: ["CPGRAMS Online Portal"],
-      defaultFollowUpIntervalDays: 15,
-      active: true,
-      displayOrder: 3,
-      updatedAt: now
-    },
-    {
-      code: "RTI_FILE",
-      name: "RTI File",
-      contactMethods: ["RTI Online Portal", "Registered Post / Speed Post"],
-      defaultFollowUpIntervalDays: 30,
-      active: true,
-      displayOrder: 4,
-      updatedAt: now
-    },
-    {
-      code: MERGED_WCD_SWM_DEPT_CODE,
-      name: MERGED_WCD_SWM_DEPT_NAME,
-      contactMethods: [
-        "Official Email",
-        "Department Portal",
-        "District Office Mail",
-        "Block Office Submission"
-      ],
-      defaultFollowUpIntervalDays: 10,
-      defaultRecipientEmail: "",
-      active: true,
-      displayOrder: 5,
-      updatedAt: now
-    },
-    {
-      code: "OTHER",
-      name: "Other",
-      contactMethods: ["Admin Listed Channel", "Official Portal", "Written Application"],
-      defaultFollowUpIntervalDays: 7,
-      isOtherType: true,
-      otherSubOptions: ["BDO Office Desk", "SDO Office Desk", "DM Grievance Cell", "Food & Supplies Inspector"],
-      active: true,
-      displayOrder: 6,
-      updatedAt: now
-    }
-  ];
-}
-function createDefaultAnnapurnaStatuses() {
-  const now = "2026-04-01T00:00:00.000Z";
-  return CASE_MANAGEMENT_DEFAULT_STATUSES.map((label, index) => ({
-    code: label.toUpperCase().replace(/[^A-Z0-9]+/g, "_").replace(/^_|_$/g, ""),
-    label,
-    displayOrder: index + 1,
-    isDefault: label === "New Application",
-    isTerminal: label === "Disposed / Closed",
-    isRejected: label === "Rejected",
-    allowsReappeal: label === "Rejected",
-    requiresConfirmation: label === "Approved" || label === "Payment Released",
-    requiresApprovalPermission: label === "Approved" || label === "Payment Released" || label === "Disposed / Closed" || label === "Rejected",
-    active: true,
-    updatedAt: now
-  }));
-}
-function createDefaultAnnapurnaSettings() {
-  const now = "2026-04-01T00:00:00.000Z";
-  return {
-    rationCardMode: "OPTIONAL",
-    defaultServiceCharge: null,
-    defaultGovtFee: null,
-    departments: createDefaultAnnapurnaDepartments(),
-    statuses: createDefaultAnnapurnaStatuses(),
-    calendar: {
-      weeklyOffDays: [0],
-      // Sunday full-day off
-      halfDayRules: {
-        5: {
-          enabled: true,
-          startTime: "09:00",
-          endTime: "13:00",
-          tiffinEnabled: false
-        }
-      },
-      holidays: [],
-      updatedAt: now,
-      updatedBy: "SYSTEM"
-    },
-    permissionMatrix: {
-      manageSettings: ["ADMIN"],
-      createCase: ["ADMIN", "MANAGER", "STAFF"],
-      editCase: ["ADMIN", "MANAGER", "STAFF"],
-      archiveCase: ["ADMIN", "MANAGER"],
-      createReference: ["ADMIN", "MANAGER", "STAFF"],
-      createFollowUp: ["ADMIN", "MANAGER", "STAFF"],
-      approveStatus: ["ADMIN", "MANAGER"],
-      duplicateOverride: ["ADMIN", "MANAGER"],
-      viewFullRationCard: ["ADMIN", "MANAGER"],
-      viewFamilyDetails: ["ADMIN", "MANAGER", "STAFF"],
-      bookAppointment: ["ADMIN", "MANAGER", "STAFF"],
-      viewAuditLogs: ["ADMIN", "MANAGER", "AUDITOR"]
-    },
-    updatedAt: now,
-    updatedBy: "SYSTEM"
-  };
-}
-var SERVICE_CONFIGS_COLLECTION = "serviceConfigs";
-var ANNAPURNA_SERVICE_CONFIG_ID = "annapurna_yojana_case_registration";
-var ANNAPURNA_SERVICE_CONFIG_NAME = "Annapurna Yojana Case Registration";
-var MAX_BUNDLED_SERVICES = 30;
-var MAX_FAMILY_MEMBER_COUNT = 25;
-var DEFAULT_BUNDLED_SLOT_UNIT_MINUTES = 15;
-var ANNAPURNA_REQUIRED_DOCUMENTS = [
-  "Self & Family Head Aadhaar Card",
-  "Ration Card",
-  "Voter Card",
-  "Latest Voter Slip",
-  "Registered Mobile Number",
-  "Valid Gmail ID"
-];
-function createDefaultAnnapurnaBundledServices() {
-  return [
-    { key: "rti_filing", label: "RTI Filing", minutes: 15, locked: true, active: true, order: 1 },
-    { key: "cmo_complaint", label: "CMO Complaint", minutes: 10, locked: true, active: true, order: 2 },
-    { key: "mla_complaint", label: "MLA Complaint", minutes: 10, locked: true, active: true, order: 3 },
-    {
-      key: "cpgrams_complaint",
-      label: "CPGRAMS / Citizen Portal Complaint",
-      minutes: 15,
-      locked: true,
-      active: true,
-      order: 4
-    }
-  ];
-}
-function createDefaultAnnapurnaServiceConfig(overrides) {
-  return {
-    id: ANNAPURNA_SERVICE_CONFIG_ID,
-    name: ANNAPURNA_SERVICE_CONFIG_NAME,
-    departmentEmail: "",
-    linkedCaseTrackingRefs: [],
-    version: 1,
-    updatedAt: "2026-04-01T00:00:00.000Z",
-    updatedBy: "SYSTEM",
-    bundledServices: createDefaultAnnapurnaBundledServices(),
-    ...overrides || {}
-  };
-}
-function isValidBundledServiceKey(raw) {
-  return /^[a-z0-9][a-z0-9_-]{1,47}$/.test(String(raw || "").trim());
-}
-function isAnnapurnaServiceCandidate(service) {
-  if (!service) return false;
-  const id = String(service.serviceId || "").trim().toLowerCase();
-  const code = String(service.serviceCode || "").trim().toUpperCase();
-  const name = String(service.name || "").trim().toLowerCase();
-  if (id === ANNAPURNA_SERVICE_CONFIG_ID) return true;
-  if (code === "MC2627SRV-001" || id === "mc2627srv-001") return true;
-  return name.includes("annapurna yojana") || name.includes("annapurna case");
-}
-function normalizeBundledServices(items) {
-  if (!Array.isArray(items)) return [];
-  const seen = /* @__PURE__ */ new Set();
-  const normalized = [];
-  for (let i = 0; i < items.length; i += 1) {
-    const raw = items[i] ?? {};
-    const key = String(raw.key || "").trim().toLowerCase();
-    const label = String(raw.label || "").trim();
-    const minutes = Math.round(Number(raw.minutes));
-    if (!isValidBundledServiceKey(key) || seen.has(key) || !label || !Number.isFinite(minutes) || minutes < 1) {
-      continue;
-    }
-    const rawFee = raw.fee !== void 0 && raw.fee !== null && raw.fee !== "" ? Number(raw.fee) : NaN;
-    const fee = Number.isFinite(rawFee) && rawFee >= 0 ? Math.round(rawFee * 100) / 100 : void 0;
-    seen.add(key);
-    normalized.push({
-      key,
-      label: label.slice(0, 120),
-      minutes: Math.min(480, Math.max(1, minutes)),
-      ...fee !== void 0 ? { fee } : {},
-      locked: Boolean(raw.locked),
-      active: raw.active !== false,
-      order: Number.isFinite(Number(raw.order)) ? Math.round(Number(raw.order)) : i + 1
-    });
-  }
-  return normalized.sort((a, b) => a.order - b.order || a.key.localeCompare(b.key)).map((item, idx) => ({ ...item, order: idx + 1 }));
-}
-function normalizeAnnapurnaServiceConfig(raw, fallback = createDefaultAnnapurnaServiceConfig()) {
-  if (!raw || typeof raw !== "object") return fallback;
-  const obj = raw;
-  const rawBundled = Array.isArray(obj.bundledServices) ? obj.bundledServices : null;
-  const bundledServices = rawBundled ? normalizeBundledServices(rawBundled) : fallback.bundledServices;
-  const versionRaw = Number(obj.version);
-  const version = Number.isFinite(versionRaw) && versionRaw >= 1 ? Math.trunc(versionRaw) : fallback.version;
-  const rawUpdatedAt = obj.updatedAt;
-  let updatedAt = fallback.updatedAt;
-  if (typeof rawUpdatedAt === "string" && rawUpdatedAt.trim()) {
-    updatedAt = rawUpdatedAt.trim();
-  } else if (rawUpdatedAt && typeof rawUpdatedAt === "object" && "toDate" in rawUpdatedAt && typeof rawUpdatedAt.toDate === "function") {
-    updatedAt = rawUpdatedAt.toDate().toISOString();
-  }
-  const refs = Array.isArray(obj.linkedCaseTrackingRefs) ? Array.from(
-    new Set(
-      obj.linkedCaseTrackingRefs.map((r) => String(r || "").trim().slice(0, 120)).filter(Boolean)
-    )
-  ).slice(0, 30) : fallback.linkedCaseTrackingRefs || [];
-  return {
-    id: ANNAPURNA_SERVICE_CONFIG_ID,
-    name: typeof obj.name === "string" && obj.name.trim() ? obj.name.trim().slice(0, 120) : ANNAPURNA_SERVICE_CONFIG_NAME,
-    departmentEmail: typeof obj.departmentEmail === "string" ? obj.departmentEmail.trim().slice(0, 160) : fallback.departmentEmail || "",
-    linkedCaseTrackingRefs: refs,
-    version,
-    updatedAt,
-    updatedBy: typeof obj.updatedBy === "string" && obj.updatedBy.trim() ? obj.updatedBy.trim().slice(0, 80) : fallback.updatedBy,
-    bundledServices
-  };
-}
-function clampFamilyMemberCount(raw) {
-  const n = Math.trunc(Number(raw));
-  if (!Number.isFinite(n) || n < 1) return 1;
-  return Math.min(MAX_FAMILY_MEMBER_COUNT, n);
-}
-function computeAnnapurnaBundleTotals(params) {
-  const familyMemberCount = clampFamilyMemberCount(params.familyMemberCount ?? 1);
-  const slotUnitMinutes = Math.max(
-    1,
-    Math.round(Number(params.baseSlotMinutes || DEFAULT_BUNDLED_SLOT_UNIT_MINUTES))
-  );
-  const sortedActive = [...params.config.bundledServices || []].filter((item) => item && item.active !== false).sort((a, b) => a.order - b.order || a.key.localeCompare(b.key));
-  const lockedServices = sortedActive.filter((item) => Boolean(item.locked));
-  const optionalServices = sortedActive.filter((item) => !item.locked);
-  const optionalSet = Array.isArray(params.selectedOptionalKeys) ? new Set(params.selectedOptionalKeys.map((k) => String(k || "").trim().toLowerCase()).filter(Boolean)) : null;
-  const appliedSource = sortedActive.filter((item) => {
-    if (item.locked) return true;
-    if (optionalSet === null) return true;
-    return optionalSet.has(item.key.toLowerCase());
-  });
-  const appliedServices = appliedSource.map((item) => {
-    const rawFee = item.fee !== void 0 && item.fee !== null ? Number(item.fee) : NaN;
-    const fee = Number.isFinite(rawFee) && rawFee >= 0 ? Math.round(rawFee * 100) / 100 : void 0;
-    return {
-      key: item.key,
-      label: item.label,
-      minutes: Math.max(1, Math.round(Number(item.minutes || 1))),
-      ...fee !== void 0 ? { fee } : {},
-      locked: Boolean(item.locked),
-      order: item.order
-    };
-  });
-  const hasItemFees = appliedServices.some((item) => typeof item.fee === "number" && item.fee > 0);
-  const configuredFeeSum = Math.round(
-    appliedServices.reduce((sum, item) => sum + (typeof item.fee === "number" ? item.fee : 0), 0) * 100
-  ) / 100;
-  const minutesPerPerson = appliedServices.reduce((sum, item) => sum + item.minutes, 0);
-  const totalMinutes = minutesPerPerson * familyMemberCount;
-  const totalTasks = appliedServices.length * familyMemberCount;
-  const totalSlots = totalMinutes > 0 ? Math.max(1, Math.ceil(totalMinutes / slotUnitMinutes)) : 0;
-  return {
-    configId: params.config.id || ANNAPURNA_SERVICE_CONFIG_ID,
-    configVersion: Math.max(1, Math.trunc(Number(params.config.version || 1))),
-    familyMemberCount,
-    activeServices: sortedActive,
-    lockedServices,
-    optionalServices,
-    appliedServices,
-    minutesPerPerson,
-    totalMinutes,
-    totalSlots,
-    totalTasks,
-    slotUnitMinutes,
-    configuredFeeSum,
-    hasItemFees
-  };
-}
-function validateAnnapurnaBookingTotals(params) {
-  const expected = computeAnnapurnaBundleTotals({
-    config: params.config,
-    familyMemberCount: params.familyMemberCount,
-    selectedOptionalKeys: params.selectedOptionalKeys,
-    baseSlotMinutes: params.baseSlotMinutes
-  });
-  const errors = [];
-  const extraMinutes = Math.max(0, Math.round(Number(params.extraServiceMinutes || 0)));
-  const extraTasks = Math.max(0, Math.trunc(Number(params.extraTaskCount || 0)));
-  const expectedTotalMinutes = expected.totalMinutes + extraMinutes;
-  const expectedTotalTasks = expected.totalTasks + extraTasks;
-  if (params.clientTotalMinutes !== void 0 && params.clientTotalMinutes !== null && params.clientTotalMinutes !== "") {
-    const val = Number(params.clientTotalMinutes);
-    if (!Number.isFinite(val) || Math.round(val) !== expectedTotalMinutes) {
-      errors.push(
-        `totalMinutes mismatch: received ${String(params.clientTotalMinutes)}, expected ${expectedTotalMinutes} for config v${expected.configVersion}.`
-      );
-    }
-  }
-  if (params.clientTotalTasks !== void 0 && params.clientTotalTasks !== null && params.clientTotalTasks !== "") {
-    const val = Number(params.clientTotalTasks);
-    if (!Number.isFinite(val) || Math.trunc(val) !== expectedTotalTasks) {
-      errors.push(
-        `totalTasks mismatch: received ${String(params.clientTotalTasks)}, expected ${expectedTotalTasks} for config v${expected.configVersion}.`
-      );
-    }
-  }
-  if (params.clientMinutesPerPerson !== void 0 && params.clientMinutesPerPerson !== null && params.clientMinutesPerPerson !== "") {
-    const val = Number(params.clientMinutesPerPerson);
-    if (!Number.isFinite(val) || Math.round(val) !== expected.minutesPerPerson) {
-      errors.push(
-        `appliedMinutesPerPerson mismatch: received ${String(params.clientMinutesPerPerson)}, expected ${expected.minutesPerPerson}.`
-      );
-    }
-  }
-  if (params.clientConfigVersion !== void 0 && params.clientConfigVersion !== null && params.clientConfigVersion !== "") {
-    const val = Number(params.clientConfigVersion);
-    if (!Number.isFinite(val) || Math.trunc(val) !== expected.configVersion) {
-      errors.push(
-        `configVersion mismatch: received ${String(params.clientConfigVersion)}, current live version is ${expected.configVersion}.`
-      );
-    }
-  }
-  if (Array.isArray(params.clientAppliedServiceKeys)) {
-    const submitted = new Set(
-      params.clientAppliedServiceKeys.map((k) => String(k || "").trim().toLowerCase()).filter(Boolean)
-    );
-    for (const reqItem of expected.lockedServices) {
-      if (!submitted.has(reqItem.key.toLowerCase())) {
-        errors.push(`Missing locked bundled service "${reqItem.label}" (${reqItem.key}).`);
-      }
-    }
-  }
-  return { ok: errors.length === 0, errors, expected };
-}
-function validateAnnapurnaServiceConfigInput(input) {
-  if (!input || typeof input !== "object") {
-    return { ok: false, error: "Request payload must be an object." };
-  }
-  const obj = input;
-  const name = typeof obj.name === "string" && obj.name.trim() ? obj.name.trim().slice(0, 120) : ANNAPURNA_SERVICE_CONFIG_NAME;
-  const departmentEmail = String(obj.departmentEmail ?? "").trim().slice(0, 160);
-  if (departmentEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(departmentEmail)) {
-    return { ok: false, error: "Please provide a valid Annapurna Yojana Department email address." };
-  }
-  const linkedCaseTrackingRefs = Array.isArray(obj.linkedCaseTrackingRefs) ? Array.from(
-    new Set(
-      obj.linkedCaseTrackingRefs.map((r) => String(r || "").trim().slice(0, 120)).filter(Boolean)
-    )
-  ).slice(0, 30) : [];
-  if (!Array.isArray(obj.bundledServices)) {
-    return { ok: false, error: "bundledServices array is required." };
-  }
-  if (obj.bundledServices.length > MAX_BUNDLED_SERVICES) {
-    return { ok: false, error: `Maximum ${MAX_BUNDLED_SERVICES} bundled services are allowed.` };
-  }
-  const seenKeys = /* @__PURE__ */ new Set();
-  const cleaned = [];
-  for (let i = 0; i < obj.bundledServices.length; i += 1) {
-    const raw = obj.bundledServices[i] ?? {};
-    const key = String(raw.key || "").trim().toLowerCase();
-    const label = String(raw.label || "").trim();
-    const minutes = Math.round(Number(raw.minutes));
-    if (!isValidBundledServiceKey(key)) {
-      return {
-        ok: false,
-        error: `Service #${i + 1} key "${key}" must use lowercase letters, numbers, underscores, or hyphens (2-48 chars).`
-      };
-    }
-    if (seenKeys.has(key)) {
-      return { ok: false, error: `Duplicate bundled service key "${key}". Each key must be unique.` };
-    }
-    if (!label || label.length < 2 || label.length > 120) {
-      return { ok: false, error: `Service "${key}" label must be between 2 and 120 characters.` };
-    }
-    if (!Number.isFinite(minutes) || minutes < 1 || minutes > 480) {
-      return { ok: false, error: `Service "${label}" minutes must be a whole number between 1 and 480.` };
-    }
-    const rawFee = raw.fee !== void 0 && raw.fee !== null && raw.fee !== "" ? Number(raw.fee) : NaN;
-    if (raw.fee !== void 0 && raw.fee !== null && raw.fee !== "" && (!Number.isFinite(rawFee) || rawFee < 0 || rawFee > 1e6)) {
-      return { ok: false, error: `Service "${label}" fee must be a non-negative number.` };
-    }
-    const fee = Number.isFinite(rawFee) && rawFee >= 0 ? Math.round(rawFee * 100) / 100 : void 0;
-    const order = Number.isFinite(Number(raw.order)) ? Math.round(Number(raw.order)) : i + 1;
-    seenKeys.add(key);
-    cleaned.push({
-      key,
-      label,
-      minutes,
-      ...fee !== void 0 ? { fee } : {},
-      locked: Boolean(raw.locked),
-      active: raw.active !== false,
-      order
-    });
-  }
-  cleaned.sort((a, b) => a.order - b.order || a.key.localeCompare(b.key));
-  const reordered = cleaned.map((item, idx) => ({ ...item, order: idx + 1 }));
-  return {
-    ok: true,
-    name,
-    departmentEmail,
-    linkedCaseTrackingRefs,
-    bundledServices: reordered
-  };
-}
-
 // server/reports/pdfExportService.ts
 var import_node_fs3 = __toESM(require("node:fs"), 1);
 var import_node_path3 = __toESM(require("node:path"), 1);
@@ -92271,6 +92421,7 @@ function sanitizePublicAppointment(record) {
     assignedCounterCode: record.assignedCounterCode || null,
     assignedStaffName: record.assignedStaffName || null,
     trackingTokenExpiresAt: record.trackingTokenExpiresAt || null,
+    ...Array.isArray(record.requiredDocuments) ? { requiredDocuments: record.requiredDocuments } : {},
     createdAt: record.createdAt,
     updatedAt: record.updatedAt
   };
@@ -93372,13 +93523,22 @@ function buildConfirmationSlip(record, p3) {
       "Carry original identity proof and supporting service documents.",
       `Present Appointment ID (${record.appointmentId}) or Token (${record.tokenNumber}) at the MUN COMPUTER counter.`
     ],
-    ...Array.isArray(record.appliedServices) && record.appliedServices.length > 0 || serviceItems.some(
+    ...Array.isArray(record.requiredDocuments) ? { requiredDocuments: normalizeRequiredDocuments(record.requiredDocuments, { skipDisabled: true }) } : Array.isArray(record.appliedServices) && record.appliedServices.length > 0 || serviceItems.some(
       (item) => isAnnapurnaServiceCandidate({
         serviceId: item.serviceId,
         serviceCode: item.serviceCode,
         name: item.serviceName
       })
-    ) ? { requiredDocuments: [...ANNAPURNA_REQUIRED_DOCUMENTS] } : {}
+    ) ? {
+      requiredDocuments: resolveAppointmentRequiredDocuments({
+        serviceRefs: serviceItems.map((item) => ({
+          serviceId: item.serviceId,
+          serviceCode: item.serviceCode,
+          name: item.serviceName
+        })),
+        includeAnnapurnaDocs: true
+      })
+    } : {}
   };
 }
 function buildPublicConfirmationSlip(record, p3, options) {
@@ -93894,21 +94054,47 @@ async function generateAppointmentSlipPdfBuffer(record, p3, options) {
     doc.font("Helvetica-Bold").fontSize(8.5).fillColor("#0f172a").text("Due Amount", 52, sy, { width: 300 });
     doc.font("Helvetica-Bold").fontSize(8.5).fillColor("#0f172a").text(`Rs. ${pdfDue.toFixed(2)}`, 420, sy, { width: 123, align: "right" });
     let nextY = svcTop + svcBoxH + 10;
-    if (hasAnnapurnaPdf) {
-      const docsBoxH = 60;
+    const pdfRequiredDocs = resolveAppointmentRequiredDocuments({
+      snapshot: Array.isArray(record.requiredDocuments) ? record.requiredDocuments : slip.requiredDocuments,
+      serviceRefs: serviceItems.map((item) => ({
+        serviceId: item.serviceId,
+        serviceCode: item.serviceCode,
+        name: item.serviceName
+      })),
+      includeAnnapurnaDocs: hasAnnapurnaPdf
+    });
+    if (pdfRequiredDocs.length > 0) {
+      const colLeft = pdfRequiredDocs.filter((_, idx) => idx % 2 === 0);
+      const colRight = pdfRequiredDocs.filter((_, idx) => idx % 2 === 1);
+      const rowCount = Math.max(colLeft.length, colRight.length);
+      const docLineH = 21;
+      const docsBoxH = Math.max(46, 26 + rowCount * docLineH + 6);
       doc.roundedRect(40, nextY, 515, docsBoxH, 5).fillAndStroke("#fffbeb", "#fcd34d");
-      doc.font("Helvetica-Bold").fontSize(8.2).fillColor("#78350f").text("REQUIRED DOCUMENTS \u2014 ANNAPURNA YOJANA", 52, nextY + 8, { width: 490 });
-      const colLeft = ANNAPURNA_REQUIRED_DOCUMENTS.slice(0, 3);
-      const colRight = ANNAPURNA_REQUIRED_DOCUMENTS.slice(3);
-      let dy = nextY + 22;
-      for (let i = 0; i < Math.max(colLeft.length, colRight.length); i += 1) {
-        if (colLeft[i]) {
-          doc.font("Helvetica").fontSize(8).fillColor("#78350f").text(`\u2022 ${colLeft[i]}`, 52, dy, { width: 240 });
+      doc.font("Helvetica-Bold").fontSize(8.2).fillColor("#78350f").text(
+        hasAnnapurnaPdf ? "DOCUMENTS TO BRING \u2014 ANNAPURNA YOJANA" : "DOCUMENTS TO BRING",
+        52,
+        nextY + 8,
+        { width: 490 }
+      );
+      let dy = nextY + 23;
+      for (let i = 0; i < rowCount; i += 1) {
+        const leftDoc = colLeft[i];
+        if (leftDoc) {
+          const badge = leftDoc.required ? "Mandatory" : "Optional";
+          doc.font("Helvetica-Bold").fontSize(7.6).fillColor("#78350f").text(`\u2022 ${leftDoc.label} (${badge})`, 52, dy, { width: 242, lineBreak: false, ellipsis: true });
+          if (leftDoc.instructions) {
+            doc.font("Helvetica").fontSize(6.8).fillColor("#92400e").text(leftDoc.instructions, 60, dy + 9, { width: 234, lineBreak: false, ellipsis: true });
+          }
         }
-        if (colRight[i]) {
-          doc.font("Helvetica").fontSize(8).fillColor("#78350f").text(`\u2022 ${colRight[i]}`, 300, dy, { width: 240 });
+        const rightDoc = colRight[i];
+        if (rightDoc) {
+          const badge = rightDoc.required ? "Mandatory" : "Optional";
+          doc.font("Helvetica-Bold").fontSize(7.6).fillColor("#78350f").text(`\u2022 ${rightDoc.label} (${badge})`, 302, dy, { width: 242, lineBreak: false, ellipsis: true });
+          if (rightDoc.instructions) {
+            doc.font("Helvetica").fontSize(6.8).fillColor("#92400e").text(rightDoc.instructions, 310, dy + 9, { width: 234, lineBreak: false, ellipsis: true });
+          }
         }
-        dy += 11;
+        dy += docLineH;
       }
       nextY += docsBoxH + 10;
     }
@@ -94400,6 +94586,7 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
         appointmentBookingEnabled: override ? override.bookingEnabled : true,
         isDailyLimitEnabled: Boolean(s2.isDailyLimitEnabled),
         dailyBookingLimit: typeof s2.dailyBookingLimit === "number" && s2.dailyBookingLimit > 0 ? Math.floor(s2.dailyBookingLimit) : null,
+        requiredDocuments: normalizeRequiredDocuments(s2.requiredDocuments, { skipDisabled: true }),
         appointmentSettings: override ?? null
       };
     });
@@ -95606,6 +95793,15 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
         totalDurationMinutes,
         totalCapacityUnits,
         reservedSlots: deriveReservedSlots(slotAllocations),
+        requiredDocuments: collectRequiredDocumentsSnapshot({
+          serviceRefs: serviceItems.map((item) => ({
+            serviceId: item.serviceId,
+            serviceCode: item.serviceCode,
+            name: item.serviceName
+          })),
+          servicesCatalog: erp.services,
+          includeAnnapurnaDocs: Boolean(annapurnaBundleSnap)
+        }),
         ...annapurnaBundleSnap ? {
           configVersion: annapurnaBundleSnap.configVersion,
           appliedServices: annapurnaBundleSnap.appliedServices,
@@ -98053,6 +98249,15 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
         totalDurationMinutes,
         totalCapacityUnits: deltaUnits,
         reservedSlots,
+        requiredDocuments: collectRequiredDocumentsSnapshot({
+          serviceRefs: serviceItems.map((item) => ({
+            serviceId: item.serviceId,
+            serviceCode: item.serviceCode,
+            name: item.serviceName
+          })),
+          servicesCatalog: erp.services,
+          includeAnnapurnaDocs: Boolean(annapurnaBundleSnap)
+        }),
         ...annapurnaBundleSnap ? {
           configVersion: annapurnaBundleSnap.configVersion,
           appliedServices: annapurnaBundleSnap.appliedServices,
@@ -99874,6 +100079,17 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
         slotDurationMinutes: portalTotalDurationMinutes,
         totalDurationMinutes: portalTotalDurationMinutes,
         totalCapacityUnits: deltaUnits,
+        requiredDocuments: collectRequiredDocumentsSnapshot({
+          serviceRefs: [
+            {
+              serviceId: service.serviceId,
+              serviceCode: service.serviceCode,
+              name: service.name
+            }
+          ],
+          servicesCatalog: erp.services,
+          includeAnnapurnaDocs: Boolean(portalBundleSnap)
+        }),
         ...portalBundleSnap ? {
           configVersion: portalBundleSnap.configVersion,
           appliedServices: portalBundleSnap.appliedServices,

@@ -123,6 +123,9 @@ export function sanitizePublicAppointment(record: AppointmentRecord) {
     assignedCounterCode: record.assignedCounterCode || null,
     assignedStaffName: record.assignedStaffName || null,
     trackingTokenExpiresAt: record.trackingTokenExpiresAt || null,
+    ...(Array.isArray(record.requiredDocuments)
+      ? { requiredDocuments: record.requiredDocuments }
+      : {}),
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
   };
