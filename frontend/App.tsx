@@ -3334,7 +3334,7 @@ export function MunComputerApp() {
                   </span>
                   <div className="flex items-center gap-2 shrink-0">
                     {currentUser.role === 'ADMIN' &&
-                      /FIRESTORE_CHUNK_CORRUPT|deletedServiceNames|Customer Tombstones|FIRESTORE_CHUNK_MISSING/i.test(
+                      /deletedServiceNames|deletedCategoryCodes|deletedSubcategoryCodes|deletedApplicationNos|Customer Tombstones/i.test(
                         workspaceLoadError
                       ) && (
                         <button
@@ -3368,25 +3368,44 @@ export function MunComputerApp() {
                   className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/40 px-4 py-2.5 text-sm text-amber-900 dark:text-amber-200"
                 >
                   <span>
-                    <strong className="font-semibold">Tombstone Metadata Warning:</strong>{' '}
+                    <strong className="font-semibold">
+                      {tombstoneWarnings.some((w) =>
+                        [
+                          'deletedServiceNames',
+                          'deletedCategoryCodes',
+                          'deletedSubcategoryCodes',
+                          'deletedApplicationNos',
+                        ].includes(w.sectionKey)
+                      )
+                        ? 'Tombstone Metadata Warning:'
+                        : 'Auxiliary Shard Quarantine Warning:'}
+                    </strong>{' '}
                     {tombstoneWarnings
                       .map(
                         (w) =>
                           `${w.sectionKey} quarantined (${w.code}: expected ${w.expectedCount ?? 'unknown'}, reconstructed ${w.recoveredCount})`
                       )
                       .join('; ')}
-                    . Valid customer records synced normally.
+                    . Other workspace sections synced normally; writes to quarantined section(s) are blocked until repaired.
                   </span>
                   <div className="flex items-center gap-2 shrink-0">
-                    {currentUser.role === 'ADMIN' && (
-                      <button
-                        type="button"
-                        onClick={() => setTombstoneRepairModalOpen(true)}
-                        className="rounded border border-amber-400 dark:border-amber-700 bg-white dark:bg-neutral-900 px-2.5 py-1 text-xs font-medium text-amber-800 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/50"
-                      >
-                        Repair / Rebuild Tombstone Chunks
-                      </button>
-                    )}
+                    {currentUser.role === 'ADMIN' &&
+                      tombstoneWarnings.some((w) =>
+                        [
+                          'deletedServiceNames',
+                          'deletedCategoryCodes',
+                          'deletedSubcategoryCodes',
+                          'deletedApplicationNos',
+                        ].includes(w.sectionKey)
+                      ) && (
+                        <button
+                          type="button"
+                          onClick={() => setTombstoneRepairModalOpen(true)}
+                          className="rounded border border-amber-400 dark:border-amber-700 bg-white dark:bg-neutral-900 px-2.5 py-1 text-xs font-medium text-amber-800 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/50"
+                        >
+                          Repair / Rebuild Tombstone Chunks
+                        </button>
+                      )}
                     <button
                       type="button"
                       onClick={() => setTombstoneWarnings([])}

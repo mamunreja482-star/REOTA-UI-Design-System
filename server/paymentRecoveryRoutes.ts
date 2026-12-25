@@ -37,7 +37,10 @@ import type { ErpStore } from './erpStore.js';
 import type { ErpApplication, ErpPaymentRecord } from './erpTypes.js';
 import { isFast2SmsConfigured, sendFast2SmsTemplateMessage } from './fast2smsService.js';
 import { FirestorePersistenceError } from './firebaseAdminDb.js';
-import { commitRecordRevisionsAtomic } from './firestoreRepo.js';
+import {
+  commitRecordRevisionsAtomic,
+  isErpAuxSectionQuarantined,
+} from './firestoreRepo.js';
 import { stripUndefinedForFirestore } from './referenceFirestoreAdapter.js';
 import type { SecurityStore } from './securityStore.js';
 import type { ServerUser } from './types.js';
@@ -1924,11 +1927,23 @@ export function registerPaymentRecoveryRoutes(
       ],
     });
 
-    return ok(res, {
-      promise: promiseRec,
-      followUp: fu,
-      row: buildRowForApp(application, todayKolkata),
-    }, isReschedule ? 'Promise date rescheduled; previous date preserved.' : 'Promise date saved.');
+    const reminderPersistencePaused =
+      touchedReminders.length > 0 &&
+      isErpAuxSectionQuarantined(req.app?.locals?.storeBundle, 'reminderEvents');
+    return ok(
+      res,
+      {
+        promise: promiseRec,
+        followUp: fu,
+        row: buildRowForApp(application, todayKolkata),
+        ...(reminderPersistencePaused ? { reminderPersistencePaused: true } : {}),
+      },
+      reminderPersistencePaused
+        ? 'Promise date saved, but reminder creation/update was paused because reminderEvents is quarantined.'
+        : isReschedule
+          ? 'Promise date rescheduled; previous date preserved.'
+          : 'Promise date saved.'
+    );
   });
 
   // =========================================================================
@@ -2317,6 +2332,14 @@ export function registerPaymentRecoveryRoutes(
     if (actor.role !== 'ADMIN' && actor.role !== 'MANAGER') {
       return fail(res, 'Forbidden: running reminder sweeps requires ADMIN or MANAGER role.', 403);
     }
+    if (isErpAuxSectionQuarantined(req.app?.locals?.storeBundle, 'reminderEvents')) {
+      return fail(
+        res,
+        'Reminder section (reminderEvents) is currently quarantined due to a Firestore chunk count mismatch. Reminder sweep and SMS sending are paused so no reminders are lost or duplicated.',
+        409,
+        'SECTION_QUARANTINED'
+      );
+    }
     const prevAuditLen = erp.paymentAuditLogs.length;
     const result = await runReminderSweep({
       actorUserId: actor.userId,
@@ -2357,6 +2380,14 @@ export function registerPaymentRecoveryRoutes(
     const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
     if (!timingSafeSecretEqual(token, cronSecret)) {
       return fail(res, 'Unauthorized cron invocation.', 401);
+    }
+    if (isErpAuxSectionQuarantined(req.app?.locals?.storeBundle, 'reminderEvents')) {
+      return fail(
+        res,
+        'Reminder section (reminderEvents) is currently quarantined due to a Firestore chunk count mismatch. Scheduled reminder cron is paused so no reminders are lost or duplicated.',
+        409,
+        'SECTION_QUARANTINED'
+      );
     }
     const prevAuditLen = erp.paymentAuditLogs.length;
     const result = await runReminderSweep({
