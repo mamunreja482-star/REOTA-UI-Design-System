@@ -542,6 +542,34 @@ function resolveSystemRouteFromLocation(): SystemRouteMatch | null {
     if (pathname === '/settings/audit-logs' || pathname === '/settings/security') {
       return { page: 'security-logs', submenuKey: 'rewards' };
     }
+    if (
+      pathname === '/services' ||
+      pathname.startsWith('/services/') ||
+      pathname === '/operations/services' ||
+      pathname.startsWith('/operations/services/') ||
+      pageParam === 'services'
+    ) {
+      const pathTail = pathname.split('/').filter(Boolean).pop() || '';
+      const rawTab =
+        requestedSub || (pathTail !== 'services' && pathTail !== 'operations' ? pathTail : '');
+      const normalizedServiceTab =
+        rawTab === 'form' || rawTab === 'form-builder' || rawTab === 'forms'
+          ? 'form'
+          : rawTab === 'docs' || rawTab === 'documents' || rawTab === 'required-documents'
+            ? 'docs'
+            : rawTab === 'sla' || rawTab === 'sla-timeline'
+              ? 'sla'
+              : rawTab === 'automation' || rawTab === 'automation-rules'
+                ? 'automation'
+                : rawTab === 'pricing' || rawTab === 'pricing-rates' || rawTab === 'rates'
+                  ? 'pricing'
+                  : undefined;
+      return {
+        page: 'services',
+        submenuKey: normalizedServiceTab,
+      };
+    }
+
     if (pathname === '/settings') {
       const settingsTab = (params.get('tab') || '').trim().toLowerCase();
       return {

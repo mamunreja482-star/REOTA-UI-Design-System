@@ -3,17 +3,14 @@ import {
   ArrowDown,
   ArrowUp,
   Check,
-  CreditCard,
   Database,
   Edit3,
   FileText,
-  Filter,
   FolderTree,
   History,
   Layers,
   Plus,
   Power,
-  Search,
   Settings2,
   Trash2,
   Zap,
@@ -42,8 +39,13 @@ import { resolveFieldColSpan } from '../../../shared/farmerFormHelpers';
 import { erpApi, ErpTombstonesPayload } from '../../services/erpApi';
 import { PvcPrintingPage } from '../csc/PvcPrintingPage';
 import { Button } from '../../components/Button';
+import { ConfirmDialog } from '../../components/ConfirmDialog';
 import { Modal } from '../../components/Modal';
 import { MobileNumberInput } from '../../components/MobileNumberInput';
+import {
+  ServicesBrowserTabKey,
+  ServicesCategoryBrowser,
+} from '../../components/services/ServicesCategoryBrowser';
 import { formatCurrency } from '../../services/apiClient';
 import { extractFriendlyErrorMessage } from '../../services/firebase';
 import { saveNewCustomerToFirestore } from '../../services/customerFirestore';
@@ -442,7 +444,7 @@ export const ServicesCatalogPage: React.FC<ServicesCatalogPageProps> = ({
     categoryRedirectMap,
   ]);
 
-  // Filtering & Pagination state
+  // Filtering & accordion view state
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategoryFilter, setSelectedCategoryFilter] = useState<string>('ALL');
   const [selectedSubcategoryFilter, setSelectedSubcategoryFilter] = useState<string>('ALL');
@@ -450,8 +452,9 @@ export const ServicesCatalogPage: React.FC<ServicesCatalogPageProps> = ({
   const [statusFilter, setStatusFilter] = useState<
     'ALL' | 'Active' | 'Inactive' | 'Temporarily Suspended' | 'Archived'
   >('ALL');
-  const [currentPage, setCurrentPage] = useState(1);
-  const pageSize = 15;
+  const [categoryNavExpanded, setCategoryNavExpanded] = useState(false);
+  const [serviceExpanded, setServiceExpanded] = useState(false);
+  const [editorOpen, setEditorOpen] = useState(false);
 
   // Selected Service for Configuration & Builder
   const [selectedServiceId, setSelectedServiceId] = useState<string | null>(null);
@@ -653,6 +656,20 @@ export const ServicesCatalogPage: React.FC<ServicesCatalogPageProps> = ({
   } | null>(null);
   const [deletingTaxon, setDeletingTaxon] = useState(false);
 
+  // Unsaved-changes tracking across all five Services menu editors
+  const [savedSnapshots, setSavedSnapshots] = useState<{
+    serviceId: string;
+    form: string;
+    docs: string;
+    sla: string;
+    automation: string;
+    pricing: string;
+  } | null>(null);
+  const [pendingSwitchService, setPendingSwitchService] = useState<{
+    service: ErpServiceItem;
+    option?: ServicesBrowserTabKey;
+  } | null>(null);
+
   const populateDetailBuffers = useCallback((svc: ErpServiceItem) => {
     const activeVer =
       svc.formVersions.find((v) => v.versionNo === svc.currentFormVersion) ??
@@ -712,6 +729,63 @@ export const ServicesCatalogPage: React.FC<ServicesCatalogPageProps> = ({
     setEditSlaBreachHours(svc.sla?.breachThresholdHours ?? 72);
     setEditSlaEscWarning(svc.sla?.escalateToManagerAtWarning !== false);
     setEditSlaEscBreach(svc.sla?.escalateToAdminAtBreach !== false);
+
+    const nextFields = activeVer ? activeVer.fields.map((f) => ({ ...f })) : [];
+    const nextDocs = Array.isArray(svc.requiredDocuments)
+      ? svc.requiredDocuments.map((d) => ({
+          ...d,
+          allowedFormats: Array.isArray(d.allowedFormats)
+            ? [...d.allowedFormats]
+            : ['PDF', 'JPG', 'JPEG', 'PNG'],
+        }))
+      : [];
+    const nextRules = Array.isArray(svc.automationRules)
+      ? svc.automationRules.map((r) => ({ ...r }))
+      : [];
+    const nextDailyLimit =
+      svc.dailyBookingLimit !== null &&
+      svc.dailyBookingLimit !== undefined &&
+      Number(svc.dailyBookingLimit) > 0
+        ? Number(svc.dailyBookingLimit)
+        : '';
+    setSavedSnapshots({
+      serviceId: svc.serviceId,
+      form: JSON.stringify(nextFields),
+      docs: JSON.stringify(nextDocs),
+      sla: JSON.stringify({
+        mode: svc.sla?.processingMode || 'FIXED',
+        expected: svc.sla?.expectedDays ?? 3,
+        min: svc.sla?.minDays ?? 1,
+        max: svc.sla?.maxDays ?? 5,
+        dayType: svc.sla?.dayType || 'WORKING',
+        excludeHolidays: svc.sla?.excludeHolidays !== false,
+        startEvent: svc.sla?.startEvent || 'ON_SUBMIT',
+        pauseStatuses:
+          Array.isArray(svc.sla?.pauseOnStatuses) && svc.sla.pauseOnStatuses.length > 0
+            ? [...svc.sla.pauseOnStatuses]
+            : ['Pending Customer', 'Pending Office', 'On Hold'],
+        warningPct: svc.sla?.warningThresholdPct ?? 75,
+        breachHours: svc.sla?.breachThresholdHours ?? 72,
+        escWarning: svc.sla?.escalateToManagerAtWarning !== false,
+        escBreach: svc.sla?.escalateToAdminAtBreach !== false,
+      }),
+      automation: JSON.stringify(nextRules),
+      pricing: JSON.stringify({
+        name: svc.name,
+        categoryId: svc.categoryId,
+        subcategoryId: svc.subcategoryId ?? '',
+        description: svc.description || '',
+        instructions: svc.serviceInstructions || svc.termsAndConditions || '',
+        serviceCharge: svc.serviceCharge ?? svc.customerCharge ?? 0,
+        govtFee: svc.govtFee ?? 0,
+        additionalCharges: svc.additionalCharges ?? 0,
+        serviceCost: svc.serviceCost ?? 0,
+        status: svc.status,
+        availability: svc.availability,
+        isDailyLimitEnabled: Boolean(svc.isDailyLimitEnabled),
+        dailyBookingLimit: nextDailyLimit,
+      }),
+    });
   }, []);
 
   const lastBufferedServiceIdRef = useRef<string>('');
@@ -741,9 +815,144 @@ export const ServicesCatalogPage: React.FC<ServicesCatalogPageProps> = ({
         populateDetailBuffers(svc);
       } else {
         lastBufferedServiceIdRef.current = '';
+        setSavedSnapshots(null);
       }
     },
     [populateDetailBuffers]
+  );
+
+  const dirtyTabs = useMemo<Record<ServicesBrowserTabKey, boolean>>(() => {
+    if (!selectedService || !savedSnapshots || savedSnapshots.serviceId !== selectedService.serviceId) {
+      return { form: false, docs: false, sla: false, automation: false, pricing: false };
+    }
+    const currentSla = JSON.stringify({
+      mode: editSlaMode,
+      expected: editSlaExpected,
+      min: editSlaMin,
+      max: editSlaMax,
+      dayType: editSlaDayType,
+      excludeHolidays: editSlaExcludeHolidays,
+      startEvent: editSlaStartEvent,
+      pauseStatuses: editSlaPauseStatuses,
+      warningPct: editSlaWarningPct,
+      breachHours: editSlaBreachHours,
+      escWarning: editSlaEscWarning,
+      escBreach: editSlaEscBreach,
+    });
+    const currentPricing = JSON.stringify({
+      name: editName,
+      categoryId: editCategoryId,
+      subcategoryId: editSubcategoryId,
+      description: editDescription,
+      instructions: editInstructions,
+      serviceCharge: editServiceCharge,
+      govtFee: editGovtFee,
+      additionalCharges: editAdditionalCharges,
+      serviceCost: editCost,
+      status: editStatus,
+      availability: editAvailability,
+      isDailyLimitEnabled: editIsDailyLimitEnabled,
+      dailyBookingLimit: editDailyBookingLimit,
+    });
+    return {
+      form: JSON.stringify(draftFields) !== savedSnapshots.form,
+      docs: JSON.stringify(draftDocs) !== savedSnapshots.docs,
+      sla: currentSla !== savedSnapshots.sla,
+      automation: JSON.stringify(draftRules) !== savedSnapshots.automation,
+      pricing: currentPricing !== savedSnapshots.pricing,
+    };
+  }, [
+    selectedService,
+    savedSnapshots,
+    draftFields,
+    draftDocs,
+    draftRules,
+    editSlaMode,
+    editSlaExpected,
+    editSlaMin,
+    editSlaMax,
+    editSlaDayType,
+    editSlaExcludeHolidays,
+    editSlaStartEvent,
+    editSlaPauseStatuses,
+    editSlaWarningPct,
+    editSlaBreachHours,
+    editSlaEscWarning,
+    editSlaEscBreach,
+    editName,
+    editCategoryId,
+    editSubcategoryId,
+    editDescription,
+    editInstructions,
+    editServiceCharge,
+    editGovtFee,
+    editAdditionalCharges,
+    editCost,
+    editStatus,
+    editAvailability,
+    editIsDailyLimitEnabled,
+    editDailyBookingLimit,
+  ]);
+
+  const hasUnsavedChanges = useMemo(
+    () => Object.values(dirtyTabs).some(Boolean),
+    [dirtyTabs]
+  );
+
+  useEffect(() => {
+    if (!hasUnsavedChanges) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [hasUnsavedChanges]);
+
+  const handleToggleService = useCallback(
+    (svc: ErpServiceItem) => {
+      if (selectedService?.serviceId === svc.serviceId) {
+        if (!selectedServiceId) {
+          selectService(svc);
+          setServiceExpanded(true);
+        } else {
+          setServiceExpanded((prev) => !prev);
+        }
+        return;
+      }
+      if (hasUnsavedChanges) {
+        setPendingSwitchService({ service: svc });
+        return;
+      }
+      selectService(svc);
+      setServiceExpanded(true);
+    },
+    [selectedService, selectedServiceId, hasUnsavedChanges, selectService]
+  );
+
+  const handleOpenServiceOption = useCallback(
+    (svc: ErpServiceItem, option: ServicesBrowserTabKey) => {
+      if (selectedService?.serviceId === svc.serviceId) {
+        if (!selectedServiceId) {
+          selectService(svc);
+        }
+        setServiceExpanded(true);
+        setActiveSubTab(option);
+        onSubTabChange?.(option);
+        setEditorOpen(true);
+        return;
+      }
+      if (hasUnsavedChanges) {
+        setPendingSwitchService({ service: svc, option });
+        return;
+      }
+      selectService(svc);
+      setServiceExpanded(true);
+      setActiveSubTab(option);
+      onSubTabChange?.(option);
+      setEditorOpen(true);
+    },
+    [selectedService, selectedServiceId, hasUnsavedChanges, selectService, onSubTabChange]
   );
 
   // Realtime catalog subscription when server session is active
@@ -1883,11 +2092,6 @@ export const ServicesCatalogPage: React.FC<ServicesCatalogPageProps> = ({
   };
 
   // ======================== COMPUTED FILTERS & COUNTS ========================
-  const activeFilterSubcategories = useMemo(() => {
-    if (selectedCategoryFilter === 'ALL') return [];
-    return subcategories.filter((sc) => String(sc.categoryId) === String(selectedCategoryFilter));
-  }, [subcategories, selectedCategoryFilter]);
-
   const createFormSubcategories = useMemo(
     () => subcategories.filter((sc) => Number(sc.categoryId) === Number(srvForm.categoryId)),
     [subcategories, srvForm.categoryId]
@@ -1915,54 +2119,6 @@ export const ServicesCatalogPage: React.FC<ServicesCatalogPageProps> = ({
     }
     return counts;
   }, [services]);
-
-  const filteredServices = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return services.filter((s) => {
-      if (
-        selectedCategoryFilter !== 'ALL' &&
-        String(s.categoryId) !== String(selectedCategoryFilter)
-      ) {
-        return false;
-      }
-      if (
-        selectedSubcategoryFilter !== 'ALL' &&
-        String(s.subcategoryId ?? '') !== String(selectedSubcategoryFilter)
-      ) {
-        return false;
-      }
-      if (statusFilter !== 'ALL' && s.status !== statusFilter) return false;
-      if (rateFilter === 'CONFIGURED' && (s.totalCustomerCharge ?? s.customerCharge) <= 0)
-        return false;
-      if (rateFilter === 'BLANK' && (s.totalCustomerCharge ?? s.customerCharge) > 0)
-        return false;
-      if (q) {
-        const match =
-          (s.serialNumber || '').toLowerCase().includes(q) ||
-          s.serviceId.toLowerCase().includes(q) ||
-          s.serviceCode.toLowerCase().includes(q) ||
-          s.name.toLowerCase().includes(q) ||
-          s.categoryName.toLowerCase().includes(q) ||
-          (s.subcategoryName || '').toLowerCase().includes(q);
-        if (!match) return false;
-      }
-      return true;
-    });
-  }, [
-    services,
-    selectedCategoryFilter,
-    selectedSubcategoryFilter,
-    statusFilter,
-    rateFilter,
-    searchQuery,
-  ]);
-
-  const totalPages = Math.max(1, Math.ceil(filteredServices.length / pageSize));
-  const safePage = Math.min(currentPage, totalPages);
-  const paginatedServices = filteredServices.slice(
-    (safePage - 1) * pageSize,
-    safePage * pageSize
-  );
 
   // ======================== APPLY SERVICE WORKFLOW ========================
   const handleOpenApplyWorkflow = (svc: ErpServiceItem) => {
@@ -2254,420 +2410,91 @@ export const ServicesCatalogPage: React.FC<ServicesCatalogPageProps> = ({
         </div>
       )}
 
-      {/* Category & Subcategory Navigation Bar */}
-      <div className="bg-white dark:bg-[#0B132B]/90 border border-slate-200 dark:border-slate-800 rounded-lg p-3 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-xs font-semibold text-neutral-700 dark:text-neutral-300">
-            Category Navigation ({categories.length} Categories)
-          </span>
-          <div className="flex items-center gap-2 text-xs text-neutral-500">
-            {selectedCategoryObj && canManageServices && (
-              <span className="inline-flex items-center gap-1 bg-neutral-100 dark:bg-neutral-800 px-2 py-0.5 rounded">
-                <span className="font-mono text-[11px]">{selectedCategoryObj.code}</span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEditingCat(selectedCategoryObj);
-                    setCatError(null);
-                    setCatForm({
-                      name: selectedCategoryObj.name,
-                      description: selectedCategoryObj.description,
-                    });
-                    setNewCatOpen(true);
-                  }}
-                  className="p-0.5 text-neutral-600 hover:text-[#0B132B] dark:text-neutral-300 dark:hover:text-white cursor-pointer"
-                  title={`Edit category ${selectedCategoryObj.name}`}
-                >
-                  <Edit3 className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setDeleteTaxonTarget({
-                      type: 'category',
-                      id: selectedCategoryObj.id,
-                      code: selectedCategoryObj.code,
-                      name: selectedCategoryObj.name,
-                    })
-                  }
-                  className="p-0.5 text-neutral-500 hover:text-[#E61C24] dark:hover:text-red-400 cursor-pointer"
-                  title={`Delete category ${selectedCategoryObj.name}`}
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
-              </span>
-            )}
-            <span>
-              Showing {filteredServices.length} of {services.length} Service(s)
-            </span>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1.5 text-xs">
-          <button
-            type="button"
-            onClick={() => {
-              setPvcWorkspaceOpen(false);
-              setSelectedCategoryFilter('ALL');
-              setSelectedSubcategoryFilter('ALL');
-              setCurrentPage(1);
-            }}
-            className={`px-3 py-1.5 rounded-md font-medium transition-colors cursor-pointer ${
-              !pvcWorkspaceOpen && selectedCategoryFilter === 'ALL'
-                ? 'bg-[#0B132B] text-white dark:bg-[#0D2A6C] dark:text-white'
-                : 'bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 hover:bg-neutral-200'
-            }`}
-          >
-            All Categories ({services.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setPvcWorkspaceOpen(true);
-              setSelectedCategoryFilter('ALL');
-              setSelectedSubcategoryFilter('ALL');
-            }}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md font-semibold transition-colors cursor-pointer border ${
-              pvcWorkspaceOpen
-                ? 'bg-[#0D2A6C] text-white border-[#0D2A6C] dark:bg-blue-500 dark:text-white dark:border-blue-500'
-                : 'bg-[#0D2A6C]/5 dark:bg-blue-950/40 text-[#0D2A6C] dark:text-blue-300 border-[#0D2A6C]/25 dark:border-[#0D2A6C] hover:bg-[#0D2A6C]/10 dark:hover:bg-[#0D2A6C]/50'
-            }`}
-          >
-            <CreditCard className="h-3.5 w-3.5" />
-            <span>PVC Card Printing</span>
-            <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-black/10 dark:bg-white/15">
-              Desk &amp; 8 Reports
-            </span>
-          </button>
-          {categories.map((cat) => {
-            const count = categoryCountMap.get(cat.id) || 0;
-            const isSelected = !pvcWorkspaceOpen && String(selectedCategoryFilter) === String(cat.id);
-            return (
-              <button
-                key={cat.id}
-                type="button"
-                onClick={() => {
-                  setPvcWorkspaceOpen(false);
-                  setSelectedCategoryFilter(String(cat.id));
-                  setSelectedSubcategoryFilter('ALL');
-                  setCurrentPage(1);
-                }}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md font-medium transition-colors cursor-pointer ${
-                  isSelected
-                    ? 'bg-[#0B132B] text-white dark:bg-[#0D2A6C] dark:text-white'
-                    : 'bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 hover:bg-neutral-200'
-                }`}
-              >
-                <span>{cat.name}</span>
-                <span className="text-[10px] opacity-75 font-mono">({count})</span>
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Subcategory Filter Row when a Category is selected */}
-        {activeFilterSubcategories.length > 0 && (
-          <div className="pt-2 border-t border-neutral-100 dark:border-slate-800">
-            <div className="flex items-center justify-between mb-1.5">
-              <div className="text-[11px] font-medium text-neutral-500">
-                Subcategories ({activeFilterSubcategories.length})
-              </div>
-              {selectedSubcategoryObj && canManageServices && (
-                <span className="inline-flex items-center gap-1 bg-neutral-100 dark:bg-neutral-800 px-2 py-0.5 rounded text-xs">
-                  <span className="font-mono text-[11px]">{selectedSubcategoryObj.code}</span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditingSub(selectedSubcategoryObj);
-                      setSubError(null);
-                      setSubForm({
-                        categoryId: selectedSubcategoryObj.categoryId,
-                        name: selectedSubcategoryObj.name,
-                        description: selectedSubcategoryObj.description,
-                      });
-                      setNewSubOpen(true);
-                    }}
-                    className="p-0.5 text-neutral-600 hover:text-[#0B132B] dark:text-neutral-300 dark:hover:text-white cursor-pointer"
-                    title={`Edit subcategory ${selectedSubcategoryObj.name}`}
-                  >
-                    <Edit3 className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setDeleteTaxonTarget({
-                        type: 'subcategory',
-                        id: selectedSubcategoryObj.id,
-                        code: selectedSubcategoryObj.code,
-                        name: selectedSubcategoryObj.name,
-                      })
-                    }
-                    className="p-0.5 text-neutral-500 hover:text-[#E61C24] dark:hover:text-red-400 cursor-pointer"
-                    title={`Delete subcategory ${selectedSubcategoryObj.name}`}
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                </span>
-              )}
-            </div>
-            <div className="flex flex-wrap items-center gap-1.5 text-xs">
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectedSubcategoryFilter('ALL');
-                  setCurrentPage(1);
-                }}
-                className={`px-2.5 py-1 rounded-md font-medium transition-colors cursor-pointer ${
-                  selectedSubcategoryFilter === 'ALL'
-                    ? 'bg-neutral-800 text-white dark:bg-neutral-200 dark:text-[#0B132B]'
-                    : 'bg-neutral-100 dark:bg-neutral-800/70 text-neutral-600 dark:text-neutral-300 hover:bg-neutral-200'
-                }`}
-              >
-                All Subcategories
-              </button>
-              {activeFilterSubcategories.map((sub) => {
-                const subCount = subcategoryCountMap.get(sub.id) || 0;
-                const isSubSel = String(selectedSubcategoryFilter) === String(sub.id);
-                return (
-                  <button
-                    key={sub.id}
-                    type="button"
-                    onClick={() => {
-                      setSelectedSubcategoryFilter(String(sub.id));
-                      setCurrentPage(1);
-                    }}
-                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md font-medium transition-colors cursor-pointer ${
-                      isSubSel
-                        ? 'bg-neutral-800 text-white dark:bg-neutral-200 dark:text-[#0B132B]'
-                        : 'bg-neutral-100 dark:bg-neutral-800/70 text-neutral-600 dark:text-neutral-300 hover:bg-neutral-200'
-                    }`}
-                  >
-                    <span>{sub.name}</span>
-                    <span className="text-[10px] opacity-75 font-mono">({subCount})</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        )}
-      </div>
-
-      {pvcWorkspaceOpen ? (
-        <div className="bg-white dark:bg-[#0B132B]/90 border border-slate-200 dark:border-slate-800 rounded-lg p-4">
+      {/* Collapsible vertical Category Navigation, inline 5-option service picker & focused editor */}
+      <ServicesCategoryBrowser
+        activeOption={activeSubTab}
+        editorOpen={editorOpen}
+        onBackToList={() => setEditorOpen(false)}
+        onOpenOption={handleOpenServiceOption}
+        dirtyTabs={dirtyTabs}
+        loading={loading}
+        canManageServices={canManageServices}
+        canSyncCatalog={canSyncCatalog}
+        syncingCatalog={syncingCatalog}
+        hasTombstones={tombstones.hasAny}
+        onSyncCatalog={() => void handleSyncCatalog675(tombstones.hasAny)}
+        searchQuery={searchQuery}
+        onSearchQueryChange={setSearchQuery}
+        statusFilter={statusFilter}
+        onStatusFilterChange={setStatusFilter}
+        rateFilter={rateFilter}
+        onRateFilterChange={setRateFilter}
+        categoryNavExpanded={categoryNavExpanded}
+        onToggleCategoryNav={() => setCategoryNavExpanded((prev) => !prev)}
+        categories={categories}
+        categoryCountMap={categoryCountMap}
+        selectedCategoryFilter={selectedCategoryFilter}
+        selectedCategoryObj={selectedCategoryObj}
+        onSelectCategory={(catId) => {
+          setPvcWorkspaceOpen(false);
+          setSelectedCategoryFilter((prev) => (prev === catId ? 'ALL' : catId));
+          setSelectedSubcategoryFilter('ALL');
+        }}
+        pvcWorkspaceOpen={pvcWorkspaceOpen}
+        onSelectPvc={() => {
+          setPvcWorkspaceOpen((prev) => !prev);
+          setSelectedCategoryFilter('ALL');
+          setSelectedSubcategoryFilter('ALL');
+        }}
+        pvcWorkspaceContent={
           <PvcPrintingPage embedded currentUser={currentUser} onShowToast={onShowToast} />
-        </div>
-      ) : (
-        <>
-      {/* Search & Filters Bar */}
-      <div className="flex flex-col md:flex-row items-center justify-between gap-3 bg-white dark:bg-[#0B132B]/90 border border-slate-200 dark:border-slate-800 rounded-lg p-3">
-        <div className="relative w-full md:w-96">
-          <Search className="absolute left-3 top-2.5 h-4 w-4 text-neutral-400" />
-          <input
-            value={searchQuery}
-            onChange={(e) => {
-              setSearchQuery(e.target.value);
-              setCurrentPage(1);
-            }}
-            placeholder="Search S.No, service name, MC2627SRV code, MCS ID, category..."
-            className="w-full h-9 pl-9 pr-3 text-xs bg-[#F4F6FA] dark:bg-[#070D1F] border border-slate-200 dark:border-slate-800 rounded-md focus:outline-none focus:ring-1 focus:ring-neutral-950"
-          />
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2 w-full md:w-auto">
-          <div className="flex items-center gap-1.5 text-xs text-neutral-500">
-            <Filter className="h-3.5 w-3.5" />
-            <span>Filters:</span>
-          </div>
-          <select
-            value={statusFilter}
-            onChange={(e) => {
-              setStatusFilter(e.target.value as typeof statusFilter);
-              setCurrentPage(1);
-            }}
-            className="h-9 px-3 text-xs bg-[#F4F6FA] dark:bg-[#070D1F] border border-slate-200 dark:border-slate-800 rounded-md"
-          >
-            <option value="ALL">All Statuses</option>
-            <option value="Active">Active Only</option>
-            <option value="Inactive">Inactive Only</option>
-            <option value="Temporarily Suspended">Temporarily Suspended</option>
-            <option value="Archived">Archived Only</option>
-          </select>
-          <select
-            value={rateFilter}
-            onChange={(e) => {
-              setRateFilter(e.target.value as 'ALL' | 'CONFIGURED' | 'BLANK');
-              setCurrentPage(1);
-            }}
-            className="h-9 px-3 text-xs bg-[#F4F6FA] dark:bg-[#070D1F] border border-slate-200 dark:border-slate-800 rounded-md"
-          >
-            <option value="ALL">All Rates</option>
-            <option value="CONFIGURED">Configured (Charge &gt; 0)</option>
-            <option value="BLANK">Blank / Unconfigured (₹0)</option>
-          </select>
-        </div>
-      </div>
-
-      {/* Main Grid: Service List (Left) & Configuration / Form Builder (Right) */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Service List (5 Cols) */}
-        <div className="lg:col-span-5 bg-white dark:bg-[#0B132B]/90 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
-          <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-            <span className="text-xs font-semibold text-neutral-700 dark:text-neutral-300">
-              Services Catalog ({filteredServices.length})
-            </span>
-            <span className="text-[11px] font-mono text-neutral-500">
-              Page {safePage} of {totalPages}
-            </span>
-          </div>
-
-          <div className="divide-y divide-neutral-100 dark:divide-neutral-800 max-h-[680px] overflow-y-auto">
-            {loading ? (
-              <div className="p-6 text-xs text-neutral-500 text-center">
-                Loading central services catalog...
-              </div>
-            ) : paginatedServices.length === 0 ? (
-              <div className="p-6 text-xs text-neutral-500 text-center space-y-3">
-                <p>No services found matching filters.</p>
-                {services.length === 0 && canSyncCatalog && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="primary"
-                    loading={syncingCatalog}
-                    onClick={() => void handleSyncCatalog675(tombstones.hasAny)}
-                    icon={<Database className="h-3.5 w-3.5" />}
-                  >
-                    {tombstones.hasAny ? 'Restore Deleted & Seed Catalog' : 'Sync / Seed Master Services'}
-                  </Button>
-                )}
-              </div>
-            ) : (
-              paginatedServices.map((svc) => {
-                const isSelected = selectedService?.serviceId === svc.serviceId;
-                const totalFee = svc.totalCustomerCharge ?? svc.customerCharge ?? 0;
-                return (
-                  <div
-                    key={svc.serviceId}
-                    onClick={() => selectService(svc)}
-                    className={`p-4 cursor-pointer transition-colors ${
-                      isSelected
-                        ? 'bg-[#F4F6FA] dark:bg-neutral-800/60 border-l-2 border-[#0B132B] dark:border-white'
-                        : 'hover:bg-[#F4F6FA]/70 dark:hover:bg-neutral-800/30'
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-neutral-500">
-                          <span className="px-1.5 py-0.5 rounded bg-neutral-100 dark:bg-neutral-800 text-neutral-800 dark:text-neutral-200 font-semibold">
-                            #{svc.serialNumber || String(svc.displayOrder ?? svc.id).padStart(3, '0')}
-                          </span>
-                          <span className="truncate">
-                            {svc.serviceCode} · {svc.categoryName}
-                            {svc.subcategoryName ? ` › ${svc.subcategoryName}` : ''}
-                          </span>
-                        </div>
-                        <div className="font-semibold text-sm text-[#0B132B] dark:text-white mt-1">
-                          {svc.name}
-                        </div>
-                      </div>
-                      <div className="text-right shrink-0 flex items-center gap-1.5">
-                        <div>
-                          <div className="font-mono text-xs font-semibold text-[#0B132B] dark:text-white">
-                            {formatCurrency(totalFee)}
-                          </div>
-                          <div className="font-mono text-[10px] text-emerald-700 dark:text-emerald-400">
-                            Prof: {formatCurrency(svc.profitAmount)}
-                          </div>
-                        </div>
-                        {canManageServices && (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              promptDeleteService(svc);
-                            }}
-                            className="p-1.5 text-neutral-400 hover:text-[#E61C24] dark:hover:text-red-400 rounded transition-colors cursor-pointer"
-                            title={`Delete service ${svc.serviceCode || svc.serviceId}`}
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </button>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-neutral-500">
-                      <span>
-                        <span
-                          className={`inline-block mr-1.5 font-mono px-1.5 py-0.5 rounded text-[10px] ${
-                            svc.status === 'Active'
-                              ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
-                              : 'bg-neutral-200 text-neutral-700 dark:bg-neutral-800 dark:text-neutral-300'
-                          }`}
-                        >
-                          {svc.status}
-                        </span>
-                        {svc.isDailyLimitEnabled &&
-                        svc.dailyBookingLimit !== null &&
-                        svc.dailyBookingLimit !== undefined &&
-                        Number(svc.dailyBookingLimit) > 0 ? (
-                          <span className="inline-block mr-1.5 font-mono px-1.5 py-0.5 rounded text-[10px] bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-300 border border-amber-300/60 dark:border-amber-800">
-                            Limit: {Math.floor(Number(svc.dailyBookingLimit))}/day
-                          </span>
-                        ) : (
-                          <span className="inline-block mr-1.5 font-mono px-1.5 py-0.5 rounded text-[10px] bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
-                            Unlimited
-                          </span>
-                        )}
-                        Form v{svc.currentFormVersion} · {svc.requiredDocuments.length} docs · SLA{' '}
-                        {svc.sla?.expectedDays ?? 3}d
-                      </span>
-                      {svc.status === 'Active' && svc.availability === 'Available' && (
-                        <Button
-                          size="sm"
-                          variant="primary"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleOpenApplyWorkflow(svc);
-                          }}
-                        >
-                          Apply Service
-                        </Button>
-                      )}
-                    </div>
-                  </div>
-                );
-              })
-            )}
-          </div>
-
-          {/* Pagination Footer */}
-          {totalPages > 1 && (
-            <div className="px-4 py-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs">
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={safePage === 1}
-                onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-              >
-                Previous
-              </Button>
-              <span className="font-mono text-neutral-500">
-                {safePage} / {totalPages}
-              </span>
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={safePage === totalPages}
-                onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-              >
-                Next
-              </Button>
-            </div>
-          )}
-        </div>
-
-        {/* Selected Service Configuration & Form Builder (7 Cols) */}
-        <div className="lg:col-span-7 bg-white dark:bg-[#0B132B]/90 border border-slate-200 dark:border-slate-800 rounded-lg p-5 space-y-4">
+        }
+        subcategories={subcategories}
+        subcategoryCountMap={subcategoryCountMap}
+        selectedSubcategoryFilter={selectedSubcategoryFilter}
+        selectedSubcategoryObj={selectedSubcategoryObj}
+        onSelectSubcategory={setSelectedSubcategoryFilter}
+        onEditCategory={(cat) => {
+          setEditingCat(cat);
+          setCatError(null);
+          setCatForm({ name: cat.name, description: cat.description });
+          setNewCatOpen(true);
+        }}
+        onDeleteCategory={(cat) =>
+          setDeleteTaxonTarget({
+            type: 'category',
+            id: cat.id,
+            code: cat.code,
+            name: cat.name,
+          })
+        }
+        onEditSubcategory={(sub) => {
+          setEditingSub(sub);
+          setSubError(null);
+          setSubForm({
+            categoryId: sub.categoryId,
+            name: sub.name,
+            description: sub.description,
+          });
+          setNewSubOpen(true);
+        }}
+        onDeleteSubcategory={(sub) =>
+          setDeleteTaxonTarget({
+            type: 'subcategory',
+            id: sub.id,
+            code: sub.code,
+            name: sub.name,
+          })
+        }
+        allServices={services}
+        selectedServiceId={selectedService?.serviceId ?? null}
+        expandedServiceId={
+          serviceExpanded && selectedService ? selectedService.serviceId : null
+        }
+        onToggleService={handleToggleService}
+        onDeleteService={promptDeleteService}
+        onApplyService={handleOpenApplyWorkflow}
+      >
           {!selectedService ? (
             <div className="text-xs text-neutral-500 text-center py-12">
               Select a service from the left catalog to inspect or configure its dynamic form,
@@ -2749,15 +2576,25 @@ export const ServicesCatalogPage: React.FC<ServicesCatalogPageProps> = ({
                 </div>
               )}
 
-              {/* Sub-tabs */}
+              {/* Unsaved changes warning banner */}
+              {hasUnsavedChanges && (
+                <div
+                  role="status"
+                  className="px-3 py-2 text-xs rounded border border-amber-300/80 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200"
+                >
+                  Unsaved changes in this service. Save before switching to another service or leaving this page.
+                </div>
+              )}
+
+              {/* Sub-tabs (keep selected category, service, and draft edits when switching) */}
               <div className="flex flex-wrap gap-1.5 text-xs">
                 {(
                   [
-                    ['form', 'Dynamic Form Builder', FileText],
+                    ['form', 'Form Builder', FileText],
                     ['docs', 'Required Documents', Layers],
-                    ['sla', 'SLA & Processing', Settings2],
+                    ['sla', 'SLA Timeline', Settings2],
                     ['automation', 'Automation Rules', Zap],
-                    ['pricing', 'Details, Pricing & Status', Edit3],
+                    ['pricing', 'Pricing & Rates', Edit3],
                   ] as const
                 ).map(([key, label, IconComp]) => (
                   <button
@@ -2775,6 +2612,12 @@ export const ServicesCatalogPage: React.FC<ServicesCatalogPageProps> = ({
                   >
                     <IconComp className="h-3.5 w-3.5" />
                     <span>{label}</span>
+                    {dirtyTabs[key] && (
+                      <span
+                        title="Unsaved changes"
+                        className="inline-block h-2 w-2 rounded-full bg-amber-500"
+                      />
+                    )}
                   </button>
                 ))}
               </div>
@@ -3910,10 +3753,7 @@ export const ServicesCatalogPage: React.FC<ServicesCatalogPageProps> = ({
               )}
             </>
           )}
-        </div>
-      </div>
-        </>
-      )}
+      </ServicesCategoryBrowser>
 
       {/* Apply Service Workflow Modal */}
       <Modal
@@ -4985,6 +4825,34 @@ export const ServicesCatalogPage: React.FC<ServicesCatalogPageProps> = ({
           </div>
         </div>
       </Modal>
+
+      {/* Unsaved Changes Warning when Switching Service */}
+      <ConfirmDialog
+        isOpen={Boolean(pendingSwitchService)}
+        onClose={() => setPendingSwitchService(null)}
+        onConfirm={() => {
+          const target = pendingSwitchService;
+          setPendingSwitchService(null);
+          if (target) {
+            selectService(target.service);
+            setServiceExpanded(true);
+            if (target.option) {
+              setActiveSubTab(target.option);
+              onSubTabChange?.(target.option);
+              setEditorOpen(true);
+            }
+          }
+        }}
+        title="Unsaved Changes"
+        description={
+          selectedService
+            ? `You have unsaved changes for "${selectedService.name}". Discard those changes and open "${pendingSwitchService?.service.name ?? ''}"?`
+            : 'Discard unsaved changes and switch service?'
+        }
+        confirmLabel="Discard & Switch"
+        cancelLabel="Stay"
+        variant="danger"
+      />
     </div>
   );
 };

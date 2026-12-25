@@ -601,13 +601,6 @@ export const SIDEBAR_SUBMENUS: Partial<Record<PageKey, NavSubItemConfig[]>> = {
       adminOnly: true,
     },
   ],
-  services: [
-    { key: 'form', label: 'Form Builder', action: 'tab', tabValue: 'form', isDefault: true },
-    { key: 'docs', label: 'Required Documents', action: 'tab', tabValue: 'docs' },
-    { key: 'sla', label: 'SLA Timeline', action: 'tab', tabValue: 'sla' },
-    { key: 'automation', label: 'Automation Rules', action: 'tab', tabValue: 'automation' },
-    { key: 'pricing', label: 'Pricing & Rates', action: 'tab', tabValue: 'pricing' },
-  ],
   appointments: [
     { key: 'calendar', label: 'Booking & Calendar', action: 'tab', tabValue: 'calendar', isDefault: true },
     { key: 'queue', label: "Today's Queue & Tokens", action: 'tab', tabValue: 'queue' },
