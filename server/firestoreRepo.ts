@@ -5521,6 +5521,35 @@ export async function commitDomainToFirestore(
     }
   }
 
+  // Whenever the erpWorkflowAux manifest is in changedOps, include all of its non-delete shard
+  // ops (even if hash-unchanged) so validateAuxManifestShardCountsBeforeWrite checks every
+  // non-quarantined section and the transaction commits manifest + shards atomically together.
+  const hasAuxManifestWrite = changedOps.some(
+    (op) =>
+      op.collection === 'masterSettings' && sanitizeKey(op.id) === 'erpWorkflowAux' && !op.delete
+  );
+  if (hasAuxManifestWrite) {
+    const presentAuxShardIds = new Set<string>();
+    for (const op of changedOps) {
+      if (op.collection === 'masterSettingsShards' && !op.delete) {
+        const cleanId = sanitizeKey(op.id);
+        if (cleanId) presentAuxShardIds.add(cleanId);
+      }
+    }
+    for (const op of ops) {
+      if (op.collection !== 'masterSettingsShards' || op.delete) continue;
+      const cleanId = sanitizeKey(op.id);
+      if (!cleanId || !cleanId.startsWith('erpWorkflowAux__') || presentAuxShardIds.has(cleanId)) {
+        continue;
+      }
+      presentAuxShardIds.add(cleanId);
+      changedOps.push({
+        ...op,
+        data: stripUndefinedDeep(op.data ?? {}) as Record<string, unknown>,
+      });
+    }
+  }
+
   // Enforce strict quarantine write-guard: never overwrite manifest ref, shards, or companion docs
   // (e.g. masterSettings/reminderEvent:*) while their section is quarantined.
   const guardResult = applyErpWorkflowAuxQuarantineGuard(

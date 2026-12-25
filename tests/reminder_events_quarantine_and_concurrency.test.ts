@@ -1,13 +1,27 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { Firestore } from 'firebase-admin/firestore';
-import { FirestorePersistenceError } from '../server/firebaseAdminDb.js';
+import { SecurityStore } from '../server/securityStore.js';
+import { Phase03Store } from '../server/phase03Store.js';
+import { ErpStore } from '../server/erpStore.js';
+import { CscStore } from '../server/cscStore.js';
+import { AnnapurnaStore } from '../server/annapurnaStore.js';
+import { FinanceStore } from '../server/finance/financeStore.js';
+import { ReportStore } from '../server/reports/reportStore.js';
+import { Phase08Store } from '../server/phase08/phase08Store.js';
+import { QaStore } from '../server/phase09/qaStore.js';
+import {
+  FirestorePersistenceError,
+  setFirestoreTestAdapter,
+} from '../server/firebaseAdminDb.js';
 import {
   applyErpWorkflowAuxQuarantineGuard,
+  commitDomainToFirestore,
   commitErpWorkflowAuxWithVersionCheck,
   commitRecordRevisionsAtomic,
   getCacheConsistencyState,
   getObservedAuxManifestMeta,
+  hydrateAllStoresFromFirestore,
   isErpAuxSectionQuarantined,
   mergeAuxAndMasterRemindersForHydration,
   pushShardedBundleOps,
@@ -16,6 +30,7 @@ import {
   SELF_HEAL_TOMBSTONE_SECTIONS,
   setQuarantinedShardedSectionsForTest,
   type ShardedSectionQuarantineRecord,
+  type StoreBundle,
 } from '../server/firestoreRepo.js';
 
 function buildAuxFixture(bundle: Record<string, unknown>) {
@@ -711,3 +726,321 @@ test('Direct-write guard: commitRecordRevisionsAtomic blocks reminder-only write
   assert.equal(saved[0].applicationNo, 'APP-1');
   assert.equal(remRecord._rev, undefined);
 });
+
+function createFullMockFirestore() {
+  const cols = new Map<string, Map<string, Record<string, unknown>>>();
+  const writeLog: Array<{ op: 'set' | 'delete'; path: string; txId: number | null }> = [];
+  let nextTxId = 0;
+
+  const getCol = (name: string) => {
+    let m = cols.get(name);
+    if (!m) {
+      m = new Map();
+      cols.set(name, m);
+    }
+    return m;
+  };
+
+  const makeSnap = (col: string, id: string) => {
+    const found = getCol(col).get(id);
+    return {
+      id,
+      exists: found !== undefined,
+      ref: { path: `${col}/${id}`, id, collection: col },
+      data: () => (found ? structuredClone(found) : undefined),
+    };
+  };
+
+  const makeDocRef = (col: string, id: string) => ({
+    id,
+    path: `${col}/${id}`,
+    collection: col,
+    async get() {
+      return makeSnap(col, id);
+    },
+    async set(data: Record<string, unknown>, opts?: { merge?: boolean }) {
+      const prev = opts?.merge ? (getCol(col).get(id) ?? {}) : {};
+      getCol(col).set(id, structuredClone({ ...prev, ...data }));
+      writeLog.push({ op: 'set', path: `${col}/${id}`, txId: null });
+    },
+    async delete() {
+      getCol(col).delete(id);
+      writeLog.push({ op: 'delete', path: `${col}/${id}`, txId: null });
+    },
+  });
+
+  const makeQuery = (col: string) => {
+    const runGet = async () => {
+      const entries = Array.from(getCol(col).entries()).sort(([a], [b]) =>
+        a < b ? -1 : a > b ? 1 : 0
+      );
+      const docs = entries.map(([id, data]) => ({
+        id,
+        exists: true,
+        ref: { path: `${col}/${id}`, id, collection: col },
+        data: () => structuredClone(data),
+      }));
+      return {
+        docs,
+        empty: docs.length === 0,
+        size: docs.length,
+        forEach: (cb: (d: (typeof docs)[number]) => void) => docs.forEach(cb),
+      };
+    };
+    const q = {
+      get: runGet,
+      where: () => q,
+      orderBy: () => q,
+      startAfter: () => q,
+      limit: () => q,
+      select: () => q,
+    };
+    return q;
+  };
+
+  const firestore = {
+    collection(col: string) {
+      return {
+        ...makeQuery(col),
+        doc: (id: string) => makeDocRef(col, id),
+      };
+    },
+    async getAll(...refs: Array<{ path: string; id: string }>) {
+      return refs.map((r) => {
+        const col = r.path.split('/')[0];
+        return makeSnap(col, r.id);
+      });
+    },
+    batch() {
+      const staged: Array<() => void> = [];
+      return {
+        set(ref: { path: string; id: string }, data: Record<string, unknown>, opts?: { merge?: boolean }) {
+          const col = ref.path.split('/')[0];
+          staged.push(() => {
+            const prev = opts?.merge ? (getCol(col).get(ref.id) ?? {}) : {};
+            getCol(col).set(ref.id, structuredClone({ ...prev, ...data }));
+            writeLog.push({ op: 'set', path: `${col}/${ref.id}`, txId: null });
+          });
+        },
+        update(ref: { path: string; id: string }, data: Record<string, unknown>) {
+          const col = ref.path.split('/')[0];
+          staged.push(() => {
+            const prev = getCol(col).get(ref.id);
+            if (!prev) throw new Error(`NOT_FOUND: ${ref.path}`);
+            getCol(col).set(ref.id, structuredClone({ ...prev, ...data }));
+            writeLog.push({ op: 'set', path: `${col}/${ref.id}`, txId: null });
+          });
+        },
+        delete(ref: { path: string; id: string }) {
+          const col = ref.path.split('/')[0];
+          staged.push(() => {
+            getCol(col).delete(ref.id);
+            writeLog.push({ op: 'delete', path: `${col}/${ref.id}`, txId: null });
+          });
+        },
+        async commit() {
+          for (const fn of staged) fn();
+        },
+      };
+    },
+    async runTransaction<T>(fn: (tx: unknown) => Promise<T>): Promise<T> {
+      const txId = ++nextTxId;
+      const staged: Array<() => void> = [];
+      const tx = {
+        async get(ref: { path: string; id: string }) {
+          const col = ref.path.split('/')[0];
+          return makeSnap(col, ref.id);
+        },
+        set(ref: { path: string; id: string }, data: Record<string, unknown>, opts?: { merge?: boolean }) {
+          const col = ref.path.split('/')[0];
+          staged.push(() => {
+            const prev = opts?.merge ? (getCol(col).get(ref.id) ?? {}) : {};
+            getCol(col).set(ref.id, structuredClone({ ...prev, ...data }));
+            writeLog.push({ op: 'set', path: `${col}/${ref.id}`, txId });
+          });
+        },
+        update(ref: { path: string; id: string }, data: Record<string, unknown>) {
+          const col = ref.path.split('/')[0];
+          staged.push(() => {
+            const prev = getCol(col).get(ref.id);
+            if (!prev) throw new Error(`NOT_FOUND: ${ref.path}`);
+            getCol(col).set(ref.id, structuredClone({ ...prev, ...data }));
+            writeLog.push({ op: 'set', path: `${col}/${ref.id}`, txId });
+          });
+        },
+        delete(ref: { path: string; id: string }) {
+          const col = ref.path.split('/')[0];
+          staged.push(() => {
+            getCol(col).delete(ref.id);
+            writeLog.push({ op: 'delete', path: `${col}/${ref.id}`, txId });
+          });
+        },
+      };
+      const result = await fn(tx);
+      for (const fn of staged) fn();
+      return result;
+    },
+  } as unknown as Firestore;
+
+  return {
+    firestore,
+    writeLog,
+    getDoc: (col: string, id: string) => {
+      const d = getCol(col).get(id);
+      return d ? structuredClone(d) : undefined;
+    },
+    setDoc: (col: string, id: string, data: Record<string, unknown>) => {
+      getCol(col).set(id, structuredClone(data));
+    },
+    listShards: () =>
+      Array.from(getCol('masterSettingsShards').entries()).map(([id, data]) => ({
+        id,
+        data: structuredClone(data),
+      })),
+  };
+}
+
+function createStoreBundleForMock(firestore: Firestore): StoreBundle {
+  setFirestoreTestAdapter(firestore);
+  const securityStore = new SecurityStore();
+  const phase03Store = new Phase03Store();
+  const erpStore = new ErpStore(securityStore, phase03Store);
+  const cscStore = new CscStore();
+  const annapurnaStore = new AnnapurnaStore();
+  const financeStore = new FinanceStore(securityStore, phase03Store, erpStore);
+  const reportStore = new ReportStore();
+  const phase08Store = new Phase08Store(securityStore, phase03Store, erpStore, financeStore, reportStore, {
+    cscStore,
+    annapurnaStore,
+  });
+  const qaStore = new QaStore();
+  return {
+    securityStore,
+    phase03Store,
+    erpStore,
+    cscStore,
+    annapurnaStore,
+    financeStore,
+    reportStore,
+    phase08Store,
+    qaStore,
+  };
+}
+
+test('commitDomainToFirestore commits unchanged erpWorkflowAux shards whenever manifest is written and counts match', async (t) => {
+  const mockDb = createFullMockFirestore();
+  t.after(() => setFirestoreTestAdapter(null));
+
+  const bundle = createStoreBundleForMock(mockDb.firestore);
+  await hydrateAllStoresFromFirestore(bundle, { includeDeferredArchives: false });
+
+  // Seed 8 reminders, 1 payment audit log, and 1 activity, then commit initial state.
+  bundle.erpStore.reminderEvents.push(
+    ...(Array.from({ length: 8 }, (_, i) => ({
+      reminderId: `REM-${i + 1}`,
+      applicationNo: `APP-${i + 1}`,
+      createdAt: `2026-12-0${i + 1}T10:00:00.000Z`,
+    })) as never[])
+  );
+  bundle.erpStore.paymentAuditLogs.push({
+    auditId: 'AUD-1',
+    applicationNo: 'APP-1',
+    action: 'PAYMENT_CREATED',
+    createdAt: '2026-12-01T10:00:00.000Z',
+  } as never);
+  bundle.erpStore.activities.push({
+    id: 1,
+    action: 'INIT',
+    createdAt: '2026-12-01T10:00:00.000Z',
+  } as never);
+
+  await commitDomainToFirestore('erp', bundle);
+
+  // Simulate remote shard drift: reminderEvents shard truncated to 7 items while this
+  // instance's in-memory reminderEvents (and its hash/rawSig cache) remain unchanged at 8.
+  const truncatedShard = mockDb.getDoc('masterSettingsShards', 'erpWorkflowAux__reminderEvents__0000')!;
+  truncatedShard.items = (truncatedShard.items as unknown[]).slice(0, 7);
+  mockDb.setDoc('masterSettingsShards', 'erpWorkflowAux__reminderEvents__0000', truncatedShard);
+
+  // Change ONLY paymentAuditLogs so masterSettings/erpWorkflowAux enters changedOps
+  // while the reminderEvents shard hash is unchanged.
+  bundle.erpStore.paymentAuditLogs.unshift({
+    auditId: 'AUD-2',
+    applicationNo: 'APP-2',
+    action: 'PAYMENT_CREATED',
+    createdAt: '2026-12-02T10:00:00.000Z',
+  } as never);
+
+  mockDb.writeLog.length = 0;
+  await commitDomainToFirestore('erp', bundle);
+
+  const manifestWrite = mockDb.writeLog.find(
+    (w) => w.op === 'set' && w.path === 'masterSettings/erpWorkflowAux'
+  );
+  const reminderShardWrite = mockDb.writeLog.find(
+    (w) => w.op === 'set' && w.path === 'masterSettingsShards/erpWorkflowAux__reminderEvents__0000'
+  );
+  const auditShardWrite = mockDb.writeLog.find(
+    (w) => w.op === 'set' && w.path === 'masterSettingsShards/erpWorkflowAux__paymentAuditLogs__0000'
+  );
+  assert.ok(manifestWrite, 'manifest must be committed');
+  assert.ok(reminderShardWrite, 'hash-unchanged reminderEvents shard must also be committed');
+  assert.ok(auditShardWrite, 'changed paymentAuditLogs shard must be committed');
+  assert.equal(reminderShardWrite.txId, manifestWrite.txId);
+  assert.equal(auditShardWrite.txId, manifestWrite.txId);
+  assert.ok(manifestWrite.txId !== null, 'commit must run inside a Firestore transaction');
+
+  const savedManifest = mockDb.getDoc('masterSettings', 'erpWorkflowAux')!;
+  const savedRefs = savedManifest.shardRefs as Record<string, { count: number; shardIds: string[] }>;
+  const savedRemShard = mockDb.getDoc('masterSettingsShards', 'erpWorkflowAux__reminderEvents__0000')!;
+  const savedAuditShard = mockDb.getDoc('masterSettingsShards', 'erpWorkflowAux__paymentAuditLogs__0000')!;
+
+  assert.equal(savedRefs.reminderEvents.count, 8);
+  assert.equal((savedRemShard.items as unknown[]).length, 8);
+  assert.equal(savedRefs.paymentAuditLogs.count, 2);
+  assert.equal((savedAuditShard.items as unknown[]).length, 2);
+
+  // Strict reconstruction (no quarantine opt-in) succeeds with matching counts.
+  const rebuilt = reconstructShardedBundle(undefined, savedManifest, mockDb.listShards());
+  assert.equal((rebuilt.reminderEvents as unknown[]).length, 8);
+  assert.equal((rebuilt.paymentAuditLogs as unknown[]).length, 2);
+
+  // Verify the quarantine guard still strips a quarantined section's shard even when re-included.
+  setQuarantinedShardedSectionsForTest(
+    bundle,
+    [
+      {
+        manifestCollection: 'masterSettings',
+        manifestId: 'erpWorkflowAux',
+        shardCollection: 'masterSettingsShards',
+        sectionKey: 'reminderEvents',
+        code: 'FIRESTORE_CHUNK_CORRUPT',
+        reason: 'simulated quarantine',
+        expectedCount: 8,
+        reconstructedCount: 7,
+        recoveredCount: 7,
+        shardIds: ['erpWorkflowAux__reminderEvents__0000'],
+        quarantinedAt: '2026-12-25T10:00:00.000Z',
+      },
+    ],
+    savedManifest.shardRefs as Record<string, Record<string, unknown>>
+  );
+  bundle.erpStore.activities.push({
+    id: 2,
+    action: 'AFTER_QUARANTINE',
+    createdAt: '2026-12-03T10:00:00.000Z',
+  } as never);
+  mockDb.writeLog.length = 0;
+  await commitDomainToFirestore('erp', bundle);
+
+  assert.equal(
+    mockDb.writeLog.some((w) => w.path === 'masterSettingsShards/erpWorkflowAux__reminderEvents__0000'),
+    false,
+    'quarantined reminderEvents shard must remain protected by quarantine guard'
+  );
+  assert.ok(
+    mockDb.writeLog.some((w) => w.path === 'masterSettingsShards/erpWorkflowAux__activities__0000'),
+    'unrelated non-quarantined shard still commits'
+  );
+});
+
