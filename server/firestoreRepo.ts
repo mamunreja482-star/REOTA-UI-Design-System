@@ -77,6 +77,12 @@ import {
   isFirestoreFieldPathLike,
   isFirestoreFieldValueLike,
 } from './snapshotClone.js';
+import {
+  SMS_OUTBOX_COLLECTION,
+  buildSmsOutboxRecord,
+  enqueueInMemorySmsOutboxRecord,
+  type SmsOutboxEnqueueInput,
+} from './smsOutbox.js';
 
 export { fastCloneSnapshotValue };
 
@@ -7927,6 +7933,27 @@ export interface AtomicRevisionEntry<T extends Record<string, unknown> = Record<
   record: T;
   expectedRev?: number;
   requireExpectedIfExisting?: boolean;
+  /**
+   * Authoritative validation executed against the LIVE Firestore document inside
+   * runTransaction (never relying on in-memory store state). Return { noOp: true }
+   * to skip all writes and revision bumps (e.g. targetStatus already equals live status).
+   */
+  preWriteCheck?: (liveData: Record<string, unknown> | undefined) => {
+    noOp?: boolean;
+    error?: FirestorePersistenceError;
+  } | void;
+  /**
+   * Optional live-only write patch builder evaluated inside runTransaction right
+   * before staging the write. When provided, ONLY the returned fields (plus
+   * _rev, updatedAt, and createdAt on initial create) are written to Firestore —
+   * never spreading the potentially stale in-memory record over live data.
+   */
+  buildWritePayload?: (ctx: {
+    liveData: Record<string, unknown> | undefined;
+    exists: boolean;
+    nextRev: number;
+    now: string;
+  }) => Record<string, unknown>;
   uniqueRefs?: Array<{
     namespace: string;
     key: string;
@@ -7934,11 +7961,343 @@ export interface AtomicRevisionEntry<T extends Record<string, unknown> = Record<
   }>;
 }
 
+export function buildApplicationStatusWritePatch(params: {
+  liveData: Record<string, unknown> | undefined;
+  targetStatus: string;
+  statusEvent: Record<string, unknown>;
+  now: string;
+  draftSubmitPatch?: Record<string, unknown>;
+}): Record<string, unknown> {
+  const { liveData, targetStatus, statusEvent, now, draftSubmitPatch } = params;
+  const liveStatus = String(liveData?.status || '');
+  const liveHistory = Array.isArray(liveData?.statusHistory) ? liveData.statusHistory : [];
+  const patch: Record<string, unknown> = {
+    status: targetStatus,
+    statusHistory: [
+      { ...statusEvent, previousStatus: liveStatus || statusEvent.previousStatus },
+      ...liveHistory,
+    ],
+    updatedAt: now,
+  };
+  if (targetStatus === 'Completed' || targetStatus === 'Approved') {
+    patch.actualCompletionDate =
+      typeof liveData?.actualCompletionDate === 'string' && liveData.actualCompletionDate
+        ? liveData.actualCompletionDate
+        : now;
+  }
+  if (liveStatus === 'Draft' && targetStatus === 'Submitted' && draftSubmitPatch) {
+    Object.assign(patch, draftSubmitPatch);
+  }
+  return patch;
+}
+
+export function buildCscOrderStatusWritePatch(params: {
+  liveData: Record<string, unknown> | undefined;
+  targetStatus: string;
+  statusEvent: Record<string, unknown>;
+  now: string;
+  ekycStatus?: string;
+  externalAckNo?: string;
+  adminRemarks?: string;
+}): Record<string, unknown> {
+  const { liveData, targetStatus, statusEvent, now, ekycStatus, externalAckNo, adminRemarks } = params;
+  const liveStatus = String(liveData?.applicationStatus || '');
+  const liveHistory = Array.isArray(liveData?.statusHistory) ? liveData.statusHistory : [];
+  const patch: Record<string, unknown> = {
+    applicationStatus: targetStatus,
+    statusHistory: [
+      { ...statusEvent, previousStatus: liveStatus || statusEvent.previousStatus },
+      ...liveHistory,
+    ],
+    updatedAt: now,
+  };
+  if (ekycStatus !== undefined) patch.ekycStatus = ekycStatus;
+  if (externalAckNo !== undefined) patch.externalAckNo = externalAckNo;
+  if (adminRemarks !== undefined) patch.adminRemarks = adminRemarks;
+  return patch;
+}
+
+function toPaiseSafe(n: number): number {
+  if (!Number.isFinite(n)) return 0;
+  return Math.round((Number(n) + Number.EPSILON) * 100);
+}
+
+function fromPaiseSafe(p: number): number {
+  if (!Number.isFinite(p)) return 0;
+  return Math.round(p) / 100;
+}
+
+export function deriveLiveApplicationTotals(
+  liveData: Record<string, unknown> | undefined,
+  fallback?: { netPayable?: number; paidAmount?: number; balanceDue?: number }
+): {
+  grossPaise: number;
+  discountPaise: number;
+  netPayablePaise: number;
+  paidPaise: number;
+  duePaise: number;
+  status: string;
+} {
+  const status = String(liveData?.status || '');
+  const svcSnap = liveData?.serviceSnapshot as { customerChargeSnapshot?: number } | undefined;
+  const subtotalPaise = Math.max(
+    0,
+    toPaiseSafe(Number(liveData?.subtotalAmount ?? svcSnap?.customerChargeSnapshot ?? 0) || 0)
+  );
+  const serviceChargePaise = Math.max(
+    0,
+    toPaiseSafe(Number(svcSnap?.customerChargeSnapshot ?? fromPaiseSafe(subtotalPaise)) || 0)
+  );
+  const govtFeePaise = Math.max(0, toPaiseSafe(Number(liveData?.govtFeeAmount ?? 0) || 0));
+  const otherChargesPaise = Math.max(0, toPaiseSafe(Number(liveData?.otherChargesAmount ?? 0) || 0));
+  const hasExplicitGross = liveData?.grossBillAmount !== undefined && liveData?.grossBillAmount !== null;
+  const grossPaise = hasExplicitGross
+    ? Math.max(0, toPaiseSafe(Number(liveData?.grossBillAmount) || 0))
+    : Math.max(subtotalPaise, serviceChargePaise + govtFeePaise + otherChargesPaise);
+  const discountPaise = Math.min(
+    grossPaise,
+    Math.max(0, toPaiseSafe(Number(liveData?.discountAmount ?? 0) || 0))
+  );
+  const computedNetPaise = Math.max(0, grossPaise - discountPaise);
+  const netPayablePaise =
+    computedNetPaise > 0 || hasExplicitGross || liveData?.subtotalAmount !== undefined || liveData?.serviceSnapshot !== undefined
+      ? computedNetPaise
+      : Math.max(0, toPaiseSafe(Number(liveData?.netPayable ?? fallback?.netPayable ?? 0) || 0));
+  const paidPaise =
+    liveData?.paidAmount !== undefined && liveData?.paidAmount !== null
+      ? Math.max(0, toPaiseSafe(Number(liveData.paidAmount) || 0))
+      : Math.max(0, toPaiseSafe(Number(fallback?.paidAmount ?? 0) || 0));
+  const isCancelled = status === 'Cancelled' || status === 'Rejected';
+  const duePaise = isCancelled ? 0 : Math.max(0, netPayablePaise - paidPaise);
+  return { grossPaise, discountPaise, netPayablePaise, paidPaise, duePaise, status };
+}
+
+/**
+ * Inside-transaction live check for payment writes: rejects cancelled/rejected apps
+ * and rejects any payment that exceeds the LIVE remaining balance.
+ */
+export function evaluateLiveApplicationPaymentCheck(params: {
+  liveData: Record<string, unknown> | undefined;
+  amount: number;
+  applicationNo: string;
+  fallback?: { netPayable?: number; paidAmount?: number; balanceDue?: number };
+}): { error?: FirestorePersistenceError } {
+  const { liveData, amount, applicationNo, fallback } = params;
+  if (!liveData) return {};
+  const live = deriveLiveApplicationTotals(liveData, fallback);
+  if (live.status === 'Cancelled' || live.status === 'Rejected') {
+    return {
+      error: new FirestorePersistenceError(
+        `Cannot record payment for ${live.status} application ${applicationNo}.`,
+        422,
+        'APPLICATION_NOT_PAYABLE'
+      ),
+    };
+  }
+  const amtPaise = toPaiseSafe(amount);
+  if (amtPaise <= 0) {
+    return {
+      error: new FirestorePersistenceError(
+        'Payment amount must be greater than zero.',
+        422,
+        'INVALID_PAYMENT_AMOUNT'
+      ),
+    };
+  }
+  // If live doc carries authoritative financial fields, enforce against LIVE due.
+  const hasLiveMoney =
+    liveData.paidAmount !== undefined ||
+    liveData.dueAmount !== undefined ||
+    liveData.grossBillAmount !== undefined ||
+    liveData.subtotalAmount !== undefined ||
+    liveData.netPayable !== undefined;
+  if (hasLiveMoney && amtPaise > live.duePaise) {
+    return {
+      error: new FirestorePersistenceError(
+        `Payment ₹${fromPaiseSafe(amtPaise).toFixed(2)} exceeds live remaining balance ₹${fromPaiseSafe(live.duePaise).toFixed(2)} on ${applicationNo}.`,
+        422,
+        'OVERPAYMENT_REJECTED'
+      ),
+    };
+  }
+  return {};
+}
+
+export function buildApplicationPaymentPatchFromLive(params: {
+  liveData: Record<string, unknown> | undefined;
+  paymentAmount: number;
+  verificationStatus: string;
+  fallback?: { netPayable?: number; paidAmount?: number; balanceDue?: number };
+  now: string;
+}): Record<string, unknown> {
+  const { liveData, paymentAmount, verificationStatus, fallback, now } = params;
+  const live = deriveLiveApplicationTotals(liveData, fallback);
+  const deltaPaise = verificationStatus === 'Confirmed' ? Math.max(0, toPaiseSafe(paymentAmount)) : 0;
+  const newPaidPaise = live.paidPaise + deltaPaise;
+  const newDuePaise =
+    live.status === 'Cancelled' || live.status === 'Rejected'
+      ? 0
+      : Math.max(0, live.netPayablePaise - newPaidPaise);
+  const paymentStatus =
+    live.netPayablePaise === 0
+      ? 'Fully Paid'
+      : newDuePaise === 0
+        ? 'Fully Paid'
+        : newPaidPaise > 0
+          ? 'Partially Paid'
+          : 'Unpaid';
+  const patch: Record<string, unknown> = {
+    netPayable: fromPaiseSafe(live.netPayablePaise),
+    paidAmount: fromPaiseSafe(newPaidPaise),
+    dueAmount: fromPaiseSafe(newDuePaise),
+    paymentStatus,
+    updatedAt: now,
+  };
+  if (newDuePaise === 0) {
+    patch.promisedPaymentDate = null;
+    patch.nextFollowUpDate = null;
+  }
+  return patch;
+}
+
+export function buildApplicationPaymentReconcilePatch(params: {
+  netPayable: number;
+  paidAmount: number;
+  balanceDue: number;
+  paymentStatus: string;
+  clearPromisesWhenPaid?: boolean;
+  now: string;
+}): Record<string, unknown> {
+  const dueVal = Math.max(0, fromPaiseSafe(toPaiseSafe(params.balanceDue)));
+  const patch: Record<string, unknown> = {
+    netPayable: Math.max(0, fromPaiseSafe(toPaiseSafe(params.netPayable))),
+    paidAmount: Math.max(0, fromPaiseSafe(toPaiseSafe(params.paidAmount))),
+    dueAmount: dueVal,
+    paymentStatus: params.paymentStatus,
+    updatedAt: params.now,
+  };
+  if (params.clearPromisesWhenPaid && dueVal === 0) {
+    patch.promisedPaymentDate = null;
+    patch.nextFollowUpDate = null;
+  }
+  return patch;
+}
+
+export function buildApplicationRecoveryMetaPatch(params: {
+  promisedPaymentDate?: string | null;
+  nextFollowUpDate?: string | null;
+  now: string;
+}): Record<string, unknown> {
+  const patch: Record<string, unknown> = { updatedAt: params.now };
+  if (params.promisedPaymentDate !== undefined) {
+    patch.promisedPaymentDate = params.promisedPaymentDate;
+  }
+  if (params.nextFollowUpDate !== undefined) {
+    patch.nextFollowUpDate = params.nextFollowUpDate;
+  }
+  return patch;
+}
+
+export function buildMirroredPvcPaymentPatch(params: {
+  liveData: Record<string, unknown> | undefined;
+  exists: boolean;
+  action: 'upsert' | 'remove';
+  receiptNumber: string;
+  paymentEntry?: Record<string, unknown>;
+  fallbackOrder: Record<string, unknown>;
+  now: string;
+}): Record<string, unknown> {
+  const { liveData, exists, action, receiptNumber, paymentEntry, fallbackOrder, now } = params;
+  if (!exists || !liveData) {
+    return { ...fallbackOrder, updatedAt: now };
+  }
+  const livePayments = Array.isArray(liveData.payments)
+    ? (liveData.payments as Array<Record<string, unknown>>)
+    : [];
+  const nextPayments =
+    action === 'remove'
+      ? livePayments.filter((p) => String(p?.receiptNumber || '') !== receiptNumber)
+      : [
+          ...livePayments.filter((p) => String(p?.receiptNumber || '') !== receiptNumber),
+          ...(paymentEntry ? [paymentEntry] : []),
+        ];
+  const rawTotal =
+    liveData.totalAmount ??
+    liveData.payableAmount ??
+    liveData.netAmount ??
+    fallbackOrder.totalAmount ??
+    0;
+  const totalPaise = Math.max(0, toPaiseSafe(Number(rawTotal) || 0));
+  const paidPaise = nextPayments.reduce(
+    (sum, p) => sum + Math.max(0, toPaiseSafe(Number(p?.amount ?? 0) || 0)),
+    0
+  );
+  const duePaise = Math.max(0, totalPaise - paidPaise);
+  const paymentStatus =
+    totalPaise === 0
+      ? 'Paid'
+      : duePaise === 0
+        ? 'Paid'
+        : paidPaise > 0
+          ? 'Partial'
+          : 'Unpaid';
+  return {
+    payments: nextPayments,
+    totalPaid: fromPaiseSafe(paidPaise),
+    balanceDue: fromPaiseSafe(duePaise),
+    paymentStatus,
+    updatedAt: now,
+  };
+}
+
+export function buildCustomerAdvanceCreditPatch(params: {
+  liveData: Record<string, unknown> | undefined;
+  deltaAmount: number;
+  now: string;
+}): { patch: Record<string, unknown>; previousBalance: number; nextBalance: number } {
+  const prevPaise = Math.max(0, toPaiseSafe(Number(params.liveData?.advanceCreditBalance ?? 0) || 0));
+  const deltaPaise = toPaiseSafe(params.deltaAmount);
+  const nextPaise = prevPaise + deltaPaise;
+  if (nextPaise < 0) {
+    throw new FirestorePersistenceError(
+      `Insufficient advance credit balance: available ₹${fromPaiseSafe(prevPaise).toFixed(2)}, requested ₹${fromPaiseSafe(Math.abs(deltaPaise)).toFixed(2)}.`,
+      422,
+      'INSUFFICIENT_ADVANCE_CREDIT'
+    );
+  }
+  return {
+    patch: {
+      advanceCreditBalance: fromPaiseSafe(nextPaise),
+      updatedAt: params.now,
+    },
+    previousBalance: fromPaiseSafe(prevPaise),
+    nextBalance: fromPaiseSafe(nextPaise),
+  };
+}
+
 export async function commitRecordRevisionsAtomic(opts: {
   req: Request;
   entries: AtomicRevisionEntry[];
   actorUserId?: string;
-}): Promise<Array<Record<string, unknown> & { _rev: number; updatedAt: string }>> {
+  /**
+   * Optional transactional SMS outbox builder evaluated inside runTransaction
+   * using live committed revisions. Outbox docs are created ONLY if the
+   * transaction commits and never overwrite an existing doc with the same ID.
+   */
+  outboxBuilder?: (info: {
+    committedRevs: number[];
+    docExists: boolean[];
+    liveDocs: Array<Record<string, unknown> | undefined>;
+    now: string;
+  }) => SmsOutboxEnqueueInput[];
+  /** Optional override for emulator/transactional unit tests. */
+  firestoreOverride?: Firestore;
+}): Promise<
+  Array<Record<string, unknown> & { _rev: number; updatedAt: string }> & {
+    __noOp?: boolean;
+    __queuedOutboxIds?: string[];
+  }
+> {
   const now = new Date().toISOString();
   const storeBundle = (opts.req as { app?: { locals?: { storeBundle?: object } } })?.app?.locals
     ?.storeBundle;
@@ -7979,6 +8338,8 @@ export async function commitRecordRevisionsAtomic(opts: {
     );
   }
 
+  const useFirestore = Boolean(opts.firestoreOverride) || isFirebaseAdminActive();
+
   const normalized = effectiveEntries.map((entry) => {
     const cleanId = sanitizeKey(String(entry.docId || '').trim());
     if (!cleanId) {
@@ -7995,8 +8356,20 @@ export async function commitRecordRevisionsAtomic(opts: {
       entry.record._rev > 0
         ? entry.record._rev
         : undefined;
-    const chosenExplicit = entry.expectedRev ?? explicitRev;
-    if (chosenExplicit !== undefined && recordRev !== undefined && chosenExplicit !== recordRev) {
+    const chosenExplicit =
+      entry.expectedRev !== undefined
+        ? entry.expectedRev
+        : entry.requireExpectedIfExisting !== false
+          ? explicitRev
+          : undefined;
+    // When Firestore is active and preWriteCheck is supplied, defer revision/status checks
+    // to the LIVE Firestore read inside runTransaction rather than stale in-memory state.
+    if (
+      !useFirestore &&
+      chosenExplicit !== undefined &&
+      recordRev !== undefined &&
+      chosenExplicit !== recordRev
+    ) {
       throw new FirestorePersistenceError(
         `Concurrency conflict on ${entry.collection}/${cleanId}: expected revision ${chosenExplicit}, current revision is ${recordRev}.`,
         409,
@@ -8007,7 +8380,9 @@ export async function commitRecordRevisionsAtomic(opts: {
       chosenExplicit !== undefined
         ? chosenExplicit
         : entry.requireExpectedIfExisting !== false
-          ? recordRev
+          ? useFirestore && entry.preWriteCheck
+            ? undefined
+            : recordRev
           : undefined;
     const cleanPayload = stripUndefinedDeep({
       ...entry.record,
@@ -8025,12 +8400,52 @@ export async function commitRecordRevisionsAtomic(opts: {
     };
   });
 
-  if (!isFirebaseAdminActive()) {
+  if (!useFirestore) {
     if (isAuthoritativeFirestoreRequired()) {
       const target = normalized[0] ? `${normalized[0].entry.collection}/${normalized[0].cleanId}` : 'atomic';
       throw buildAuthoritativeAuthPersistenceError(target);
     }
-    const out: Array<Record<string, unknown> & { _rev: number; updatedAt: string }> = [];
+    // Check preWriteCheck noOp first (preserving same-status idempotency), then
+    // enforce explicit expectedRev (409) before throwing preWriteCheck validation errors.
+    let isNoOp = false;
+    for (const item of normalized) {
+      let chk: { noOp?: boolean; error?: FirestorePersistenceError } | void = undefined;
+      if (item.entry.preWriteCheck) {
+        chk = item.entry.preWriteCheck(item.entry.record);
+        if (chk?.noOp) {
+          isNoOp = true;
+          continue;
+        }
+      }
+      const existingRev = Number((item.cleanPayload._rev as number | undefined) || 0);
+      if (item.expectedRev !== undefined && existingRev > 0 && existingRev !== item.expectedRev) {
+        throw new FirestorePersistenceError(
+          `Concurrency conflict on ${item.entry.collection}/${item.cleanId}: expected revision ${item.expectedRev}, current revision is ${existingRev}.`,
+          409,
+          'REVISION_CONFLICT'
+        );
+      }
+      if (chk?.error) throw chk.error;
+    }
+    if (isNoOp) {
+      const out = normalized.map((item) => ({
+        ...(item.cleanPayload as Record<string, unknown>),
+        _rev: Math.max(1, Number((item.cleanPayload._rev as number | undefined) || 1)),
+        updatedAt: String(item.cleanPayload.updatedAt || now),
+      })) as Array<Record<string, unknown> & { _rev: number; updatedAt: string }> & {
+        __noOp?: boolean;
+        __queuedOutboxIds?: string[];
+      };
+      out.__noOp = true;
+      out.__queuedOutboxIds = [];
+      return out;
+    }
+
+    const out = [] as Array<Record<string, unknown> & { _rev: number; updatedAt: string }> & {
+      __noOp?: boolean;
+      __queuedOutboxIds?: string[];
+    };
+    const nextRevs: number[] = [];
     for (const item of normalized) {
       const existingRev = Number((item.cleanPayload._rev as number | undefined) || 0);
       if (item.expectedRev !== undefined && existingRev > 0 && existingRev !== item.expectedRev) {
@@ -8042,9 +8457,42 @@ export async function commitRecordRevisionsAtomic(opts: {
       }
       const nextRev =
         typeof item.expectedRev === 'number' ? item.expectedRev + 1 : Math.max(1, existingRev + 1);
-      Object.assign(item.entry.record, { _rev: nextRev, updatedAt: now });
-      out.push({ ...(item.cleanPayload as Record<string, unknown>), _rev: nextRev, updatedAt: now });
+      nextRevs.push(nextRev);
+      if (item.entry.buildWritePayload) {
+        const patch = item.entry.buildWritePayload({
+          liveData: item.entry.record,
+          exists: existingRev > 0,
+          nextRev,
+          now,
+        });
+        const merged = stripUndefinedDeep({
+          ...item.entry.record,
+          ...patch,
+          _rev: nextRev,
+          updatedAt: now,
+        }) as Record<string, unknown>;
+        Object.assign(item.entry.record, merged);
+        out.push({ ...merged, _rev: nextRev, updatedAt: now });
+      } else {
+        Object.assign(item.entry.record, { _rev: nextRev, updatedAt: now });
+        out.push({ ...(item.cleanPayload as Record<string, unknown>), _rev: nextRev, updatedAt: now });
+      }
     }
+    const queuedOutboxIds: string[] = [];
+    if (opts.outboxBuilder) {
+      const planned = opts.outboxBuilder({
+        committedRevs: nextRevs,
+        docExists: normalized.map((n) => Number(n.cleanPayload._rev || 0) > 0),
+        liveDocs: normalized.map((n) => n.cleanPayload),
+        now,
+      });
+      for (const item of planned) {
+        const res = enqueueInMemorySmsOutboxRecord(item, now);
+        if (res.created) queuedOutboxIds.push(res.outboxId);
+      }
+    }
+    out.__noOp = false;
+    out.__queuedOutboxIds = queuedOutboxIds;
     return out;
   }
 
@@ -8053,7 +8501,7 @@ export async function commitRecordRevisionsAtomic(opts: {
     .map((n) => `${n.entry.collection}:${n.cleanId}`)
     .sort()
     .join('|')}`;
-  const firestore = await requireAdminFirestore(label);
+  const firestore = opts.firestoreOverride ?? (await requireAdminFirestore(label));
   const activeCtx = operationContextStorage.getStore();
   if (normalized[0]) {
     await ensureOperationCoordinatorStartedForDirectWrite(
@@ -8066,9 +8514,15 @@ export async function commitRecordRevisionsAtomic(opts: {
 
   return withOperationLock(lockKey, async () => {
     const committedRevs = new Array<number>(normalized.length).fill(1);
+    const liveDataOut: Array<Record<string, unknown> | undefined> = new Array(normalized.length).fill(undefined);
+    const stagedPayloadsOut: Array<Record<string, unknown> | undefined> = new Array(normalized.length).fill(undefined);
+    let txNoOp = false;
+    let txQueuedOutboxIds: string[] = [];
     try {
-      await assertRequiredAdminFirestoreWrite(label, async () => {
+      const runTxBody = async () => {
         await firestore.runTransaction(async (tx) => {
+          txNoOp = false;
+          txQueuedOutboxIds = [];
           const coordRef = activeCtx?.fenceGuard
             ? firestore
                 .collection(CROSS_DOMAIN_OPS_COLLECTION)
@@ -8155,13 +8609,37 @@ export async function commitRecordRevisionsAtomic(opts: {
             ref: ReturnType<ReturnType<Firestore['collection']>['doc']>;
             data: Record<string, unknown>;
           }> = [];
+          const docExistsArr: boolean[] = [];
+          const liveDocsArr: Array<Record<string, unknown> | undefined> = [];
+
           for (let i = 0; i < normalized.length; i += 1) {
             const item = normalized[i];
             const snap = docSnaps[i];
             const existingData = snap.exists
               ? (snap.data() as Record<string, unknown> | undefined)
               : undefined;
+            docExistsArr.push(snap.exists);
+            liveDocsArr.push(existingData);
+            liveDataOut[i] = existingData;
             const currentRev = Number(existingData?._rev || 0);
+
+            // Authoritative inside-transaction check against LIVE Firestore document state:
+            // 1) Allow same-status idempotent noOp first (prevents duplicate writes/SMS on double-click).
+            // 2) Enforce expectedRev (409 REVISION_CONFLICT) BEFORE throwing transition/business errors,
+            //    so a stale user sees what changed and re-confirms instead of getting a misleading 422.
+            let preCheckResult: { noOp?: boolean; error?: FirestorePersistenceError } | void = undefined;
+            if (item.entry.preWriteCheck) {
+              preCheckResult = item.entry.preWriteCheck(existingData);
+              if (preCheckResult?.noOp) {
+                txNoOp = true;
+                committedRevs[i] = currentRev;
+                continue;
+              }
+            }
+
+            if (txNoOp) {
+              continue;
+            }
 
             if (item.expectedRev !== undefined && snap.exists && currentRev !== item.expectedRev) {
               throw new FirestorePersistenceError(
@@ -8178,25 +8656,97 @@ export async function commitRecordRevisionsAtomic(opts: {
               );
             }
 
+            if (preCheckResult?.error) {
+              throw preCheckResult.error;
+            }
+
             const nextRev = currentRev + 1;
             committedRevs[i] = nextRev;
-            const toWrite = stripUndefinedDeep({
-              ...item.cleanPayload,
-              _rev: nextRev,
-              createdAt:
-                (existingData?.createdAt as string | undefined) ||
-                (item.cleanPayload.createdAt as string | undefined) ||
+            let toWrite: Record<string, unknown>;
+            if (item.entry.buildWritePayload) {
+              const livePatch = item.entry.buildWritePayload({
+                liveData: existingData,
+                exists: snap.exists,
+                nextRev,
                 now,
-              updatedAt: now,
-            }) as Record<string, unknown>;
+              });
+              toWrite = stripUndefinedDeep({
+                ...livePatch,
+                _rev: nextRev,
+                ...(!snap.exists
+                  ? {
+                      createdAt:
+                        (item.cleanPayload.createdAt as string | undefined) || now,
+                    }
+                  : {}),
+                updatedAt: now,
+              }) as Record<string, unknown>;
+            } else {
+              toWrite = stripUndefinedDeep({
+                ...item.cleanPayload,
+                _rev: nextRev,
+                createdAt:
+                  (existingData?.createdAt as string | undefined) ||
+                  (item.cleanPayload.createdAt as string | undefined) ||
+                  now,
+                updatedAt: now,
+              }) as Record<string, unknown>;
+            }
 
             assertDocWithinLimit(item.entry.collection, item.cleanId, toWrite);
+            stagedPayloadsOut[i] = toWrite;
             stagedWrites.push({ ref: docRefs[i], data: toWrite });
+          }
+
+          if (txNoOp) {
+            return;
+          }
+
+          // Phase 1b: read planned smsOutbox docs BEFORE issuing any writes (read-before-write rule)
+          const outboxWrites: Array<{
+            ref: ReturnType<ReturnType<Firestore['collection']>['doc']>;
+            data: Record<string, unknown>;
+            id: string;
+          }> = [];
+          if (opts.outboxBuilder) {
+            const planned = opts.outboxBuilder({
+              committedRevs: [...committedRevs],
+              docExists: docExistsArr,
+              liveDocs: liveDocsArr,
+              now,
+            });
+            if (planned.length > 0) {
+              const seenIds = new Set<string>();
+              const outboxRecords = planned
+                .map((p) => buildSmsOutboxRecord(p, now))
+                .filter((rec) => {
+                  if (seenIds.has(rec.outboxId)) return false;
+                  seenIds.add(rec.outboxId);
+                  return true;
+                });
+              const outboxRefs = outboxRecords.map((rec) =>
+                firestore.collection(SMS_OUTBOX_COLLECTION).doc(rec.outboxId)
+              );
+              const outboxSnaps = await Promise.all(outboxRefs.map((r) => tx.get(r)));
+              for (let j = 0; j < outboxRecords.length; j += 1) {
+                if (!outboxSnaps[j].exists) {
+                  outboxWrites.push({
+                    ref: outboxRefs[j],
+                    id: outboxRecords[j].outboxId,
+                    data: stripUndefinedDeep(outboxRecords[j] as unknown as Record<string, unknown>),
+                  });
+                }
+              }
+            }
           }
 
           // Phase 2: stage all writes atomically inside this single Firestore transaction.
           for (const w of stagedWrites) {
             tx.set(w.ref, w.data, { merge: true });
+          }
+          for (const ow of outboxWrites) {
+            tx.set(ow.ref, ow.data);
+            txQueuedOutboxIds.push(ow.id);
           }
           for (const chk of uniqueChecks) {
             tx.set(
@@ -8214,7 +8764,13 @@ export async function commitRecordRevisionsAtomic(opts: {
             );
           }
         });
-      });
+      };
+
+      if (opts.firestoreOverride) {
+        await runTxBody();
+      } else {
+        await assertRequiredAdminFirestoreWrite(label, runTxBody);
+      }
     } catch (err) {
       if (activeCtx && isFirestoreTimeoutError(err)) {
         activeCtx.uncertainDirectWrite = true;
@@ -8234,11 +8790,50 @@ export async function commitRecordRevisionsAtomic(opts: {
     }
 
     const bundle = opts.req.app?.locals?.storeBundle as StoreBundle | undefined;
-    const results: Array<Record<string, unknown> & { _rev: number; updatedAt: string }> = [];
+    const results = [] as Array<Record<string, unknown> & { _rev: number; updatedAt: string }> & {
+      __noOp?: boolean;
+      __queuedOutboxIds?: string[];
+    };
+    if (txNoOp) {
+      for (let i = 0; i < normalized.length; i += 1) {
+        const item = normalized[i];
+        const live = liveDataOut[i];
+        const liveRev = committedRevs[i];
+        if (live) {
+          Object.assign(item.entry.record, live, { _rev: liveRev });
+        }
+        results.push({
+          ...((live || item.cleanPayload) as Record<string, unknown>),
+          _rev: liveRev,
+          updatedAt: String((live?.updatedAt as string | undefined) || now),
+        });
+      }
+      results.__noOp = true;
+      results.__queuedOutboxIds = [];
+      return results;
+    }
+
     for (let i = 0; i < normalized.length; i += 1) {
       const item = normalized[i];
       const nextRev = committedRevs[i];
-      Object.assign(item.entry.record, { _rev: nextRev, updatedAt: now });
+      const mergedRecord =
+        item.entry.buildWritePayload && stagedPayloadsOut[i]
+          ? ({
+              ...(liveDataOut[i] ?? {}),
+              ...stagedPayloadsOut[i],
+              _rev: nextRev,
+              updatedAt: now,
+            } as Record<string, unknown> & { _rev: number; updatedAt: string })
+          : ({
+              ...(item.cleanPayload as Record<string, unknown>),
+              _rev: nextRev,
+              updatedAt: now,
+            } as Record<string, unknown> & { _rev: number; updatedAt: string });
+      if (item.entry.buildWritePayload && stagedPayloadsOut[i]) {
+        Object.assign(item.entry.record, mergedRecord);
+      } else {
+        Object.assign(item.entry.record, { _rev: nextRev, updatedAt: now });
+      }
       if (bundle) {
         markDocCommitted(bundle, item.entry.collection, item.cleanId, item.entry.record);
       }
@@ -8253,12 +8848,10 @@ export async function commitRecordRevisionsAtomic(opts: {
           revision: nextRev,
         });
       }
-      results.push({
-        ...(item.cleanPayload as Record<string, unknown>),
-        _rev: nextRev,
-        updatedAt: now,
-      });
+      results.push(mergedRecord);
     }
+    results.__noOp = false;
+    results.__queuedOutboxIds = txQueuedOutboxIds;
     return results;
   });
 }

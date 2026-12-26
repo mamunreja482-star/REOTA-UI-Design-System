@@ -9,7 +9,9 @@ export type PaymentEntryKind =
   | 'PAYMENT'
   | 'REVERSAL'
   | 'ADJUSTMENT'
-  | 'REFUND_ADJUSTMENT';
+  | 'REFUND_ADJUSTMENT'
+  | 'ADVANCE_CREDIT'
+  | 'ADVANCE_APPLIED';
 
 export type RecoveryVerificationStatus =
   | 'Confirmed'
@@ -442,7 +444,12 @@ export function getEffectivePaymentDelta(txn: MinimalPaymentTxn): number {
   const magnitude = Math.abs(Number(txn.amount) || 0);
   if (magnitude <= 0 && !Number.isFinite(Number(txn.signedAmount))) return 0;
 
-  if (kind === 'PAYMENT') {
+  if (kind === 'ADVANCE_CREDIT') {
+    // Unapplied Advance / General Credit sits on the customer balance and never reduces application DUE.
+    return 0;
+  }
+
+  if (kind === 'PAYMENT' || kind === 'ADVANCE_APPLIED') {
     if (txn.isReversed) return 0;
     if (status !== 'Confirmed') return 0;
     return roundMoney(magnitude);
@@ -489,7 +496,12 @@ export function computeApplicationPaymentState(
     const kind: PaymentEntryKind = p.entryKind || 'PAYMENT';
     const deltaPaise = toPaise(getEffectivePaymentDelta(p));
 
-    if (kind === 'PAYMENT') {
+    if (kind === 'ADVANCE_CREDIT') {
+      excludedTransactionCount += 1;
+      continue;
+    }
+
+    if (kind === 'PAYMENT' || kind === 'ADVANCE_APPLIED') {
       if (deltaPaise > 0) {
         grossPaidPaise += deltaPaise;
         validPaymentCount += 1;

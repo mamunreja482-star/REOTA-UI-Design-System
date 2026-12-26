@@ -32,6 +32,7 @@ import type {
   ScratchCardRecord,
 } from '../../shared/rewardsTypes';
 import type { PvcOrder } from '../../shared/cscTypes';
+import type { PaymentReconciliationReport } from '../../shared/paymentReconciliation';
 
 export type { ErpCustomerItem };
 
@@ -112,6 +113,9 @@ export interface ErpTombstonesPayload {
 export const erpApi = {
   getDashboardSummary: () =>
     securityRequest<ErpDashboardSummary>('/api/erp/dashboard-summary'),
+
+  getReconciliationReport: () =>
+    securityRequest<PaymentReconciliationReport>('/api/erp/admin/reconciliation-report'),
 
   // Customers CRM
   listCustomers: (params?: {
@@ -606,6 +610,7 @@ export const erpApi = {
     appNo: string,
     payload: {
       nextStatus: string;
+      expectedRev?: number;
       reason?: string;
       remarks?: string;
       initialPayment?: {
@@ -621,18 +626,26 @@ export const erpApi = {
       nextFollowUpDate?: string;
       syncNextFollowUp?: boolean;
     },
-    options?: { idempotencyKey?: string }
-  ) =>
-    securityRequest<ErpApplicationItem>(
+    options?: { idempotencyKey?: string; expectedRev?: number }
+  ) => {
+    const rev =
+      typeof options?.expectedRev === 'number' && Number.isFinite(options.expectedRev)
+        ? options.expectedRev
+        : typeof payload.expectedRev === 'number' && Number.isFinite(payload.expectedRev)
+          ? payload.expectedRev
+          : undefined;
+    const headers: Record<string, string> = {};
+    if (options?.idempotencyKey) headers['Idempotency-Key'] = options.idempotencyKey;
+    if (rev !== undefined) headers['If-Match'] = String(rev);
+    return securityRequest<ErpApplicationItem>(
       `/api/erp/applications/${encodeURIComponent(appNo)}/status`,
       {
         method: 'POST',
-        headers: options?.idempotencyKey
-          ? { 'Idempotency-Key': options.idempotencyKey }
-          : undefined,
-        body: JSON.stringify(payload),
+        headers: Object.keys(headers).length > 0 ? headers : undefined,
+        body: JSON.stringify(rev !== undefined ? { ...payload, expectedRev: rev } : payload),
       }
-    ),
+    );
+  },
 
   updateFormData: (appNo: string, formData: Record<string, unknown>) =>
     securityRequest<ErpApplicationItem>(
@@ -850,21 +863,42 @@ export const erpApi = {
 
   recordPayment: (
     payload: Record<string, unknown>,
-    options?: { idempotencyKey?: string }
-  ) =>
-    securityRequest<ErpPaymentItem>('/api/erp/payments', {
+    options?: { idempotencyKey?: string; expectedRev?: number }
+  ) => {
+    const rev =
+      typeof options?.expectedRev === 'number' && Number.isFinite(options.expectedRev)
+        ? options.expectedRev
+        : typeof payload.expectedRev === 'number' && Number.isFinite(payload.expectedRev)
+          ? (payload.expectedRev as number)
+          : undefined;
+    const headers: Record<string, string> = {};
+    if (options?.idempotencyKey) headers['Idempotency-Key'] = options.idempotencyKey;
+    if (rev !== undefined) headers['If-Match'] = String(rev);
+    return securityRequest<ErpPaymentItem>('/api/erp/payments', {
       method: 'POST',
-      headers: options?.idempotencyKey
-        ? { 'Idempotency-Key': options.idempotencyKey }
-        : undefined,
-      body: JSON.stringify(payload),
-    }),
+      headers: Object.keys(headers).length > 0 ? headers : undefined,
+      body: JSON.stringify(rev !== undefined ? { ...payload, expectedRev: rev } : payload),
+    });
+  },
 
-  verifyPayment: (transactionId: string, decision: 'Confirmed' | 'Rejected') =>
-    securityRequest<ErpPaymentItem>(
+  verifyPayment: (
+    transactionId: string,
+    decision: 'Confirmed' | 'Rejected',
+    options?: { expectedRev?: number }
+  ) => {
+    const rev =
+      typeof options?.expectedRev === 'number' && Number.isFinite(options.expectedRev)
+        ? options.expectedRev
+        : undefined;
+    return securityRequest<ErpPaymentItem>(
       `/api/erp/payments/${encodeURIComponent(transactionId)}/verify`,
-      { method: 'POST', body: JSON.stringify({ decision }) }
-    ),
+      {
+        method: 'POST',
+        headers: rev !== undefined ? { 'If-Match': String(rev) } : undefined,
+        body: JSON.stringify(rev !== undefined ? { decision, expectedRev: rev } : { decision }),
+      }
+    );
+  },
 
   updatePayment: (transactionId: string, payload: Record<string, unknown>) =>
     securityRequest<{

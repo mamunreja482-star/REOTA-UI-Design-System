@@ -150,6 +150,7 @@ export interface ErpCustomer {
   verificationStatus: CustomerVerificationStatus;
   mobileOtpVerifiedAt: string | null;
   totalBusiness?: number;
+  advanceCreditBalance?: number;
   consents: CustomerConsentState[];
   consentHistory: CustomerConsentHistoryEntry[];
   contactHistory: CustomerContactChangeRecord[];
@@ -567,7 +568,15 @@ export interface ErpPaymentRecord {
   upiReference?: string;
   amount: number;
   signedAmount?: number;
-  entryKind?: 'PAYMENT' | 'REVERSAL' | 'ADJUSTMENT' | 'REFUND_ADJUSTMENT';
+  entryKind?:
+    | 'PAYMENT'
+    | 'REVERSAL'
+    | 'ADJUSTMENT'
+    | 'REFUND_ADJUSTMENT'
+    | 'ADVANCE_CREDIT'
+    | 'ADVANCE_APPLIED';
+  paymentPurpose?: 'APPLICATION' | 'ADVANCE_CREDIT' | 'ADVANCE_APPLIED';
+  creditSource?: 'ADVANCE_BALANCE';
   linkedTransactionId?: string;
   correctionId?: string;
   refundId?: string;

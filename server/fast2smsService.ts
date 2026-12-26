@@ -26,6 +26,8 @@ export interface Fast2SmsSendResult {
   sandboxOtpPreview?: string;
   routeUsed?: Fast2SmsRoute;
   templateIdUsed?: string;
+  requestId?: string;
+  ambiguousTimeout?: boolean;
   detail: string;
 }
 
@@ -359,7 +361,14 @@ async function dispatchFast2SmsAttempt(params: {
   apiKey: string;
   payload: Record<string, string | number>;
   timeoutMs: number;
-}): Promise<{ ok: boolean; status: number; errMsg: string; requestId?: string; retryable: boolean }> {
+}): Promise<{
+  ok: boolean;
+  status: number;
+  errMsg: string;
+  requestId?: string;
+  retryable: boolean;
+  ambiguousTimeout?: boolean;
+}> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), params.timeoutMs);
   try {
@@ -419,11 +428,13 @@ async function dispatchFast2SmsAttempt(params: {
       ok: false,
       status: 0,
       errMsg: isTimeout
-        ? 'Fast2SMS request timed out.'
+        ? 'Fast2SMS request timed out (delivery status unknown; manual review required).'
         : err instanceof Error
           ? err.message
           : 'Fast2SMS network connection failed.',
-      retryable: true,
+      // Never auto-retry timeouts or unknown network failures where delivery may have succeeded
+      retryable: false,
+      ambiguousTimeout: isTimeout,
     };
   } finally {
     clearTimeout(timer);
@@ -434,20 +445,39 @@ async function dispatchFast2SmsRequest(params: {
   endpoint: string;
   apiKey: string;
   payload: Record<string, string | number>;
-}): Promise<{ ok: boolean; status: number; errMsg: string; requestId?: string }> {
+  allowRetry?: boolean;
+}): Promise<{
+  ok: boolean;
+  status: number;
+  errMsg: string;
+  requestId?: string;
+  ambiguousTimeout?: boolean;
+}> {
   const attemptTimeoutMs = getFast2SmsTimeoutMs();
   const first = await dispatchFast2SmsAttempt({ ...params, timeoutMs: attemptTimeoutMs });
-  if (first.ok || !first.retryable) {
-    return { ok: first.ok, status: first.status, errMsg: first.errMsg, requestId: first.requestId };
+  if (first.ok || !first.retryable || first.ambiguousTimeout || params.allowRetry === false) {
+    return {
+      ok: first.ok,
+      status: first.status,
+      errMsg: first.errMsg,
+      requestId: first.requestId,
+      ambiguousTimeout: first.ambiguousTimeout,
+    };
   }
 
-  // Single transient retry within bounded serverless budget
+  // Only reached when allowRetry !== false and upstream returned an explicit 429/5xx rejection (not timeout)
   await new Promise((resolve) => setTimeout(resolve, 150));
   const retry = await dispatchFast2SmsAttempt({
     ...params,
     timeoutMs: Math.max(1500, Math.min(attemptTimeoutMs, 4500)),
   });
-  return { ok: retry.ok, status: retry.status, errMsg: retry.errMsg, requestId: retry.requestId };
+  return {
+    ok: retry.ok,
+    status: retry.status,
+    errMsg: retry.errMsg,
+    requestId: retry.requestId,
+    ambiguousTimeout: retry.ambiguousTimeout,
+  };
 }
 
 function isWebsiteVerificationRejection(errMsg: string): boolean {
@@ -720,7 +750,8 @@ export async function sendFast2SmsTemplateMessage(params: {
           };
 
   try {
-    const dispatch = await dispatchFast2SmsRequest({ endpoint, apiKey, payload });
+    // Non-OTP transactional messages must never auto-retry inside the transport layer
+    const dispatch = await dispatchFast2SmsRequest({ endpoint, apiKey, payload, allowRetry: false });
     if (dispatch.ok) {
       return {
         sent: true,
@@ -728,6 +759,7 @@ export async function sendFast2SmsTemplateMessage(params: {
         sandboxMode: false,
         routeUsed: activeRoute,
         templateIdUsed: templateId || undefined,
+        requestId: dispatch.requestId,
         detail: `Fast2SMS ${params.purpose} (${templateId || activeRoute}) dispatched cleanly (request: ${dispatch.requestId || 'accepted'}).`,
       };
     }
@@ -737,7 +769,11 @@ export async function sendFast2SmsTemplateMessage(params: {
       sandboxMode: false,
       routeUsed: activeRoute,
       templateIdUsed: templateId || undefined,
-      detail: `Fast2SMS rejected ${params.purpose} notification: ${dispatch.errMsg}`,
+      requestId: dispatch.requestId,
+      ambiguousTimeout: dispatch.ambiguousTimeout,
+      detail: dispatch.ambiguousTimeout
+        ? `Fast2SMS ${params.purpose} timed out: ${dispatch.errMsg}`
+        : `Fast2SMS rejected ${params.purpose} notification: ${dispatch.errMsg}`,
     };
   } catch (err) {
     return {

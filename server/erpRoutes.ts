@@ -48,11 +48,13 @@ import {
   computeApplicationPaymentState,
   computeCustomerBalanceSummary,
   computeTransactionRemainingReversible,
+  computeUnifiedKpiSummary,
   isPaymentVoided,
   PaymentAdjustmentDirection,
   PaymentCorrectionRecord,
   PaymentCorrectionType,
 } from '../shared/paymentLedger.js';
+import { buildPaymentReconciliationReport } from '../shared/paymentReconciliation.js';
 import {
   ApplicationDeliveryRecord,
   ApplicationDocumentRecord,
@@ -96,7 +98,7 @@ import {
   type PaymentFollowUpRecord,
   type ReminderEventRecord,
 } from '../shared/paymentRecovery.js';
-import { sendFast2SmsTemplateMessage } from './fast2smsService.js';
+import { buildStatusSmsOutboxId, type SmsOutboxEnqueueInput } from './smsOutbox.js';
 import {
   assertRequiredAdminFirestoreWrite,
   consumeOtpChallengeInFirebase,
@@ -140,9 +142,15 @@ import {
   TARGET_FIREBASE_STORAGE_BUCKET,
 } from '../shared/photoPolicy.js';
 import {
+  buildApplicationPaymentPatchFromLive,
+  buildApplicationPaymentReconcilePatch,
+  buildApplicationStatusWritePatch,
+  buildCustomerAdvanceCreditPatch,
+  buildMirroredPvcPaymentPatch,
   commitDirectOpsAtomic,
   commitRecordRevision,
   commitRecordRevisionsAtomic,
+  evaluateLiveApplicationPaymentCheck,
   executeIdempotentMutation,
   fastCloneSnapshotValue,
   getQuarantinedShardedSections,
@@ -526,22 +534,8 @@ export function registerErpRoutes(
         writeFn: () => syncNotificationToFirebase(dispatch),
       });
     }
-    if (
-      verificationStatus === 'Confirmed' &&
-      (customer.consents.find((c) => c.category === 'SMS_CONSENT')?.granted ||
-        customer.consents.find((c) => c.category === 'PAYMENT_REMINDER_CONSENT')?.granted) &&
-      customer.mobile
-    ) {
-      void sendFast2SmsTemplateMessage({
-        mobile: customer.mobile,
-        purpose: 'PAYMENT_RECEIVED',
-        variables: [String(amount), receiptNo, applicationNo],
-        fallbackText: `MUN COMPUTER: Payment of Rs.${amount} received (${receiptNo}) for ${applicationNo}.`,
-        runtimeConfig: erp.phase03Store.getSmsGatewayConfig(),
-      }).catch((err) => {
-        console.warn('[Fast2SMS Payment Notice Warning]', err instanceof Error ? err.message : String(err));
-      });
-    }
+    // SMS delivery is queued atomically inside the Firestore commit transaction (smsOutbox);
+    // never dispatch Fast2SMS directly from route handlers.
   };
   const checkPerm = (
     req: AuthedRequest,
@@ -6292,55 +6286,16 @@ export function registerErpRoutes(
     const unassignedApps = visibleApps.filter((a) => !a.assignedStaffId);
     const overdueApps = visibleApps.filter((a) => erp.computeSlaStatus(a).label === 'Overdue');
 
-    const todayStr = new Date().toISOString().slice(0, 10);
-    const approvedCorrections = erp.paymentCorrections.filter((c) => c.status === 'Approved');
-    let totalRevenue = 0;
-    let todayRevenue = 0;
-    for (const p of erp.payments) {
-      if (p.verificationStatus !== 'Confirmed') continue;
-      if (isPaymentVoided(p, approvedCorrections)) continue;
-      totalRevenue += p.amount;
-      if (p.recordedAt.startsWith(todayStr)) {
-        todayRevenue += p.amount;
-      }
-    }
-    for (const c of approvedCorrections) {
-      const dateStr = (c.approvedAt || c.createdAt || '').slice(0, 10);
-      if (c.correctionType === 'ADJUSTMENT') {
-        const delta = c.adjustmentDirection === 'INCREASE' ? c.amount : -c.amount;
-        totalRevenue += delta;
-        if (dateStr === todayStr) todayRevenue += delta;
-      } else if (c.correctionType === 'REFUND') {
-        totalRevenue -= c.amount;
-        if (dateStr === todayStr) todayRevenue -= c.amount;
-      }
-    }
-    for (const r of erp.refunds) {
-      if (r.status !== 'Processed') continue;
-      totalRevenue -= r.refundAmount;
-      if ((r.processedAt || r.createdAt || '').startsWith(todayStr)) {
-        todayRevenue -= r.refundAmount;
-      }
-    }
-    totalRevenue = round2(Math.max(0, totalRevenue));
-    todayRevenue = round2(Math.max(0, todayRevenue));
-
     const totalExpenses = round2(
       erp.expenses.filter((e) => e.status === 'Approved').reduce((s, e) => s + e.amount, 0)
     );
-    const paymentsByApp = groupArrayByAppNo(erp.payments);
-    const refundsByApp = groupArrayByAppNo(erp.refunds);
-    const correctionsByApp = groupArrayByAppNo(erp.paymentCorrections);
-    let totalOutstanding = 0;
-    for (const appItem of visibleApps) {
-      const st = computeApplicationPaymentState({
-        application: appItem,
-        payments: paymentsByApp.get(appItem.applicationNo) ?? [],
-        refunds: refundsByApp.get(appItem.applicationNo) ?? [],
-        corrections: correctionsByApp.get(appItem.applicationNo) ?? [],
-      });
-      totalOutstanding = round2(totalOutstanding + st.balanceDue);
-    }
+    const kpiSummary = computeUnifiedKpiSummary({
+      applications: visibleApps,
+      payments: erp.payments,
+      refunds: erp.refunds,
+      corrections: erp.paymentCorrections,
+      pvcOrders: cscStore?.pvcOrders ?? [],
+    });
 
     return ok(res, {
       kpis: {
@@ -6354,11 +6309,14 @@ export function registerErpRoutes(
         ).length,
         completedApplications: visibleApps.filter((a) => a.status === 'Completed').length,
         rejectedOrCancelled: visibleApps.filter((a) => ['Rejected', 'Cancelled'].includes(a.status)).length,
-        todayCollection: todayRevenue,
-        totalCollection: totalRevenue,
-        totalOutstanding,
+        asOfDateKolkata: kpiSummary.asOfDateKolkata,
+        todayCollection: kpiSummary.todayCollection,
+        todayBreakdown: kpiSummary.todayBreakdown,
+        totalCollection: kpiSummary.totalCollection,
+        totalOutstanding: kpiSummary.totalDue,
+        dueBreakdown: kpiSummary.dueBreakdown,
         totalExpenses,
-        netCashBalance: totalRevenue - totalExpenses,
+        netCashBalance: round2(kpiSummary.totalCollection - totalExpenses),
       },
       reminders: {
         pendingFollowUps: pendingFollowUps.length,
@@ -6380,6 +6338,30 @@ export function registerErpRoutes(
         return acc;
       }, {}),
     });
+  });
+
+  // Strictly Admin-only, strictly read-only (dry-run): writes NOTHING (no DB writes, no audit writes, no in-memory mutations).
+  app.get('/api/erp/admin/reconciliation-report', requireAuth, (req: AuthedRequest, res) => {
+    const actor = req.authUser;
+    if (!actor || actor.role !== 'ADMIN') {
+      return fail(
+        res,
+        'Forbidden: Only Admin users can access the payment reconciliation report.',
+        403,
+        undefined,
+        'ADMIN_REQUIRED'
+      );
+    }
+    const report = buildPaymentReconciliationReport({
+      applications: erp.applications,
+      payments: erp.payments,
+      refunds: erp.refunds,
+      corrections: erp.paymentCorrections,
+      pvcOrders: cscStore?.pvcOrders ?? [],
+      deletedApplicationNos: erp.deletedApplicationNos,
+      dataSource: 'erp-memory-snapshot',
+    });
+    return ok(res, report);
   });
 
   app.post('/api/erp/applications/check-duplicate', requireAuth, (req: AuthedRequest, res) => {
@@ -7509,13 +7491,9 @@ export function registerErpRoutes(
               const rcCreated = await p3.docSequence.createRecordWithTransaction(
                 'RC',
                 { transactionId: txId, applicationNo, amount: amt },
-                (tx, payload) => {
-                  const candidate = buildInitialPayment(payload.referenceNo);
-                  const txWriter = tx as { set?: (ref: unknown, data: Record<string, unknown>) => void } | null;
-                  if (refDb && txWriter && typeof txWriter.set === 'function') {
-                    txWriter.set(refDb.collection('payments').doc(txId), stripUndefinedForFirestore(candidate));
-                  }
-                  return candidate;
+                (_tx, payload) => {
+                  // Do NOT write payments/{txId} here; it commits atomically with application + voucher + outbox below.
+                  return buildInitialPayment(payload.referenceNo);
                 },
                 {
                   idempotencyKey: intakeIdemKey ? `${intakeIdemKey}:rc` : undefined,
@@ -7915,6 +7893,49 @@ export function registerErpRoutes(
                 : []),
               ...createdMasterEntries,
             ],
+            outboxBuilder: ({ committedRevs }) => {
+              const items: SmsOutboxEnqueueInput[] = [];
+              const appRev = committedRevs[0] || 1;
+              if (
+                mode === 'Submitted' &&
+                customer.consents.find((c) => c.category === 'SMS_CONSENT')?.granted &&
+                customer.mobile
+              ) {
+                items.push({
+                  outboxId: buildStatusSmsOutboxId(applicationNo, 'Submitted', appRev),
+                  mobile: customer.mobile,
+                  purpose: 'SERVICE_REQUEST',
+                  variables: [applicationNo, combinedServiceName],
+                  fallbackText: `Dear ${customer.fullName}, your service request ${applicationNo} (${combinedServiceName}) is registered at MUN COMPUTER.`,
+                  sourceType: 'APPLICATION_CREATE',
+                  sourceId: applicationNo,
+                  targetStatus: 'Submitted',
+                  revision: appRev,
+                  customerId: customer.customerId,
+                });
+              }
+              if (
+                createdPaymentRecord &&
+                createdPaymentRecord.verificationStatus === 'Confirmed' &&
+                (customer.consents.find((c) => c.category === 'SMS_CONSENT')?.granted ||
+                  customer.consents.find((c) => c.category === 'PAYMENT_REMINDER_CONSENT')?.granted) &&
+                customer.mobile
+              ) {
+                const payKey = createdPaymentRecord.receiptNo || createdPaymentRecord.transactionId;
+                items.push({
+                  outboxId: `PAYMENT:${payKey}:RECEIVED`,
+                  mobile: customer.mobile,
+                  purpose: 'PAYMENT_RECEIVED',
+                  variables: [String(createdPaymentRecord.amount), createdPaymentRecord.receiptNo, applicationNo],
+                  fallbackText: `MUN COMPUTER: Payment of Rs.${createdPaymentRecord.amount} received (${createdPaymentRecord.receiptNo}) for ${applicationNo}.`,
+                  sourceType: 'APPLICATION_PAYMENT',
+                  sourceId: applicationNo,
+                  revision: appRev,
+                  customerId: customer.customerId,
+                });
+              }
+              return items;
+            },
           });
 
           const postCommitTasks: Array<Promise<unknown>> = [];
@@ -8014,17 +8035,6 @@ export function registerErpRoutes(
                   }),
               })
             );
-            if (customer.consents.find((c) => c.category === 'SMS_CONSENT')?.granted && customer.mobile) {
-              void sendFast2SmsTemplateMessage({
-                mobile: customer.mobile,
-                purpose: 'SERVICE_REQUEST',
-                variables: [applicationNo, combinedServiceName],
-                fallbackText: `Dear ${customer.fullName}, your service request ${applicationNo} (${combinedServiceName}) is registered at MUN COMPUTER.`,
-                runtimeConfig: erp.phase03Store.getSmsGatewayConfig(),
-              }).catch((err) => {
-                console.warn('[Fast2SMS Warning] application create SMS:', err instanceof Error ? err.message : String(err));
-              });
-            }
           }
           await Promise.all(postCommitTasks);
 
@@ -8251,11 +8261,46 @@ export function registerErpRoutes(
     const prevFollowUpsLen = erp.recoveryFollowUps.length;
     const prevRemindersLen = erp.reminderEvents.length;
     const prevAuditLen = erp.paymentAuditLogs.length;
+    const prevWbsedclLen = erp.wbsedclTransactions.length;
     const prevScratchCards = fastCloneSnapshotValue(erp.scratchCards);
     const prevRewardLedger = fastCloneSnapshotValue(erp.rewardLedger);
     const prevNotificationsLen = erp.notifications.length;
     const prevFinSnap = financeStore ? fastCloneSnapshotValue(financeStore.exportSnapshot()) : null;
     const prevCscSnap = cscStore ? fastCloneSnapshotValue(cscStore.exportSnapshot()) : null;
+
+    const rollbackStatusInMemory = () => {
+      Object.assign(application, prevApp);
+      if (erp.payments.length > prevPaymentsLen) {
+        erp.payments.splice(0, erp.payments.length - prevPaymentsLen);
+      }
+      if (erp.customerPromises.length > prevPromisesLen) {
+        erp.customerPromises.splice(0, erp.customerPromises.length - prevPromisesLen);
+      }
+      if (erp.recoveryFollowUps.length > prevFollowUpsLen) {
+        erp.recoveryFollowUps.splice(0, erp.recoveryFollowUps.length - prevFollowUpsLen);
+      }
+      if (erp.reminderEvents.length > prevRemindersLen) {
+        erp.reminderEvents.splice(0, erp.reminderEvents.length - prevRemindersLen);
+      }
+      if (erp.paymentAuditLogs.length > prevAuditLen) {
+        erp.paymentAuditLogs.splice(0, erp.paymentAuditLogs.length - prevAuditLen);
+      }
+      if (erp.wbsedclTransactions.length > prevWbsedclLen) {
+        erp.wbsedclTransactions.splice(0, erp.wbsedclTransactions.length - prevWbsedclLen);
+      }
+      erp.scratchCards = prevScratchCards;
+      erp.rewardLedger = prevRewardLedger;
+      if (erp.notifications.length > prevNotificationsLen) {
+        erp.notifications.splice(0, erp.notifications.length - prevNotificationsLen);
+      }
+      if (financeStore && prevFinSnap) {
+        financeStore.hydrateSnapshot(prevFinSnap);
+      }
+      if (cscStore && prevCscSnap) {
+        cscStore.hydrateSnapshot(prevCscSnap);
+      }
+      p3.docSequence.restoreState(prevDocSeqState);
+    };
 
     try {
       const { duplicate, result } = await executeIdempotentMutation({
@@ -8265,21 +8310,33 @@ export function registerErpRoutes(
         actorUserId: actor.userId,
         lockKey: `erp:applications:${application.applicationNo}`,
         run: async () => {
-          const allowedNext = ALLOWED_STATUS_TRANSITIONS[application.status] ?? [];
-          if (!allowedNext.includes(targetStatus)) {
-            throw new HttpValidationError(
-              `Invalid workflow transition: "${application.status}" cannot transition directly to "${targetStatus}".`,
-              422
-            );
-          }
-
+          // NOTE: Authoritative status transition + no-op + revision checks execute against
+          // the LIVE Firestore document inside commitRecordRevisionsAtomic's transaction below.
           const now = new Date().toISOString();
           const prevStatus = application.status;
           const makeRecId = (prefix: string) =>
             `${prefix}-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
 
-          if (isDraftSubmit) {
+          // Guard Draft-submit billing/receipt side effects against stale in-memory status
+          // BEFORE allocating any receipt number or promise/follow-up records.
+          let effectiveIsDraftSubmit = isDraftSubmit;
+          if (effectiveIsDraftSubmit && isFirebaseAdminActive()) {
+            const fsDb = getFirebaseAdminFirestore();
+            if (fsDb) {
+              const liveSnap = await fsDb.collection('applications').doc(application.applicationNo).get();
+              if (liveSnap.exists) {
+                const liveSt = String((liveSnap.data() as { status?: string } | undefined)?.status || '');
+                if (liveSt && liveSt !== 'Draft') {
+                  effectiveIsDraftSubmit = false;
+                }
+              }
+            }
+          }
+
+          const draftSubmitPatch: Record<string, unknown> = {};
+          if (effectiveIsDraftSubmit) {
             application.submissionDate = now;
+            draftSubmitPatch.submissionDate = now;
             if (
               (isWbsedclService(application.serviceId) || application.wbsedclSnapshot) &&
               !application.wbsedclSnapshot?.locked
@@ -8318,6 +8375,12 @@ export function registerErpRoutes(
               application.grossBillAmount = wbPricing.netPayable;
               application.subtotalAmount = wbPricing.netPayable;
               application.serviceSnapshot.customerChargeSnapshot = wbPricing.serviceCharge;
+              draftSubmitPatch.wbsedclSnapshot = lockedSnap;
+              draftSubmitPatch.serviceSnapshot = application.serviceSnapshot;
+              draftSubmitPatch.govtFeeAmount = wbPricing.billAmount;
+              draftSubmitPatch.otherChargesAmount = wbPricing.receiptCharge;
+              draftSubmitPatch.grossBillAmount = wbPricing.netPayable;
+              draftSubmitPatch.subtotalAmount = wbPricing.netPayable;
             }
           }
 
@@ -8332,15 +8395,7 @@ export function registerErpRoutes(
             sanitizeText(trimmedReason) ||
             (targetStatus === 'Completed' ? 'Marked as Completed' : 'Status workflow update');
 
-          if (targetStatus === 'Cancelled' || targetStatus === 'Rejected') {
-            await reverseRewardsForInvoice(erp, {
-              invoiceRef: application.applicationNo,
-              reason: effectiveReason || `Application ${targetStatus}`,
-              actorUserId: actor.userId,
-            });
-          }
-
-          application.statusHistory.unshift({
+          const statusEvent = {
             id: erp.nextNumericId('statusEvt'),
             previousStatus: prevStatus,
             newStatus: targetStatus,
@@ -8349,22 +8404,17 @@ export function registerErpRoutes(
             remarks: sanitizeText(String(remarks ?? '')),
             reason: effectiveReason,
             changedAt: now,
-          });
+          };
+          application.statusHistory.unshift(statusEvent);
 
-          const atomicEntries: Array<{
-            collection: 'applications' | 'payments' | 'pvcOrders' | 'vouchers' | 'masterSettings';
-            docId: string;
-            record: Record<string, unknown>;
-            requireExpectedIfExisting?: boolean;
-            uniqueRefs?: Array<{ namespace: string; key: string; message?: string }>;
-          }> = [];
+          const atomicEntries: Parameters<typeof commitRecordRevisionsAtomic>[0]['entries'] = [];
 
           let createdPaymentRecord: (typeof erp.payments)[number] | null = null;
           let createdGlVoucher: ReturnType<FinanceStore['syncErpPaymentToGl']> = null;
           let mirroredPvc: ReturnType<CscStore['mirrorApplicationPaymentToPvcOrder']> = null;
           const customer = erp.customers.find((c) => c.customerId === application.customerId);
 
-          if (isDraftSubmit) {
+          if (effectiveIsDraftSubmit) {
             const stateBeforePay = computeApplicationPaymentState({
               application,
               payments: erp.payments,
@@ -8412,20 +8462,13 @@ export function registerErpRoutes(
                 notes: sanitizeText(String(b.initialPayment?.notes ?? 'Initial payment collected on Draft submit')),
               });
               if (p3.docSequence.universal.isNewReferenceEnabled('RC')) {
-                const refDb = p3.docSequence.universal.getFirestore() as {
-                  collection: (name: string) => { doc: (id: string) => unknown };
-                } | null;
+                // Allocate the RC reference number only; write payments/{txId} exclusively
+                // inside commitRecordRevisionsAtomic so no orphaned receipt can persist
+                // if the status transaction returns noOp or fails.
                 const rcCreated = await p3.docSequence.createRecordWithTransaction(
                   'RC',
                   { transactionId: txId, applicationNo: application.applicationNo, amount: amt },
-                  (tx, payload) => {
-                    const candidate = buildDraftPayment(payload.referenceNo);
-                    const txWriter = tx as { set?: (ref: unknown, data: Record<string, unknown>) => void } | null;
-                    if (refDb && txWriter && typeof txWriter.set === 'function') {
-                      txWriter.set(refDb.collection('payments').doc(txId), stripUndefinedForFirestore(candidate));
-                    }
-                    return candidate;
-                  },
+                  (_tx, payload) => buildDraftPayment(payload.referenceNo),
                   {
                     idempotencyKey: draftIdemKey ? `${draftIdemKey}:draftpay:rc` : undefined,
                     actorUserId: actor.userId,
@@ -8506,6 +8549,8 @@ export function registerErpRoutes(
                   application.serviceSnapshot.wbsedclSnapshot.lockedAt =
                     application.wbsedclSnapshot.lockedAt;
                 }
+                draftSubmitPatch.wbsedclSnapshot = application.wbsedclSnapshot;
+                draftSubmitPatch.serviceSnapshot = application.serviceSnapshot;
                 erp.wbsedclTransactions.unshift({
                   transactionId: createdPaymentRecord.transactionId,
                   receiptNo: createdPaymentRecord.receiptNo,
@@ -8551,11 +8596,27 @@ export function registerErpRoutes(
                   operatorName: actor.fullName || actor.userId,
                 });
                 if (mirroredPvc?.order) {
+                  const draftPayRec = createdPaymentRecord;
+                  const mirrorPaymentEntry = mirroredPvc.order.payments.find(
+                    (p) => p.receiptNumber === draftPayRec.receiptNo
+                  );
                   atomicEntries.push({
                     collection: 'pvcOrders',
                     docId: mirroredPvc.order.orderId || String(mirroredPvc.order.id),
                     record: mirroredPvc.order as unknown as Record<string, unknown>,
                     requireExpectedIfExisting: false,
+                    buildWritePayload: ({ liveData, exists, now: txNow }) =>
+                      buildMirroredPvcPaymentPatch({
+                        liveData,
+                        exists,
+                        action: 'upsert',
+                        receiptNumber: draftPayRec.receiptNo,
+                        paymentEntry: mirrorPaymentEntry
+                          ? (mirrorPaymentEntry as unknown as Record<string, unknown>)
+                          : undefined,
+                        fallbackOrder: mirroredPvc!.order as unknown as Record<string, unknown>,
+                        now: txNow,
+                      }),
                   });
                 }
               }
@@ -8597,6 +8658,7 @@ export function registerErpRoutes(
                 reason: application.discountReason || 'Zero Payable Settlement on Draft submission',
                 auditId: zAuditId,
               };
+              draftSubmitPatch.zeroPayableSettlement = application.zeroPayableSettlement;
               const zAudit: PaymentAuditLogRecord = {
                 auditId: zAuditId,
                 applicationNo: application.applicationNo,
@@ -8621,6 +8683,9 @@ export function registerErpRoutes(
               application.promisedPaymentDate = resolvedPromisedDate;
               application.nextFollowUpDate = resolvedNextFollowUpDate;
               application.draftBillingPlan = null;
+              draftSubmitPatch.promisedPaymentDate = resolvedPromisedDate;
+              draftSubmitPatch.nextFollowUpDate = resolvedNextFollowUpDate;
+              draftSubmitPatch.draftBillingPlan = null;
 
               const assignedUid = application.assignedStaffId || actor.userId;
               const assignedUname = securityStore.findUserByUserId(assignedUid)?.fullName || assignedUid;
@@ -8729,13 +8794,110 @@ export function registerErpRoutes(
             collection: 'applications',
             docId: application.applicationNo,
             record: application as unknown as Record<string, unknown>,
+            preWriteCheck: (liveData) => {
+              const liveStatus = String(
+                (liveData?.status as string | undefined) || prevStatus || ''
+              ) as ErpApplicationStatus;
+              if (liveStatus === targetStatus) {
+                return { noOp: true };
+              }
+              const liveAllowed = ALLOWED_STATUS_TRANSITIONS[liveStatus] ?? [];
+              if (!liveAllowed.includes(targetStatus)) {
+                return {
+                  error: new FirestorePersistenceError(
+                    `Invalid workflow transition: "${liveStatus}" cannot transition directly to "${targetStatus}".`,
+                    422,
+                    'INVALID_STATUS_TRANSITION'
+                  ),
+                };
+              }
+            },
+            buildWritePayload: ({ liveData, now: txNow }) =>
+              buildApplicationStatusWritePatch({
+                liveData,
+                targetStatus,
+                statusEvent: statusEvent as unknown as Record<string, unknown>,
+                now: txNow,
+                draftSubmitPatch:
+                  Object.keys(draftSubmitPatch).length > 0 ? draftSubmitPatch : undefined,
+              }),
           });
 
-          await commitRecordRevisionsAtomic({
+          const statusCommitRes = await commitRecordRevisionsAtomic({
             req,
             actorUserId: actor.userId,
             entries: atomicEntries,
+            outboxBuilder: ({ committedRevs }) => {
+              const items: SmsOutboxEnqueueInput[] = [];
+              const nextRev = committedRevs[0] || 1;
+              if (
+                customer &&
+                (targetStatus === 'Completed' || targetStatus === 'Approved') &&
+                customer.consents.find((c) => c.category === 'SMS_CONSENT')?.granted &&
+                customer.mobile
+              ) {
+                items.push({
+                  outboxId: buildStatusSmsOutboxId(application.applicationNo, targetStatus, nextRev),
+                  mobile: customer.mobile,
+                  purpose: 'TASK_COMPLETED',
+                  variables: [application.applicationNo, application.serviceSnapshot.name],
+                  fallbackText: `Dear ${customer.fullName}, your service ${application.applicationNo} (${application.serviceSnapshot.name}) is ${targetStatus} at MUN COMPUTER.`,
+                  sourceType: 'APPLICATION_STATUS',
+                  sourceId: application.applicationNo,
+                  targetStatus,
+                  revision: nextRev,
+                  customerId: customer.customerId,
+                });
+              }
+              if (
+                createdPaymentRecord &&
+                customer &&
+                createdPaymentRecord.verificationStatus === 'Confirmed' &&
+                (customer.consents.find((c) => c.category === 'SMS_CONSENT')?.granted ||
+                  customer.consents.find((c) => c.category === 'PAYMENT_REMINDER_CONSENT')?.granted) &&
+                customer.mobile
+              ) {
+                const payKey = createdPaymentRecord.receiptNo || createdPaymentRecord.transactionId;
+                items.push({
+                  outboxId: `PAYMENT:${payKey}:RECEIVED`,
+                  mobile: customer.mobile,
+                  purpose: 'PAYMENT_RECEIVED',
+                  variables: [
+                    String(createdPaymentRecord.amount),
+                    createdPaymentRecord.receiptNo,
+                    application.applicationNo,
+                  ],
+                  fallbackText: `MUN COMPUTER: Payment of Rs.${createdPaymentRecord.amount} received (${createdPaymentRecord.receiptNo}) for ${application.applicationNo}.`,
+                  sourceType: 'APPLICATION_PAYMENT',
+                  sourceId: application.applicationNo,
+                  revision: nextRev,
+                  customerId: customer.customerId,
+                });
+              }
+              return items;
+            },
           });
+
+          if (statusCommitRes.__noOp) {
+            rollbackStatusInMemory();
+            if (statusCommitRes[0]) {
+              Object.assign(application, statusCommitRes[0]);
+            }
+            return {
+              payload: enrichApplication(application, true),
+              prevStatus: targetStatus,
+              targetStatus,
+              noOp: true,
+            };
+          }
+
+          if (targetStatus === 'Cancelled' || targetStatus === 'Rejected') {
+            await reverseRewardsForInvoice(erp, {
+              invoiceRef: application.applicationNo,
+              reason: effectiveReason || `Application ${targetStatus}`,
+              actorUserId: actor.userId,
+            });
+          }
 
           erp.runAutomationsForEvent({
             trigger: targetStatus === 'Completed' ? 'APPLICATION_COMPLETED' : 'STATUS_CHANGED',
@@ -8782,21 +8944,6 @@ export function registerErpRoutes(
                   readAt: null,
                 }),
             });
-            if (
-              (targetStatus === 'Completed' || targetStatus === 'Approved') &&
-              customer.consents.find((c) => c.category === 'SMS_CONSENT')?.granted &&
-              customer.mobile
-            ) {
-              void sendFast2SmsTemplateMessage({
-                mobile: customer.mobile,
-                purpose: 'TASK_COMPLETED',
-                variables: [application.applicationNo, application.serviceSnapshot.name],
-                fallbackText: `Dear ${customer.fullName}, your service ${application.applicationNo} (${application.serviceSnapshot.name}) is ${targetStatus} at MUN COMPUTER.`,
-                runtimeConfig: erp.phase03Store.getSmsGatewayConfig(),
-              }).catch((err) => {
-                console.warn('[Fast2SMS Warning] application status SMS:', err instanceof Error ? err.message : String(err));
-              });
-            }
           }
 
           erp.addActivity({
@@ -8814,6 +8961,7 @@ export function registerErpRoutes(
             payload: enrichApplication(application, true),
             prevStatus,
             targetStatus,
+            noOp: false,
           };
         },
       });
@@ -8823,38 +8971,13 @@ export function registerErpRoutes(
         result.payload,
         duplicate
           ? `Application ${application.applicationNo} status transition already processed (idempotent replay).`
-          : `Application ${application.applicationNo} moved from ${result.prevStatus} to ${result.targetStatus}.`
+          : result.noOp
+            ? `Application ${application.applicationNo} is already in status ${result.targetStatus} (no changes made).`
+            : `Application ${application.applicationNo} moved from ${result.prevStatus} to ${result.targetStatus}.`
       );
     } catch (err) {
       if (!hasContextDurableOrUncertainWrites(operationContextStorage.getStore())) {
-        Object.assign(application, prevApp);
-        if (erp.payments.length > prevPaymentsLen) {
-          erp.payments.splice(0, erp.payments.length - prevPaymentsLen);
-        }
-        if (erp.customerPromises.length > prevPromisesLen) {
-          erp.customerPromises.splice(0, erp.customerPromises.length - prevPromisesLen);
-        }
-        if (erp.recoveryFollowUps.length > prevFollowUpsLen) {
-          erp.recoveryFollowUps.splice(0, erp.recoveryFollowUps.length - prevFollowUpsLen);
-        }
-        if (erp.reminderEvents.length > prevRemindersLen) {
-          erp.reminderEvents.splice(0, erp.reminderEvents.length - prevRemindersLen);
-        }
-        if (erp.paymentAuditLogs.length > prevAuditLen) {
-          erp.paymentAuditLogs.splice(0, erp.paymentAuditLogs.length - prevAuditLen);
-        }
-        erp.scratchCards = prevScratchCards;
-        erp.rewardLedger = prevRewardLedger;
-        if (erp.notifications.length > prevNotificationsLen) {
-          erp.notifications.splice(0, erp.notifications.length - prevNotificationsLen);
-        }
-        if (financeStore && prevFinSnap) {
-          financeStore.hydrateSnapshot(prevFinSnap);
-        }
-        if (cscStore && prevCscSnap) {
-          cscStore.hydrateSnapshot(prevCscSnap);
-        }
-        p3.docSequence.restoreState(prevDocSeqState);
+        rollbackStatusInMemory();
       }
       throw err;
     }
@@ -10945,6 +11068,9 @@ export function registerErpRoutes(
     const prevCscSnap = cscStore ? fastCloneSnapshotValue(cscStore.exportSnapshot()) : null;
     const prevScratchCards = fastCloneSnapshotValue(erp.scratchCards);
     const prevRewardLedger = fastCloneSnapshotValue(erp.rewardLedger);
+    const prevFollowUps = fastCloneSnapshotValue(erp.recoveryFollowUps);
+    const prevPromises = fastCloneSnapshotValue(erp.customerPromises);
+    const prevReminders = fastCloneSnapshotValue(erp.reminderEvents);
     const prevNotificationsLen = erp.notifications.length;
     let createdTxnId = '';
 
@@ -11065,13 +11191,9 @@ export function registerErpRoutes(
             const rcCreated = await p3.docSequence.createRecordWithTransaction(
               'RC',
               { transactionId: txId, applicationNo: application.applicationNo, amount: amt },
-              (tx, payload) => {
-                const candidate = buildCounterPayment(payload.referenceNo);
-                const txWriter = tx as { set?: (ref: unknown, data: Record<string, unknown>) => void } | null;
-                if (refDb && txWriter && typeof txWriter.set === 'function') {
-                  txWriter.set(refDb.collection('payments').doc(txId), stripUndefinedForFirestore(candidate));
-                }
-                return candidate;
+              (_tx, payload) => {
+                // Do NOT write payments/{txId} before commitRecordRevisionsAtomic; everything commits in one transaction.
+                return buildCounterPayment(payload.referenceNo);
               },
               {
                 idempotencyKey: payIdemKey ? `${payIdemKey}:rc` : undefined,
@@ -11219,6 +11341,9 @@ export function registerErpRoutes(
             }
           }
 
+          const mirroredPvcPaymentEntry = mirroredPvc
+            ? mirroredPvc.order.payments.find((p) => p.receiptNumber === payment.receiptNo)
+            : undefined;
           application.updatedAt = now;
           await commitRecordRevisionsAtomic({
             req,
@@ -11228,11 +11353,38 @@ export function registerErpRoutes(
                 collection: 'applications',
                 docId: application.applicationNo,
                 record: application as unknown as Record<string, unknown>,
+                preWriteCheck: (liveData) =>
+                  evaluateLiveApplicationPaymentCheck({
+                    liveData,
+                    amount: payment.amount,
+                    applicationNo: application.applicationNo,
+                    fallback: {
+                      netPayable: appState.netPayable,
+                      paidAmount: appState.netCollected,
+                      balanceDue: appState.balanceDue,
+                    },
+                  }),
+                buildWritePayload: ({ liveData, now: txNow }) =>
+                  buildApplicationPaymentPatchFromLive({
+                    liveData,
+                    paymentAmount: payment.amount,
+                    verificationStatus: payment.verificationStatus,
+                    fallback: {
+                      netPayable: appState.netPayable,
+                      paidAmount: appState.netCollected,
+                      balanceDue: appState.balanceDue,
+                    },
+                    now: txNow,
+                  }),
               },
               {
                 collection: 'payments',
                 docId: payment.transactionId,
-                record: payment as unknown as Record<string, unknown>,
+                record: {
+                  ...payment,
+                  paymentPurpose: 'APPLICATION',
+                  ...(payIdemKey ? { idempotencyKey: payIdemKey } : {}),
+                } as unknown as Record<string, unknown>,
                 requireExpectedIfExisting: false,
                 uniqueRefs: [
                   {
@@ -11240,6 +11392,15 @@ export function registerErpRoutes(
                     key: payment.receiptNo,
                     message: `Duplicate receipt number (${payment.receiptNo}) detected.`,
                   },
+                  ...(payIdemKey
+                    ? [
+                        {
+                          namespace: 'payment_idem_key',
+                          key: payIdemKey,
+                          message: `Duplicate payment idempotency key (${payIdemKey}) already committed.`,
+                        },
+                      ]
+                    : []),
                   ...(payment.invoiceNo
                     ? [
                         {
@@ -11276,6 +11437,23 @@ export function registerErpRoutes(
                       docId: mirroredPvc.order.orderId || String(mirroredPvc.order.id),
                       record: mirroredPvc.order as unknown as Record<string, unknown>,
                       requireExpectedIfExisting: false,
+                      buildWritePayload: ({ liveData, exists, now: txNow }: {
+                        liveData: Record<string, unknown> | undefined;
+                        exists: boolean;
+                        nextRev: number;
+                        now: string;
+                      }) =>
+                        buildMirroredPvcPaymentPatch({
+                          liveData,
+                          exists,
+                          action: 'upsert',
+                          receiptNumber: payment.receiptNo,
+                          paymentEntry: mirroredPvcPaymentEntry
+                            ? (mirroredPvcPaymentEntry as unknown as Record<string, unknown>)
+                            : undefined,
+                          fallbackOrder: mirroredPvc!.order as unknown as Record<string, unknown>,
+                          now: txNow,
+                        }),
                     },
                   ]
                 : []),
@@ -11291,6 +11469,34 @@ export function registerErpRoutes(
                 : []),
               ...postPayMasterEntries,
             ],
+            outboxBuilder: ({ committedRevs }) => {
+              const payCustomer = erp.customers.find((c) => c.customerId === payment.customerId);
+              if (
+                !payCustomer ||
+                payment.verificationStatus !== 'Confirmed' ||
+                !(
+                  payCustomer.consents.find((c) => c.category === 'SMS_CONSENT')?.granted ||
+                  payCustomer.consents.find((c) => c.category === 'PAYMENT_REMINDER_CONSENT')?.granted
+                ) ||
+                !payCustomer.mobile
+              ) {
+                return [];
+              }
+              const payKey = payment.receiptNo || payment.transactionId;
+              return [
+                {
+                  outboxId: `PAYMENT:${payKey}:RECEIVED`,
+                  mobile: payCustomer.mobile,
+                  purpose: 'PAYMENT_RECEIVED',
+                  variables: [String(payment.amount), payment.receiptNo, application.applicationNo],
+                  fallbackText: `MUN COMPUTER: Payment of Rs.${payment.amount} received (${payment.receiptNo}) for ${application.applicationNo}.`,
+                  sourceType: 'APPLICATION_PAYMENT',
+                  sourceId: application.applicationNo,
+                  revision: committedRevs[0] || 1,
+                  customerId: payCustomer.customerId,
+                },
+              ];
+            },
           });
 
           const paymentPostTasks: Array<Promise<unknown>> = [];
@@ -11361,6 +11567,12 @@ export function registerErpRoutes(
         if (financeStore && prevFinSnap) {
           financeStore.hydrateSnapshot(prevFinSnap);
         }
+        if (cscStore && prevCscSnap) {
+          cscStore.hydrateSnapshot(prevCscSnap);
+        }
+        erp.recoveryFollowUps = prevFollowUps;
+        erp.customerPromises = prevPromises;
+        erp.reminderEvents = prevReminders;
         erp.scratchCards = prevScratchCards;
         erp.rewardLedger = prevRewardLedger;
         if (erp.notifications.length > prevNotificationsLen) {
@@ -11470,6 +11682,16 @@ export function registerErpRoutes(
             }
           }
           if (application) {
+            const verifyAppState = computeApplicationPaymentState({
+              application,
+              payments: erp.payments,
+              refunds: erp.refunds,
+              corrections: erp.paymentCorrections,
+            });
+            const verifyPvcPaymentEntry =
+              decision === 'Confirmed' && updatedPvcOrder
+                ? updatedPvcOrder.payments.find((p) => p.receiptNumber === payment.receiptNo)
+                : undefined;
             application.updatedAt = new Date().toISOString();
             await commitRecordRevisionsAtomic({
               req,
@@ -11484,6 +11706,15 @@ export function registerErpRoutes(
                   collection: 'applications',
                   docId: application.applicationNo,
                   record: application as unknown as Record<string, unknown>,
+                  buildWritePayload: ({ now: txNow }) =>
+                    buildApplicationPaymentReconcilePatch({
+                      netPayable: verifyAppState.netPayable,
+                      paidAmount: verifyAppState.netCollected,
+                      balanceDue: verifyAppState.balanceDue,
+                      paymentStatus: verifyAppState.paymentStatus,
+                      clearPromisesWhenPaid: true,
+                      now: txNow,
+                    }),
                 },
                 ...(updatedPvcOrder
                   ? [
@@ -11492,6 +11723,23 @@ export function registerErpRoutes(
                         docId: updatedPvcOrder.orderId || String(updatedPvcOrder.id),
                         record: updatedPvcOrder as unknown as Record<string, unknown>,
                         requireExpectedIfExisting: false,
+                        buildWritePayload: ({ liveData, exists, now: txNow }: {
+                          liveData: Record<string, unknown> | undefined;
+                          exists: boolean;
+                          nextRev: number;
+                          now: string;
+                        }) =>
+                          buildMirroredPvcPaymentPatch({
+                            liveData,
+                            exists,
+                            action: decision === 'Confirmed' ? 'upsert' : 'remove',
+                            receiptNumber: payment.receiptNo,
+                            paymentEntry: verifyPvcPaymentEntry
+                              ? (verifyPvcPaymentEntry as unknown as Record<string, unknown>)
+                              : undefined,
+                            fallbackOrder: updatedPvcOrder as unknown as Record<string, unknown>,
+                            now: txNow,
+                          }),
                       },
                     ]
                   : []),
@@ -11506,6 +11754,34 @@ export function registerErpRoutes(
                     ]
                   : []),
               ],
+              outboxBuilder: ({ committedRevs }) => {
+                if (decision !== 'Confirmed' || prevStatus === 'Confirmed') return [];
+                const payCustomer = erp.customers.find((c) => c.customerId === payment.customerId);
+                if (
+                  !payCustomer ||
+                  !(
+                    payCustomer.consents.find((c) => c.category === 'SMS_CONSENT')?.granted ||
+                    payCustomer.consents.find((c) => c.category === 'PAYMENT_REMINDER_CONSENT')?.granted
+                  ) ||
+                  !payCustomer.mobile
+                ) {
+                  return [];
+                }
+                const payKey = payment.receiptNo || payment.transactionId;
+                return [
+                  {
+                    outboxId: `PAYMENT:${payKey}:RECEIVED`,
+                    mobile: payCustomer.mobile,
+                    purpose: 'PAYMENT_RECEIVED',
+                    variables: [String(payment.amount), payment.receiptNo, payment.applicationNo],
+                    fallbackText: `MUN COMPUTER: Payment of Rs.${payment.amount} received (${payment.receiptNo}) for ${payment.applicationNo}.`,
+                    sourceType: 'APPLICATION_PAYMENT',
+                    sourceId: payment.applicationNo,
+                    revision: committedRevs[1] || committedRevs[0] || 1,
+                    customerId: payCustomer.customerId,
+                  },
+                ];
+              },
             });
           } else {
             await commitRecordRevision({
@@ -11585,6 +11861,325 @@ export function registerErpRoutes(
         if (erp.notifications.length > prevNotificationsLen) {
           erp.notifications.splice(0, erp.notifications.length - prevNotificationsLen);
         }
+      }
+      throw err;
+    }
+  }));
+
+  // ── Separate Advance / General Credit (does NOT reduce application DUE until explicitly applied) ──
+  app.post('/api/erp/payments/advance', requireAuth, safeAsyncHandler(async (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (!securityStore.hasPermission(actor, 'transactions', 'FINANCIAL')) {
+      return fail(res, 'Forbidden: recording customer advance credit requires transactions.FINANCIAL permission.', 403);
+    }
+    const { customerId, amount, paymentMethod, upiReference, notes } = req.body ?? {};
+    const cleanCustomerId = sanitizeText(String(customerId ?? '')).trim();
+    const customer = erp.customers.find((c) => c.customerId === cleanCustomerId);
+    if (!customer) return fail(res, 'Customer not found.', 404);
+
+    const amt = round2(Number(amount));
+    if (!Number.isFinite(amt) || amt <= 0) {
+      return fail(res, 'Advance credit amount must be greater than zero.', 422);
+    }
+    const method = (['Cash', 'UPI', 'Card', 'Bank Transfer', 'Other'].includes(String(paymentMethod))
+      ? paymentMethod
+      : 'Cash') as 'Cash' | 'UPI' | 'Card' | 'Bank Transfer' | 'Other';
+    const cleanUpiRef = method === 'UPI' ? sanitizeText(String(upiReference ?? '')).trim() : '';
+    if (method === 'UPI' && cleanUpiRef.length < 4) {
+      return fail(res, 'UPI Transaction Reference ID is required for UPI advance credit.', 422);
+    }
+
+    const prevCustomer = fastCloneSnapshotValue(customer);
+    const prevPaymentsLen = erp.payments.length;
+    let createdTxnId = '';
+    try {
+      const { duplicate, result } = await executeIdempotentMutation({
+        req,
+        res,
+        scope: `erp:payments:advance:${customer.customerId}`,
+        actorUserId: actor.userId,
+        lockKey: `erp:customer-credit:${customer.customerId}`,
+        run: async () => {
+          const now = new Date().toISOString();
+          const idemKey = extractReservationIdempotencyKey(req) || undefined;
+          const txId = await p3.docSequence.allocateAtomicTransactionId(new Date(), {
+            idempotencyKey: idemKey,
+            actorUserId: actor.userId,
+          });
+          const receiptNo = await p3.docSequence.allocateNext('RECEIPT', p3.globalConfig.prefixes.RECEIPT);
+          createdTxnId = txId;
+          const advancePayment: ErpPaymentRecord = {
+            id: erp.nextNumericId('payment'),
+            transactionId: txId,
+            receiptNo,
+            applicationNo: '', // Explicitly unlinked — stored as customer Advance / General Credit
+            customerId: customer.customerId,
+            customerName: customer.fullName,
+            serviceId: 'ADVANCE_CREDIT',
+            serviceName: 'Advance / General Credit',
+            counterCode: 'COUNTER-1',
+            collectedBy: actor.userId,
+            paymentType: 'Advance',
+            paymentMethod: method,
+            upiReference: cleanUpiRef || undefined,
+            amount: amt,
+            signedAmount: amt,
+            entryKind: 'ADVANCE_CREDIT',
+            paymentPurpose: 'ADVANCE_CREDIT',
+            verificationStatus: 'Confirmed',
+            verifiedBy: actor.userId,
+            verifiedAt: now,
+            recordedAt: now,
+            notes: sanitizeText(String(notes ?? 'Customer Advance / General Credit')),
+            ...(idemKey ? { idempotencyKey: idemKey } : {}),
+          };
+          erp.payments.unshift(advancePayment);
+          let nextBalance = round2(Number(customer.advanceCreditBalance ?? 0) + amt);
+          await commitRecordRevisionsAtomic({
+            req,
+            actorUserId: actor.userId,
+            entries: [
+              {
+                collection: 'customers',
+                docId: customer.customerId,
+                record: customer as unknown as Record<string, unknown>,
+                requireExpectedIfExisting: false,
+                buildWritePayload: ({ liveData, now: txNow }) => {
+                  const creditRes = buildCustomerAdvanceCreditPatch({
+                    liveData,
+                    deltaAmount: amt,
+                    now: txNow,
+                  });
+                  nextBalance = creditRes.nextBalance;
+                  return creditRes.patch;
+                },
+              },
+              {
+                collection: 'payments',
+                docId: advancePayment.transactionId,
+                record: advancePayment as unknown as Record<string, unknown>,
+                requireExpectedIfExisting: false,
+                uniqueRefs: [
+                  {
+                    namespace: 'receipt_no',
+                    key: advancePayment.receiptNo,
+                    message: `Duplicate receipt number (${advancePayment.receiptNo}) detected.`,
+                  },
+                  ...(idemKey
+                    ? [
+                        {
+                          namespace: 'payment_idem_key',
+                          key: idemKey,
+                          message: `Duplicate advance credit idempotency key (${idemKey}) already committed.`,
+                        },
+                      ]
+                    : []),
+                  ...(method === 'UPI' && cleanUpiRef
+                    ? [
+                        {
+                          namespace: 'upi_ref',
+                          key: cleanUpiRef,
+                          message: `Duplicate UPI Reference (${cleanUpiRef}) already committed.`,
+                        },
+                      ]
+                    : []),
+                ],
+              },
+            ],
+          });
+          customer.advanceCreditBalance = nextBalance;
+          customer.updatedAt = now;
+          return { payment: advancePayment, advanceCreditBalance: nextBalance };
+        },
+      });
+      if (duplicate) {
+        return ok(res, result, 'Advance credit already recorded (idempotent replay).', 200);
+      }
+      return ok(res, result, `Advance credit of ₹${amt.toFixed(2)} recorded (${result.payment.receiptNo}).`, 201);
+    } catch (err) {
+      if (!hasContextDurableOrUncertainWrites(operationContextStorage.getStore())) {
+        if (erp.payments.length > prevPaymentsLen && createdTxnId) {
+          erp.payments = erp.payments.filter((p) => p.transactionId !== createdTxnId);
+        }
+        Object.assign(customer, prevCustomer);
+      }
+      throw err;
+    }
+  }));
+
+  app.post('/api/erp/payments/apply-credit', requireAuth, safeAsyncHandler(async (req: AuthedRequest, res) => {
+    const actor = req.authUser!;
+    if (!securityStore.hasPermission(actor, 'transactions', 'FINANCIAL')) {
+      return fail(res, 'Forbidden: applying advance credit requires transactions.FINANCIAL permission.', 403);
+    }
+    const { customerId, applicationNo, amount, notes } = req.body ?? {};
+    const cleanCustomerId = sanitizeText(String(customerId ?? '')).trim();
+    const cleanAppNo = sanitizeText(String(applicationNo ?? '')).trim();
+    const application = erp.applications.find((a) => a.applicationNo === cleanAppNo);
+    if (!application) return fail(res, 'Application not found.', 404);
+    const customer = erp.customers.find((c) => c.customerId === (cleanCustomerId || application.customerId));
+    if (!customer) return fail(res, 'Customer not found.', 404);
+    if (customer.customerId !== application.customerId) {
+      return fail(res, 'Customer does not match the target application.', 422);
+    }
+    const amt = round2(Number(amount));
+    if (!Number.isFinite(amt) || amt <= 0) {
+      return fail(res, 'Applied credit amount must be greater than zero.', 422);
+    }
+
+    const prevCustomer = fastCloneSnapshotValue(customer);
+    const prevApp = fastCloneSnapshotValue(application);
+    const prevPaymentsLen = erp.payments.length;
+    let createdTxnId = '';
+    try {
+      const { duplicate, result } = await executeIdempotentMutation({
+        req,
+        res,
+        scope: `erp:payments:apply-credit:${application.applicationNo}`,
+        actorUserId: actor.userId,
+        lockKey: `erp:customer-credit:${customer.customerId}`,
+        run: async () => {
+          const now = new Date().toISOString();
+          const idemKey = extractReservationIdempotencyKey(req) || undefined;
+          const appState = computeApplicationPaymentState({
+            application,
+            payments: erp.payments,
+            refunds: erp.refunds,
+            corrections: erp.paymentCorrections,
+          });
+          const txId = await p3.docSequence.allocateAtomicTransactionId(new Date(), {
+            idempotencyKey: idemKey,
+            actorUserId: actor.userId,
+          });
+          const receiptNo = await p3.docSequence.allocateNext('RECEIPT', p3.globalConfig.prefixes.RECEIPT);
+          createdTxnId = txId;
+          const appliedPayment: ErpPaymentRecord = {
+            id: erp.nextNumericId('payment'),
+            transactionId: txId,
+            receiptNo,
+            applicationNo: application.applicationNo,
+            customerId: customer.customerId,
+            customerName: customer.fullName,
+            serviceId: application.serviceId,
+            serviceName: application.serviceSnapshot.name,
+            counterCode: application.assignedCounterCode || 'COUNTER-1',
+            collectedBy: actor.userId,
+            paymentType: amt >= appState.balanceDue ? 'Full' : 'Partial',
+            paymentMethod: 'Other',
+            amount: amt,
+            signedAmount: amt,
+            entryKind: 'ADVANCE_APPLIED',
+            paymentPurpose: 'ADVANCE_APPLIED',
+            creditSource: 'ADVANCE_BALANCE',
+            verificationStatus: 'Confirmed',
+            verifiedBy: actor.userId,
+            verifiedAt: now,
+            recordedAt: now,
+            notes: sanitizeText(String(notes ?? `Applied advance credit to ${application.applicationNo}`)),
+            ...(idemKey ? { idempotencyKey: idemKey } : {}),
+          };
+          erp.payments.unshift(appliedPayment);
+          let nextBalance = round2(Number(customer.advanceCreditBalance ?? 0) - amt);
+          await commitRecordRevisionsAtomic({
+            req,
+            actorUserId: actor.userId,
+            entries: [
+              {
+                collection: 'customers',
+                docId: customer.customerId,
+                record: customer as unknown as Record<string, unknown>,
+                requireExpectedIfExisting: false,
+                preWriteCheck: (liveData) => {
+                  const liveAvail = Number(liveData?.advanceCreditBalance ?? 0);
+                  if (!Number.isFinite(liveAvail) || toPaise(amt) > toPaise(Math.max(0, liveAvail))) {
+                    return {
+                      error: new FirestorePersistenceError(
+                        `Insufficient advance credit balance: available ₹${Math.max(0, liveAvail).toFixed(2)}, requested ₹${amt.toFixed(2)}.`,
+                        422,
+                        'INSUFFICIENT_ADVANCE_CREDIT'
+                      ),
+                    };
+                  }
+                  return undefined;
+                },
+                buildWritePayload: ({ liveData, now: txNow }) => {
+                  const creditRes = buildCustomerAdvanceCreditPatch({
+                    liveData,
+                    deltaAmount: -amt,
+                    now: txNow,
+                  });
+                  nextBalance = creditRes.nextBalance;
+                  return creditRes.patch;
+                },
+              },
+              {
+                collection: 'applications',
+                docId: application.applicationNo,
+                record: application as unknown as Record<string, unknown>,
+                preWriteCheck: (liveData) =>
+                  evaluateLiveApplicationPaymentCheck({
+                    liveData,
+                    amount: amt,
+                    applicationNo: application.applicationNo,
+                    fallback: {
+                      netPayable: appState.netPayable,
+                      paidAmount: appState.netCollected,
+                      balanceDue: appState.balanceDue,
+                    },
+                  }),
+                buildWritePayload: ({ liveData, now: txNow }) =>
+                  buildApplicationPaymentPatchFromLive({
+                    liveData,
+                    paymentAmount: amt,
+                    verificationStatus: 'Confirmed',
+                    fallback: {
+                      netPayable: appState.netPayable,
+                      paidAmount: appState.netCollected,
+                      balanceDue: appState.balanceDue,
+                    },
+                    now: txNow,
+                  }),
+              },
+              {
+                collection: 'payments',
+                docId: appliedPayment.transactionId,
+                record: appliedPayment as unknown as Record<string, unknown>,
+                requireExpectedIfExisting: false,
+                uniqueRefs: [
+                  {
+                    namespace: 'receipt_no',
+                    key: appliedPayment.receiptNo,
+                    message: `Duplicate receipt number (${appliedPayment.receiptNo}) detected.`,
+                  },
+                  ...(idemKey
+                    ? [
+                        {
+                          namespace: 'payment_idem_key',
+                          key: idemKey,
+                          message: `Duplicate credit application idempotency key (${idemKey}) already committed.`,
+                        },
+                      ]
+                    : []),
+                ],
+              },
+            ],
+          });
+          customer.advanceCreditBalance = nextBalance;
+          customer.updatedAt = now;
+          return { payment: appliedPayment, advanceCreditBalance: nextBalance };
+        },
+      });
+      if (duplicate) {
+        return ok(res, result, 'Advance credit already applied (idempotent replay).', 200);
+      }
+      return ok(res, result, `Applied ₹${amt.toFixed(2)} advance credit to ${application.applicationNo}.`, 201);
+    } catch (err) {
+      if (!hasContextDurableOrUncertainWrites(operationContextStorage.getStore())) {
+        if (erp.payments.length > prevPaymentsLen && createdTxnId) {
+          erp.payments = erp.payments.filter((p) => p.transactionId !== createdTxnId);
+        }
+        Object.assign(customer, prevCustomer);
+        Object.assign(application, prevApp);
       }
       throw err;
     }
@@ -12433,6 +13028,12 @@ export function registerErpRoutes(
           (payment as unknown as Record<string, unknown>).updatedAt = now;
           application.updatedAt = now;
 
+          const corrAppState = computeApplicationPaymentState({
+            application,
+            payments: erp.payments,
+            refunds: erp.refunds,
+            corrections: erp.paymentCorrections,
+          });
           await commitRecordRevisionsAtomic({
             req,
             actorUserId: actor.userId,
@@ -12441,6 +13042,14 @@ export function registerErpRoutes(
                 collection: 'applications',
                 docId: application.applicationNo,
                 record: application as unknown as Record<string, unknown>,
+                buildWritePayload: ({ now: txNow }) =>
+                  buildApplicationPaymentReconcilePatch({
+                    netPayable: corrAppState.netPayable,
+                    paidAmount: corrAppState.netCollected,
+                    balanceDue: corrAppState.balanceDue,
+                    paymentStatus: corrAppState.paymentStatus,
+                    now: txNow,
+                  }),
               },
               {
                 collection: 'payments',
@@ -12460,6 +13069,20 @@ export function registerErpRoutes(
                       docId: updatedPvcOrder.orderId || String(updatedPvcOrder.id),
                       record: updatedPvcOrder as unknown as Record<string, unknown>,
                       requireExpectedIfExisting: false,
+                      buildWritePayload: ({ liveData, exists, now: txNow }: {
+                        liveData: Record<string, unknown> | undefined;
+                        exists: boolean;
+                        nextRev: number;
+                        now: string;
+                      }) =>
+                        buildMirroredPvcPaymentPatch({
+                          liveData,
+                          exists,
+                          action: 'remove',
+                          receiptNumber: payment.receiptNo,
+                          fallbackOrder: updatedPvcOrder as unknown as Record<string, unknown>,
+                          now: txNow,
+                        }),
                     },
                   ]
                 : []),
@@ -12711,6 +13334,12 @@ export function registerErpRoutes(
           (payment as unknown as Record<string, unknown>).updatedAt = now;
           application.updatedAt = now;
 
+          const reviewAppState = computeApplicationPaymentState({
+            application,
+            payments: erp.payments,
+            refunds: erp.refunds,
+            corrections: erp.paymentCorrections,
+          });
           await commitRecordRevisionsAtomic({
             req,
             actorUserId: actor.userId,
@@ -12719,6 +13348,14 @@ export function registerErpRoutes(
                 collection: 'applications',
                 docId: application.applicationNo,
                 record: application as unknown as Record<string, unknown>,
+                buildWritePayload: ({ now: txNow }) =>
+                  buildApplicationPaymentReconcilePatch({
+                    netPayable: reviewAppState.netPayable,
+                    paidAmount: reviewAppState.netCollected,
+                    balanceDue: reviewAppState.balanceDue,
+                    paymentStatus: reviewAppState.paymentStatus,
+                    now: txNow,
+                  }),
               },
               {
                 collection: 'payments',
@@ -12737,6 +13374,20 @@ export function registerErpRoutes(
                       docId: updatedPvcOrder.orderId || String(updatedPvcOrder.id),
                       record: updatedPvcOrder as unknown as Record<string, unknown>,
                       requireExpectedIfExisting: false,
+                      buildWritePayload: ({ liveData, exists, now: txNow }: {
+                        liveData: Record<string, unknown> | undefined;
+                        exists: boolean;
+                        nextRev: number;
+                        now: string;
+                      }) =>
+                        buildMirroredPvcPaymentPatch({
+                          liveData,
+                          exists,
+                          action: 'remove',
+                          receiptNumber: payment.receiptNo,
+                          fallbackOrder: updatedPvcOrder as unknown as Record<string, unknown>,
+                          now: txNow,
+                        }),
                     },
                   ]
                 : []),

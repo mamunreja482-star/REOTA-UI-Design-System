@@ -43,8 +43,8 @@ import {
   isFast2SmsConfigured,
   resolveFast2SmsTemplateId,
   sendFast2SmsOtp,
-  sendFast2SmsTemplateMessage,
 } from './fast2smsService.js';
+import { enqueueSmsOutboxRecord } from './smsOutbox.js';
 import {
   assertRequiredAdminFirestoreWrite,
   buildAuthoritativeAuthPersistenceError,
@@ -2064,27 +2064,32 @@ export function registerAppointmentRoutes(
 
       const smsCfg = p3.getSmsGatewayConfig();
       if (isFast2SmsConfigured(smsCfg)) {
-        const smsRes = await sendFast2SmsTemplateMessage({
+        const queued = await enqueueSmsOutboxRecord({
+          outboxId: `APPT:${record.appointmentId}:${eventKey}:${record.appointmentDate}:${record.slotStartTime}`,
           mobile: record.mobile,
           purpose: 'SERVICE_REQUEST',
           variables: [record.customerName, record.appointmentId, record.tokenNumber],
           fallbackText: messagePreview,
-          runtimeConfig: smsCfg,
+          sourceType: 'APPOINTMENT_NOTICE',
+          sourceId: record.appointmentId,
+          customerId: matchedCust?.customerId,
         }).catch((err) => {
           console.warn(
-            '[Fast2SMS Warning] appointment notification SMS:',
-            err instanceof Error ? err.message : 'SMS dispatch failed'
+            '[SMS Outbox Warning] appointment notification:',
+            err instanceof Error ? err.message : 'SMS enqueue failed'
           );
-          return {
-            sent: false,
-            providerConfigured: true,
-            sandboxMode: false,
-            detail: 'SMS dispatch failed',
-          };
+          return null;
         });
 
-        smsDispatched = Boolean(smsRes.sent && !smsRes.sandboxMode);
-        smsSummary = smsDispatched ? 'Dashboard + Fast2SMS SMS sent' : `Dashboard (${smsRes.detail})`;
+        smsDispatched = Boolean(queued);
+        smsSummary = queued
+          ? `Dashboard + SMS queued in outbox (${queued.outboxId})`
+          : 'Dashboard (SMS outbox enqueue failed)';
+        const smsRes = {
+          sent: Boolean(queued),
+          sandboxMode: false,
+          detail: queued ? `Queued (${queued.outboxId})` : 'SMS outbox enqueue failed',
+        };
         const smsNotifId = erp.nextNumericId('notif');
         const smsNotificationId = `NOTIF-${smsNotifId}`;
         const smsNotif = {

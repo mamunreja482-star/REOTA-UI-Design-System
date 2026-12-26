@@ -15,8 +15,12 @@ routes = [
 APP_URL = "https://muncomputer.org"
 BACKEND_API_ORIGIN = "https://asia-south1-appmuncomputerorg.cloudfunctions.net/api"
 
-# Set CF_PROXY_SHARED_SECRET via Wrangler secret (never commit plaintext):
+[triggers]
+crons = ["* * * * *"]
+
+# Set secrets via Wrangler secret (never commit plaintext):
 #   wrangler secret put CF_PROXY_SHARED_SECRET
+#   wrangler secret put SMS_OUTBOX_CRON_SECRET
 # Ensure the Cloud Functions backend (functions/) is rebuilt & deployed too:
 #   npm run build && firebase deploy --only functions
 # Never set APP_URL or VITE_API_BASE_URL to an ais-dev / ais-pre preview URL in production.

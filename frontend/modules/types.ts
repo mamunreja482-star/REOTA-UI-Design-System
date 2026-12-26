@@ -355,6 +355,7 @@ export interface ApplicationRecord {
   category: string;
   feeAmount: number;
   paidAmount: number;
+  balanceDue?: number;
   assignedTo: string;
   status: ApplicationStatus;
   submittedAt: string;
@@ -1219,6 +1220,7 @@ export interface ApplicationServiceLineItem {
 
 export interface ErpApplicationItem {
   id: number;
+  _rev?: number;
   applicationNo: string;
   financialYear: string;
   customerId: string;
@@ -1514,9 +1516,23 @@ export interface ErpDashboardSummary {
     pendingApplications: number;
     completedApplications: number;
     rejectedOrCancelled: number;
+    asOfDateKolkata?: string;
     todayCollection: number;
+    todayBreakdown?: {
+      applicationPayments: number;
+      standalonePvcPayments: number;
+      adjustmentsAndRefunds: number;
+    };
     totalCollection: number;
     totalOutstanding?: number;
+    dueBreakdown?: {
+      applicationDue: number;
+      standalonePvcDue: number;
+      excludedLinkedPvcCount: number;
+      excludedLinkedPvcDue: number;
+      applicationsWithDue: number;
+      standalonePvcWithDue: number;
+    };
     totalExpenses: number;
     netCashBalance: number;
   };

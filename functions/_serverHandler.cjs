@@ -115,7 +115,7 @@ var require_main = __commonJS({
     var fs10 = require("fs");
     var path10 = require("path");
     var os2 = require("os");
-    var crypto22 = require("crypto");
+    var crypto23 = require("crypto");
     var packageJson = require_package();
     var version = packageJson.version;
     var TIPS = [
@@ -369,7 +369,7 @@ var require_main = __commonJS({
       const authTag = ciphertext.subarray(-16);
       ciphertext = ciphertext.subarray(12, -16);
       try {
-        const aesgcm = crypto22.createDecipheriv("aes-256-gcm", key, nonce);
+        const aesgcm = crypto23.createDecipheriv("aes-256-gcm", key, nonce);
         aesgcm.setAuthTag(authTag);
         return `${aesgcm.update(ciphertext)}${aesgcm.final()}`;
       } catch (error) {
@@ -21330,14 +21330,14 @@ var require_etag = __commonJS({
   "node_modules/etag/index.js"(exports2, module2) {
     "use strict";
     module2.exports = etag;
-    var crypto22 = require("crypto");
+    var crypto23 = require("crypto");
     var Stats = require("fs").Stats;
     var toString = Object.prototype.toString;
     function entitytag(entity) {
       if (entity.length === 0) {
         return '"0-2jmj7l5rSw0yVb/vlWAYkK/YBwk"';
       }
-      var hash2 = crypto22.createHash("sha1").update(entity, "utf8").digest("base64").substring(0, 27);
+      var hash2 = crypto23.createHash("sha1").update(entity, "utf8").digest("base64").substring(0, 27);
       var len = typeof entity === "string" ? Buffer.byteLength(entity, "utf8") : entity.length;
       return '"' + len.toString(16) + "-" + hash2 + '"';
     }
@@ -24255,11 +24255,11 @@ var require_request = __commonJS({
 // node_modules/cookie-signature/index.js
 var require_cookie_signature = __commonJS({
   "node_modules/cookie-signature/index.js"(exports2) {
-    var crypto22 = require("crypto");
+    var crypto23 = require("crypto");
     exports2.sign = function(val, secret) {
       if ("string" !== typeof val) throw new TypeError("Cookie value must be provided as a string.");
       if (null == secret) throw new TypeError("Secret key must be provided.");
-      return val + "." + crypto22.createHmac("sha256", secret).update(val).digest("base64").replace(/\=+$/, "");
+      return val + "." + crypto23.createHmac("sha256", secret).update(val).digest("base64").replace(/\=+$/, "");
     };
     exports2.unsign = function(val, secret) {
       if ("string" !== typeof val) throw new TypeError("Signed cookie string must be provided.");
@@ -24268,7 +24268,7 @@ var require_cookie_signature = __commonJS({
       return sha1(mac) == sha1(val) ? str : false;
     };
     function sha1(str) {
-      return crypto22.createHash("sha1").update(str).digest("hex");
+      return crypto23.createHash("sha1").update(str).digest("hex");
     }
   }
 });
@@ -32694,7 +32694,7 @@ module.exports = __toCommonJS(vercelHandler_exports);
 })();
 
 // server/app.ts
-var import_node_crypto20 = __toESM(require("node:crypto"), 1);
+var import_node_crypto21 = __toESM(require("node:crypto"), 1);
 var import_node_fs9 = __toESM(require("node:fs"), 1);
 var import_node_path9 = __toESM(require("node:path"), 1);
 var import_express3 = __toESM(require_express2(), 1);
@@ -49050,8 +49050,10 @@ async function dispatchFast2SmsAttempt(params) {
     return {
       ok: false,
       status: 0,
-      errMsg: isTimeout ? "Fast2SMS request timed out." : err instanceof Error ? err.message : "Fast2SMS network connection failed.",
-      retryable: true
+      errMsg: isTimeout ? "Fast2SMS request timed out (delivery status unknown; manual review required)." : err instanceof Error ? err.message : "Fast2SMS network connection failed.",
+      // Never auto-retry timeouts or unknown network failures where delivery may have succeeded
+      retryable: false,
+      ambiguousTimeout: isTimeout
     };
   } finally {
     clearTimeout(timer);
@@ -49060,15 +49062,27 @@ async function dispatchFast2SmsAttempt(params) {
 async function dispatchFast2SmsRequest(params) {
   const attemptTimeoutMs = getFast2SmsTimeoutMs();
   const first = await dispatchFast2SmsAttempt({ ...params, timeoutMs: attemptTimeoutMs });
-  if (first.ok || !first.retryable) {
-    return { ok: first.ok, status: first.status, errMsg: first.errMsg, requestId: first.requestId };
+  if (first.ok || !first.retryable || first.ambiguousTimeout || params.allowRetry === false) {
+    return {
+      ok: first.ok,
+      status: first.status,
+      errMsg: first.errMsg,
+      requestId: first.requestId,
+      ambiguousTimeout: first.ambiguousTimeout
+    };
   }
   await new Promise((resolve) => setTimeout(resolve, 150));
   const retry = await dispatchFast2SmsAttempt({
     ...params,
     timeoutMs: Math.max(1500, Math.min(attemptTimeoutMs, 4500))
   });
-  return { ok: retry.ok, status: retry.status, errMsg: retry.errMsg, requestId: retry.requestId };
+  return {
+    ok: retry.ok,
+    status: retry.status,
+    errMsg: retry.errMsg,
+    requestId: retry.requestId,
+    ambiguousTimeout: retry.ambiguousTimeout
+  };
 }
 function isWebsiteVerificationRejection(errMsg) {
   const lower = errMsg.toLowerCase();
@@ -49273,7 +49287,7 @@ async function sendFast2SmsTemplateMessage(params) {
     numbers: cleanNumber
   };
   try {
-    const dispatch = await dispatchFast2SmsRequest({ endpoint, apiKey, payload });
+    const dispatch = await dispatchFast2SmsRequest({ endpoint, apiKey, payload, allowRetry: false });
     if (dispatch.ok) {
       return {
         sent: true,
@@ -49281,6 +49295,7 @@ async function sendFast2SmsTemplateMessage(params) {
         sandboxMode: false,
         routeUsed: activeRoute,
         templateIdUsed: templateId || void 0,
+        requestId: dispatch.requestId,
         detail: `Fast2SMS ${params.purpose} (${templateId || activeRoute}) dispatched cleanly (request: ${dispatch.requestId || "accepted"}).`
       };
     }
@@ -49290,7 +49305,9 @@ async function sendFast2SmsTemplateMessage(params) {
       sandboxMode: false,
       routeUsed: activeRoute,
       templateIdUsed: templateId || void 0,
-      detail: `Fast2SMS rejected ${params.purpose} notification: ${dispatch.errMsg}`
+      requestId: dispatch.requestId,
+      ambiguousTimeout: dispatch.ambiguousTimeout,
+      detail: dispatch.ambiguousTimeout ? `Fast2SMS ${params.purpose} timed out: ${dispatch.errMsg}` : `Fast2SMS rejected ${params.purpose} notification: ${dispatch.errMsg}`
     };
   } catch (err) {
     return {
@@ -49304,11 +49321,324 @@ async function sendFast2SmsTemplateMessage(params) {
   }
 }
 
+// server/smsOutbox.ts
+var import_node_crypto5 = __toESM(require("node:crypto"), 1);
+var SMS_OUTBOX_COLLECTION = "smsOutbox";
+var DEFAULT_STUCK_SENDING_MS = 5 * 60 * 1e3;
+var inMemoryOutbox = /* @__PURE__ */ new Map();
+function buildStatusSmsOutboxId(applicationId, toStatus, revision) {
+  const cleanAppId = sanitizeKey(String(applicationId || "").trim());
+  const cleanStatus = sanitizeKey(String(toStatus || "").trim());
+  const cleanRev = Math.max(1, Math.trunc(Number(revision) || 1));
+  return `${cleanAppId}:${cleanStatus}:${cleanRev}`;
+}
+function normalizeOutboxDocId(rawId) {
+  const cleaned = sanitizeKey(String(rawId || "").trim());
+  if (!cleaned) {
+    throw new Error("SMS outbox document ID cannot be empty.");
+  }
+  return cleaned;
+}
+function normalizeMobileDigits(raw) {
+  const digits = String(raw || "").replace(/\D/g, "");
+  if (digits.length === 12 && digits.startsWith("91")) return digits.slice(2);
+  if (digits.length > 10) return digits.slice(-10);
+  return digits;
+}
+function buildSmsOutboxRecord(input, nowIso = (/* @__PURE__ */ new Date()).toISOString()) {
+  const outboxId = normalizeOutboxDocId(input.outboxId);
+  const mobile = normalizeMobileDigits(input.mobile);
+  const variables = (input.variables ?? []).map((v) => String(v ?? "").trim());
+  return {
+    outboxId,
+    dedupeKey: outboxId,
+    status: "QUEUED",
+    mobile,
+    purpose: input.purpose,
+    variables,
+    fallbackText: String(input.fallbackText || "").trim().slice(0, 500),
+    sourceType: input.sourceType,
+    sourceId: String(input.sourceId || "").trim(),
+    targetStatus: input.targetStatus ?? null,
+    revision: typeof input.revision === "number" && Number.isFinite(input.revision) ? input.revision : null,
+    customerId: input.customerId ?? null,
+    attempts: 0,
+    claimToken: null,
+    sendingStartedAt: null,
+    sentAt: null,
+    lastError: null,
+    reviewReason: null,
+    providerRequestId: null,
+    providerDetail: null,
+    createdAt: nowIso,
+    updatedAt: nowIso
+  };
+}
+async function enqueueSmsOutboxRecord(input, options) {
+  const nowIso = options?.nowIso || (/* @__PURE__ */ new Date()).toISOString();
+  const record = buildSmsOutboxRecord(input, nowIso);
+  const outboxId = record.outboxId;
+  const db = options?.firestore ?? (isFirebaseAdminActive() ? await requireAdminFirestore(`smsOutbox/${outboxId}`) : null);
+  if (!db) {
+    const existing = inMemoryOutbox.get(outboxId);
+    if (existing) {
+      return { outboxId, created: false, record: { ...existing, variables: [...existing.variables] } };
+    }
+    inMemoryOutbox.set(outboxId, { ...record, variables: [...record.variables] });
+    return { outboxId, created: true, record };
+  }
+  let created = false;
+  let stored = record;
+  await db.runTransaction(async (tx) => {
+    const ref = db.collection(SMS_OUTBOX_COLLECTION).doc(outboxId);
+    const snap = await tx.get(ref);
+    if (snap.exists) {
+      stored = snap.data();
+      created = false;
+      return;
+    }
+    tx.set(ref, stripUndefinedDeep(record));
+    created = true;
+  });
+  return { outboxId, created, record: stored };
+}
+function enqueueInMemorySmsOutboxRecord(input, nowIso = (/* @__PURE__ */ new Date()).toISOString()) {
+  const record = buildSmsOutboxRecord(input, nowIso);
+  const existing = inMemoryOutbox.get(record.outboxId);
+  if (existing) {
+    return {
+      outboxId: record.outboxId,
+      created: false,
+      record: { ...existing, variables: [...existing.variables] }
+    };
+  }
+  inMemoryOutbox.set(record.outboxId, { ...record, variables: [...record.variables] });
+  return { outboxId: record.outboxId, created: true, record };
+}
+function isStaleSending(doc, nowMs, stuckSendingMs) {
+  if (doc.status !== "SENDING") return false;
+  const startedMs = Date.parse(String(doc.sendingStartedAt || doc.updatedAt || ""));
+  if (!Number.isFinite(startedMs)) return true;
+  return nowMs - startedMs >= stuckSendingMs;
+}
+async function dispatchSmsOutboxBatch(options) {
+  const nowIso = options?.nowIso || (/* @__PURE__ */ new Date()).toISOString();
+  const nowMs = Date.parse(nowIso) || Date.now();
+  const batchSize = Math.max(1, Math.min(50, Math.trunc(options?.batchSize ?? 20)));
+  const stuckSendingMs = Math.max(1e3, Math.trunc(options?.stuckSendingMs ?? DEFAULT_STUCK_SENDING_MS));
+  const sendFn = options?.sender ?? ((doc) => sendFast2SmsTemplateMessage({
+    mobile: doc.mobile,
+    purpose: doc.purpose,
+    variables: doc.variables,
+    fallbackText: doc.fallbackText,
+    runtimeConfig: options?.runtimeConfig
+  }));
+  const summary = {
+    executedAt: nowIso,
+    sweptToManualReview: 0,
+    claimed: 0,
+    sent: 0,
+    failed: 0,
+    needsManualReview: 0,
+    skippedAlreadyClaimed: 0
+  };
+  const db = options?.firestore ?? (isFirebaseAdminActive() ? await requireAdminFirestore("smsOutbox/dispatch") : null);
+  if (!db) {
+    const sendingDocs = Array.from(inMemoryOutbox.values()).filter((d) => d.status === "SENDING");
+    for (const d of sendingDocs) {
+      if (isStaleSending(d, nowMs, stuckSendingMs)) {
+        d.status = "NEEDS_MANUAL_REVIEW";
+        d.reviewReason = "STUCK_IN_SENDING";
+        d.lastError = "Claim remained in SENDING past lease timeout; manual review required (auto-resend blocked).";
+        d.claimToken = null;
+        d.updatedAt = nowIso;
+        summary.sweptToManualReview += 1;
+        summary.needsManualReview += 1;
+      }
+    }
+    const queuedDocs = Array.from(inMemoryOutbox.values()).filter((d) => d.status === "QUEUED").slice(0, batchSize);
+    for (const d of queuedDocs) {
+      const claimToken = import_node_crypto5.default.randomUUID();
+      d.status = "SENDING";
+      d.attempts = (d.attempts || 0) + 1;
+      d.claimToken = claimToken;
+      d.sendingStartedAt = nowIso;
+      d.updatedAt = nowIso;
+      summary.claimed += 1;
+      try {
+        const res = await sendFn({ ...d, variables: [...d.variables] });
+        if (d.status !== "SENDING" || d.claimToken !== claimToken) continue;
+        if (res.sent) {
+          d.status = "SENT";
+          d.sentAt = (/* @__PURE__ */ new Date()).toISOString();
+          d.providerRequestId = res.requestId ?? null;
+          d.providerDetail = res.detail;
+          d.lastError = null;
+          d.reviewReason = null;
+          summary.sent += 1;
+        } else if (res.ambiguousTimeout) {
+          d.status = "NEEDS_MANUAL_REVIEW";
+          d.reviewReason = "FAST2SMS_TIMEOUT_UNKNOWN";
+          d.lastError = res.detail || "Fast2SMS timed out; delivery outcome unknown.";
+          d.providerDetail = res.detail;
+          summary.needsManualReview += 1;
+        } else {
+          d.status = "FAILED";
+          d.lastError = res.detail || "Fast2SMS rejected the message.";
+          d.providerDetail = res.detail;
+          summary.failed += 1;
+        }
+      } catch (err) {
+        if (d.status !== "SENDING" || d.claimToken !== claimToken) continue;
+        d.status = "NEEDS_MANUAL_REVIEW";
+        d.reviewReason = "TRANSPORT_EXCEPTION_UNKNOWN";
+        d.lastError = err instanceof Error ? `Unknown transport exception during SMS send: ${err.message}` : "Unknown transport exception during SMS send.";
+        summary.needsManualReview += 1;
+      } finally {
+        if (d.claimToken === claimToken) {
+          d.claimToken = null;
+          d.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+        }
+      }
+    }
+    return summary;
+  }
+  const sendingSnap = await db.collection(SMS_OUTBOX_COLLECTION).where("status", "==", "SENDING").limit(batchSize).get();
+  for (const docSnap of sendingSnap.docs) {
+    const data = docSnap.data();
+    if (!isStaleSending(data, nowMs, stuckSendingMs)) continue;
+    const swept = await db.runTransaction(async (tx) => {
+      const ref = db.collection(SMS_OUTBOX_COLLECTION).doc(docSnap.id);
+      const fresh = await tx.get(ref);
+      if (!fresh.exists) return false;
+      const freshData = fresh.data();
+      if (!isStaleSending(freshData, nowMs, stuckSendingMs)) return false;
+      tx.set(
+        ref,
+        stripUndefinedDeep({
+          status: "NEEDS_MANUAL_REVIEW",
+          reviewReason: "STUCK_IN_SENDING",
+          lastError: "Claim remained in SENDING past lease timeout; manual review required (auto-resend blocked).",
+          claimToken: null,
+          updatedAt: nowIso
+        }),
+        { merge: true }
+      );
+      return true;
+    });
+    if (swept) {
+      summary.sweptToManualReview += 1;
+      summary.needsManualReview += 1;
+    }
+  }
+  const queuedSnap = await db.collection(SMS_OUTBOX_COLLECTION).where("status", "==", "QUEUED").limit(batchSize).get();
+  for (const docSnap of queuedSnap.docs) {
+    const claimToken = import_node_crypto5.default.randomUUID();
+    const claimTime = options?.nowIso || (/* @__PURE__ */ new Date()).toISOString();
+    const claimedDoc = await db.runTransaction(async (tx) => {
+      const ref = db.collection(SMS_OUTBOX_COLLECTION).doc(docSnap.id);
+      const fresh = await tx.get(ref);
+      if (!fresh.exists) return null;
+      const data = fresh.data();
+      if (data.status !== "QUEUED") return null;
+      const updated = {
+        ...data,
+        status: "SENDING",
+        attempts: (Number(data.attempts) || 0) + 1,
+        claimToken,
+        sendingStartedAt: claimTime,
+        updatedAt: claimTime
+      };
+      tx.set(ref, stripUndefinedDeep(updated), { merge: true });
+      return updated;
+    });
+    if (!claimedDoc) {
+      summary.skippedAlreadyClaimed += 1;
+      continue;
+    }
+    summary.claimed += 1;
+    let nextStatus;
+    let nextPatch;
+    try {
+      const res = await sendFn(claimedDoc);
+      const doneIso = (/* @__PURE__ */ new Date()).toISOString();
+      if (res.sent) {
+        nextStatus = "SENT";
+        nextPatch = {
+          status: "SENT",
+          sentAt: doneIso,
+          providerRequestId: res.requestId ?? null,
+          providerDetail: res.detail,
+          lastError: null,
+          reviewReason: null,
+          claimToken: null,
+          updatedAt: doneIso
+        };
+        summary.sent += 1;
+      } else if (res.ambiguousTimeout) {
+        nextStatus = "NEEDS_MANUAL_REVIEW";
+        nextPatch = {
+          status: "NEEDS_MANUAL_REVIEW",
+          reviewReason: "FAST2SMS_TIMEOUT_UNKNOWN",
+          lastError: res.detail || "Fast2SMS timed out; delivery outcome unknown.",
+          providerDetail: res.detail,
+          claimToken: null,
+          updatedAt: doneIso
+        };
+        summary.needsManualReview += 1;
+      } else {
+        nextStatus = "FAILED";
+        nextPatch = {
+          status: "FAILED",
+          lastError: res.detail || "Fast2SMS rejected the message.",
+          providerDetail: res.detail,
+          claimToken: null,
+          updatedAt: doneIso
+        };
+        summary.failed += 1;
+      }
+    } catch (err) {
+      const doneIso = (/* @__PURE__ */ new Date()).toISOString();
+      nextStatus = "NEEDS_MANUAL_REVIEW";
+      nextPatch = {
+        status: "NEEDS_MANUAL_REVIEW",
+        reviewReason: "TRANSPORT_EXCEPTION_UNKNOWN",
+        lastError: err instanceof Error ? `Unknown transport exception during SMS send: ${err.message}` : "Unknown transport exception during SMS send.",
+        claimToken: null,
+        updatedAt: doneIso
+      };
+      summary.needsManualReview += 1;
+    }
+    await db.runTransaction(async (tx) => {
+      const ref = db.collection(SMS_OUTBOX_COLLECTION).doc(docSnap.id);
+      const fresh = await tx.get(ref);
+      if (!fresh.exists) return;
+      const data = fresh.data();
+      if (data.status !== "SENDING" || data.claimToken !== claimToken) {
+        if (nextStatus === "SENT") {
+          tx.set(
+            ref,
+            stripUndefinedDeep({
+              providerRequestId: nextPatch.providerRequestId ?? null,
+              providerDetail: `Late confirmation after claim change: ${String(nextPatch.providerDetail || "")}`,
+              updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+            }),
+            { merge: true }
+          );
+        }
+        return;
+      }
+      tx.set(ref, stripUndefinedDeep(nextPatch), { merge: true });
+    });
+  }
+  return summary;
+}
+
 // server/firestoreRepo.ts
-var import_node_crypto6 = __toESM(require("node:crypto"), 1);
+var import_node_crypto7 = __toESM(require("node:crypto"), 1);
 
 // server/operationSafety.ts
-var import_node_crypto5 = __toESM(require("node:crypto"), 1);
+var import_node_crypto6 = __toESM(require("node:crypto"), 1);
 var import_node_async_hooks = require("node:async_hooks");
 var operationContextStorage = new import_node_async_hooks.AsyncLocalStorage();
 var CROSS_DOMAIN_OPS_COLLECTION = "crossDomainOperations";
@@ -49318,7 +49648,7 @@ var OPERATION_LEASE_TTL_MS = 12e4;
 var COMPLETED_IDEMPOTENCY_TTL_MS = 7 * 864e5;
 var FAILED_BEFORE_COMMIT_IDEMPOTENCY_TTL_MS = 24 * 36e5;
 function generateOperationId() {
-  return `OP-${Date.now()}-${import_node_crypto5.default.randomBytes(6).toString("hex")}`;
+  return `OP-${Date.now()}-${import_node_crypto6.default.randomBytes(6).toString("hex")}`;
 }
 function normalizeApiRequestPath(reqPath, originalUrl) {
   const raw = String(originalUrl || reqPath || "").trim();
@@ -49378,7 +49708,7 @@ function computeCanonicalRequestHash(params) {
     actorScope,
     body: canonicalBody
   });
-  return import_node_crypto5.default.createHash("sha256").update(canonicalEnvelope, "utf8").digest("hex");
+  return import_node_crypto6.default.createHash("sha256").update(canonicalEnvelope, "utf8").digest("hex");
 }
 function computeRequestHashFromExpressReq(req, actorScope) {
   return computeCanonicalRequestHash({
@@ -49559,7 +49889,7 @@ var FIRESTORE_REQUIRED_READ_TIMEOUT_MS = 8e3;
 var JOURNAL_LEASE_TTL_MS = 12e4;
 var RESOLVED_JOURNAL_TTL_MS = 7 * 864e5;
 var MAX_RESOLVED_JOURNALS = 50;
-var PROCESS_WORKER_ID = `mbw_${process.pid}_${import_node_crypto6.default.randomUUID().slice(0, 8)}`;
+var PROCESS_WORKER_ID = `mbw_${process.pid}_${import_node_crypto7.default.randomUUID().slice(0, 8)}`;
 var MULTI_BATCH_JOURNAL_COLLECTION = "firestore_operation_journals";
 var MULTI_BATCH_JOURNAL_CHUNK_COLLECTION = "firestore_operation_journal_chunks";
 function splitStringChunks(serialized, maxBytes = BLOB_SHARD_LIMIT) {
@@ -49592,7 +49922,7 @@ function buildChunkedBlobOps(params) {
     );
   }
   const shardLimit = params.shardBytes ?? BLOB_SHARD_LIMIT;
-  const bundleSha256 = import_node_crypto6.default.createHash("sha256").update(params.payload, "utf8").digest("hex");
+  const bundleSha256 = import_node_crypto7.default.createHash("sha256").update(params.payload, "utf8").digest("hex");
   const now = (/* @__PURE__ */ new Date()).toISOString();
   const safeParent = sanitizeKey(params.parentId);
   const ops = [];
@@ -49661,7 +49991,7 @@ function reconstructChunkedBlobFromDocs(params) {
       );
     }
     if (typeof manifest.bundleSha256 === "string" && manifest.bundleSha256) {
-      const actualSha = import_node_crypto6.default.createHash("sha256").update(inlineVal, "utf8").digest("hex");
+      const actualSha = import_node_crypto7.default.createHash("sha256").update(inlineVal, "utf8").digest("hex");
       if (actualSha !== manifest.bundleSha256) {
         throw new FirestorePersistenceError(
           `SHA-256 checksum mismatch in ${parentCollection}/${parentId}.`,
@@ -49728,7 +50058,7 @@ function reconstructChunkedBlobFromDocs(params) {
       );
     }
     if (typeof manifest.bundleSha256 === "string" && manifest.bundleSha256) {
-      const actualSha = import_node_crypto6.default.createHash("sha256").update(joined, "utf8").digest("hex");
+      const actualSha = import_node_crypto7.default.createHash("sha256").update(joined, "utf8").digest("hex");
       if (actualSha !== manifest.bundleSha256) {
         throw new FirestorePersistenceError(
           `Reconstructed SHA-256 checksum mismatch for ${parentCollection}/${parentId}.`,
@@ -49820,7 +50150,7 @@ function pushShardedBundleOps(ops, opts) {
             "STORAGE_NOT_ENABLED"
           );
         }
-        const bundleSha256 = import_node_crypto6.default.createHash("sha256").update(serialized, "utf8").digest("hex");
+        const bundleSha256 = import_node_crypto7.default.createHash("sha256").update(serialized, "utf8").digest("hex");
         const chunks = splitStringChunks(serialized, SHARD_TARGET_BYTES);
         const shardIds = chunks.map((_, idx) => `${opts.manifestId}__${key}__${String(idx).padStart(4, "0")}`);
         chunks.forEach((chunkData, idx) => {
@@ -50077,7 +50407,7 @@ function reconstructShardedBundle(legacyDoc, manifestDoc, shardDocs, options) {
         );
       }
       if (typeof ref.bundleSha256 === "string" && ref.bundleSha256) {
-        const actualSha = import_node_crypto6.default.createHash("sha256").update(joined, "utf8").digest("hex");
+        const actualSha = import_node_crypto7.default.createHash("sha256").update(joined, "utf8").digest("hex");
         if (actualSha !== ref.bundleSha256) {
           throw new FirestorePersistenceError(
             `Object shard SHA-256 mismatch for section ${key}.`,
@@ -50782,7 +51112,7 @@ function getOrHashLargeString(value) {
   if (existing !== void 0) {
     return existing;
   }
-  const digest2 = import_node_crypto6.default.createHash("sha1").update(`s:${value.length}:`).update(value, "utf8").digest("hex");
+  const digest2 = import_node_crypto7.default.createHash("sha1").update(`s:${value.length}:`).update(value, "utf8").digest("hex");
   if (STRING_SHA1_CACHE.size >= MAX_STRING_SHA1_CACHE) {
     const oldestKey = STRING_SHA1_CACHE.keys().next().value;
     if (oldestKey !== void 0) {
@@ -50868,7 +51198,7 @@ function writeCanonicalParts(parts, value, seen) {
       return false;
     }
     if (Buffer.isBuffer(value) || value instanceof Uint8Array) {
-      const digest2 = import_node_crypto6.default.createHash("sha1").update(value).digest("hex");
+      const digest2 = import_node_crypto7.default.createHash("sha1").update(value).digest("hex");
       parts.push("Y:", String(value.byteLength), ":", digest2, ";");
       return false;
     }
@@ -50995,7 +51325,7 @@ function computeRawJsonFastSig(obj) {
 function stableHashWithPlainCheck(value) {
   const parts = [];
   const isPlainJson = writeCanonicalParts(parts, value, /* @__PURE__ */ new WeakSet());
-  const hash2 = import_node_crypto6.default.createHash("sha1").update(parts.join(""), "utf8").digest("hex");
+  const hash2 = import_node_crypto7.default.createHash("sha1").update(parts.join(""), "utf8").digest("hex");
   return { hash: hash2, isPlainJson };
 }
 function stableHash(value) {
@@ -51956,7 +52286,7 @@ async function verifyPersistedJournalChunks(firestore, manifest, expectedChunks,
     }
     rebuiltParts.push(data.chunkData);
   }
-  const rebuiltSha = import_node_crypto6.default.createHash("sha256").update(rebuiltParts.join(""), "utf8").digest("hex");
+  const rebuiltSha = import_node_crypto7.default.createHash("sha256").update(rebuiltParts.join(""), "utf8").digest("hex");
   if (rebuiltSha !== expectedSha256) {
     throw new FirestorePersistenceError(
       `Journal chunk verification failed for ${manifest.journalId}: SHA-256 mismatch.`,
@@ -51968,7 +52298,7 @@ async function verifyPersistedJournalChunks(firestore, manifest, expectedChunks,
 async function persistJournalChunksAndManifest(firestore, manifest, payloadJson) {
   const sealedEnvelope = sealJournalPayload(payloadJson);
   const totalBytes = Buffer.byteLength(sealedEnvelope, "utf8");
-  const payloadSha256 = import_node_crypto6.default.createHash("sha256").update(sealedEnvelope, "utf8").digest("hex");
+  const payloadSha256 = import_node_crypto7.default.createHash("sha256").update(sealedEnvelope, "utf8").digest("hex");
   manifest.totalBytes = totalBytes;
   manifest.payloadSha256 = payloadSha256;
   if (totalBytes <= SHARD_TARGET_BYTES) {
@@ -51991,7 +52321,7 @@ async function persistJournalChunksAndManifest(firestore, manifest, payloadJson)
   }
   const chunks = splitStringChunks(sealedEnvelope, SHARD_TARGET_BYTES);
   const rejoinedInMemory = chunks.join("");
-  const inMemorySha = import_node_crypto6.default.createHash("sha256").update(rejoinedInMemory, "utf8").digest("hex");
+  const inMemorySha = import_node_crypto7.default.createHash("sha256").update(rejoinedInMemory, "utf8").digest("hex");
   if (rejoinedInMemory !== sealedEnvelope || inMemorySha !== payloadSha256) {
     throw new FirestorePersistenceError(
       `Journal chunk split verification failed for ${manifest.journalId}.`,
@@ -52118,7 +52448,7 @@ async function reconstructJournalPayload(firestore, manifest) {
   }
   if (!rawJson) return null;
   if (manifest.payloadSha256) {
-    const actualSha = import_node_crypto6.default.createHash("sha256").update(rawJson, "utf8").digest("hex");
+    const actualSha = import_node_crypto7.default.createHash("sha256").update(rawJson, "utf8").digest("hex");
     if (actualSha !== manifest.payloadSha256) return null;
   }
   try {
@@ -52343,7 +52673,7 @@ async function flushOpsInBatches(firestore, ops, context, opts) {
   const totalBatches = Math.ceil(ops.length / MAX_BATCH_OPS);
   const preImages = await capturePreImagesForOps(firestore, ops);
   const now = (/* @__PURE__ */ new Date()).toISOString();
-  const journalId = `MBJ-${Date.now()}-${import_node_crypto6.default.randomBytes(4).toString("hex")}`;
+  const journalId = `MBJ-${Date.now()}-${import_node_crypto7.default.randomBytes(4).toString("hex")}`;
   const leaseExpiresAt = new Date(Date.now() + JOURNAL_LEASE_TTL_MS).toISOString();
   const sanitizedOps = ops.map((op) => ({
     collection: op.collection,
@@ -55522,6 +55852,203 @@ function extractExpectedRevision(req) {
   const num = Number(cleaned);
   return Number.isFinite(num) && num >= 0 ? num : void 0;
 }
+function buildApplicationStatusWritePatch(params) {
+  const { liveData, targetStatus, statusEvent, now, draftSubmitPatch } = params;
+  const liveStatus = String(liveData?.status || "");
+  const liveHistory = Array.isArray(liveData?.statusHistory) ? liveData.statusHistory : [];
+  const patch = {
+    status: targetStatus,
+    statusHistory: [
+      { ...statusEvent, previousStatus: liveStatus || statusEvent.previousStatus },
+      ...liveHistory
+    ],
+    updatedAt: now
+  };
+  if (targetStatus === "Completed" || targetStatus === "Approved") {
+    patch.actualCompletionDate = typeof liveData?.actualCompletionDate === "string" && liveData.actualCompletionDate ? liveData.actualCompletionDate : now;
+  }
+  if (liveStatus === "Draft" && targetStatus === "Submitted" && draftSubmitPatch) {
+    Object.assign(patch, draftSubmitPatch);
+  }
+  return patch;
+}
+function buildCscOrderStatusWritePatch(params) {
+  const { liveData, targetStatus, statusEvent, now, ekycStatus, externalAckNo, adminRemarks } = params;
+  const liveStatus = String(liveData?.applicationStatus || "");
+  const liveHistory = Array.isArray(liveData?.statusHistory) ? liveData.statusHistory : [];
+  const patch = {
+    applicationStatus: targetStatus,
+    statusHistory: [
+      { ...statusEvent, previousStatus: liveStatus || statusEvent.previousStatus },
+      ...liveHistory
+    ],
+    updatedAt: now
+  };
+  if (ekycStatus !== void 0) patch.ekycStatus = ekycStatus;
+  if (externalAckNo !== void 0) patch.externalAckNo = externalAckNo;
+  if (adminRemarks !== void 0) patch.adminRemarks = adminRemarks;
+  return patch;
+}
+function toPaiseSafe(n) {
+  if (!Number.isFinite(n)) return 0;
+  return Math.round((Number(n) + Number.EPSILON) * 100);
+}
+function fromPaiseSafe(p) {
+  if (!Number.isFinite(p)) return 0;
+  return Math.round(p) / 100;
+}
+function deriveLiveApplicationTotals(liveData, fallback) {
+  const status = String(liveData?.status || "");
+  const svcSnap = liveData?.serviceSnapshot;
+  const subtotalPaise = Math.max(
+    0,
+    toPaiseSafe(Number(liveData?.subtotalAmount ?? svcSnap?.customerChargeSnapshot ?? 0) || 0)
+  );
+  const serviceChargePaise = Math.max(
+    0,
+    toPaiseSafe(Number(svcSnap?.customerChargeSnapshot ?? fromPaiseSafe(subtotalPaise)) || 0)
+  );
+  const govtFeePaise = Math.max(0, toPaiseSafe(Number(liveData?.govtFeeAmount ?? 0) || 0));
+  const otherChargesPaise = Math.max(0, toPaiseSafe(Number(liveData?.otherChargesAmount ?? 0) || 0));
+  const hasExplicitGross = liveData?.grossBillAmount !== void 0 && liveData?.grossBillAmount !== null;
+  const grossPaise = hasExplicitGross ? Math.max(0, toPaiseSafe(Number(liveData?.grossBillAmount) || 0)) : Math.max(subtotalPaise, serviceChargePaise + govtFeePaise + otherChargesPaise);
+  const discountPaise = Math.min(
+    grossPaise,
+    Math.max(0, toPaiseSafe(Number(liveData?.discountAmount ?? 0) || 0))
+  );
+  const computedNetPaise = Math.max(0, grossPaise - discountPaise);
+  const netPayablePaise = computedNetPaise > 0 || hasExplicitGross || liveData?.subtotalAmount !== void 0 || liveData?.serviceSnapshot !== void 0 ? computedNetPaise : Math.max(0, toPaiseSafe(Number(liveData?.netPayable ?? fallback?.netPayable ?? 0) || 0));
+  const paidPaise = liveData?.paidAmount !== void 0 && liveData?.paidAmount !== null ? Math.max(0, toPaiseSafe(Number(liveData.paidAmount) || 0)) : Math.max(0, toPaiseSafe(Number(fallback?.paidAmount ?? 0) || 0));
+  const isCancelled = status === "Cancelled" || status === "Rejected";
+  const duePaise = isCancelled ? 0 : Math.max(0, netPayablePaise - paidPaise);
+  return { grossPaise, discountPaise, netPayablePaise, paidPaise, duePaise, status };
+}
+function evaluateLiveApplicationPaymentCheck(params) {
+  const { liveData, amount, applicationNo, fallback } = params;
+  if (!liveData) return {};
+  const live = deriveLiveApplicationTotals(liveData, fallback);
+  if (live.status === "Cancelled" || live.status === "Rejected") {
+    return {
+      error: new FirestorePersistenceError(
+        `Cannot record payment for ${live.status} application ${applicationNo}.`,
+        422,
+        "APPLICATION_NOT_PAYABLE"
+      )
+    };
+  }
+  const amtPaise = toPaiseSafe(amount);
+  if (amtPaise <= 0) {
+    return {
+      error: new FirestorePersistenceError(
+        "Payment amount must be greater than zero.",
+        422,
+        "INVALID_PAYMENT_AMOUNT"
+      )
+    };
+  }
+  const hasLiveMoney = liveData.paidAmount !== void 0 || liveData.dueAmount !== void 0 || liveData.grossBillAmount !== void 0 || liveData.subtotalAmount !== void 0 || liveData.netPayable !== void 0;
+  if (hasLiveMoney && amtPaise > live.duePaise) {
+    return {
+      error: new FirestorePersistenceError(
+        `Payment \u20B9${fromPaiseSafe(amtPaise).toFixed(2)} exceeds live remaining balance \u20B9${fromPaiseSafe(live.duePaise).toFixed(2)} on ${applicationNo}.`,
+        422,
+        "OVERPAYMENT_REJECTED"
+      )
+    };
+  }
+  return {};
+}
+function buildApplicationPaymentPatchFromLive(params) {
+  const { liveData, paymentAmount, verificationStatus, fallback, now } = params;
+  const live = deriveLiveApplicationTotals(liveData, fallback);
+  const deltaPaise = verificationStatus === "Confirmed" ? Math.max(0, toPaiseSafe(paymentAmount)) : 0;
+  const newPaidPaise = live.paidPaise + deltaPaise;
+  const newDuePaise = live.status === "Cancelled" || live.status === "Rejected" ? 0 : Math.max(0, live.netPayablePaise - newPaidPaise);
+  const paymentStatus = live.netPayablePaise === 0 ? "Fully Paid" : newDuePaise === 0 ? "Fully Paid" : newPaidPaise > 0 ? "Partially Paid" : "Unpaid";
+  const patch = {
+    netPayable: fromPaiseSafe(live.netPayablePaise),
+    paidAmount: fromPaiseSafe(newPaidPaise),
+    dueAmount: fromPaiseSafe(newDuePaise),
+    paymentStatus,
+    updatedAt: now
+  };
+  if (newDuePaise === 0) {
+    patch.promisedPaymentDate = null;
+    patch.nextFollowUpDate = null;
+  }
+  return patch;
+}
+function buildApplicationPaymentReconcilePatch(params) {
+  const dueVal = Math.max(0, fromPaiseSafe(toPaiseSafe(params.balanceDue)));
+  const patch = {
+    netPayable: Math.max(0, fromPaiseSafe(toPaiseSafe(params.netPayable))),
+    paidAmount: Math.max(0, fromPaiseSafe(toPaiseSafe(params.paidAmount))),
+    dueAmount: dueVal,
+    paymentStatus: params.paymentStatus,
+    updatedAt: params.now
+  };
+  if (params.clearPromisesWhenPaid && dueVal === 0) {
+    patch.promisedPaymentDate = null;
+    patch.nextFollowUpDate = null;
+  }
+  return patch;
+}
+function buildApplicationRecoveryMetaPatch(params) {
+  const patch = { updatedAt: params.now };
+  if (params.promisedPaymentDate !== void 0) {
+    patch.promisedPaymentDate = params.promisedPaymentDate;
+  }
+  if (params.nextFollowUpDate !== void 0) {
+    patch.nextFollowUpDate = params.nextFollowUpDate;
+  }
+  return patch;
+}
+function buildMirroredPvcPaymentPatch(params) {
+  const { liveData, exists, action, receiptNumber, paymentEntry, fallbackOrder, now } = params;
+  if (!exists || !liveData) {
+    return { ...fallbackOrder, updatedAt: now };
+  }
+  const livePayments = Array.isArray(liveData.payments) ? liveData.payments : [];
+  const nextPayments = action === "remove" ? livePayments.filter((p) => String(p?.receiptNumber || "") !== receiptNumber) : [
+    ...livePayments.filter((p) => String(p?.receiptNumber || "") !== receiptNumber),
+    ...paymentEntry ? [paymentEntry] : []
+  ];
+  const rawTotal = liveData.totalAmount ?? liveData.payableAmount ?? liveData.netAmount ?? fallbackOrder.totalAmount ?? 0;
+  const totalPaise = Math.max(0, toPaiseSafe(Number(rawTotal) || 0));
+  const paidPaise = nextPayments.reduce(
+    (sum, p) => sum + Math.max(0, toPaiseSafe(Number(p?.amount ?? 0) || 0)),
+    0
+  );
+  const duePaise = Math.max(0, totalPaise - paidPaise);
+  const paymentStatus = totalPaise === 0 ? "Paid" : duePaise === 0 ? "Paid" : paidPaise > 0 ? "Partial" : "Unpaid";
+  return {
+    payments: nextPayments,
+    totalPaid: fromPaiseSafe(paidPaise),
+    balanceDue: fromPaiseSafe(duePaise),
+    paymentStatus,
+    updatedAt: now
+  };
+}
+function buildCustomerAdvanceCreditPatch(params) {
+  const prevPaise = Math.max(0, toPaiseSafe(Number(params.liveData?.advanceCreditBalance ?? 0) || 0));
+  const deltaPaise = toPaiseSafe(params.deltaAmount);
+  const nextPaise = prevPaise + deltaPaise;
+  if (nextPaise < 0) {
+    throw new FirestorePersistenceError(
+      `Insufficient advance credit balance: available \u20B9${fromPaiseSafe(prevPaise).toFixed(2)}, requested \u20B9${fromPaiseSafe(Math.abs(deltaPaise)).toFixed(2)}.`,
+      422,
+      "INSUFFICIENT_ADVANCE_CREDIT"
+    );
+  }
+  return {
+    patch: {
+      advanceCreditBalance: fromPaiseSafe(nextPaise),
+      updatedAt: params.now
+    },
+    previousBalance: fromPaiseSafe(prevPaise),
+    nextBalance: fromPaiseSafe(nextPaise)
+  };
+}
 async function commitRecordRevisionsAtomic(opts) {
   const now = (/* @__PURE__ */ new Date()).toISOString();
   const storeBundle = opts.req?.app?.locals?.storeBundle;
@@ -55552,6 +56079,7 @@ async function commitRecordRevisionsAtomic(opts) {
       `[firestore-shard-quarantine] Skipped direct write(s) to quarantined companion doc(s): ${skippedQuarantinedCompanionIds.join(", ")}`
     );
   }
+  const useFirestore = Boolean(opts.firestoreOverride) || isFirebaseAdminActive();
   const normalized = effectiveEntries.map((entry) => {
     const cleanId = sanitizeKey(String(entry.docId || "").trim());
     if (!cleanId) {
@@ -55563,15 +56091,15 @@ async function commitRecordRevisionsAtomic(opts) {
     }
     const explicitRev = extractExpectedRevision(opts.req);
     const recordRev = typeof entry.record._rev === "number" && Number.isFinite(entry.record._rev) && entry.record._rev > 0 ? entry.record._rev : void 0;
-    const chosenExplicit = entry.expectedRev ?? explicitRev;
-    if (chosenExplicit !== void 0 && recordRev !== void 0 && chosenExplicit !== recordRev) {
+    const chosenExplicit = entry.expectedRev !== void 0 ? entry.expectedRev : entry.requireExpectedIfExisting !== false ? explicitRev : void 0;
+    if (!useFirestore && chosenExplicit !== void 0 && recordRev !== void 0 && chosenExplicit !== recordRev) {
       throw new FirestorePersistenceError(
         `Concurrency conflict on ${entry.collection}/${cleanId}: expected revision ${chosenExplicit}, current revision is ${recordRev}.`,
         409,
         "REVISION_CONFLICT"
       );
     }
-    const expectedRev = chosenExplicit !== void 0 ? chosenExplicit : entry.requireExpectedIfExisting !== false ? recordRev : void 0;
+    const expectedRev = chosenExplicit !== void 0 ? chosenExplicit : entry.requireExpectedIfExisting !== false ? useFirestore && entry.preWriteCheck ? void 0 : recordRev : void 0;
     const cleanPayload = stripUndefinedDeep({
       ...entry.record,
       updatedAt: typeof entry.record.updatedAt === "string" && entry.record.updatedAt ? entry.record.updatedAt : now
@@ -55584,12 +56112,43 @@ async function commitRecordRevisionsAtomic(opts) {
       cleanPayload
     };
   });
-  if (!isFirebaseAdminActive()) {
+  if (!useFirestore) {
     if (isAuthoritativeFirestoreRequired()) {
       const target = normalized[0] ? `${normalized[0].entry.collection}/${normalized[0].cleanId}` : "atomic";
       throw buildAuthoritativeAuthPersistenceError(target);
     }
+    let isNoOp = false;
+    for (const item of normalized) {
+      let chk = void 0;
+      if (item.entry.preWriteCheck) {
+        chk = item.entry.preWriteCheck(item.entry.record);
+        if (chk?.noOp) {
+          isNoOp = true;
+          continue;
+        }
+      }
+      const existingRev = Number(item.cleanPayload._rev || 0);
+      if (item.expectedRev !== void 0 && existingRev > 0 && existingRev !== item.expectedRev) {
+        throw new FirestorePersistenceError(
+          `Concurrency conflict on ${item.entry.collection}/${item.cleanId}: expected revision ${item.expectedRev}, current revision is ${existingRev}.`,
+          409,
+          "REVISION_CONFLICT"
+        );
+      }
+      if (chk?.error) throw chk.error;
+    }
+    if (isNoOp) {
+      const out2 = normalized.map((item) => ({
+        ...item.cleanPayload,
+        _rev: Math.max(1, Number(item.cleanPayload._rev || 1)),
+        updatedAt: String(item.cleanPayload.updatedAt || now)
+      }));
+      out2.__noOp = true;
+      out2.__queuedOutboxIds = [];
+      return out2;
+    }
     const out = [];
+    const nextRevs = [];
     for (const item of normalized) {
       const existingRev = Number(item.cleanPayload._rev || 0);
       if (item.expectedRev !== void 0 && existingRev > 0 && existingRev !== item.expectedRev) {
@@ -55600,14 +56159,47 @@ async function commitRecordRevisionsAtomic(opts) {
         );
       }
       const nextRev = typeof item.expectedRev === "number" ? item.expectedRev + 1 : Math.max(1, existingRev + 1);
-      Object.assign(item.entry.record, { _rev: nextRev, updatedAt: now });
-      out.push({ ...item.cleanPayload, _rev: nextRev, updatedAt: now });
+      nextRevs.push(nextRev);
+      if (item.entry.buildWritePayload) {
+        const patch = item.entry.buildWritePayload({
+          liveData: item.entry.record,
+          exists: existingRev > 0,
+          nextRev,
+          now
+        });
+        const merged = stripUndefinedDeep({
+          ...item.entry.record,
+          ...patch,
+          _rev: nextRev,
+          updatedAt: now
+        });
+        Object.assign(item.entry.record, merged);
+        out.push({ ...merged, _rev: nextRev, updatedAt: now });
+      } else {
+        Object.assign(item.entry.record, { _rev: nextRev, updatedAt: now });
+        out.push({ ...item.cleanPayload, _rev: nextRev, updatedAt: now });
+      }
     }
+    const queuedOutboxIds = [];
+    if (opts.outboxBuilder) {
+      const planned = opts.outboxBuilder({
+        committedRevs: nextRevs,
+        docExists: normalized.map((n) => Number(n.cleanPayload._rev || 0) > 0),
+        liveDocs: normalized.map((n) => n.cleanPayload),
+        now
+      });
+      for (const item of planned) {
+        const res = enqueueInMemorySmsOutboxRecord(item, now);
+        if (res.created) queuedOutboxIds.push(res.outboxId);
+      }
+    }
+    out.__noOp = false;
+    out.__queuedOutboxIds = queuedOutboxIds;
     return out;
   }
   const label = normalized.map((n) => `${n.entry.collection}/${n.cleanId}`).join(",");
   const lockKey = `atomic:${normalized.map((n) => `${n.entry.collection}:${n.cleanId}`).sort().join("|")}`;
-  const firestore = await requireAdminFirestore(label);
+  const firestore = opts.firestoreOverride ?? await requireAdminFirestore(label);
   const activeCtx = operationContextStorage.getStore();
   if (normalized[0]) {
     await ensureOperationCoordinatorStartedForDirectWrite(
@@ -55619,9 +56211,15 @@ async function commitRecordRevisionsAtomic(opts) {
   }
   return withOperationLock(lockKey, async () => {
     const committedRevs = new Array(normalized.length).fill(1);
+    const liveDataOut = new Array(normalized.length).fill(void 0);
+    const stagedPayloadsOut = new Array(normalized.length).fill(void 0);
+    let txNoOp = false;
+    let txQueuedOutboxIds = [];
     try {
-      await assertRequiredAdminFirestoreWrite(label, async () => {
+      const runTxBody = async () => {
         await firestore.runTransaction(async (tx) => {
+          txNoOp = false;
+          txQueuedOutboxIds = [];
           const coordRef = activeCtx?.fenceGuard ? firestore.collection(CROSS_DOMAIN_OPS_COLLECTION).doc(sanitizeKey(activeCtx.fenceGuard.operationId)) : null;
           const docRefs = normalized.map(
             (item) => firestore.collection(item.entry.collection).doc(item.cleanId)
@@ -55673,11 +56271,28 @@ async function commitRecordRevisionsAtomic(opts) {
             }
           }
           const stagedWrites = [];
+          const docExistsArr = [];
+          const liveDocsArr = [];
           for (let i = 0; i < normalized.length; i += 1) {
             const item = normalized[i];
             const snap = docSnaps[i];
             const existingData = snap.exists ? snap.data() : void 0;
+            docExistsArr.push(snap.exists);
+            liveDocsArr.push(existingData);
+            liveDataOut[i] = existingData;
             const currentRev = Number(existingData?._rev || 0);
+            let preCheckResult = void 0;
+            if (item.entry.preWriteCheck) {
+              preCheckResult = item.entry.preWriteCheck(existingData);
+              if (preCheckResult?.noOp) {
+                txNoOp = true;
+                committedRevs[i] = currentRev;
+                continue;
+              }
+            }
+            if (txNoOp) {
+              continue;
+            }
             if (item.expectedRev !== void 0 && snap.exists && currentRev !== item.expectedRev) {
               throw new FirestorePersistenceError(
                 `Concurrency conflict on ${item.entry.collection}/${item.cleanId}: expected revision ${item.expectedRev}, current revision is ${currentRev}.`,
@@ -55692,19 +56307,78 @@ async function commitRecordRevisionsAtomic(opts) {
                 "REVISION_CONFLICT"
               );
             }
+            if (preCheckResult?.error) {
+              throw preCheckResult.error;
+            }
             const nextRev = currentRev + 1;
             committedRevs[i] = nextRev;
-            const toWrite = stripUndefinedDeep({
-              ...item.cleanPayload,
-              _rev: nextRev,
-              createdAt: existingData?.createdAt || item.cleanPayload.createdAt || now,
-              updatedAt: now
-            });
+            let toWrite;
+            if (item.entry.buildWritePayload) {
+              const livePatch = item.entry.buildWritePayload({
+                liveData: existingData,
+                exists: snap.exists,
+                nextRev,
+                now
+              });
+              toWrite = stripUndefinedDeep({
+                ...livePatch,
+                _rev: nextRev,
+                ...!snap.exists ? {
+                  createdAt: item.cleanPayload.createdAt || now
+                } : {},
+                updatedAt: now
+              });
+            } else {
+              toWrite = stripUndefinedDeep({
+                ...item.cleanPayload,
+                _rev: nextRev,
+                createdAt: existingData?.createdAt || item.cleanPayload.createdAt || now,
+                updatedAt: now
+              });
+            }
             assertDocWithinLimit(item.entry.collection, item.cleanId, toWrite);
+            stagedPayloadsOut[i] = toWrite;
             stagedWrites.push({ ref: docRefs[i], data: toWrite });
+          }
+          if (txNoOp) {
+            return;
+          }
+          const outboxWrites = [];
+          if (opts.outboxBuilder) {
+            const planned = opts.outboxBuilder({
+              committedRevs: [...committedRevs],
+              docExists: docExistsArr,
+              liveDocs: liveDocsArr,
+              now
+            });
+            if (planned.length > 0) {
+              const seenIds = /* @__PURE__ */ new Set();
+              const outboxRecords = planned.map((p) => buildSmsOutboxRecord(p, now)).filter((rec) => {
+                if (seenIds.has(rec.outboxId)) return false;
+                seenIds.add(rec.outboxId);
+                return true;
+              });
+              const outboxRefs = outboxRecords.map(
+                (rec) => firestore.collection(SMS_OUTBOX_COLLECTION).doc(rec.outboxId)
+              );
+              const outboxSnaps = await Promise.all(outboxRefs.map((r) => tx.get(r)));
+              for (let j = 0; j < outboxRecords.length; j += 1) {
+                if (!outboxSnaps[j].exists) {
+                  outboxWrites.push({
+                    ref: outboxRefs[j],
+                    id: outboxRecords[j].outboxId,
+                    data: stripUndefinedDeep(outboxRecords[j])
+                  });
+                }
+              }
+            }
           }
           for (const w of stagedWrites) {
             tx.set(w.ref, w.data, { merge: true });
+          }
+          for (const ow of outboxWrites) {
+            tx.set(ow.ref, ow.data);
+            txQueuedOutboxIds.push(ow.id);
           }
           for (const chk of uniqueChecks) {
             tx.set(
@@ -55722,7 +56396,12 @@ async function commitRecordRevisionsAtomic(opts) {
             );
           }
         });
-      });
+      };
+      if (opts.firestoreOverride) {
+        await runTxBody();
+      } else {
+        await assertRequiredAdminFirestoreWrite(label, runTxBody);
+      }
     } catch (err) {
       if (activeCtx && isFirestoreTimeoutError(err)) {
         activeCtx.uncertainDirectWrite = true;
@@ -55742,10 +56421,42 @@ async function commitRecordRevisionsAtomic(opts) {
     }
     const bundle = opts.req.app?.locals?.storeBundle;
     const results = [];
+    if (txNoOp) {
+      for (let i = 0; i < normalized.length; i += 1) {
+        const item = normalized[i];
+        const live = liveDataOut[i];
+        const liveRev = committedRevs[i];
+        if (live) {
+          Object.assign(item.entry.record, live, { _rev: liveRev });
+        }
+        results.push({
+          ...live || item.cleanPayload,
+          _rev: liveRev,
+          updatedAt: String(live?.updatedAt || now)
+        });
+      }
+      results.__noOp = true;
+      results.__queuedOutboxIds = [];
+      return results;
+    }
     for (let i = 0; i < normalized.length; i += 1) {
       const item = normalized[i];
       const nextRev = committedRevs[i];
-      Object.assign(item.entry.record, { _rev: nextRev, updatedAt: now });
+      const mergedRecord = item.entry.buildWritePayload && stagedPayloadsOut[i] ? {
+        ...liveDataOut[i] ?? {},
+        ...stagedPayloadsOut[i],
+        _rev: nextRev,
+        updatedAt: now
+      } : {
+        ...item.cleanPayload,
+        _rev: nextRev,
+        updatedAt: now
+      };
+      if (item.entry.buildWritePayload && stagedPayloadsOut[i]) {
+        Object.assign(item.entry.record, mergedRecord);
+      } else {
+        Object.assign(item.entry.record, { _rev: nextRev, updatedAt: now });
+      }
       if (bundle) {
         markDocCommitted(bundle, item.entry.collection, item.cleanId, item.entry.record);
       }
@@ -55760,12 +56471,10 @@ async function commitRecordRevisionsAtomic(opts) {
           revision: nextRev
         });
       }
-      results.push({
-        ...item.cleanPayload,
-        _rev: nextRev,
-        updatedAt: now
-      });
+      results.push(mergedRecord);
     }
+    results.__noOp = false;
+    results.__queuedOutboxIds = txQueuedOutboxIds;
     return results;
   });
 }
@@ -55801,7 +56510,7 @@ function timingSafeHexEqual(a, b) {
   const cleanB = String(b || "").trim().toLowerCase();
   if (!cleanA || !cleanB || cleanA.length !== cleanB.length) return false;
   try {
-    return import_node_crypto6.default.timingSafeEqual(Buffer.from(cleanA, "utf8"), Buffer.from(cleanB, "utf8"));
+    return import_node_crypto7.default.timingSafeEqual(Buffer.from(cleanA, "utf8"), Buffer.from(cleanB, "utf8"));
   } catch {
     return false;
   }
@@ -55818,7 +56527,7 @@ function computeCoordinatorIntentHash(params) {
     requestHash: params.requestHash,
     redactedPayload: params.redactedPayload ?? null
   });
-  return import_node_crypto6.default.createHash("sha256").update(JSON.stringify(envelope), "utf8").digest("hex");
+  return import_node_crypto7.default.createHash("sha256").update(JSON.stringify(envelope), "utf8").digest("hex");
 }
 function verifyCoordinatorIntentIntegrity(coord, intent) {
   if (!coord || !coord.operationId) {
@@ -57086,7 +57795,7 @@ async function repairTombstoneChunksInFirestore(stores, opts) {
 }
 
 // server/phase08/phase08Crypto.ts
-var import_node_crypto7 = __toESM(require("node:crypto"), 1);
+var import_node_crypto8 = __toESM(require("node:crypto"), 1);
 var DEVICE_BINDING_COOKIE = "mun_device_id";
 function parseBackupVersionedKeyMap() {
   const raw = (process.env.BACKUP_MASTER_KEYS_JSON || "").trim();
@@ -57118,7 +57827,7 @@ function getBackupMasterMaterial(keyVersion) {
       `${runtimeEnv} backup encryption secret is missing: configure BACKUP_MASTER_KEY (or SESSION_SECRET).`
     );
   }
-  return import_node_crypto7.default.createHash("sha256").update("mun-computer-phase08-backup-master-key-seed").digest("hex");
+  return import_node_crypto8.default.createHash("sha256").update("mun-computer-phase08-backup-master-key-seed").digest("hex");
 }
 function getCandidateBackupMasterMaterials(keyVersion) {
   const candidates = [];
@@ -57140,18 +57849,18 @@ function getCandidateBackupMasterMaterials(keyVersion) {
   return Array.from(new Set(candidates.filter(Boolean)));
 }
 function deriveKeyMaterial(keyVersion, masterMaterial) {
-  const encKey = import_node_crypto7.default.scryptSync(
+  const encKey = import_node_crypto8.default.scryptSync(
     `${masterMaterial}:${keyVersion}`,
     `mun-aes-salt-${keyVersion}`,
     32,
     { N: 16384, r: 8, p: 1 }
   );
-  const hmacKey = import_node_crypto7.default.createHmac("sha256", masterMaterial).update(`mun-sig-${keyVersion}`).digest();
+  const hmacKey = import_node_crypto8.default.createHmac("sha256", masterMaterial).update(`mun-sig-${keyVersion}`).digest();
   return { encKey, hmacKey };
 }
 var derivedKeyCache = /* @__PURE__ */ new Map();
 function getKeysForVersionAndMaterial(keyVersion, masterMaterial) {
-  const matTag = import_node_crypto7.default.createHash("sha256").update(masterMaterial).digest("hex").slice(0, 16);
+  const matTag = import_node_crypto8.default.createHash("sha256").update(masterMaterial).digest("hex").slice(0, 16);
   const cacheKey = `${keyVersion}:${matTag}`;
   let cached = derivedKeyCache.get(cacheKey);
   if (!cached) {
@@ -57168,13 +57877,13 @@ function getKeysForVersion(keyVersion) {
 }
 function encryptBackupSnapshot(snapshotJson, keyVersion) {
   const { encKey, hmacKey } = getKeysForVersion(keyVersion);
-  const iv = import_node_crypto7.default.randomBytes(12);
-  const cipher = import_node_crypto7.default.createCipheriv("aes-256-gcm", encKey, iv);
+  const iv = import_node_crypto8.default.randomBytes(12);
+  const cipher = import_node_crypto8.default.createCipheriv("aes-256-gcm", encKey, iv);
   const encrypted = Buffer.concat([cipher.update(snapshotJson, "utf8"), cipher.final()]);
   const authTag = cipher.getAuthTag();
   const ciphertextBase64 = encrypted.toString("base64");
-  const checksumSha256 = import_node_crypto7.default.createHash("sha256").update(ciphertextBase64, "utf8").digest("hex");
-  const signatureHmac = import_node_crypto7.default.createHmac("sha256", hmacKey).update(`${keyVersion}:${iv.toString("hex")}:${authTag.toString("hex")}:${checksumSha256}`).digest("hex");
+  const checksumSha256 = import_node_crypto8.default.createHash("sha256").update(ciphertextBase64, "utf8").digest("hex");
+  const signatureHmac = import_node_crypto8.default.createHmac("sha256", hmacKey).update(`${keyVersion}:${iv.toString("hex")}:${authTag.toString("hex")}:${checksumSha256}`).digest("hex");
   const envelope = {
     version: 1,
     keyVersion,
@@ -57203,7 +57912,7 @@ function verifyAndDecryptBackupBundle(serializedBundle, knownKeys, expectedCheck
   if (!envelope || typeof envelope !== "object" || typeof envelope.ciphertextBase64 !== "string" || typeof envelope.keyVersion !== "string" || typeof envelope.ivHex !== "string" || typeof envelope.authTagHex !== "string" || typeof envelope.checksumSha256 !== "string") {
     throw new Error("Backup integrity verification failed: incomplete backup envelope metadata.");
   }
-  const computedSha = import_node_crypto7.default.createHash("sha256").update(String(envelope.ciphertextBase64 || ""), "utf8").digest("hex");
+  const computedSha = import_node_crypto8.default.createHash("sha256").update(String(envelope.ciphertextBase64 || ""), "utf8").digest("hex");
   const checksumMatch = computedSha === envelope.checksumSha256 && (!expectedChecksumSha256 || expectedChecksumSha256 === computedSha);
   const keyRegistered = knownKeys.some((k) => k.keyVersion === envelope.keyVersion);
   if (!keyRegistered) {
@@ -57218,11 +57927,11 @@ function verifyAndDecryptBackupBundle(serializedBundle, knownKeys, expectedCheck
   let matchedKeys = null;
   for (const material of candidateMaterials) {
     const keys = getKeysForVersionAndMaterial(envelope.keyVersion, material);
-    const expectedSig = import_node_crypto7.default.createHmac("sha256", keys.hmacKey).update(
+    const expectedSig = import_node_crypto8.default.createHmac("sha256", keys.hmacKey).update(
       `${envelope.keyVersion}:${envelope.ivHex}:${envelope.authTagHex}:${envelope.checksumSha256}`
     ).digest("hex");
     const expectedSigBuf = Buffer.from(expectedSig, "hex");
-    if (providedSigBuf.length === expectedSigBuf.length && import_node_crypto7.default.timingSafeEqual(expectedSigBuf, providedSigBuf)) {
+    if (providedSigBuf.length === expectedSigBuf.length && import_node_crypto8.default.timingSafeEqual(expectedSigBuf, providedSigBuf)) {
       matchedKeys = keys;
       break;
     }
@@ -57236,7 +57945,7 @@ function verifyAndDecryptBackupBundle(serializedBundle, knownKeys, expectedCheck
   if (ivBuf.length !== 12 || authTagBuf.length !== 16) {
     throw new Error("Backup decryption failed: invalid AES-GCM IV or authentication tag length.");
   }
-  const decipher = import_node_crypto7.default.createDecipheriv("aes-256-gcm", matchedKeys.encKey, ivBuf);
+  const decipher = import_node_crypto8.default.createDecipheriv("aes-256-gcm", matchedKeys.encKey, ivBuf);
   decipher.setAuthTag(authTagBuf);
   const decrypted = Buffer.concat([
     decipher.update(Buffer.from(envelope.ciphertextBase64, "base64")),
@@ -57266,15 +57975,15 @@ function parsePrivacyDeviceMetadata(userAgent, clientDeviceLabel) {
   else if (/Linux/i.test(ua)) osInfo = "Linux";
   const cleanLabel = String(clientDeviceLabel || "").replace(/[<>]/g, "").trim().slice(0, 64);
   const deviceName = cleanLabel || `${browserInfo} on ${osInfo}`;
-  const deviceId = `DEV-${import_node_crypto7.default.createHash("sha256").update(`${osInfo}|${browserInfo}|${cleanLabel || ua.slice(0, 80)}`).digest("hex").slice(0, 12).toUpperCase()}`;
+  const deviceId = `DEV-${import_node_crypto8.default.createHash("sha256").update(`${osInfo}|${browserInfo}|${cleanLabel || ua.slice(0, 80)}`).digest("hex").slice(0, 12).toUpperCase()}`;
   return { deviceId, deviceName, browserInfo, osInfo };
 }
 function generateRandomDeviceId() {
-  return `DEV-${import_node_crypto7.default.randomBytes(6).toString("hex").toUpperCase()}`;
+  return `DEV-${import_node_crypto8.default.randomBytes(6).toString("hex").toUpperCase()}`;
 }
 function signDeviceBindingToken(deviceId) {
   const cleanId = deviceId.trim().toUpperCase();
-  const sig2 = import_node_crypto7.default.createHmac("sha256", getServerSecret()).update(`device-bind:v1:${cleanId}`).digest("hex").slice(0, 32);
+  const sig2 = import_node_crypto8.default.createHmac("sha256", getServerSecret()).update(`device-bind:v1:${cleanId}`).digest("hex").slice(0, 32);
   return `dev1.${cleanId}.${sig2}`;
 }
 function verifyDeviceBindingToken(rawToken) {
@@ -57284,7 +57993,7 @@ function verifyDeviceBindingToken(rawToken) {
   const [, deviceId, providedSig] = match;
   const secrets = [getServerSecret(), ...getPreviousServerSecrets()];
   for (const secret of secrets) {
-    const expectedSig = import_node_crypto7.default.createHmac("sha256", secret).update(`device-bind:v1:${deviceId}`).digest("hex").slice(0, 32);
+    const expectedSig = import_node_crypto8.default.createHmac("sha256", secret).update(`device-bind:v1:${deviceId}`).digest("hex").slice(0, 32);
     if (verifyTimingSafeHex(expectedSig, providedSig)) {
       return deviceId;
     }
@@ -59363,18 +60072,22 @@ function registerAuthRoutes(deps) {
       });
       persistSecurityState?.();
       persistRuntimeState?.();
-      void sendFast2SmsTemplateMessage({
-        mobile: user.mobile,
-        purpose: "PASSWORD_CHANGED",
-        variables: [user.userId],
-        fallbackText: `MUN COMPUTER: Password changed for User ID ${user.userId}. If this was not you, contact Admin immediately.`,
-        runtimeConfig: phase03Store.getSmsGatewayConfig()
-      }).catch((err) => {
+      try {
+        await enqueueSmsOutboxRecord({
+          outboxId: `USER:${user.userId}:PASSWORD_RESET:${prevChallengeSnap.id}`,
+          mobile: user.mobile,
+          purpose: "PASSWORD_CHANGED",
+          variables: [user.userId],
+          fallbackText: `MUN COMPUTER: Password changed for User ID ${user.userId}. If this was not you, contact Admin immediately.`,
+          sourceType: "AUTH_PASSWORD_CHANGED",
+          sourceId: user.userId
+        });
+      } catch (err) {
         console.warn(
-          "[Auth Password Change SMS Warning]",
+          "[Auth Password Change SMS Outbox Warning]",
           redactSensitiveErrorText(err)
         );
-      });
+      }
       return apiSuccess2(res, { reset: true }, "Password has been reset. Please sign in.");
     } catch (err) {
       return respondWithAuthServerError(
@@ -60103,7 +60816,7 @@ function registerAuthRoutes(deps) {
 }
 
 // server/phase03Store.ts
-var import_node_crypto8 = __toESM(require("node:crypto"), 1);
+var import_node_crypto9 = __toESM(require("node:crypto"), 1);
 
 // shared/blockMunicipalityMaster.ts
 var BLOCK_MUNICIPALITY_NAME_MAX_LENGTH = 60;
@@ -61547,7 +62260,7 @@ var Phase03Store = class {
   addBlockMunicipalityAudit(entry) {
     const now = /* @__PURE__ */ new Date();
     const record = {
-      id: `BMA-${Date.now()}-${import_node_crypto8.default.randomBytes(3).toString("hex").toUpperCase()}`,
+      id: `BMA-${Date.now()}-${import_node_crypto9.default.randomBytes(3).toString("hex").toUpperCase()}`,
       ...entry,
       timestampIso: now.toISOString(),
       timestampIst: formatBlockIstTimestamp(now)
@@ -61709,7 +62422,7 @@ var Phase03Store = class {
     const now = (/* @__PURE__ */ new Date()).toISOString();
     const record = {
       id: this.nextBackupId++,
-      backupCode: `BKP-${Date.now().toString().slice(-6)}-${import_node_crypto8.default.randomBytes(2).toString("hex").toUpperCase()}`,
+      backupCode: `BKP-${Date.now().toString().slice(-6)}-${import_node_crypto9.default.randomBytes(2).toString("hex").toUpperCase()}`,
       storageTarget,
       encryptionAlgo: "AES-256-GCM",
       checksumSha256,
@@ -61885,7 +62598,7 @@ var Phase03Store = class {
 };
 
 // server/phase03Routes.ts
-var import_node_crypto9 = __toESM(require("node:crypto"), 1);
+var import_node_crypto10 = __toESM(require("node:crypto"), 1);
 
 // server/finance/accountingEngine.ts
 function round2(n) {
@@ -64774,7 +65487,7 @@ function registerPhase03Routes(app, securityStore, p3, requireAuth, persistSecur
     }
     const item = {
       id: p3.uploadedDocuments.length + 1,
-      fileUuid: `doc-${import_node_crypto9.default.randomUUID()}`,
+      fileUuid: `doc-${import_node_crypto10.default.randomUUID()}`,
       originalName: sanitizeText(rawName),
       mimeType: mimeStr,
       fileSizeBytes: Number(fileSizeBytes),
@@ -66201,16 +66914,16 @@ function resolveAppointmentRequiredDocuments(params) {
 }
 
 // server/erpRoutes.ts
-var import_node_crypto13 = __toESM(require("node:crypto"), 1);
+var import_node_crypto14 = __toESM(require("node:crypto"), 1);
 
 // server/referenceFirestoreAdapter.ts
-var import_node_crypto10 = __toESM(require("node:crypto"), 1);
+var import_node_crypto11 = __toESM(require("node:crypto"), 1);
 var REF_COUNTERS_COLLECTION = "ref_counters";
 var REF_IDEMPOTENCY_COLLECTION = "ref_idempotency_keys";
 function buildRefIdempotencyDocId(prefix, idempotencyKey) {
   const cleanPrefix = String(prefix || "").trim().toUpperCase();
   const cleanKey = String(idempotencyKey || "").trim();
-  return import_node_crypto10.default.createHash("sha256").update(`${cleanPrefix}::${cleanKey}`, "utf8").digest("hex");
+  return import_node_crypto11.default.createHash("sha256").update(`${cleanPrefix}::${cleanKey}`, "utf8").digest("hex");
 }
 function stripUndefinedForFirestore(value) {
   if (value === null || value === void 0) return value;
@@ -66510,6 +67223,7 @@ function computeApplicationPaymentState(params) {
   } = params;
   const appNo = String(application.applicationNo || "").trim();
   const appPayments = payments.filter((p) => {
+    if (String(p.entryKind || "").toUpperCase() === "ADVANCE_CREDIT") return false;
     const pAppNo = String(p.applicationNo || "").trim();
     return appNo ? pAppNo === appNo : !pAppNo;
   });
@@ -66753,6 +67467,186 @@ function computeCustomerBalanceSummary(params) {
     balanceDue: roundCurrency22(balanceDue)
   };
 }
+function isStandalonePvcOrder(order) {
+  if (!order) return false;
+  if (String(order.deliveryStatus || "").trim().toLowerCase() === "cancelled") return false;
+  const hasParentId = Boolean(String(order.parentApplicationId || "").trim());
+  const hasParentNo = Boolean(String(order.parentApplicationNo || "").trim());
+  return !hasParentId && !hasParentNo;
+}
+function computePvcOrderDue(order) {
+  if (!order) return 0;
+  if (String(order.deliveryStatus || "").trim().toLowerCase() === "cancelled") return 0;
+  const rawTotal = order.grandTotal ?? order.totalAmount;
+  const hasTotal = rawTotal !== void 0 && rawTotal !== null && Number.isFinite(Number(rawTotal));
+  const hasPaid = order.totalPaid !== void 0 && order.totalPaid !== null && Number.isFinite(Number(order.totalPaid));
+  if (hasTotal && hasPaid) {
+    return fromPaiseInt(Math.max(0, toPaiseInt(Number(rawTotal)) - toPaiseInt(Math.max(0, Number(order.totalPaid)))));
+  }
+  const fallbackDue = order.remainingDue ?? order.balanceDue ?? 0;
+  return fromPaiseInt(Math.max(0, toPaiseInt(Number(fallbackDue) || 0)));
+}
+function getKolkataTodayIso(input) {
+  const d = input === void 0 ? /* @__PURE__ */ new Date() : input instanceof Date ? input : new Date(input);
+  const safe = Number.isNaN(d.getTime()) ? /* @__PURE__ */ new Date() : d;
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit"
+  }).format(safe);
+}
+function extractKolkataIsoDate(input) {
+  if (input === void 0 || input === null || input === "") return "";
+  if (typeof input === "string") {
+    const trimmed = input.trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+    const parsed = new Date(trimmed);
+    if (Number.isNaN(parsed.getTime())) return "";
+    return getKolkataTodayIso(parsed);
+  }
+  return getKolkataTodayIso(input);
+}
+function computeUnifiedKpiSummary(params) {
+  const {
+    applications = [],
+    payments = [],
+    refunds = [],
+    corrections = [],
+    pvcOrders = []
+  } = params;
+  const asOfDateKolkata = params.asOfDateKolkata || getKolkataTodayIso();
+  const approvedCorrections = corrections.filter((c) => c.status === "Approved");
+  const erpReceiptNos = /* @__PURE__ */ new Set();
+  for (const p of payments) {
+    if (p.receiptNo) erpReceiptNos.add(String(p.receiptNo));
+  }
+  let totalCollectionPaise = 0;
+  let todayAppPaymentsPaise = 0;
+  let todayAdjRefundPaise = 0;
+  for (const p of payments) {
+    if (p.verificationStatus !== "Confirmed") continue;
+    if (isPaymentVoided(p, approvedCorrections)) continue;
+    if (String(p.entryKind || "").toUpperCase() === "ADVANCE_APPLIED") continue;
+    const amtPaise = Math.max(0, toPaiseInt(Number(p.amount || 0)));
+    totalCollectionPaise += amtPaise;
+    if (extractKolkataIsoDate(p.recordedAt) === asOfDateKolkata) {
+      todayAppPaymentsPaise += amtPaise;
+    }
+  }
+  for (const c of approvedCorrections) {
+    const corrDate = extractKolkataIsoDate(c.approvedAt || c.createdAt);
+    const amtPaise = Math.max(0, toPaiseInt(Number(c.amount || 0)));
+    if (c.correctionType === "ADJUSTMENT") {
+      const deltaPaise = c.adjustmentDirection === "INCREASE" ? amtPaise : -amtPaise;
+      totalCollectionPaise += deltaPaise;
+      if (corrDate === asOfDateKolkata) todayAdjRefundPaise += deltaPaise;
+    } else if (c.correctionType === "REFUND") {
+      totalCollectionPaise -= amtPaise;
+      if (corrDate === asOfDateKolkata) todayAdjRefundPaise -= amtPaise;
+    }
+  }
+  for (const r of refunds) {
+    if (r.status !== "Processed") continue;
+    const amtPaise = Math.max(0, toPaiseInt(Number(r.refundAmount || 0)));
+    totalCollectionPaise -= amtPaise;
+    if (extractKolkataIsoDate(r.processedAt || r.createdAt) === asOfDateKolkata) {
+      todayAdjRefundPaise -= amtPaise;
+    }
+  }
+  let standalonePvcTodayPaise = 0;
+  let standalonePvcDuePaise = 0;
+  let standalonePvcWithDue = 0;
+  let excludedLinkedPvcCount = 0;
+  let excludedLinkedPvcDuePaise = 0;
+  for (const order of pvcOrders) {
+    const isCancelled = String(order.deliveryStatus || "").trim().toLowerCase() === "cancelled";
+    if (isCancelled) continue;
+    const standalone = isStandalonePvcOrder(order);
+    const orderDuePaise = toPaiseInt(computePvcOrderDue(order));
+    if (!standalone) {
+      excludedLinkedPvcCount += 1;
+      excludedLinkedPvcDuePaise += orderDuePaise;
+      continue;
+    }
+    if (orderDuePaise > 0) {
+      standalonePvcWithDue += 1;
+      standalonePvcDuePaise += orderDuePaise;
+    }
+    for (const pay of order.payments ?? []) {
+      if (pay.isMirrored) continue;
+      if (pay.receiptNumber && erpReceiptNos.has(String(pay.receiptNumber))) continue;
+      const amtPaise = Math.max(0, toPaiseInt(Number(pay.amount || 0)));
+      if (amtPaise <= 0) continue;
+      totalCollectionPaise += amtPaise;
+      if (extractKolkataIsoDate(pay.paymentDate || pay.createdAt) === asOfDateKolkata) {
+        standalonePvcTodayPaise += amtPaise;
+      }
+    }
+  }
+  const paymentsByApp = /* @__PURE__ */ new Map();
+  for (const p of payments) {
+    const key = String(p.applicationNo || "").trim();
+    if (!key) continue;
+    const list = paymentsByApp.get(key);
+    if (list) list.push(p);
+    else paymentsByApp.set(key, [p]);
+  }
+  const refundsByApp = /* @__PURE__ */ new Map();
+  for (const r of refunds) {
+    const key = String(r.applicationNo || "").trim();
+    if (!key) continue;
+    const list = refundsByApp.get(key);
+    if (list) list.push(r);
+    else refundsByApp.set(key, [r]);
+  }
+  const correctionsByApp = /* @__PURE__ */ new Map();
+  for (const c of corrections) {
+    const key = String(c.applicationNo || "").trim();
+    if (!key) continue;
+    const list = correctionsByApp.get(key);
+    if (list) list.push(c);
+    else correctionsByApp.set(key, [c]);
+  }
+  let applicationDuePaise = 0;
+  let applicationsWithDue = 0;
+  for (const app of applications) {
+    const st = computeApplicationPaymentState({
+      application: app,
+      payments: paymentsByApp.get(app.applicationNo) ?? [],
+      refunds: refundsByApp.get(app.applicationNo) ?? [],
+      corrections: correctionsByApp.get(app.applicationNo) ?? []
+    });
+    const duePaise = Math.max(0, toPaiseInt(st.balanceDue));
+    if (duePaise > 0) {
+      applicationsWithDue += 1;
+      applicationDuePaise += duePaise;
+    }
+  }
+  const todayCollectionPaise = Math.max(
+    0,
+    todayAppPaymentsPaise + standalonePvcTodayPaise + todayAdjRefundPaise
+  );
+  return {
+    asOfDateKolkata,
+    todayCollection: fromPaiseInt(todayCollectionPaise),
+    todayBreakdown: {
+      applicationPayments: fromPaiseInt(todayAppPaymentsPaise),
+      standalonePvcPayments: fromPaiseInt(standalonePvcTodayPaise),
+      adjustmentsAndRefunds: fromPaiseInt(todayAdjRefundPaise)
+    },
+    totalCollection: fromPaiseInt(Math.max(0, totalCollectionPaise)),
+    totalDue: fromPaiseInt(applicationDuePaise + standalonePvcDuePaise),
+    dueBreakdown: {
+      applicationDue: fromPaiseInt(applicationDuePaise),
+      standalonePvcDue: fromPaiseInt(standalonePvcDuePaise),
+      excludedLinkedPvcCount,
+      excludedLinkedPvcDue: fromPaiseInt(excludedLinkedPvcDuePaise),
+      applicationsWithDue,
+      standalonePvcWithDue
+    }
+  };
+}
 
 // shared/paymentRecovery.ts
 var ALL_FOLLOW_UP_STATUSES = [
@@ -66836,7 +67730,10 @@ function getEffectivePaymentDelta(txn) {
   const status = String(txn.verificationStatus || "Confirmed").trim();
   const magnitude = Math.abs(Number(txn.amount) || 0);
   if (magnitude <= 0 && !Number.isFinite(Number(txn.signedAmount))) return 0;
-  if (kind === "PAYMENT") {
+  if (kind === "ADVANCE_CREDIT") {
+    return 0;
+  }
+  if (kind === "PAYMENT" || kind === "ADVANCE_APPLIED") {
     if (txn.isReversed) return 0;
     if (status !== "Confirmed") return 0;
     return roundMoney(magnitude);
@@ -66868,7 +67765,11 @@ function computeApplicationPaymentState2(netPayableRaw, payments, refunds = []) 
     if (tid) seenTxnIds.add(tid);
     const kind = p.entryKind || "PAYMENT";
     const deltaPaise = toPaise2(getEffectivePaymentDelta(p));
-    if (kind === "PAYMENT") {
+    if (kind === "ADVANCE_CREDIT") {
+      excludedTransactionCount += 1;
+      continue;
+    }
+    if (kind === "PAYMENT" || kind === "ADVANCE_APPLIED") {
       if (deltaPaise > 0) {
         grossPaidPaise += deltaPaise;
         validPaymentCount += 1;
@@ -67162,7 +68063,7 @@ function buildCustomerRecoverySummary(customerId, customerName, mobileNumber, al
 }
 
 // server/rewardsService.ts
-var import_node_crypto11 = __toESM(require("node:crypto"), 1);
+var import_node_crypto12 = __toESM(require("node:crypto"), 1);
 
 // shared/money.ts
 function toPaiseInt2(rupees) {
@@ -67215,7 +68116,7 @@ function validateProbabilityTotalBps(tierPercentages, consolationPercent) {
 var MAX_CARDS_PER_REDEEM_TX = 400;
 function deterministicRewardDocId(prefix, idempotencyKey) {
   const cleanPrefix = String(prefix || "RW").trim().toUpperCase().replace(/[^A-Z0-9_-]/g, "");
-  const hash2 = import_node_crypto11.default.createHash("sha256").update(String(idempotencyKey || ""), "utf8").digest("hex").slice(0, 24).toUpperCase();
+  const hash2 = import_node_crypto12.default.createHash("sha256").update(String(idempotencyKey || ""), "utf8").digest("hex").slice(0, 24).toUpperCase();
   return `${cleanPrefix}-${hash2}`;
 }
 function redactScratchCardForClient(card, options) {
@@ -67350,7 +68251,7 @@ function addDaysToIsoTimestamp(baseIso, days) {
   return dt.toISOString();
 }
 function generateCustomerReferralCode(customerId) {
-  const fallback = import_node_crypto11.default.randomBytes(4).toString("hex").toUpperCase();
+  const fallback = import_node_crypto12.default.randomBytes(4).toString("hex").toUpperCase();
   return deriveCustomerReferralCode(customerId, fallback);
 }
 function resolveCustomerByReferralInput(erp, rawCode) {
@@ -68021,7 +68922,7 @@ async function issueScratchCardForInvoice(erp, params) {
         (settings.consolationPoolSlots ?? 10) - stats.consolationsToday
       );
       const totalTickets = remainingPrizesPaisa.length + remainingConsolationSlots;
-      const pick = import_node_crypto11.default.randomInt(0, Math.max(1, totalTickets));
+      const pick = import_node_crypto12.default.randomInt(0, Math.max(1, totalTickets));
       if (pick < remainingPrizesPaisa.length) {
         const candidatePaisa = remainingPrizesPaisa[pick];
         if (candidatePaisa <= remainingBudgetPaisa) {
@@ -68863,7 +69764,7 @@ async function updateRewardCampaignSettings(erp, input, actorUserId) {
     const reason = sanitizeText(
       String(input.reason || (rateChanged ? "Referral rate configuration updated" : "Campaign settings updated"))
     );
-    const auditId = `AUD-${Date.now().toString().slice(-6)}-${import_node_crypto11.default.randomBytes(2).toString("hex").toUpperCase()}`;
+    const auditId = `AUD-${Date.now().toString().slice(-6)}-${import_node_crypto12.default.randomBytes(2).toString("hex").toUpperCase()}`;
     let lifetimeAdjustmentSummary;
     const touchedEarnings = [];
     const createdAdjLedger = [];
@@ -69361,7 +70262,7 @@ function filterFeedbacksForActor(erp, actor, query = {}) {
 }
 
 // server/rewardsControls.ts
-var import_node_crypto12 = __toESM(require("node:crypto"), 1);
+var import_node_crypto13 = __toESM(require("node:crypto"), 1);
 function maskMobile(mobile) {
   const digits = String(mobile || "").replace(/\D/g, "").slice(-10);
   if (digits.length < 4) return "******";
@@ -69795,6 +70696,20 @@ async function processSmsOutboxBatch(erp, options) {
   let sent = 0;
   let retried = 0;
   let deadLettered = 0;
+  let needsManualReview = 0;
+  const stuckSendingMs = 5 * 60 * 1e3;
+  for (const doc of erp.smsOutbox) {
+    if (doc.status === "SENDING") {
+      const updatedMs = Date.parse(doc.updatedAt || doc.createdAt || "");
+      if (!Number.isFinite(updatedMs) || nowMs - updatedMs >= stuckSendingMs) {
+        doc.status = "NEEDS_MANUAL_REVIEW";
+        doc.nextAttemptAt = null;
+        doc.lastError = "Claim remained in SENDING past lease timeout; manual review required (auto-resend blocked).";
+        doc.updatedAt = nowIso;
+        needsManualReview += 1;
+      }
+    }
+  }
   for (const doc of candidates) {
     doc.status = "SENDING";
     doc.attempts += 1;
@@ -69814,7 +70729,11 @@ async function processSmsOutboxBatch(erp, options) {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       doc.lastError = msg.slice(0, 240);
-      if (doc.attempts >= doc.maxAttempts) {
+      if (/timeout|timed out|abort/i.test(msg)) {
+        doc.status = "NEEDS_MANUAL_REVIEW";
+        doc.nextAttemptAt = null;
+        needsManualReview += 1;
+      } else if (doc.attempts >= doc.maxAttempts) {
         doc.status = "DEAD_LETTER";
         doc.nextAttemptAt = null;
         deadLettered += 1;
@@ -69831,11 +70750,12 @@ async function processSmsOutboxBatch(erp, options) {
     processed: candidates.length,
     sent,
     retried,
-    deadLettered
+    deadLettered,
+    needsManualReview
   };
 }
 function hashFeedbackToken(rawToken) {
-  return import_node_crypto12.default.createHash("sha256").update(String(rawToken || "").trim(), "utf8").digest("hex");
+  return import_node_crypto13.default.createHash("sha256").update(String(rawToken || "").trim(), "utf8").digest("hex");
 }
 function isStaffSelfFeedback(erp, actor, customerMobile, customerId) {
   if (!actor) return false;
@@ -69875,7 +70795,7 @@ function createFeedbackRequestToken(erp, params) {
   const nowIso = params.nowIso || (/* @__PURE__ */ new Date()).toISOString();
   const nowMs = Date.parse(nowIso) || Date.now();
   const ttlHours = Math.max(1, Math.min(720, Math.round(params.ttlHours ?? 72)));
-  const rawToken = import_node_crypto12.default.randomBytes(32).toString("base64url");
+  const rawToken = import_node_crypto13.default.randomBytes(32).toString("base64url");
   const tokenHash = hashFeedbackToken(rawToken);
   const tokenId = deterministicRewardDocId("FBT", tokenHash);
   const doc = {
@@ -70086,7 +71006,7 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
   const CUSTOMER_RESERVATION_IDEMP_COLLECTION = "customerReservationIdempotency";
   const reservedCustomerIds = /* @__PURE__ */ new Set();
   const customerReservationIdempotencyMap = /* @__PURE__ */ new Map();
-  const buildReservationIdempDocId = (idemKey) => `resv_${import_node_crypto13.default.createHash("sha256").update(idemKey, "utf8").digest("hex").slice(0, 40)}`;
+  const buildReservationIdempDocId = (idemKey) => `resv_${import_node_crypto14.default.createHash("sha256").update(idemKey, "utf8").digest("hex").slice(0, 40)}`;
   const extractReservationIdempotencyKey = (req) => {
     const b = req.body && typeof req.body === "object" ? req.body : {};
     const bodyIdem = typeof b.idempotencyKey === "string" ? b.idempotencyKey.trim() : "";
@@ -70099,7 +71019,7 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
     const rawHeader = typeof req.headers["x-correlation-id"] === "string" ? req.headers["x-correlation-id"].trim() : "";
     const rawBody = typeof b.correlationId === "string" ? b.correlationId.trim() : "";
     const candidate = (rawHeader || rawBody).replace(/[^A-Za-z0-9_-]/g, "").slice(0, 64);
-    return candidate || `res_${import_node_crypto13.default.randomUUID().slice(0, 12)}`;
+    return candidate || `res_${import_node_crypto14.default.randomUUID().slice(0, 12)}`;
   };
   const computeReservationPayloadHash = (params) => {
     const canonical = JSON.stringify({
@@ -70107,15 +71027,15 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
       fullName: params.fullName.replace(/\s+/g, " ").trim().toLowerCase(),
       mobile: params.mobileNormalized ? normalizePhone(params.mobileNormalized) : "",
       village: params.village.replace(/\s+/g, " ").trim().toLowerCase(),
-      aadhaarHash: params.aadhaarRaw ? import_node_crypto13.default.createHash("sha256").update(params.aadhaarRaw, "utf8").digest("hex") : "",
+      aadhaarHash: params.aadhaarRaw ? import_node_crypto14.default.createHash("sha256").update(params.aadhaarRaw, "utf8").digest("hex") : "",
       pinCode: params.pinCode.trim(),
-      panHash: params.panRaw ? import_node_crypto13.default.createHash("sha256").update(params.panRaw.trim().toUpperCase(), "utf8").digest("hex") : "",
+      panHash: params.panRaw ? import_node_crypto14.default.createHash("sha256").update(params.panRaw.trim().toUpperCase(), "utf8").digest("hex") : "",
       minSequence: params.minSequence
     });
-    return import_node_crypto13.default.createHash("sha256").update(canonical, "utf8").digest("hex");
+    return import_node_crypto14.default.createHash("sha256").update(canonical, "utf8").digest("hex");
   };
   const logReservationEvent = (event, fields) => {
-    const keyTag = fields.idempotencyKey ? `k_${import_node_crypto13.default.createHash("sha256").update(fields.idempotencyKey, "utf8").digest("hex").slice(0, 10)}` : "none";
+    const keyTag = fields.idempotencyKey ? `k_${import_node_crypto14.default.createHash("sha256").update(fields.idempotencyKey, "utf8").digest("hex").slice(0, 10)}` : "none";
     console.info(
       JSON.stringify({
         scope: "CustomerReservation",
@@ -70179,17 +71099,6 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
         docId: `NOTIF-${dispatch.id}`,
         label: "notifications/payment",
         writeFn: () => syncNotificationToFirebase(dispatch)
-      });
-    }
-    if (verificationStatus === "Confirmed" && (customer.consents.find((c) => c.category === "SMS_CONSENT")?.granted || customer.consents.find((c) => c.category === "PAYMENT_REMINDER_CONSENT")?.granted) && customer.mobile) {
-      void sendFast2SmsTemplateMessage({
-        mobile: customer.mobile,
-        purpose: "PAYMENT_RECEIVED",
-        variables: [String(amount), receiptNo, applicationNo],
-        fallbackText: `MUN COMPUTER: Payment of Rs.${amount} received (${receiptNo}) for ${applicationNo}.`,
-        runtimeConfig: erp.phase03Store.getSmsGatewayConfig()
-      }).catch((err) => {
-        console.warn("[Fast2SMS Payment Notice Warning]", err instanceof Error ? err.message : String(err));
       });
     }
   };
@@ -74875,54 +75784,16 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
     });
     const unassignedApps = visibleApps.filter((a) => !a.assignedStaffId);
     const overdueApps = visibleApps.filter((a) => erp.computeSlaStatus(a).label === "Overdue");
-    const todayStr = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
-    const approvedCorrections = erp.paymentCorrections.filter((c) => c.status === "Approved");
-    let totalRevenue = 0;
-    let todayRevenue = 0;
-    for (const p of erp.payments) {
-      if (p.verificationStatus !== "Confirmed") continue;
-      if (isPaymentVoided(p, approvedCorrections)) continue;
-      totalRevenue += p.amount;
-      if (p.recordedAt.startsWith(todayStr)) {
-        todayRevenue += p.amount;
-      }
-    }
-    for (const c of approvedCorrections) {
-      const dateStr = (c.approvedAt || c.createdAt || "").slice(0, 10);
-      if (c.correctionType === "ADJUSTMENT") {
-        const delta = c.adjustmentDirection === "INCREASE" ? c.amount : -c.amount;
-        totalRevenue += delta;
-        if (dateStr === todayStr) todayRevenue += delta;
-      } else if (c.correctionType === "REFUND") {
-        totalRevenue -= c.amount;
-        if (dateStr === todayStr) todayRevenue -= c.amount;
-      }
-    }
-    for (const r of erp.refunds) {
-      if (r.status !== "Processed") continue;
-      totalRevenue -= r.refundAmount;
-      if ((r.processedAt || r.createdAt || "").startsWith(todayStr)) {
-        todayRevenue -= r.refundAmount;
-      }
-    }
-    totalRevenue = round23(Math.max(0, totalRevenue));
-    todayRevenue = round23(Math.max(0, todayRevenue));
     const totalExpenses = round23(
       erp.expenses.filter((e) => e.status === "Approved").reduce((s2, e) => s2 + e.amount, 0)
     );
-    const paymentsByApp = groupArrayByAppNo(erp.payments);
-    const refundsByApp = groupArrayByAppNo(erp.refunds);
-    const correctionsByApp = groupArrayByAppNo(erp.paymentCorrections);
-    let totalOutstanding = 0;
-    for (const appItem of visibleApps) {
-      const st = computeApplicationPaymentState({
-        application: appItem,
-        payments: paymentsByApp.get(appItem.applicationNo) ?? [],
-        refunds: refundsByApp.get(appItem.applicationNo) ?? [],
-        corrections: correctionsByApp.get(appItem.applicationNo) ?? []
-      });
-      totalOutstanding = round23(totalOutstanding + st.balanceDue);
-    }
+    const kpiSummary = computeUnifiedKpiSummary({
+      applications: visibleApps,
+      payments: erp.payments,
+      refunds: erp.refunds,
+      corrections: erp.paymentCorrections,
+      pvcOrders: cscStore?.pvcOrders ?? []
+    });
     return ok(res, {
       kpis: {
         totalCustomers: erp.customers.filter((c) => !c.deletedAt && c.isArchived !== true).length,
@@ -74935,11 +75806,14 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
         ).length,
         completedApplications: visibleApps.filter((a) => a.status === "Completed").length,
         rejectedOrCancelled: visibleApps.filter((a) => ["Rejected", "Cancelled"].includes(a.status)).length,
-        todayCollection: todayRevenue,
-        totalCollection: totalRevenue,
-        totalOutstanding,
+        asOfDateKolkata: kpiSummary.asOfDateKolkata,
+        todayCollection: kpiSummary.todayCollection,
+        todayBreakdown: kpiSummary.todayBreakdown,
+        totalCollection: kpiSummary.totalCollection,
+        totalOutstanding: kpiSummary.totalDue,
+        dueBreakdown: kpiSummary.dueBreakdown,
         totalExpenses,
-        netCashBalance: totalRevenue - totalExpenses
+        netCashBalance: round23(kpiSummary.totalCollection - totalExpenses)
       },
       reminders: {
         pendingFollowUps: pendingFollowUps.length,
@@ -75551,7 +76425,7 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
           const assignedCounterCode = b.assignedCounterCode ? sanitizeText(String(b.assignedCounterCode)) : "COUNTER-2";
           const assignedStaffUser = securityStore.findUserByUserId(assignedStaffId);
           const assignedStaffName = assignedStaffUser?.fullName || assignedStaffId;
-          const makeRecId = (prefix) => `${prefix}-${Date.now().toString(36).toUpperCase()}-${import_node_crypto13.default.randomBytes(3).toString("hex").toUpperCase()}`;
+          const makeRecId = (prefix) => `${prefix}-${Date.now().toString(36).toUpperCase()}-${import_node_crypto14.default.randomBytes(3).toString("hex").toUpperCase()}`;
           const createdMasterEntries = [];
           let discountAuditRecord = null;
           if (manualDiscountPaise > 0) {
@@ -75756,7 +76630,7 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
             const mime = d.mimeType;
             erp.documents.unshift({
               id: erp.nextNumericId("doc"),
-              fileUuid: import_node_crypto13.default.randomUUID(),
+              fileUuid: import_node_crypto14.default.randomUUID(),
               applicationNo,
               customerId: customer.customerId,
               docKey: sanitizeText(String(d.docKey || "supporting_doc")),
@@ -75826,13 +76700,8 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
               const rcCreated = await p3.docSequence.createRecordWithTransaction(
                 "RC",
                 { transactionId: txId, applicationNo, amount: amt },
-                (tx, payload) => {
-                  const candidate = buildInitialPayment(payload.referenceNo);
-                  const txWriter = tx;
-                  if (refDb && txWriter && typeof txWriter.set === "function") {
-                    txWriter.set(refDb.collection("payments").doc(txId), stripUndefinedForFirestore(candidate));
-                  }
-                  return candidate;
+                (_tx, payload) => {
+                  return buildInitialPayment(payload.referenceNo);
                 },
                 {
                   idempotencyKey: intakeIdemKey ? `${intakeIdemKey}:rc` : void 0,
@@ -76180,7 +77049,40 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
                 }
               ] : [],
               ...createdMasterEntries
-            ]
+            ],
+            outboxBuilder: ({ committedRevs }) => {
+              const items = [];
+              const appRev = committedRevs[0] || 1;
+              if (mode === "Submitted" && customer.consents.find((c) => c.category === "SMS_CONSENT")?.granted && customer.mobile) {
+                items.push({
+                  outboxId: buildStatusSmsOutboxId(applicationNo, "Submitted", appRev),
+                  mobile: customer.mobile,
+                  purpose: "SERVICE_REQUEST",
+                  variables: [applicationNo, combinedServiceName],
+                  fallbackText: `Dear ${customer.fullName}, your service request ${applicationNo} (${combinedServiceName}) is registered at MUN COMPUTER.`,
+                  sourceType: "APPLICATION_CREATE",
+                  sourceId: applicationNo,
+                  targetStatus: "Submitted",
+                  revision: appRev,
+                  customerId: customer.customerId
+                });
+              }
+              if (createdPaymentRecord && createdPaymentRecord.verificationStatus === "Confirmed" && (customer.consents.find((c) => c.category === "SMS_CONSENT")?.granted || customer.consents.find((c) => c.category === "PAYMENT_REMINDER_CONSENT")?.granted) && customer.mobile) {
+                const payKey = createdPaymentRecord.receiptNo || createdPaymentRecord.transactionId;
+                items.push({
+                  outboxId: `PAYMENT:${payKey}:RECEIVED`,
+                  mobile: customer.mobile,
+                  purpose: "PAYMENT_RECEIVED",
+                  variables: [String(createdPaymentRecord.amount), createdPaymentRecord.receiptNo, applicationNo],
+                  fallbackText: `MUN COMPUTER: Payment of Rs.${createdPaymentRecord.amount} received (${createdPaymentRecord.receiptNo}) for ${applicationNo}.`,
+                  sourceType: "APPLICATION_PAYMENT",
+                  sourceId: applicationNo,
+                  revision: appRev,
+                  customerId: customer.customerId
+                });
+              }
+              return items;
+            }
           });
           const postCommitTasks = [];
           if (createdPaymentRecord) {
@@ -76272,17 +77174,6 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
                 })
               })
             );
-            if (customer.consents.find((c) => c.category === "SMS_CONSENT")?.granted && customer.mobile) {
-              void sendFast2SmsTemplateMessage({
-                mobile: customer.mobile,
-                purpose: "SERVICE_REQUEST",
-                variables: [applicationNo, combinedServiceName],
-                fallbackText: `Dear ${customer.fullName}, your service request ${applicationNo} (${combinedServiceName}) is registered at MUN COMPUTER.`,
-                runtimeConfig: erp.phase03Store.getSmsGatewayConfig()
-              }).catch((err) => {
-                console.warn("[Fast2SMS Warning] application create SMS:", err instanceof Error ? err.message : String(err));
-              });
-            }
           }
           await Promise.all(postCommitTasks);
           erp.addActivity({
@@ -76459,11 +77350,45 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
     const prevFollowUpsLen = erp.recoveryFollowUps.length;
     const prevRemindersLen = erp.reminderEvents.length;
     const prevAuditLen = erp.paymentAuditLogs.length;
+    const prevWbsedclLen = erp.wbsedclTransactions.length;
     const prevScratchCards = fastCloneSnapshotValue(erp.scratchCards);
     const prevRewardLedger = fastCloneSnapshotValue(erp.rewardLedger);
     const prevNotificationsLen = erp.notifications.length;
     const prevFinSnap = financeStore ? fastCloneSnapshotValue(financeStore.exportSnapshot()) : null;
     const prevCscSnap = cscStore ? fastCloneSnapshotValue(cscStore.exportSnapshot()) : null;
+    const rollbackStatusInMemory = () => {
+      Object.assign(application, prevApp);
+      if (erp.payments.length > prevPaymentsLen) {
+        erp.payments.splice(0, erp.payments.length - prevPaymentsLen);
+      }
+      if (erp.customerPromises.length > prevPromisesLen) {
+        erp.customerPromises.splice(0, erp.customerPromises.length - prevPromisesLen);
+      }
+      if (erp.recoveryFollowUps.length > prevFollowUpsLen) {
+        erp.recoveryFollowUps.splice(0, erp.recoveryFollowUps.length - prevFollowUpsLen);
+      }
+      if (erp.reminderEvents.length > prevRemindersLen) {
+        erp.reminderEvents.splice(0, erp.reminderEvents.length - prevRemindersLen);
+      }
+      if (erp.paymentAuditLogs.length > prevAuditLen) {
+        erp.paymentAuditLogs.splice(0, erp.paymentAuditLogs.length - prevAuditLen);
+      }
+      if (erp.wbsedclTransactions.length > prevWbsedclLen) {
+        erp.wbsedclTransactions.splice(0, erp.wbsedclTransactions.length - prevWbsedclLen);
+      }
+      erp.scratchCards = prevScratchCards;
+      erp.rewardLedger = prevRewardLedger;
+      if (erp.notifications.length > prevNotificationsLen) {
+        erp.notifications.splice(0, erp.notifications.length - prevNotificationsLen);
+      }
+      if (financeStore && prevFinSnap) {
+        financeStore.hydrateSnapshot(prevFinSnap);
+      }
+      if (cscStore && prevCscSnap) {
+        cscStore.hydrateSnapshot(prevCscSnap);
+      }
+      p3.docSequence.restoreState(prevDocSeqState);
+    };
     try {
       const { duplicate, result } = await executeIdempotentMutation({
         req,
@@ -76472,18 +77397,26 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
         actorUserId: actor.userId,
         lockKey: `erp:applications:${application.applicationNo}`,
         run: async () => {
-          const allowedNext = ALLOWED_STATUS_TRANSITIONS[application.status] ?? [];
-          if (!allowedNext.includes(targetStatus)) {
-            throw new HttpValidationError(
-              `Invalid workflow transition: "${application.status}" cannot transition directly to "${targetStatus}".`,
-              422
-            );
-          }
           const now = (/* @__PURE__ */ new Date()).toISOString();
           const prevStatus = application.status;
-          const makeRecId = (prefix) => `${prefix}-${Date.now().toString(36).toUpperCase()}-${import_node_crypto13.default.randomBytes(3).toString("hex").toUpperCase()}`;
-          if (isDraftSubmit) {
+          const makeRecId = (prefix) => `${prefix}-${Date.now().toString(36).toUpperCase()}-${import_node_crypto14.default.randomBytes(3).toString("hex").toUpperCase()}`;
+          let effectiveIsDraftSubmit = isDraftSubmit;
+          if (effectiveIsDraftSubmit && isFirebaseAdminActive()) {
+            const fsDb = getFirebaseAdminFirestore();
+            if (fsDb) {
+              const liveSnap = await fsDb.collection("applications").doc(application.applicationNo).get();
+              if (liveSnap.exists) {
+                const liveSt = String(liveSnap.data()?.status || "");
+                if (liveSt && liveSt !== "Draft") {
+                  effectiveIsDraftSubmit = false;
+                }
+              }
+            }
+          }
+          const draftSubmitPatch = {};
+          if (effectiveIsDraftSubmit) {
             application.submissionDate = now;
+            draftSubmitPatch.submissionDate = now;
             if ((isWbsedclService(application.serviceId) || application.wbsedclSnapshot) && !application.wbsedclSnapshot?.locked) {
               const wbVal = validateWbsedclFormFields(
                 application.formData && typeof application.formData === "object" ? application.formData : {},
@@ -76517,6 +77450,12 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
               application.grossBillAmount = wbPricing.netPayable;
               application.subtotalAmount = wbPricing.netPayable;
               application.serviceSnapshot.customerChargeSnapshot = wbPricing.serviceCharge;
+              draftSubmitPatch.wbsedclSnapshot = lockedSnap;
+              draftSubmitPatch.serviceSnapshot = application.serviceSnapshot;
+              draftSubmitPatch.govtFeeAmount = wbPricing.billAmount;
+              draftSubmitPatch.otherChargesAmount = wbPricing.receiptCharge;
+              draftSubmitPatch.grossBillAmount = wbPricing.netPayable;
+              draftSubmitPatch.subtotalAmount = wbPricing.netPayable;
             }
           }
           application.status = targetStatus;
@@ -76526,14 +77465,7 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
           application.updatedAt = now;
           const trimmedReason = String(reason ?? "").trim();
           const effectiveReason = sanitizeText(trimmedReason) || (targetStatus === "Completed" ? "Marked as Completed" : "Status workflow update");
-          if (targetStatus === "Cancelled" || targetStatus === "Rejected") {
-            await reverseRewardsForInvoice(erp, {
-              invoiceRef: application.applicationNo,
-              reason: effectiveReason || `Application ${targetStatus}`,
-              actorUserId: actor.userId
-            });
-          }
-          application.statusHistory.unshift({
+          const statusEvent = {
             id: erp.nextNumericId("statusEvt"),
             previousStatus: prevStatus,
             newStatus: targetStatus,
@@ -76542,13 +77474,14 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
             remarks: sanitizeText(String(remarks ?? "")),
             reason: effectiveReason,
             changedAt: now
-          });
+          };
+          application.statusHistory.unshift(statusEvent);
           const atomicEntries = [];
           let createdPaymentRecord = null;
           let createdGlVoucher = null;
           let mirroredPvc = null;
           const customer = erp.customers.find((c) => c.customerId === application.customerId);
-          if (isDraftSubmit) {
+          if (effectiveIsDraftSubmit) {
             const stateBeforePay = computeApplicationPaymentState({
               application,
               payments: erp.payments,
@@ -76591,18 +77524,10 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
                 notes: sanitizeText(String(b.initialPayment?.notes ?? "Initial payment collected on Draft submit"))
               });
               if (p3.docSequence.universal.isNewReferenceEnabled("RC")) {
-                const refDb = p3.docSequence.universal.getFirestore();
                 const rcCreated = await p3.docSequence.createRecordWithTransaction(
                   "RC",
                   { transactionId: txId, applicationNo: application.applicationNo, amount: amt },
-                  (tx, payload) => {
-                    const candidate = buildDraftPayment(payload.referenceNo);
-                    const txWriter = tx;
-                    if (refDb && txWriter && typeof txWriter.set === "function") {
-                      txWriter.set(refDb.collection("payments").doc(txId), stripUndefinedForFirestore(candidate));
-                    }
-                    return candidate;
-                  },
+                  (_tx, payload) => buildDraftPayment(payload.referenceNo),
                   {
                     idempotencyKey: draftIdemKey ? `${draftIdemKey}:draftpay:rc` : void 0,
                     actorUserId: actor.userId,
@@ -76675,6 +77600,8 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
                   application.serviceSnapshot.wbsedclSnapshot.locked = true;
                   application.serviceSnapshot.wbsedclSnapshot.lockedAt = application.wbsedclSnapshot.lockedAt;
                 }
+                draftSubmitPatch.wbsedclSnapshot = application.wbsedclSnapshot;
+                draftSubmitPatch.serviceSnapshot = application.serviceSnapshot;
                 erp.wbsedclTransactions.unshift({
                   transactionId: createdPaymentRecord.transactionId,
                   receiptNo: createdPaymentRecord.receiptNo,
@@ -76718,11 +77645,24 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
                   operatorName: actor.fullName || actor.userId
                 });
                 if (mirroredPvc?.order) {
+                  const draftPayRec = createdPaymentRecord;
+                  const mirrorPaymentEntry = mirroredPvc.order.payments.find(
+                    (p) => p.receiptNumber === draftPayRec.receiptNo
+                  );
                   atomicEntries.push({
                     collection: "pvcOrders",
                     docId: mirroredPvc.order.orderId || String(mirroredPvc.order.id),
                     record: mirroredPvc.order,
-                    requireExpectedIfExisting: false
+                    requireExpectedIfExisting: false,
+                    buildWritePayload: ({ liveData, exists, now: txNow }) => buildMirroredPvcPaymentPatch({
+                      liveData,
+                      exists,
+                      action: "upsert",
+                      receiptNumber: draftPayRec.receiptNo,
+                      paymentEntry: mirrorPaymentEntry ? mirrorPaymentEntry : void 0,
+                      fallbackOrder: mirroredPvc.order,
+                      now: txNow
+                    })
                   });
                 }
               }
@@ -76761,6 +77701,7 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
                 reason: application.discountReason || "Zero Payable Settlement on Draft submission",
                 auditId: zAuditId
               };
+              draftSubmitPatch.zeroPayableSettlement = application.zeroPayableSettlement;
               const zAudit = {
                 auditId: zAuditId,
                 applicationNo: application.applicationNo,
@@ -76784,6 +77725,9 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
               application.promisedPaymentDate = resolvedPromisedDate;
               application.nextFollowUpDate = resolvedNextFollowUpDate;
               application.draftBillingPlan = null;
+              draftSubmitPatch.promisedPaymentDate = resolvedPromisedDate;
+              draftSubmitPatch.nextFollowUpDate = resolvedNextFollowUpDate;
+              draftSubmitPatch.draftBillingPlan = null;
               const assignedUid = application.assignedStaffId || actor.userId;
               const assignedUname = securityStore.findUserByUserId(assignedUid)?.fullName || assignedUid;
               const promiseRec = {
@@ -76887,13 +77831,94 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
           atomicEntries.unshift({
             collection: "applications",
             docId: application.applicationNo,
-            record: application
+            record: application,
+            preWriteCheck: (liveData) => {
+              const liveStatus = String(
+                liveData?.status || prevStatus || ""
+              );
+              if (liveStatus === targetStatus) {
+                return { noOp: true };
+              }
+              const liveAllowed = ALLOWED_STATUS_TRANSITIONS[liveStatus] ?? [];
+              if (!liveAllowed.includes(targetStatus)) {
+                return {
+                  error: new FirestorePersistenceError(
+                    `Invalid workflow transition: "${liveStatus}" cannot transition directly to "${targetStatus}".`,
+                    422,
+                    "INVALID_STATUS_TRANSITION"
+                  )
+                };
+              }
+            },
+            buildWritePayload: ({ liveData, now: txNow }) => buildApplicationStatusWritePatch({
+              liveData,
+              targetStatus,
+              statusEvent,
+              now: txNow,
+              draftSubmitPatch: Object.keys(draftSubmitPatch).length > 0 ? draftSubmitPatch : void 0
+            })
           });
-          await commitRecordRevisionsAtomic({
+          const statusCommitRes = await commitRecordRevisionsAtomic({
             req,
             actorUserId: actor.userId,
-            entries: atomicEntries
+            entries: atomicEntries,
+            outboxBuilder: ({ committedRevs }) => {
+              const items = [];
+              const nextRev = committedRevs[0] || 1;
+              if (customer && (targetStatus === "Completed" || targetStatus === "Approved") && customer.consents.find((c) => c.category === "SMS_CONSENT")?.granted && customer.mobile) {
+                items.push({
+                  outboxId: buildStatusSmsOutboxId(application.applicationNo, targetStatus, nextRev),
+                  mobile: customer.mobile,
+                  purpose: "TASK_COMPLETED",
+                  variables: [application.applicationNo, application.serviceSnapshot.name],
+                  fallbackText: `Dear ${customer.fullName}, your service ${application.applicationNo} (${application.serviceSnapshot.name}) is ${targetStatus} at MUN COMPUTER.`,
+                  sourceType: "APPLICATION_STATUS",
+                  sourceId: application.applicationNo,
+                  targetStatus,
+                  revision: nextRev,
+                  customerId: customer.customerId
+                });
+              }
+              if (createdPaymentRecord && customer && createdPaymentRecord.verificationStatus === "Confirmed" && (customer.consents.find((c) => c.category === "SMS_CONSENT")?.granted || customer.consents.find((c) => c.category === "PAYMENT_REMINDER_CONSENT")?.granted) && customer.mobile) {
+                const payKey = createdPaymentRecord.receiptNo || createdPaymentRecord.transactionId;
+                items.push({
+                  outboxId: `PAYMENT:${payKey}:RECEIVED`,
+                  mobile: customer.mobile,
+                  purpose: "PAYMENT_RECEIVED",
+                  variables: [
+                    String(createdPaymentRecord.amount),
+                    createdPaymentRecord.receiptNo,
+                    application.applicationNo
+                  ],
+                  fallbackText: `MUN COMPUTER: Payment of Rs.${createdPaymentRecord.amount} received (${createdPaymentRecord.receiptNo}) for ${application.applicationNo}.`,
+                  sourceType: "APPLICATION_PAYMENT",
+                  sourceId: application.applicationNo,
+                  revision: nextRev,
+                  customerId: customer.customerId
+                });
+              }
+              return items;
+            }
           });
+          if (statusCommitRes.__noOp) {
+            rollbackStatusInMemory();
+            if (statusCommitRes[0]) {
+              Object.assign(application, statusCommitRes[0]);
+            }
+            return {
+              payload: enrichApplication(application, true),
+              prevStatus: targetStatus,
+              targetStatus,
+              noOp: true
+            };
+          }
+          if (targetStatus === "Cancelled" || targetStatus === "Rejected") {
+            await reverseRewardsForInvoice(erp, {
+              invoiceRef: application.applicationNo,
+              reason: effectiveReason || `Application ${targetStatus}`,
+              actorUserId: actor.userId
+            });
+          }
           erp.runAutomationsForEvent({
             trigger: targetStatus === "Completed" ? "APPLICATION_COMPLETED" : "STATUS_CHANGED",
             app: application,
@@ -76936,17 +77961,6 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
                 readAt: null
               })
             });
-            if ((targetStatus === "Completed" || targetStatus === "Approved") && customer.consents.find((c) => c.category === "SMS_CONSENT")?.granted && customer.mobile) {
-              void sendFast2SmsTemplateMessage({
-                mobile: customer.mobile,
-                purpose: "TASK_COMPLETED",
-                variables: [application.applicationNo, application.serviceSnapshot.name],
-                fallbackText: `Dear ${customer.fullName}, your service ${application.applicationNo} (${application.serviceSnapshot.name}) is ${targetStatus} at MUN COMPUTER.`,
-                runtimeConfig: erp.phase03Store.getSmsGatewayConfig()
-              }).catch((err) => {
-                console.warn("[Fast2SMS Warning] application status SMS:", err instanceof Error ? err.message : String(err));
-              });
-            }
           }
           erp.addActivity({
             actorUserId: actor.userId,
@@ -76961,45 +77975,19 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
           return {
             payload: enrichApplication(application, true),
             prevStatus,
-            targetStatus
+            targetStatus,
+            noOp: false
           };
         }
       });
       return ok(
         res,
         result.payload,
-        duplicate ? `Application ${application.applicationNo} status transition already processed (idempotent replay).` : `Application ${application.applicationNo} moved from ${result.prevStatus} to ${result.targetStatus}.`
+        duplicate ? `Application ${application.applicationNo} status transition already processed (idempotent replay).` : result.noOp ? `Application ${application.applicationNo} is already in status ${result.targetStatus} (no changes made).` : `Application ${application.applicationNo} moved from ${result.prevStatus} to ${result.targetStatus}.`
       );
     } catch (err) {
       if (!hasContextDurableOrUncertainWrites(operationContextStorage.getStore())) {
-        Object.assign(application, prevApp);
-        if (erp.payments.length > prevPaymentsLen) {
-          erp.payments.splice(0, erp.payments.length - prevPaymentsLen);
-        }
-        if (erp.customerPromises.length > prevPromisesLen) {
-          erp.customerPromises.splice(0, erp.customerPromises.length - prevPromisesLen);
-        }
-        if (erp.recoveryFollowUps.length > prevFollowUpsLen) {
-          erp.recoveryFollowUps.splice(0, erp.recoveryFollowUps.length - prevFollowUpsLen);
-        }
-        if (erp.reminderEvents.length > prevRemindersLen) {
-          erp.reminderEvents.splice(0, erp.reminderEvents.length - prevRemindersLen);
-        }
-        if (erp.paymentAuditLogs.length > prevAuditLen) {
-          erp.paymentAuditLogs.splice(0, erp.paymentAuditLogs.length - prevAuditLen);
-        }
-        erp.scratchCards = prevScratchCards;
-        erp.rewardLedger = prevRewardLedger;
-        if (erp.notifications.length > prevNotificationsLen) {
-          erp.notifications.splice(0, erp.notifications.length - prevNotificationsLen);
-        }
-        if (financeStore && prevFinSnap) {
-          financeStore.hydrateSnapshot(prevFinSnap);
-        }
-        if (cscStore && prevCscSnap) {
-          cscStore.hydrateSnapshot(prevCscSnap);
-        }
-        p3.docSequence.restoreState(prevDocSeqState);
+        rollbackStatusInMemory();
       }
       throw err;
     }
@@ -77141,7 +78129,7 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
     try {
       const now = (/* @__PURE__ */ new Date()).toISOString();
       const todayKolkata = getKolkataDateStr(now);
-      const makeRecId = (prefix) => `${prefix}-${Date.now().toString(36).toUpperCase()}-${import_node_crypto13.default.randomBytes(3).toString("hex").toUpperCase()}`;
+      const makeRecId = (prefix) => `${prefix}-${Date.now().toString(36).toUpperCase()}-${import_node_crypto14.default.randomBytes(3).toString("hex").toUpperCase()}`;
       const prevType = application.discountType ?? "FLAT";
       const prevVal = Number(application.discountValue ?? application.manualDiscountAmount ?? 0);
       const prevAmt = Number(application.manualDiscountAmount ?? application.discountAmount ?? 0);
@@ -77728,7 +78716,7 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
     const now = (/* @__PURE__ */ new Date()).toISOString();
     const newDoc = {
       id: erp.nextNumericId("doc"),
-      fileUuid: import_node_crypto13.default.randomUUID(),
+      fileUuid: import_node_crypto14.default.randomUUID(),
       applicationNo: application.applicationNo,
       customerId: application.customerId,
       docKey: sanitizeText(String(docKey || "supporting_doc")),
@@ -78766,6 +79754,9 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
     const prevCscSnap = cscStore ? fastCloneSnapshotValue(cscStore.exportSnapshot()) : null;
     const prevScratchCards = fastCloneSnapshotValue(erp.scratchCards);
     const prevRewardLedger = fastCloneSnapshotValue(erp.rewardLedger);
+    const prevFollowUps = fastCloneSnapshotValue(erp.recoveryFollowUps);
+    const prevPromises = fastCloneSnapshotValue(erp.customerPromises);
+    const prevReminders = fastCloneSnapshotValue(erp.reminderEvents);
     const prevNotificationsLen = erp.notifications.length;
     let createdTxnId = "";
     try {
@@ -78867,13 +79858,8 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
             const rcCreated = await p3.docSequence.createRecordWithTransaction(
               "RC",
               { transactionId: txId, applicationNo: application.applicationNo, amount: amt },
-              (tx, payload) => {
-                const candidate = buildCounterPayment(payload.referenceNo);
-                const txWriter = tx;
-                if (refDb && txWriter && typeof txWriter.set === "function") {
-                  txWriter.set(refDb.collection("payments").doc(txId), stripUndefinedForFirestore(candidate));
-                }
-                return candidate;
+              (_tx, payload) => {
+                return buildCounterPayment(payload.referenceNo);
               },
               {
                 idempotencyKey: payIdemKey ? `${payIdemKey}:rc` : void 0,
@@ -79001,6 +79987,7 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
               }
             }
           }
+          const mirroredPvcPaymentEntry = mirroredPvc ? mirroredPvc.order.payments.find((p) => p.receiptNumber === payment.receiptNo) : void 0;
           application.updatedAt = now;
           await commitRecordRevisionsAtomic({
             req,
@@ -79009,12 +79996,37 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
               {
                 collection: "applications",
                 docId: application.applicationNo,
-                record: application
+                record: application,
+                preWriteCheck: (liveData) => evaluateLiveApplicationPaymentCheck({
+                  liveData,
+                  amount: payment.amount,
+                  applicationNo: application.applicationNo,
+                  fallback: {
+                    netPayable: appState.netPayable,
+                    paidAmount: appState.netCollected,
+                    balanceDue: appState.balanceDue
+                  }
+                }),
+                buildWritePayload: ({ liveData, now: txNow }) => buildApplicationPaymentPatchFromLive({
+                  liveData,
+                  paymentAmount: payment.amount,
+                  verificationStatus: payment.verificationStatus,
+                  fallback: {
+                    netPayable: appState.netPayable,
+                    paidAmount: appState.netCollected,
+                    balanceDue: appState.balanceDue
+                  },
+                  now: txNow
+                })
               },
               {
                 collection: "payments",
                 docId: payment.transactionId,
-                record: payment,
+                record: {
+                  ...payment,
+                  paymentPurpose: "APPLICATION",
+                  ...payIdemKey ? { idempotencyKey: payIdemKey } : {}
+                },
                 requireExpectedIfExisting: false,
                 uniqueRefs: [
                   {
@@ -79022,6 +80034,13 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
                     key: payment.receiptNo,
                     message: `Duplicate receipt number (${payment.receiptNo}) detected.`
                   },
+                  ...payIdemKey ? [
+                    {
+                      namespace: "payment_idem_key",
+                      key: payIdemKey,
+                      message: `Duplicate payment idempotency key (${payIdemKey}) already committed.`
+                    }
+                  ] : [],
                   ...payment.invoiceNo ? [
                     {
                       namespace: "invoice_no",
@@ -79050,7 +80069,16 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
                   collection: "pvcOrders",
                   docId: mirroredPvc.order.orderId || String(mirroredPvc.order.id),
                   record: mirroredPvc.order,
-                  requireExpectedIfExisting: false
+                  requireExpectedIfExisting: false,
+                  buildWritePayload: ({ liveData, exists, now: txNow }) => buildMirroredPvcPaymentPatch({
+                    liveData,
+                    exists,
+                    action: "upsert",
+                    receiptNumber: payment.receiptNo,
+                    paymentEntry: mirroredPvcPaymentEntry ? mirroredPvcPaymentEntry : void 0,
+                    fallbackOrder: mirroredPvc.order,
+                    now: txNow
+                  })
                 }
               ] : [],
               ...createdGlVoucher ? [
@@ -79062,7 +80090,27 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
                 }
               ] : [],
               ...postPayMasterEntries
-            ]
+            ],
+            outboxBuilder: ({ committedRevs }) => {
+              const payCustomer = erp.customers.find((c) => c.customerId === payment.customerId);
+              if (!payCustomer || payment.verificationStatus !== "Confirmed" || !(payCustomer.consents.find((c) => c.category === "SMS_CONSENT")?.granted || payCustomer.consents.find((c) => c.category === "PAYMENT_REMINDER_CONSENT")?.granted) || !payCustomer.mobile) {
+                return [];
+              }
+              const payKey = payment.receiptNo || payment.transactionId;
+              return [
+                {
+                  outboxId: `PAYMENT:${payKey}:RECEIVED`,
+                  mobile: payCustomer.mobile,
+                  purpose: "PAYMENT_RECEIVED",
+                  variables: [String(payment.amount), payment.receiptNo, application.applicationNo],
+                  fallbackText: `MUN COMPUTER: Payment of Rs.${payment.amount} received (${payment.receiptNo}) for ${application.applicationNo}.`,
+                  sourceType: "APPLICATION_PAYMENT",
+                  sourceId: application.applicationNo,
+                  revision: committedRevs[0] || 1,
+                  customerId: payCustomer.customerId
+                }
+              ];
+            }
           });
           const paymentPostTasks = [];
           if (payment.verificationStatus === "Confirmed") {
@@ -79128,6 +80176,12 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
         if (financeStore && prevFinSnap) {
           financeStore.hydrateSnapshot(prevFinSnap);
         }
+        if (cscStore && prevCscSnap) {
+          cscStore.hydrateSnapshot(prevCscSnap);
+        }
+        erp.recoveryFollowUps = prevFollowUps;
+        erp.customerPromises = prevPromises;
+        erp.reminderEvents = prevReminders;
         erp.scratchCards = prevScratchCards;
         erp.rewardLedger = prevRewardLedger;
         if (erp.notifications.length > prevNotificationsLen) {
@@ -79215,6 +80269,13 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
             }
           }
           if (application) {
+            const verifyAppState = computeApplicationPaymentState({
+              application,
+              payments: erp.payments,
+              refunds: erp.refunds,
+              corrections: erp.paymentCorrections
+            });
+            const verifyPvcPaymentEntry = decision === "Confirmed" && updatedPvcOrder ? updatedPvcOrder.payments.find((p) => p.receiptNumber === payment.receiptNo) : void 0;
             application.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
             await commitRecordRevisionsAtomic({
               req,
@@ -79228,14 +80289,31 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
                 {
                   collection: "applications",
                   docId: application.applicationNo,
-                  record: application
+                  record: application,
+                  buildWritePayload: ({ now: txNow }) => buildApplicationPaymentReconcilePatch({
+                    netPayable: verifyAppState.netPayable,
+                    paidAmount: verifyAppState.netCollected,
+                    balanceDue: verifyAppState.balanceDue,
+                    paymentStatus: verifyAppState.paymentStatus,
+                    clearPromisesWhenPaid: true,
+                    now: txNow
+                  })
                 },
                 ...updatedPvcOrder ? [
                   {
                     collection: "pvcOrders",
                     docId: updatedPvcOrder.orderId || String(updatedPvcOrder.id),
                     record: updatedPvcOrder,
-                    requireExpectedIfExisting: false
+                    requireExpectedIfExisting: false,
+                    buildWritePayload: ({ liveData, exists, now: txNow }) => buildMirroredPvcPaymentPatch({
+                      liveData,
+                      exists,
+                      action: decision === "Confirmed" ? "upsert" : "remove",
+                      receiptNumber: payment.receiptNo,
+                      paymentEntry: verifyPvcPaymentEntry ? verifyPvcPaymentEntry : void 0,
+                      fallbackOrder: updatedPvcOrder,
+                      now: txNow
+                    })
                   }
                 ] : [],
                 ...glVoucher ? [
@@ -79246,7 +80324,28 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
                     requireExpectedIfExisting: false
                   }
                 ] : []
-              ]
+              ],
+              outboxBuilder: ({ committedRevs }) => {
+                if (decision !== "Confirmed" || prevStatus === "Confirmed") return [];
+                const payCustomer = erp.customers.find((c) => c.customerId === payment.customerId);
+                if (!payCustomer || !(payCustomer.consents.find((c) => c.category === "SMS_CONSENT")?.granted || payCustomer.consents.find((c) => c.category === "PAYMENT_REMINDER_CONSENT")?.granted) || !payCustomer.mobile) {
+                  return [];
+                }
+                const payKey = payment.receiptNo || payment.transactionId;
+                return [
+                  {
+                    outboxId: `PAYMENT:${payKey}:RECEIVED`,
+                    mobile: payCustomer.mobile,
+                    purpose: "PAYMENT_RECEIVED",
+                    variables: [String(payment.amount), payment.receiptNo, payment.applicationNo],
+                    fallbackText: `MUN COMPUTER: Payment of Rs.${payment.amount} received (${payment.receiptNo}) for ${payment.applicationNo}.`,
+                    sourceType: "APPLICATION_PAYMENT",
+                    sourceId: payment.applicationNo,
+                    revision: committedRevs[1] || committedRevs[0] || 1,
+                    customerId: payCustomer.customerId
+                  }
+                ];
+              }
             });
           } else {
             await commitRecordRevision({
@@ -79324,6 +80423,310 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
         if (erp.notifications.length > prevNotificationsLen) {
           erp.notifications.splice(0, erp.notifications.length - prevNotificationsLen);
         }
+      }
+      throw err;
+    }
+  }));
+  app.post("/api/erp/payments/advance", requireAuth, safeAsyncHandler(async (req, res) => {
+    const actor = req.authUser;
+    if (!securityStore.hasPermission(actor, "transactions", "FINANCIAL")) {
+      return fail(res, "Forbidden: recording customer advance credit requires transactions.FINANCIAL permission.", 403);
+    }
+    const { customerId, amount, paymentMethod, upiReference, notes } = req.body ?? {};
+    const cleanCustomerId = sanitizeText(String(customerId ?? "")).trim();
+    const customer = erp.customers.find((c) => c.customerId === cleanCustomerId);
+    if (!customer) return fail(res, "Customer not found.", 404);
+    const amt = round23(Number(amount));
+    if (!Number.isFinite(amt) || amt <= 0) {
+      return fail(res, "Advance credit amount must be greater than zero.", 422);
+    }
+    const method = ["Cash", "UPI", "Card", "Bank Transfer", "Other"].includes(String(paymentMethod)) ? paymentMethod : "Cash";
+    const cleanUpiRef = method === "UPI" ? sanitizeText(String(upiReference ?? "")).trim() : "";
+    if (method === "UPI" && cleanUpiRef.length < 4) {
+      return fail(res, "UPI Transaction Reference ID is required for UPI advance credit.", 422);
+    }
+    const prevCustomer = fastCloneSnapshotValue(customer);
+    const prevPaymentsLen = erp.payments.length;
+    let createdTxnId = "";
+    try {
+      const { duplicate, result } = await executeIdempotentMutation({
+        req,
+        res,
+        scope: `erp:payments:advance:${customer.customerId}`,
+        actorUserId: actor.userId,
+        lockKey: `erp:customer-credit:${customer.customerId}`,
+        run: async () => {
+          const now = (/* @__PURE__ */ new Date()).toISOString();
+          const idemKey = extractReservationIdempotencyKey(req) || void 0;
+          const txId = await p3.docSequence.allocateAtomicTransactionId(/* @__PURE__ */ new Date(), {
+            idempotencyKey: idemKey,
+            actorUserId: actor.userId
+          });
+          const receiptNo = await p3.docSequence.allocateNext("RECEIPT", p3.globalConfig.prefixes.RECEIPT);
+          createdTxnId = txId;
+          const advancePayment = {
+            id: erp.nextNumericId("payment"),
+            transactionId: txId,
+            receiptNo,
+            applicationNo: "",
+            // Explicitly unlinked — stored as customer Advance / General Credit
+            customerId: customer.customerId,
+            customerName: customer.fullName,
+            serviceId: "ADVANCE_CREDIT",
+            serviceName: "Advance / General Credit",
+            counterCode: "COUNTER-1",
+            collectedBy: actor.userId,
+            paymentType: "Advance",
+            paymentMethod: method,
+            upiReference: cleanUpiRef || void 0,
+            amount: amt,
+            signedAmount: amt,
+            entryKind: "ADVANCE_CREDIT",
+            paymentPurpose: "ADVANCE_CREDIT",
+            verificationStatus: "Confirmed",
+            verifiedBy: actor.userId,
+            verifiedAt: now,
+            recordedAt: now,
+            notes: sanitizeText(String(notes ?? "Customer Advance / General Credit")),
+            ...idemKey ? { idempotencyKey: idemKey } : {}
+          };
+          erp.payments.unshift(advancePayment);
+          let nextBalance = round23(Number(customer.advanceCreditBalance ?? 0) + amt);
+          await commitRecordRevisionsAtomic({
+            req,
+            actorUserId: actor.userId,
+            entries: [
+              {
+                collection: "customers",
+                docId: customer.customerId,
+                record: customer,
+                requireExpectedIfExisting: false,
+                buildWritePayload: ({ liveData, now: txNow }) => {
+                  const creditRes = buildCustomerAdvanceCreditPatch({
+                    liveData,
+                    deltaAmount: amt,
+                    now: txNow
+                  });
+                  nextBalance = creditRes.nextBalance;
+                  return creditRes.patch;
+                }
+              },
+              {
+                collection: "payments",
+                docId: advancePayment.transactionId,
+                record: advancePayment,
+                requireExpectedIfExisting: false,
+                uniqueRefs: [
+                  {
+                    namespace: "receipt_no",
+                    key: advancePayment.receiptNo,
+                    message: `Duplicate receipt number (${advancePayment.receiptNo}) detected.`
+                  },
+                  ...idemKey ? [
+                    {
+                      namespace: "payment_idem_key",
+                      key: idemKey,
+                      message: `Duplicate advance credit idempotency key (${idemKey}) already committed.`
+                    }
+                  ] : [],
+                  ...method === "UPI" && cleanUpiRef ? [
+                    {
+                      namespace: "upi_ref",
+                      key: cleanUpiRef,
+                      message: `Duplicate UPI Reference (${cleanUpiRef}) already committed.`
+                    }
+                  ] : []
+                ]
+              }
+            ]
+          });
+          customer.advanceCreditBalance = nextBalance;
+          customer.updatedAt = now;
+          return { payment: advancePayment, advanceCreditBalance: nextBalance };
+        }
+      });
+      if (duplicate) {
+        return ok(res, result, "Advance credit already recorded (idempotent replay).", 200);
+      }
+      return ok(res, result, `Advance credit of \u20B9${amt.toFixed(2)} recorded (${result.payment.receiptNo}).`, 201);
+    } catch (err) {
+      if (!hasContextDurableOrUncertainWrites(operationContextStorage.getStore())) {
+        if (erp.payments.length > prevPaymentsLen && createdTxnId) {
+          erp.payments = erp.payments.filter((p) => p.transactionId !== createdTxnId);
+        }
+        Object.assign(customer, prevCustomer);
+      }
+      throw err;
+    }
+  }));
+  app.post("/api/erp/payments/apply-credit", requireAuth, safeAsyncHandler(async (req, res) => {
+    const actor = req.authUser;
+    if (!securityStore.hasPermission(actor, "transactions", "FINANCIAL")) {
+      return fail(res, "Forbidden: applying advance credit requires transactions.FINANCIAL permission.", 403);
+    }
+    const { customerId, applicationNo, amount, notes } = req.body ?? {};
+    const cleanCustomerId = sanitizeText(String(customerId ?? "")).trim();
+    const cleanAppNo = sanitizeText(String(applicationNo ?? "")).trim();
+    const application = erp.applications.find((a) => a.applicationNo === cleanAppNo);
+    if (!application) return fail(res, "Application not found.", 404);
+    const customer = erp.customers.find((c) => c.customerId === (cleanCustomerId || application.customerId));
+    if (!customer) return fail(res, "Customer not found.", 404);
+    if (customer.customerId !== application.customerId) {
+      return fail(res, "Customer does not match the target application.", 422);
+    }
+    const amt = round23(Number(amount));
+    if (!Number.isFinite(amt) || amt <= 0) {
+      return fail(res, "Applied credit amount must be greater than zero.", 422);
+    }
+    const prevCustomer = fastCloneSnapshotValue(customer);
+    const prevApp = fastCloneSnapshotValue(application);
+    const prevPaymentsLen = erp.payments.length;
+    let createdTxnId = "";
+    try {
+      const { duplicate, result } = await executeIdempotentMutation({
+        req,
+        res,
+        scope: `erp:payments:apply-credit:${application.applicationNo}`,
+        actorUserId: actor.userId,
+        lockKey: `erp:customer-credit:${customer.customerId}`,
+        run: async () => {
+          const now = (/* @__PURE__ */ new Date()).toISOString();
+          const idemKey = extractReservationIdempotencyKey(req) || void 0;
+          const appState = computeApplicationPaymentState({
+            application,
+            payments: erp.payments,
+            refunds: erp.refunds,
+            corrections: erp.paymentCorrections
+          });
+          const txId = await p3.docSequence.allocateAtomicTransactionId(/* @__PURE__ */ new Date(), {
+            idempotencyKey: idemKey,
+            actorUserId: actor.userId
+          });
+          const receiptNo = await p3.docSequence.allocateNext("RECEIPT", p3.globalConfig.prefixes.RECEIPT);
+          createdTxnId = txId;
+          const appliedPayment = {
+            id: erp.nextNumericId("payment"),
+            transactionId: txId,
+            receiptNo,
+            applicationNo: application.applicationNo,
+            customerId: customer.customerId,
+            customerName: customer.fullName,
+            serviceId: application.serviceId,
+            serviceName: application.serviceSnapshot.name,
+            counterCode: application.assignedCounterCode || "COUNTER-1",
+            collectedBy: actor.userId,
+            paymentType: amt >= appState.balanceDue ? "Full" : "Partial",
+            paymentMethod: "Other",
+            amount: amt,
+            signedAmount: amt,
+            entryKind: "ADVANCE_APPLIED",
+            paymentPurpose: "ADVANCE_APPLIED",
+            creditSource: "ADVANCE_BALANCE",
+            verificationStatus: "Confirmed",
+            verifiedBy: actor.userId,
+            verifiedAt: now,
+            recordedAt: now,
+            notes: sanitizeText(String(notes ?? `Applied advance credit to ${application.applicationNo}`)),
+            ...idemKey ? { idempotencyKey: idemKey } : {}
+          };
+          erp.payments.unshift(appliedPayment);
+          let nextBalance = round23(Number(customer.advanceCreditBalance ?? 0) - amt);
+          await commitRecordRevisionsAtomic({
+            req,
+            actorUserId: actor.userId,
+            entries: [
+              {
+                collection: "customers",
+                docId: customer.customerId,
+                record: customer,
+                requireExpectedIfExisting: false,
+                preWriteCheck: (liveData) => {
+                  const liveAvail = Number(liveData?.advanceCreditBalance ?? 0);
+                  if (!Number.isFinite(liveAvail) || toPaise(amt) > toPaise(Math.max(0, liveAvail))) {
+                    return {
+                      error: new FirestorePersistenceError(
+                        `Insufficient advance credit balance: available \u20B9${Math.max(0, liveAvail).toFixed(2)}, requested \u20B9${amt.toFixed(2)}.`,
+                        422,
+                        "INSUFFICIENT_ADVANCE_CREDIT"
+                      )
+                    };
+                  }
+                  return void 0;
+                },
+                buildWritePayload: ({ liveData, now: txNow }) => {
+                  const creditRes = buildCustomerAdvanceCreditPatch({
+                    liveData,
+                    deltaAmount: -amt,
+                    now: txNow
+                  });
+                  nextBalance = creditRes.nextBalance;
+                  return creditRes.patch;
+                }
+              },
+              {
+                collection: "applications",
+                docId: application.applicationNo,
+                record: application,
+                preWriteCheck: (liveData) => evaluateLiveApplicationPaymentCheck({
+                  liveData,
+                  amount: amt,
+                  applicationNo: application.applicationNo,
+                  fallback: {
+                    netPayable: appState.netPayable,
+                    paidAmount: appState.netCollected,
+                    balanceDue: appState.balanceDue
+                  }
+                }),
+                buildWritePayload: ({ liveData, now: txNow }) => buildApplicationPaymentPatchFromLive({
+                  liveData,
+                  paymentAmount: amt,
+                  verificationStatus: "Confirmed",
+                  fallback: {
+                    netPayable: appState.netPayable,
+                    paidAmount: appState.netCollected,
+                    balanceDue: appState.balanceDue
+                  },
+                  now: txNow
+                })
+              },
+              {
+                collection: "payments",
+                docId: appliedPayment.transactionId,
+                record: appliedPayment,
+                requireExpectedIfExisting: false,
+                uniqueRefs: [
+                  {
+                    namespace: "receipt_no",
+                    key: appliedPayment.receiptNo,
+                    message: `Duplicate receipt number (${appliedPayment.receiptNo}) detected.`
+                  },
+                  ...idemKey ? [
+                    {
+                      namespace: "payment_idem_key",
+                      key: idemKey,
+                      message: `Duplicate credit application idempotency key (${idemKey}) already committed.`
+                    }
+                  ] : []
+                ]
+              }
+            ]
+          });
+          customer.advanceCreditBalance = nextBalance;
+          customer.updatedAt = now;
+          return { payment: appliedPayment, advanceCreditBalance: nextBalance };
+        }
+      });
+      if (duplicate) {
+        return ok(res, result, "Advance credit already applied (idempotent replay).", 200);
+      }
+      return ok(res, result, `Applied \u20B9${amt.toFixed(2)} advance credit to ${application.applicationNo}.`, 201);
+    } catch (err) {
+      if (!hasContextDurableOrUncertainWrites(operationContextStorage.getStore())) {
+        if (erp.payments.length > prevPaymentsLen && createdTxnId) {
+          erp.payments = erp.payments.filter((p) => p.transactionId !== createdTxnId);
+        }
+        Object.assign(customer, prevCustomer);
+        Object.assign(application, prevApp);
       }
       throw err;
     }
@@ -80022,6 +81425,12 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
           }
           payment.updatedAt = now;
           application.updatedAt = now;
+          const corrAppState = computeApplicationPaymentState({
+            application,
+            payments: erp.payments,
+            refunds: erp.refunds,
+            corrections: erp.paymentCorrections
+          });
           await commitRecordRevisionsAtomic({
             req,
             actorUserId: actor.userId,
@@ -80029,7 +81438,14 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
               {
                 collection: "applications",
                 docId: application.applicationNo,
-                record: application
+                record: application,
+                buildWritePayload: ({ now: txNow }) => buildApplicationPaymentReconcilePatch({
+                  netPayable: corrAppState.netPayable,
+                  paidAmount: corrAppState.netCollected,
+                  balanceDue: corrAppState.balanceDue,
+                  paymentStatus: corrAppState.paymentStatus,
+                  now: txNow
+                })
               },
               {
                 collection: "payments",
@@ -80047,7 +81463,15 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
                   collection: "pvcOrders",
                   docId: updatedPvcOrder.orderId || String(updatedPvcOrder.id),
                   record: updatedPvcOrder,
-                  requireExpectedIfExisting: false
+                  requireExpectedIfExisting: false,
+                  buildWritePayload: ({ liveData, exists, now: txNow }) => buildMirroredPvcPaymentPatch({
+                    liveData,
+                    exists,
+                    action: "remove",
+                    receiptNumber: payment.receiptNo,
+                    fallbackOrder: updatedPvcOrder,
+                    now: txNow
+                  })
                 }
               ] : []
             ]
@@ -80266,6 +81690,12 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
           }
           payment.updatedAt = now;
           application.updatedAt = now;
+          const reviewAppState = computeApplicationPaymentState({
+            application,
+            payments: erp.payments,
+            refunds: erp.refunds,
+            corrections: erp.paymentCorrections
+          });
           await commitRecordRevisionsAtomic({
             req,
             actorUserId: actor.userId,
@@ -80273,7 +81703,14 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
               {
                 collection: "applications",
                 docId: application.applicationNo,
-                record: application
+                record: application,
+                buildWritePayload: ({ now: txNow }) => buildApplicationPaymentReconcilePatch({
+                  netPayable: reviewAppState.netPayable,
+                  paidAmount: reviewAppState.netCollected,
+                  balanceDue: reviewAppState.balanceDue,
+                  paymentStatus: reviewAppState.paymentStatus,
+                  now: txNow
+                })
               },
               {
                 collection: "payments",
@@ -80290,7 +81727,15 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
                   collection: "pvcOrders",
                   docId: updatedPvcOrder.orderId || String(updatedPvcOrder.id),
                   record: updatedPvcOrder,
-                  requireExpectedIfExisting: false
+                  requireExpectedIfExisting: false,
+                  buildWritePayload: ({ liveData, exists, now: txNow }) => buildMirroredPvcPaymentPatch({
+                    liveData,
+                    exists,
+                    action: "remove",
+                    receiptNumber: payment.receiptNo,
+                    fallbackOrder: updatedPvcOrder,
+                    now: txNow
+                  })
                 }
               ] : []
             ]
@@ -83303,7 +84748,7 @@ function registerWbsedclRoutes(app, erpStore, requireAuth) {
 }
 
 // server/paymentRecoveryRoutes.ts
-var import_node_crypto14 = __toESM(require("node:crypto"), 1);
+var import_node_crypto15 = __toESM(require("node:crypto"), 1);
 var import_exceljs = __toESM(require("exceljs"), 1);
 var import_pdfkit = __toESM(require("pdfkit"), 1);
 var VALID_PAYMENT_METHODS = ["Cash", "UPI", "Card", "Bank Transfer", "Other"];
@@ -83373,10 +84818,10 @@ function timingSafeSecretEqual(provided, expected) {
   const a = Buffer.from(provided, "utf8");
   const b = Buffer.from(expected, "utf8");
   if (a.length !== b.length) return false;
-  return import_node_crypto14.default.timingSafeEqual(a, b);
+  return import_node_crypto15.default.timingSafeEqual(a, b);
 }
 function makeShortId(prefix) {
-  return `${prefix}-${Date.now().toString(36).toUpperCase()}-${import_node_crypto14.default.randomBytes(3).toString("hex").toUpperCase()}`;
+  return `${prefix}-${Date.now().toString(36).toUpperCase()}-${import_node_crypto15.default.randomBytes(3).toString("hex").toUpperCase()}`;
 }
 function registerPaymentRecoveryRoutes(app, securityStore, erp, requireAuth) {
   const resolveUserName = (userId) => {
@@ -83604,15 +85049,19 @@ function registerPaymentRecoveryRoutes(app, securityStore, erp, requireAuth) {
         } else if (!isFast2SmsConfigured()) {
           deliveryStatus = "Not Configured";
         } else {
-          const smsRes = await sendFast2SmsTemplateMessage({
+          const queued = await enqueueSmsOutboxRecord({
+            outboxId: `RECOVERY:${eventKey}`,
             mobile: params.row.mobileNumber,
             purpose: "PAYMENT_RECEIVED",
             variables: [params.row.customerName, params.row.applicationNo, params.row.remainingDue],
-            fallbackText: params.message
-          }).catch(() => ({ sent: false }));
-          if (smsRes && smsRes.sent) {
+            fallbackText: params.message,
+            sourceType: "PAYMENT_RECOVERY",
+            sourceId: params.row.applicationNo,
+            customerId: params.row.customerId
+          }).catch(() => null);
+          if (queued) {
             channel = "SMS";
-            deliveryStatus = "Delivered";
+            deliveryStatus = "Pending Provider";
           } else {
             deliveryStatus = "Failed";
           }
@@ -83965,13 +85414,8 @@ function registerPaymentRecoveryRoutes(app, securityStore, erp, requireAuth) {
                 const rcCreated = await erp.phase03Store.docSequence.createRecordWithTransaction(
                   "RC",
                   { transactionId: revId, correctionId, applicationNo: appNo, entryKind: "REVERSAL" },
-                  (tx, payload) => {
-                    const candidate = buildRevPay(payload.referenceNo);
-                    const txWriter = tx;
-                    if (refDb && txWriter && typeof txWriter.set === "function") {
-                      txWriter.set(refDb.collection("payments").doc(revId), stripUndefinedForFirestore(candidate));
-                    }
-                    return candidate;
+                  (_tx, payload) => {
+                    return buildRevPay(payload.referenceNo);
                   },
                   {
                     idempotencyKey: idempotencyKey ? `${idempotencyKey}:rc:rev:${orig.transactionId}` : void 0,
@@ -84053,13 +85497,8 @@ function registerPaymentRecoveryRoutes(app, securityStore, erp, requireAuth) {
               const rcCreated = await erp.phase03Store.docSequence.createRecordWithTransaction(
                 "RC",
                 { transactionId: revId, correctionId, applicationNo: appNo, entryKind: "REVERSAL" },
-                (tx, payload) => {
-                  const candidate = buildAdjPay(payload.referenceNo);
-                  const txWriter = tx;
-                  if (refDb && txWriter && typeof txWriter.set === "function") {
-                    txWriter.set(refDb.collection("payments").doc(revId), stripUndefinedForFirestore(candidate));
-                  }
-                  return candidate;
+                (_tx, payload) => {
+                  return buildAdjPay(payload.referenceNo);
                 },
                 {
                   idempotencyKey: idempotencyKey ? `${idempotencyKey}:rc:rev` : void 0,
@@ -84119,13 +85558,8 @@ function registerPaymentRecoveryRoutes(app, securityStore, erp, requireAuth) {
             const rcCreated = await erp.phase03Store.docSequence.createRecordWithTransaction(
               "RC",
               { transactionId: payId, correctionId, applicationNo: appNo, entryKind: "PAYMENT" },
-              (tx, payload) => {
-                const candidate = buildCorPay(payload.referenceNo);
-                const txWriter = tx;
-                if (refDb && txWriter && typeof txWriter.set === "function") {
-                  txWriter.set(refDb.collection("payments").doc(payId), stripUndefinedForFirestore(candidate));
-                }
-                return candidate;
+              (_tx, payload) => {
+                return buildCorPay(payload.referenceNo);
               },
               {
                 idempotencyKey: idempotencyKey ? `${idempotencyKey}:rc:pay` : void 0,
@@ -84296,14 +85730,48 @@ function registerPaymentRecoveryRoutes(app, securityStore, erp, requireAuth) {
           collection: "applications",
           docId: application.applicationNo,
           record: application,
-          requireExpectedIfExisting: false
+          buildWritePayload: ({ now: txNow }) => {
+            const moneyPatch = buildApplicationPaymentReconcilePatch({
+              netPayable: newState.netPayable,
+              paidAmount: newState.cumulativePaid,
+              balanceDue: newState.remainingDue,
+              paymentStatus: newState.paymentStatus,
+              clearPromisesWhenPaid: !createdPromise,
+              now: txNow
+            });
+            if (createdPromise) {
+              moneyPatch.promisedPaymentDate = promisedDate;
+              moneyPatch.nextFollowUpDate = nextFollowUpDate || promisedDate;
+            }
+            return moneyPatch;
+          }
         });
         for (const p of touchedPayments) {
+          const isExistingReversalMutation = Boolean(p.isReversed);
           masterEntries.push({
             collection: "payments",
             docId: p.transactionId,
             record: p,
-            requireExpectedIfExisting: false
+            requireExpectedIfExisting: isExistingReversalMutation ? true : false,
+            ...isExistingReversalMutation ? {
+              buildWritePayload: ({ liveData, exists, now: txNow }) => {
+                if (!exists || !liveData) {
+                  return { ...p, updatedAt: txNow };
+                }
+                return {
+                  isReversed: p.isReversed,
+                  reversedAt: p.reversedAt,
+                  reversedBy: p.reversedBy,
+                  reversalReason: p.reversalReason,
+                  verificationStatus: p.verificationStatus,
+                  linkedTransactionId: p.linkedTransactionId,
+                  editedAt: p.editedAt,
+                  editedBy: p.editedBy,
+                  editHistory: p.editHistory,
+                  updatedAt: txNow
+                };
+              }
+            } : {}
           });
         }
         masterEntries.push({
@@ -84476,13 +85944,8 @@ function registerPaymentRecoveryRoutes(app, securityStore, erp, requireAuth) {
           const rcCreated = await erp.phase03Store.docSequence.createRecordWithTransaction(
             "RC",
             { transactionId: txnId, applicationNo: appNo, amount },
-            (tx, payload) => {
-              const candidate = buildRecoveryPayment(payload.referenceNo);
-              const txWriter = tx;
-              if (refDb && txWriter && typeof txWriter.set === "function") {
-                txWriter.set(refDb.collection("payments").doc(txnId), stripUndefinedForFirestore(candidate));
-              }
-              return candidate;
+            (_tx, payload) => {
+              return buildRecoveryPayment(payload.referenceNo);
             },
             {
               idempotencyKey: idempotencyKey ? `${idempotencyKey}:rc` : void 0,
@@ -84563,12 +86026,35 @@ function registerPaymentRecoveryRoutes(app, securityStore, erp, requireAuth) {
             collection: "applications",
             docId: application.applicationNo,
             record: application,
-            requireExpectedIfExisting: false
+            preWriteCheck: (liveData) => evaluateLiveApplicationPaymentCheck({
+              liveData,
+              amount: payment.amount,
+              applicationNo: application.applicationNo,
+              fallback: {
+                netPayable: prevState.netPayable,
+                paidAmount: prevState.cumulativePaid,
+                balanceDue: prevState.remainingDue
+              }
+            }),
+            buildWritePayload: ({ liveData, now: txNow }) => buildApplicationPaymentPatchFromLive({
+              liveData,
+              paymentAmount: payment.amount,
+              verificationStatus: payment.verificationStatus,
+              fallback: {
+                netPayable: prevState.netPayable,
+                paidAmount: prevState.cumulativePaid,
+                balanceDue: prevState.remainingDue
+              },
+              now: txNow
+            })
           },
           {
             collection: "payments",
             docId: payment.transactionId,
-            record: payment,
+            record: {
+              ...payment,
+              paymentPurpose: "APPLICATION"
+            },
             requireExpectedIfExisting: false,
             uniqueRefs: [
               {
@@ -84576,6 +86062,13 @@ function registerPaymentRecoveryRoutes(app, securityStore, erp, requireAuth) {
                 key: payment.receiptNo,
                 message: `Duplicate receipt number (${payment.receiptNo}) detected.`
               },
+              ...idempotencyKey ? [
+                {
+                  namespace: "payment_idem_key",
+                  key: idempotencyKey,
+                  message: `Duplicate payment idempotency key (${idempotencyKey}) already committed.`
+                }
+              ] : [],
               ...payment.upiReference ? [
                 {
                   namespace: "upi_ref",
@@ -84616,11 +86109,16 @@ function registerPaymentRecoveryRoutes(app, securityStore, erp, requireAuth) {
             requireExpectedIfExisting: false
           });
         }
-        await commitRecordRevisionsAtomic({
-          req,
-          actorUserId: actor.userId,
-          entries: persistEntries
-        });
+        try {
+          await commitRecordRevisionsAtomic({
+            req,
+            actorUserId: actor.userId,
+            entries: persistEntries
+          });
+        } catch (txErr) {
+          erp.payments = erp.payments.filter((p) => p.transactionId !== txnId);
+          throw txErr;
+        }
         return {
           payment,
           financialState: newState,
@@ -84844,7 +86342,12 @@ function registerPaymentRecoveryRoutes(app, securityStore, erp, requireAuth) {
           collection: "applications",
           docId: application.applicationNo,
           record: application,
-          requireExpectedIfExisting: false
+          requireExpectedIfExisting: false,
+          buildWritePayload: ({ now: txNow }) => buildApplicationRecoveryMetaPatch({
+            promisedPaymentDate,
+            nextFollowUpDate,
+            now: txNow
+          })
         },
         ...prevPromise ? [
           {
@@ -84994,7 +86497,12 @@ function registerPaymentRecoveryRoutes(app, securityStore, erp, requireAuth) {
             collection: "applications",
             docId: application.applicationNo,
             record: application,
-            requireExpectedIfExisting: false
+            requireExpectedIfExisting: false,
+            buildWritePayload: ({ now: txNow }) => buildApplicationRecoveryMetaPatch({
+              promisedPaymentDate: currentPromisedDate,
+              ...nextFollowUpDate ? { nextFollowUpDate } : {},
+              now: txNow
+            })
           }
         ] : [],
         {
@@ -85146,7 +86654,12 @@ function registerPaymentRecoveryRoutes(app, securityStore, erp, requireAuth) {
             collection: "applications",
             docId: application.applicationNo,
             record: application,
-            requireExpectedIfExisting: false
+            requireExpectedIfExisting: false,
+            buildWritePayload: ({ now: txNow }) => buildApplicationRecoveryMetaPatch({
+              ...newPromiseRec ? { promisedPaymentDate: fu.currentPromisedDate } : {},
+              ...isValidIsoDateStr(b.nextFollowUpDate) ? { nextFollowUpDate: fu.nextFollowUpDate } : {},
+              now: txNow
+            })
           }
         ] : [],
         ...prevPromiseRec ? [
@@ -86055,7 +87568,7 @@ function normalizeIndianMobile10(value) {
 }
 
 // server/appointmentRoutes.ts
-var import_node_crypto16 = __toESM(require("node:crypto"), 1);
+var import_node_crypto17 = __toESM(require("node:crypto"), 1);
 var import_qrcode = __toESM(require_lib3(), 1);
 
 // server/reports/pdfExportService.ts
@@ -88736,7 +90249,9 @@ function buildCscReportDataset(csc, securityStore, reportKey, _user, filters, ba
         cur.pvcSales = round2(cur.pvcSales + p.grandTotal);
         cur.totalSales = round2(cur.totalSales + p.grandTotal);
         cur.collected = round2(cur.collected + p.totalPaid);
-        cur.due = round2(cur.due + p.remainingDue);
+        if (isStandalonePvcOrder(p)) {
+          cur.due = round2(cur.due + p.remainingDue);
+        }
       }
       const rows = Array.from(bucket.values()).sort((a, b) => a.period.localeCompare(b.period));
       return {
@@ -88806,7 +90321,7 @@ function buildCscReportDataset(csc, securityStore, reportKey, _user, filters, ba
           paymentStatus: o.paymentStatus,
           orderDate: o.orderDate
         })),
-        ...pvcOrders.filter((p) => p.remainingDue > 0 && p.deliveryStatus !== "Cancelled").map((p) => ({
+        ...pvcOrders.filter((p) => isStandalonePvcOrder(p) && p.remainingDue > 0).map((p) => ({
           orderId: p.orderId,
           category: `PVC (${p.orderMode})`,
           customerName: p.shopName || p.customerName,
@@ -89414,7 +90929,9 @@ function buildCscReportDataset(csc, securityStore, reportKey, _user, filters, ba
         }
         for (const p of custPvcSet) {
           valueSum += p.grandTotal;
-          dueSum += p.remainingDue;
+          if (isStandalonePvcOrder(p)) {
+            dueSum += p.remainingDue;
+          }
         }
         for (const g of custGrvSet) {
           valueSum += g.totalAmount;
@@ -89991,7 +91508,7 @@ var ReportDataEngine = class _ReportDataEngine {
       outstandingCustomerDues = round2(outstandingCustomerDues + this.getAppPaymentState(app).balanceDue);
     }
     const staffBuckets = /* @__PURE__ */ new Map();
-    const nowIso = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+    const nowIso = getKolkataTodayIso();
     for (const a of apps) {
       const sid = a.assignedStaffId || "Unassigned";
       const userObj = this.securityStore.findUserByUserId(sid);
@@ -92365,7 +93882,7 @@ function buildAppointmentQrUrl(params) {
 }
 
 // server/appointmentPhase1Store.ts
-var import_node_crypto15 = __toESM(require("node:crypto"), 1);
+var import_node_crypto16 = __toESM(require("node:crypto"), 1);
 var APPOINTMENT_SLOT_COUNTERS_COL = "appointment_slot_counters";
 var DAILY_SERVICE_COUNTS_COL = DAILY_SERVICE_COUNTS_COLLECTION;
 var APPOINTMENT_IDEMPOTENCY_KEYS_COL = "appointment_idempotency_keys";
@@ -92823,7 +94340,7 @@ var AppointmentPhase1Store = class {
   }
   async appendAuditLog(db, params) {
     const at = params.at || (/* @__PURE__ */ new Date()).toISOString();
-    const rand = import_node_crypto15.default.randomBytes(3).toString("hex");
+    const rand = import_node_crypto16.default.randomBytes(3).toString("hex");
     const logId = `${sanitizeKey(params.appointmentId)}__${Date.now()}_${rand}`;
     const entry = {
       logId,
@@ -92856,7 +94373,7 @@ var AppointmentPhase1Store = class {
     return [...this.auditLogs.get(cleanId) || []];
   }
   async recordSecurityFlag(db, params) {
-    const rand = import_node_crypto15.default.randomBytes(3).toString("hex");
+    const rand = import_node_crypto16.default.randomBytes(3).toString("hex");
     const flagId = `flag_${Date.now()}_${rand}`;
     const record = {
       flagId,
@@ -94491,26 +96008,29 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
       let smsSummary = "Dashboard alert recorded";
       const smsCfg = p3.getSmsGatewayConfig();
       if (isFast2SmsConfigured(smsCfg)) {
-        const smsRes = await sendFast2SmsTemplateMessage({
+        const queued = await enqueueSmsOutboxRecord({
+          outboxId: `APPT:${record.appointmentId}:${eventKey}:${record.appointmentDate}:${record.slotStartTime}`,
           mobile: record.mobile,
           purpose: "SERVICE_REQUEST",
           variables: [record.customerName, record.appointmentId, record.tokenNumber],
           fallbackText: messagePreview,
-          runtimeConfig: smsCfg
+          sourceType: "APPOINTMENT_NOTICE",
+          sourceId: record.appointmentId,
+          customerId: matchedCust?.customerId
         }).catch((err) => {
           console.warn(
-            "[Fast2SMS Warning] appointment notification SMS:",
-            err instanceof Error ? err.message : "SMS dispatch failed"
+            "[SMS Outbox Warning] appointment notification:",
+            err instanceof Error ? err.message : "SMS enqueue failed"
           );
-          return {
-            sent: false,
-            providerConfigured: true,
-            sandboxMode: false,
-            detail: "SMS dispatch failed"
-          };
+          return null;
         });
-        smsDispatched = Boolean(smsRes.sent && !smsRes.sandboxMode);
-        smsSummary = smsDispatched ? "Dashboard + Fast2SMS SMS sent" : `Dashboard (${smsRes.detail})`;
+        smsDispatched = Boolean(queued);
+        smsSummary = queued ? `Dashboard + SMS queued in outbox (${queued.outboxId})` : "Dashboard (SMS outbox enqueue failed)";
+        const smsRes = {
+          sent: Boolean(queued),
+          sandboxMode: false,
+          detail: queued ? `Queued (${queued.outboxId})` : "SMS outbox enqueue failed"
+        };
         const smsNotifId = erp.nextNumericId("notif");
         const smsNotificationId = `NOTIF-${smsNotifId}`;
         const smsNotif = {
@@ -94820,7 +96340,7 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
       );
     }
     const challengeId = `aptotp_${generateToken(12)}`;
-    const salt = import_node_crypto16.default.randomBytes(16).toString("hex");
+    const salt = import_node_crypto17.default.randomBytes(16).toString("hex");
     const otp = generateNumericOtp(6);
     const otpHash = hmacOtp(otp, `${challengeId}:${salt}`);
     const challenge = {
@@ -97225,7 +98745,7 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
     }
     const nowIso = (/* @__PURE__ */ new Date()).toISOString();
     const blackout = {
-      id: `blk_${import_node_crypto16.default.randomBytes(6).toString("hex")}`,
+      id: `blk_${import_node_crypto17.default.randomBytes(6).toString("hex")}`,
       date: validation.normalized.date,
       blockType: validation.normalized.blockType,
       ...validation.normalized.blockType === "PARTIAL_DAY" ? {
@@ -97435,7 +98955,7 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
       return fail4(res, "Custom start/end times must be valid IST times.", 400);
     }
     const record = {
-      holidayId: `HOL-${date}-${import_node_crypto16.default.randomBytes(2).toString("hex").toUpperCase()}`,
+      holidayId: `HOL-${date}-${import_node_crypto17.default.randomBytes(2).toString("hex").toUpperCase()}`,
       date,
       name,
       type,
@@ -106002,7 +107522,7 @@ function registerFinanceRoutes(app, securityStore, finance, requireAuth) {
 // server/reports/reportStore.ts
 var import_node_fs4 = __toESM(require("node:fs"), 1);
 var import_node_path4 = __toESM(require("node:path"), 1);
-var import_node_crypto17 = __toESM(require("node:crypto"), 1);
+var import_node_crypto18 = __toESM(require("node:crypto"), 1);
 var MAX_REPORT_ARCHIVE_BLOB_BYTES = 35e5;
 var ReportStore = class {
   constructor(options) {
@@ -106204,7 +107724,7 @@ var ReportStore = class {
     const versionNo = existingVersions.length > 0 ? Math.max(...existingVersions.map((v) => v.versionNo)) + 1 : 1;
     const archiveCode = `ARC-${params.financialYear.replace("-", "")}-${String(
       this.nextArchiveId
-    ).padStart(5, "0")}-${import_node_crypto17.default.randomBytes(2).toString("hex").toUpperCase()}`;
+    ).padStart(5, "0")}-${import_node_crypto18.default.randomBytes(2).toString("hex").toUpperCase()}`;
     const base64Raw = params.fileBuffer.toString("base64");
     const encryptedBlob = encryptSensitiveField(base64Raw);
     const checksumSha256 = sha256(params.fileBuffer.toString("hex"));
@@ -107950,7 +109470,7 @@ function registerReportRoutes(app, securityStore, phase03Store, erpStore, financ
 // server/phase08/phase08Store.ts
 var import_node_fs5 = __toESM(require("node:fs"), 1);
 var import_node_path5 = __toESM(require("node:path"), 1);
-var import_node_crypto18 = __toESM(require("node:crypto"), 1);
+var import_node_crypto19 = __toESM(require("node:crypto"), 1);
 var APP_BOOT_TIME = Date.now();
 function createFirestoreDistributedLockAdapter() {
   const localLocks = /* @__PURE__ */ new Map();
@@ -108562,7 +110082,7 @@ var Phase08Store = class _Phase08Store {
   }
   recordBeforeAfterAudit(entry) {
     const createdAt = (/* @__PURE__ */ new Date()).toISOString();
-    const auditUuid = import_node_crypto18.default.randomUUID();
+    const auditUuid = import_node_crypto19.default.randomUUID();
     const previousHash = this.lastAuditHash;
     const frozenBefore = entry.beforeValues ? JSON.parse(JSON.stringify(entry.beforeValues)) : null;
     const frozenAfter = entry.afterValues ? JSON.parse(JSON.stringify(entry.afterValues)) : null;
@@ -108763,7 +110283,7 @@ var Phase08Store = class _Phase08Store {
     if (this.backupOperationActive) {
       throw new Error("CONCURRENT_BACKUP_IN_PROGRESS: Another encrypted backup is already running.");
     }
-    const lockOwner = `bkp_${process.pid}_${import_node_crypto18.default.randomUUID()}`;
+    const lockOwner = `bkp_${process.pid}_${import_node_crypto19.default.randomUUID()}`;
     const lockAcquired = await this.distributedLock.tryAcquireLock("phase08_full_backup", lockOwner, 12e4);
     if (!lockAcquired) {
       throw new Error("CONCURRENT_BACKUP_IN_PROGRESS: Another encrypted backup is already running on an active instance.");
@@ -109137,7 +110657,7 @@ var Phase08Store = class _Phase08Store {
     const existingVoucherNos = new Set(this.financeStore.vouchers.map((v) => v.voucherNo));
     const backupVouchers = parsed.finance?.vouchers ?? [];
     const duplicateVouchers = backupVouchers.filter((v) => existingVoucherNos.has(v.voucherNo)).length;
-    const previewId = `PRV-${import_node_crypto18.default.randomBytes(6).toString("hex").toUpperCase()}`;
+    const previewId = `PRV-${import_node_crypto19.default.randomBytes(6).toString("hex").toUpperCase()}`;
     const preview = {
       previewId,
       backupCode,
@@ -109187,7 +110707,7 @@ var Phase08Store = class _Phase08Store {
     if (this.restoreOperationActive) {
       throw new Error("CONCURRENT_RESTORE_IN_PROGRESS: Another restore operation is already in progress.");
     }
-    const lockOwner = `rst_${process.pid}_${import_node_crypto18.default.randomUUID()}`;
+    const lockOwner = `rst_${process.pid}_${import_node_crypto19.default.randomUUID()}`;
     const lockAcquired = await this.distributedLock.tryAcquireLock("phase08_restore", lockOwner, 18e4);
     if (!lockAcquired) {
       throw new Error("CONCURRENT_RESTORE_IN_PROGRESS: Another restore operation is already active on another instance.");
@@ -112196,7 +113716,7 @@ function registerPhase08Routes(app, securityStore, p8, backupScheduler, requireA
 }
 
 // server/backup/backupOrchestrator.ts
-var import_node_crypto19 = __toESM(require("node:crypto"), 1);
+var import_node_crypto20 = __toESM(require("node:crypto"), 1);
 
 // server/backup/backupMetadataStore.ts
 var import_node_fs6 = __toESM(require("node:fs"), 1);
@@ -113546,7 +115066,7 @@ var BackupOrchestrator = class {
     this.healthChecker = options?.healthChecker;
   }
   nextId(prefix) {
-    return `${prefix}-${Date.now().toString(36).toUpperCase()}-${import_node_crypto19.default.randomBytes(3).toString("hex").toUpperCase()}`;
+    return `${prefix}-${Date.now().toString(36).toUpperCase()}-${import_node_crypto20.default.randomBytes(3).toString("hex").toUpperCase()}`;
   }
   async buildConnectionStatus() {
     if (this.healthChecker) {
@@ -118992,13 +120512,35 @@ function registerCscRoutes(app, securityStore, cscStore, requireAuth, persistSec
               actor
             );
           }
-          await commitRecordRevision({
+          await commitRecordRevisionsAtomic({
             req,
-            collection: "cscOrders",
-            docId: createdOrder.orderId,
-            record: createdOrder,
             actorUserId: actor.userId,
-            requireExpectedIfExisting: false
+            entries: [
+              {
+                collection: "cscOrders",
+                docId: createdOrder.orderId,
+                record: createdOrder,
+                requireExpectedIfExisting: false
+              }
+            ],
+            outboxBuilder: ({ committedRevs }) => {
+              if (!phase03Store || !createdOrder.mobile) return [];
+              const nextRev = committedRevs[0] || 1;
+              return [
+                {
+                  outboxId: `CSC:${createdOrder.orderId}:CREATED:${nextRev}`,
+                  mobile: createdOrder.mobile,
+                  purpose: "SERVICE_REQUEST",
+                  variables: [createdOrder.orderId, createdOrder.customerName],
+                  fallbackText: `Dear ${createdOrder.customerName}, service request ${createdOrder.orderId} registered at MUN COMPUTER.`,
+                  sourceType: "CSC_ORDER_CREATE",
+                  sourceId: createdOrder.orderId,
+                  targetStatus: "CREATED",
+                  revision: nextRev,
+                  customerId: createdOrder.customerId
+                }
+              ];
+            }
           });
           const prevRedeemedApplied = Boolean(createdOrder.rewardsRedeemedApplied);
           await resolveCscOrderRewardsHooks(createdOrder, actor.userId, createdOrder.payments[0]?.receiptNumber);
@@ -119025,17 +120567,6 @@ function registerCscRoutes(app, securityStore, cscStore, requireAuth, persistSec
         details: `Created CSC order ${order.orderId} for ${order.customerName} (\u20B9${order.totalAmount}).`,
         ipAddress: getClientIp(req)
       });
-      if (phase03Store && order.mobile) {
-        void sendFast2SmsTemplateMessage({
-          mobile: order.mobile,
-          purpose: "SERVICE_REQUEST",
-          variables: [order.orderId, order.customerName],
-          fallbackText: `Dear ${order.customerName}, service request ${order.orderId} registered at MUN COMPUTER.`,
-          runtimeConfig: phase03Store.getSmsGatewayConfig()
-        }).catch((err) => {
-          console.warn("[Fast2SMS Warning] csc order create SMS:", err instanceof Error ? err.message : "SMS send failed");
-        });
-      }
       onPersistRuntime?.();
       return ok8(res, order, "CSC Order created.", 201);
     } catch (err) {
@@ -119064,29 +120595,73 @@ function registerCscRoutes(app, securityStore, cscStore, requireAuth, persistSec
           req.body?.ekycStatus,
           req.body?.externalAckNo
         );
-        await commitRecordRevision({
+        const latestStatusEvent = updated.statusHistory[0];
+        const cscStatusRes = await commitRecordRevisionsAtomic({
           req,
-          collection: "cscOrders",
-          docId: updated.orderId,
-          record: updated,
-          actorUserId: actor.userId
+          actorUserId: actor.userId,
+          entries: [
+            {
+              collection: "cscOrders",
+              docId: updated.orderId,
+              record: updated,
+              preWriteCheck: (liveData) => {
+                const liveStatus = String(liveData?.applicationStatus || "");
+                if (liveStatus && liveStatus === String(updated.applicationStatus)) {
+                  return { noOp: true };
+                }
+              },
+              buildWritePayload: ({ liveData, now: txNow }) => buildCscOrderStatusWritePatch({
+                liveData,
+                targetStatus: updated.applicationStatus,
+                statusEvent: latestStatusEvent,
+                now: txNow,
+                ekycStatus: req.body?.ekycStatus ? updated.ekycStatus : void 0,
+                externalAckNo: req.body?.externalAckNo !== void 0 ? updated.externalAckNo : void 0,
+                adminRemarks: req.body?.remarks ? updated.adminRemarks : void 0
+              })
+            }
+          ],
+          outboxBuilder: ({ committedRevs }) => {
+            if (!phase03Store || !updated.mobile || !(updated.applicationStatus === "Completed" || updated.applicationStatus === "Delivered" || updated.applicationStatus === "Approved")) {
+              return [];
+            }
+            const nextRev = committedRevs[0] || 1;
+            const items = [
+              {
+                outboxId: `CSC:${updated.orderId}:${updated.applicationStatus}:${nextRev}`,
+                mobile: updated.mobile,
+                purpose: "TASK_COMPLETED",
+                variables: [updated.orderId, updated.applicationStatus],
+                fallbackText: `Dear ${updated.customerName}, your CSC order ${updated.orderId} is ${updated.applicationStatus} at MUN COMPUTER.`,
+                sourceType: "CSC_ORDER_STATUS",
+                sourceId: updated.orderId,
+                targetStatus: updated.applicationStatus,
+                revision: nextRev,
+                customerId: updated.customerId
+              }
+            ];
+            return items;
+          }
         });
+        if (cscStatusRes.__noOp) {
+          cscStore.hydrateSnapshot(prevCscSnap);
+          const restoredOrder = cscStore.orders.find(
+            (o) => o.orderId === updated.orderId || o.id === updated.orderId
+          );
+          if (restoredOrder && cscStatusRes[0]) {
+            Object.assign(restoredOrder, cscStatusRes[0]);
+          }
+          return ok8(
+            res,
+            restoredOrder ?? cscStatusRes[0] ?? updated,
+            `Order is already '${updated.applicationStatus}' (no changes made).`
+          );
+        }
         if (erpStore && (updated.applicationStatus === "Cancelled" || updated.applicationStatus === "Rejected")) {
           await reverseRewardsForInvoice(erpStore, {
             invoiceRef: updated.orderId,
             reason: `CSC Order moved to ${updated.applicationStatus}`,
             actorUserId: actor.userId
-          });
-        }
-        if (phase03Store && updated.mobile && (updated.applicationStatus === "Completed" || updated.applicationStatus === "Delivered" || updated.applicationStatus === "Approved")) {
-          void sendFast2SmsTemplateMessage({
-            mobile: updated.mobile,
-            purpose: "TASK_COMPLETED",
-            variables: [updated.orderId, updated.applicationStatus],
-            fallbackText: `Dear ${updated.customerName}, your CSC order ${updated.orderId} is ${updated.applicationStatus} at MUN COMPUTER.`,
-            runtimeConfig: phase03Store.getSmsGatewayConfig()
-          }).catch((err) => {
-            console.warn("[Fast2SMS Warning] csc order status SMS:", err instanceof Error ? err.message : "SMS send failed");
           });
         }
         onPersistRuntime?.();
@@ -119159,12 +120734,34 @@ function registerCscRoutes(app, securityStore, cscStore, requireAuth, persistSec
           } else {
             collected = cscStore.collectOrderPayment(req.params.orderId, req.body ?? {}, actor);
           }
-          await commitRecordRevision({
+          await commitRecordRevisionsAtomic({
             req,
-            collection: "cscOrders",
-            docId: collected.order.orderId,
-            record: collected.order,
-            actorUserId: actor.userId
+            actorUserId: actor.userId,
+            entries: [
+              {
+                collection: "cscOrders",
+                docId: collected.order.orderId,
+                record: collected.order
+              }
+            ],
+            outboxBuilder: ({ committedRevs }) => {
+              if (!phase03Store || !collected.order?.mobile) return [];
+              const paidAmt = Number(req.body?.amount ?? collected.order.totalPaid ?? 0);
+              const payKey = collected.receipt?.receiptNumber || `${collected.order.orderId}:${committedRevs[0] || 1}`;
+              return [
+                {
+                  outboxId: `CSC_PAY:${payKey}:RECEIVED`,
+                  mobile: collected.order.mobile,
+                  purpose: "PAYMENT_RECEIVED",
+                  variables: [String(paidAmt), collected.order.orderId],
+                  fallbackText: `MUN COMPUTER: Payment of Rs.${paidAmt} received for CSC order ${collected.order.orderId}.`,
+                  sourceType: "CSC_ORDER_PAYMENT",
+                  sourceId: collected.order.orderId,
+                  revision: committedRevs[0] || 1,
+                  customerId: collected.order.customerId
+                }
+              ];
+            }
           });
           if (erpStore) {
             if (collected.order.paymentStatus === "Refunded") {
@@ -119196,18 +120793,6 @@ function registerCscRoutes(app, securityStore, cscStore, requireAuth, persistSec
       });
       if (duplicate) {
         return ok8(res, result, "Order payment already recorded (idempotent replay).", 200);
-      }
-      if (phase03Store && result.order?.mobile) {
-        const paidAmt = Number(req.body?.amount ?? result.order.totalPaid ?? 0);
-        void sendFast2SmsTemplateMessage({
-          mobile: result.order.mobile,
-          purpose: "PAYMENT_RECEIVED",
-          variables: [String(paidAmt), result.order.orderId],
-          fallbackText: `MUN COMPUTER: Payment of Rs.${paidAmt} received for CSC order ${result.order.orderId}.`,
-          runtimeConfig: phase03Store.getSmsGatewayConfig()
-        }).catch((err) => {
-          console.warn("[Fast2SMS Warning] csc payment SMS:", err instanceof Error ? err.message : "SMS send failed");
-        });
       }
       onPersistRuntime?.();
       return ok8(res, result, "Order payment updated.", 201);
@@ -132289,7 +133874,7 @@ data: ${serialized}
       if (typeof res.flushHeaders === "function") {
         res.flushHeaders();
       }
-      const clientId = import_node_crypto20.default.randomUUID();
+      const clientId = import_node_crypto21.default.randomUUID();
       sseClients.set(clientId, { res, userId: actor.userId, role: actor.role });
       res.write(
         `event: connected
@@ -132442,9 +134027,9 @@ data: ${JSON.stringify({ userId: actor.userId, role: actor.role, timestamp: (/* 
     if (!provided) {
       return apiError(res, "Missing CRON_SECRET credential.", 401);
     }
-    const expectedHash = import_node_crypto20.default.createHash("sha256").update(expectedSecret, "utf8").digest();
-    const providedHash = import_node_crypto20.default.createHash("sha256").update(provided, "utf8").digest();
-    if (!import_node_crypto20.default.timingSafeEqual(expectedHash, providedHash)) {
+    const expectedHash = import_node_crypto21.default.createHash("sha256").update(expectedSecret, "utf8").digest();
+    const providedHash = import_node_crypto21.default.createHash("sha256").update(provided, "utf8").digest();
+    if (!import_node_crypto21.default.timingSafeEqual(expectedHash, providedHash)) {
       return apiError(res, "Forbidden: Invalid CRON_SECRET.", 403);
     }
     try {
@@ -132453,6 +134038,9 @@ data: ${JSON.stringify({ userId: actor.userId, role: actor.role, timestamp: (/* 
       const rewardsExpiry = await runRewardExpiryJob(erpStore, { actorUserId: "SYSTEM_CRON" });
       const rewardsReconciliation = runRewardReconciliationJob(erpStore);
       const smsOutbox = await processSmsOutboxBatch(erpStore);
+      const transactionalSmsOutbox = await dispatchSmsOutboxBatch({
+        runtimeConfig: phase03Store.getSmsGatewayConfig()
+      });
       return apiSuccess(
         res,
         {
@@ -132460,12 +134048,46 @@ data: ${JSON.stringify({ userId: actor.userId, role: actor.role, timestamp: (/* 
           executedAt: (/* @__PURE__ */ new Date()).toISOString(),
           rewardsExpiry,
           rewardsReconciliation,
-          smsOutbox
+          smsOutbox,
+          transactionalSmsOutbox
         },
-        "Scheduled report, backup, and rewards tasks completed."
+        "Scheduled report, backup, rewards, and SMS outbox tasks completed."
       );
     } catch (err) {
       const safeMsg = err instanceof Error ? redactSensitiveErrorText(err.message) : "Scheduler execution failed.";
+      return apiError(res, safeMsg, 500);
+    }
+  });
+  app.post("/api/internal/sms-outbox/dispatch", async (req, res) => {
+    const expectedSecret = String(
+      process.env.SMS_OUTBOX_CRON_SECRET || process.env.CRON_SECRET || ""
+    ).trim();
+    if (!expectedSecret) {
+      return apiError(res, "SMS_OUTBOX_CRON_SECRET is not configured on the server.", 503);
+    }
+    const internalHeader = typeof req.headers["x-internal-cron-secret"] === "string" ? req.headers["x-internal-cron-secret"].trim() : "";
+    const cronHeader = typeof req.headers["x-cron-secret"] === "string" ? req.headers["x-cron-secret"].trim() : "";
+    const authHeader = typeof req.headers.authorization === "string" ? req.headers.authorization.trim() : "";
+    const bearerSecret = authHeader.toLowerCase().startsWith("bearer ") ? authHeader.slice(7).trim() : "";
+    const provided = internalHeader || cronHeader || bearerSecret;
+    if (!provided) {
+      return apiError(res, "Missing internal cron secret credential.", 401);
+    }
+    const expectedHash = import_node_crypto21.default.createHash("sha256").update(expectedSecret, "utf8").digest();
+    const providedHash = import_node_crypto21.default.createHash("sha256").update(provided, "utf8").digest();
+    if (!import_node_crypto21.default.timingSafeEqual(expectedHash, providedHash)) {
+      return apiError(res, "Forbidden: Invalid internal cron secret.", 403);
+    }
+    const rawBatchSize = Number(req.body?.batchSize ?? 20);
+    const batchSize = Number.isFinite(rawBatchSize) ? Math.max(1, Math.min(50, Math.trunc(rawBatchSize))) : 20;
+    try {
+      const result = await dispatchSmsOutboxBatch({
+        batchSize,
+        runtimeConfig: phase03Store.getSmsGatewayConfig()
+      });
+      return apiSuccess(res, result, "SMS outbox dispatch tick completed.");
+    } catch (err) {
+      const safeMsg = err instanceof Error ? redactSensitiveErrorText(err.message) : "SMS outbox dispatch failed.";
       return apiError(res, safeMsg, 500);
     }
   });
@@ -132818,15 +134440,19 @@ data: ${JSON.stringify({ userId: actor.userId, role: actor.role, timestamp: (/* 
         message: `Your ${newUser.role} account (${newUser.userId}) is active under ${resolvedDept}.`,
         severity: "INFO"
       });
-      void sendFast2SmsTemplateMessage({
-        mobile: newUser.mobile,
-        purpose: "ACCOUNT_REGISTRATION",
-        variables: [newUser.userId, newUser.fullName],
-        fallbackText: `MUN COMPUTER: Account registered successfully. User ID: ${newUser.userId}.`,
-        runtimeConfig: phase03Store.getSmsGatewayConfig()
-      }).catch((err) => {
-        console.warn("[Fast2SMS Warning] create user SMS:", err instanceof Error ? err.message : "SMS dispatch failed");
-      });
+      try {
+        await enqueueSmsOutboxRecord({
+          outboxId: `USER:${newUser.userId}:CREATED:1`,
+          mobile: newUser.mobile,
+          purpose: "ACCOUNT_REGISTRATION",
+          variables: [newUser.userId, newUser.fullName],
+          fallbackText: `MUN COMPUTER: Account registered successfully. User ID: ${newUser.userId}.`,
+          sourceType: "USER_ACCOUNT",
+          sourceId: newUser.userId
+        });
+      } catch (err) {
+        console.warn("[SMS Outbox Warning] create user SMS:", err instanceof Error ? err.message : "SMS enqueue failed");
+      }
       return apiSuccess(
         res,
         {
@@ -133207,15 +134833,20 @@ data: ${JSON.stringify({ userId: actor.userId, role: actor.role, timestamp: (/* 
           const remainingTtlMs = Math.max(1e3, currentSess.maxAllowedExpiresAt - Date.now());
           setSessionCookies(res, refreshedRawToken, refreshedCsrf, remainingTtlMs);
         }
-        void sendFast2SmsTemplateMessage({
-          mobile: target.mobile,
-          purpose: "PASSWORD_CHANGED",
-          variables: [target.userId],
-          fallbackText: `MUN COMPUTER: Your account password (${target.userId}) was changed successfully.`,
-          runtimeConfig: phase03Store.getSmsGatewayConfig()
-        }).catch((err) => {
-          console.warn("[Fast2SMS Warning] password change SMS:", err instanceof Error ? err.message : "SMS dispatch failed");
-        });
+        const pwdChangeOutboxKey = extractIdempotencyKey(req) || sha256(String(prevTarget.passwordHash || prevTarget.passwordChangedAt || "INIT")).slice(0, 16);
+        try {
+          await enqueueSmsOutboxRecord({
+            outboxId: `USER:${target.userId}:PASSWORD_CHANGED:${pwdChangeOutboxKey}`,
+            mobile: target.mobile,
+            purpose: "PASSWORD_CHANGED",
+            variables: [target.userId],
+            fallbackText: `MUN COMPUTER: Your account password (${target.userId}) was changed successfully.`,
+            sourceType: "AUTH_PASSWORD_CHANGED",
+            sourceId: target.userId
+          });
+        } catch (err) {
+          console.warn("[SMS Outbox Warning] password change SMS:", err instanceof Error ? err.message : "SMS enqueue failed");
+        }
         return apiSuccess(
           res,
           {
@@ -134003,15 +135634,19 @@ data: ${JSON.stringify({ userId: actor.userId, role: actor.role, timestamp: (/* 
         message: `Your account ${issuedUserId} has been approved and activated.`,
         severity: "INFO"
       });
-      void sendFast2SmsTemplateMessage({
-        mobile: newUser.mobile,
-        purpose: "ACCOUNT_REGISTRATION",
-        variables: [issuedUserId, newUser.fullName],
-        fallbackText: `MUN COMPUTER: Account approved & activated. User ID: ${issuedUserId}.`,
-        runtimeConfig: phase03Store.getSmsGatewayConfig()
-      }).catch((err) => {
-        console.warn("[Fast2SMS Warning] approve registration SMS:", err instanceof Error ? err.message : "SMS dispatch failed");
-      });
+      try {
+        await enqueueSmsOutboxRecord({
+          outboxId: `REG:${reqRecord.requestId}:APPROVED:1`,
+          mobile: newUser.mobile,
+          purpose: "ACCOUNT_REGISTRATION",
+          variables: [issuedUserId, newUser.fullName],
+          fallbackText: `MUN COMPUTER: Account approved & activated. User ID: ${issuedUserId}.`,
+          sourceType: "USER_ACCOUNT",
+          sourceId: issuedUserId
+        });
+      } catch (err) {
+        console.warn("[SMS Outbox Warning] approve registration SMS:", err instanceof Error ? err.message : "SMS enqueue failed");
+      }
       return apiSuccess(
         res,
         {

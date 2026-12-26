@@ -80,6 +80,7 @@ export interface LedgerPaymentLike {
   applicationNo?: string;
   customerId?: string;
   amount: number;
+  entryKind?: string;
   verificationStatus?: string;
   isVoided?: boolean;
   voidCorrectionId?: string | null;
@@ -194,6 +195,7 @@ export function computeApplicationPaymentState(params: {
 
   const appNo = String(application.applicationNo || '').trim();
   const appPayments = payments.filter((p) => {
+    if (String(p.entryKind || '').toUpperCase() === 'ADVANCE_CREDIT') return false;
     const pAppNo = String(p.applicationNo || '').trim();
     return appNo ? pAppNo === appNo : !pAppNo;
   });
@@ -605,3 +607,272 @@ export function auditLegacyPaymentLedgers(params: {
     diffs,
   };
 }
+
+export interface PvcOrderDueLike {
+  orderId?: string;
+  parentApplicationId?: string | null;
+  parentApplicationNo?: string | null;
+  deliveryStatus?: string | null;
+  totalAmount?: number | null;
+  grandTotal?: number | null;
+  totalPaid?: number | null;
+  balanceDue?: number | null;
+  remainingDue?: number | null;
+  payments?: Array<{
+    amount?: number | null;
+    paymentDate?: string | null;
+    createdAt?: string | null;
+    receiptNumber?: string | null;
+    isMirrored?: boolean | null;
+  }>;
+}
+
+export function isStandalonePvcOrder(order: {
+  parentApplicationId?: string | null;
+  parentApplicationNo?: string | null;
+  deliveryStatus?: string | null;
+}): boolean {
+  if (!order) return false;
+  if (String(order.deliveryStatus || '').trim().toLowerCase() === 'cancelled') return false;
+  const hasParentId = Boolean(String(order.parentApplicationId || '').trim());
+  const hasParentNo = Boolean(String(order.parentApplicationNo || '').trim());
+  return !hasParentId && !hasParentNo;
+}
+
+export function computePvcOrderDue(order: PvcOrderDueLike): number {
+  if (!order) return 0;
+  if (String(order.deliveryStatus || '').trim().toLowerCase() === 'cancelled') return 0;
+  const rawTotal = order.grandTotal ?? order.totalAmount;
+  const hasTotal = rawTotal !== undefined && rawTotal !== null && Number.isFinite(Number(rawTotal));
+  const hasPaid = order.totalPaid !== undefined && order.totalPaid !== null && Number.isFinite(Number(order.totalPaid));
+  if (hasTotal && hasPaid) {
+    return fromPaiseInt(Math.max(0, toPaiseInt(Number(rawTotal)) - toPaiseInt(Math.max(0, Number(order.totalPaid)))));
+  }
+  const fallbackDue = order.remainingDue ?? order.balanceDue ?? 0;
+  return fromPaiseInt(Math.max(0, toPaiseInt(Number(fallbackDue) || 0)));
+}
+
+export function getKolkataTodayIso(input?: Date | string | number): string {
+  const d =
+    input === undefined
+      ? new Date()
+      : input instanceof Date
+        ? input
+        : new Date(input);
+  const safe = Number.isNaN(d.getTime()) ? new Date() : d;
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(safe);
+}
+
+export function extractKolkataIsoDate(input?: string | Date | number | null): string {
+  if (input === undefined || input === null || input === '') return '';
+  if (typeof input === 'string') {
+    const trimmed = input.trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+    const parsed = new Date(trimmed);
+    if (Number.isNaN(parsed.getTime())) return '';
+    return getKolkataTodayIso(parsed);
+  }
+  return getKolkataTodayIso(input);
+}
+
+export interface UnifiedKpiSummary {
+  asOfDateKolkata: string;
+  todayCollection: number;
+  todayBreakdown: {
+    applicationPayments: number;
+    standalonePvcPayments: number;
+    adjustmentsAndRefunds: number;
+  };
+  totalCollection: number;
+  totalDue: number;
+  dueBreakdown: {
+    applicationDue: number;
+    standalonePvcDue: number;
+    excludedLinkedPvcCount: number;
+    excludedLinkedPvcDue: number;
+    applicationsWithDue: number;
+    standalonePvcWithDue: number;
+  };
+}
+
+/**
+ * Single shared source of truth for TODAY, DUE, and Reminders "Balance Due"
+ * across backend dashboard-summary, DashboardPage, and App sync.
+ *
+ * Rules:
+ * - TODAY is strictly evaluated in Asia/Kolkata timezone.
+ * - DUE = application due + standalone PVC due, NEVER counting app-linked PVC twice.
+ * - Unapplied ADVANCE_CREDIT receipts are excluded from application DUE (handled separately).
+ * - ADVANCE_APPLIED receipts reduce application DUE but are NOT double-counted in TODAY cash collected.
+ * - Discounts are subtracted strictly once (via computeApplicationPaymentState).
+ */
+export function computeUnifiedKpiSummary(params: {
+  applications: LedgerApplicationLike[];
+  payments: Array<
+    LedgerPaymentLike & {
+      recordedAt?: string | null;
+      paymentMethod?: string | null;
+    }
+  >;
+  refunds?: Array<LedgerRefundLike & { processedAt?: string | null; createdAt?: string | null }>;
+  corrections?: Array<PaymentCorrectionRecord & { approvedAt?: string | null }>;
+  pvcOrders?: PvcOrderDueLike[];
+  asOfDateKolkata?: string;
+}): UnifiedKpiSummary {
+  const {
+    applications = [],
+    payments = [],
+    refunds = [],
+    corrections = [],
+    pvcOrders = [],
+  } = params;
+  const asOfDateKolkata = params.asOfDateKolkata || getKolkataTodayIso();
+
+  const approvedCorrections = corrections.filter((c) => c.status === 'Approved');
+  const erpReceiptNos = new Set<string>();
+  for (const p of payments) {
+    if (p.receiptNo) erpReceiptNos.add(String(p.receiptNo));
+  }
+
+  let totalCollectionPaise = 0;
+  let todayAppPaymentsPaise = 0;
+  let todayAdjRefundPaise = 0;
+
+  for (const p of payments) {
+    if (p.verificationStatus !== 'Confirmed') continue;
+    if (isPaymentVoided(p, approvedCorrections)) continue;
+    // ADVANCE_APPLIED is an internal transfer from customer advance balance, not new cash collection.
+    if (String(p.entryKind || '').toUpperCase() === 'ADVANCE_APPLIED') continue;
+    const amtPaise = Math.max(0, toPaiseInt(Number(p.amount || 0)));
+    totalCollectionPaise += amtPaise;
+    if (extractKolkataIsoDate(p.recordedAt) === asOfDateKolkata) {
+      todayAppPaymentsPaise += amtPaise;
+    }
+  }
+
+  for (const c of approvedCorrections) {
+    const corrDate = extractKolkataIsoDate(c.approvedAt || c.createdAt);
+    const amtPaise = Math.max(0, toPaiseInt(Number(c.amount || 0)));
+    if (c.correctionType === 'ADJUSTMENT') {
+      const deltaPaise = c.adjustmentDirection === 'INCREASE' ? amtPaise : -amtPaise;
+      totalCollectionPaise += deltaPaise;
+      if (corrDate === asOfDateKolkata) todayAdjRefundPaise += deltaPaise;
+    } else if (c.correctionType === 'REFUND') {
+      totalCollectionPaise -= amtPaise;
+      if (corrDate === asOfDateKolkata) todayAdjRefundPaise -= amtPaise;
+    }
+  }
+
+  for (const r of refunds) {
+    if (r.status !== 'Processed') continue;
+    const amtPaise = Math.max(0, toPaiseInt(Number(r.refundAmount || 0)));
+    totalCollectionPaise -= amtPaise;
+    if (extractKolkataIsoDate(r.processedAt || r.createdAt) === asOfDateKolkata) {
+      todayAdjRefundPaise -= amtPaise;
+    }
+  }
+
+  let standalonePvcTodayPaise = 0;
+  let standalonePvcDuePaise = 0;
+  let standalonePvcWithDue = 0;
+  let excludedLinkedPvcCount = 0;
+  let excludedLinkedPvcDuePaise = 0;
+
+  for (const order of pvcOrders) {
+    const isCancelled = String(order.deliveryStatus || '').trim().toLowerCase() === 'cancelled';
+    if (isCancelled) continue;
+    const standalone = isStandalonePvcOrder(order);
+    const orderDuePaise = toPaiseInt(computePvcOrderDue(order));
+    if (!standalone) {
+      excludedLinkedPvcCount += 1;
+      excludedLinkedPvcDuePaise += orderDuePaise;
+      continue;
+    }
+    if (orderDuePaise > 0) {
+      standalonePvcWithDue += 1;
+      standalonePvcDuePaise += orderDuePaise;
+    }
+    for (const pay of order.payments ?? []) {
+      if (pay.isMirrored) continue;
+      if (pay.receiptNumber && erpReceiptNos.has(String(pay.receiptNumber))) continue;
+      const amtPaise = Math.max(0, toPaiseInt(Number(pay.amount || 0)));
+      if (amtPaise <= 0) continue;
+      totalCollectionPaise += amtPaise;
+      if (extractKolkataIsoDate(pay.paymentDate || pay.createdAt) === asOfDateKolkata) {
+        standalonePvcTodayPaise += amtPaise;
+      }
+    }
+  }
+
+  const paymentsByApp = new Map<string, LedgerPaymentLike[]>();
+  for (const p of payments) {
+    const key = String(p.applicationNo || '').trim();
+    if (!key) continue;
+    const list = paymentsByApp.get(key);
+    if (list) list.push(p);
+    else paymentsByApp.set(key, [p]);
+  }
+  const refundsByApp = new Map<string, LedgerRefundLike[]>();
+  for (const r of refunds) {
+    const key = String(r.applicationNo || '').trim();
+    if (!key) continue;
+    const list = refundsByApp.get(key);
+    if (list) list.push(r);
+    else refundsByApp.set(key, [r]);
+  }
+  const correctionsByApp = new Map<string, PaymentCorrectionRecord[]>();
+  for (const c of corrections) {
+    const key = String(c.applicationNo || '').trim();
+    if (!key) continue;
+    const list = correctionsByApp.get(key);
+    if (list) list.push(c);
+    else correctionsByApp.set(key, [c]);
+  }
+
+  let applicationDuePaise = 0;
+  let applicationsWithDue = 0;
+  for (const app of applications) {
+    const st = computeApplicationPaymentState({
+      application: app,
+      payments: paymentsByApp.get(app.applicationNo) ?? [],
+      refunds: refundsByApp.get(app.applicationNo) ?? [],
+      corrections: correctionsByApp.get(app.applicationNo) ?? [],
+    });
+    const duePaise = Math.max(0, toPaiseInt(st.balanceDue));
+    if (duePaise > 0) {
+      applicationsWithDue += 1;
+      applicationDuePaise += duePaise;
+    }
+  }
+
+  const todayCollectionPaise = Math.max(
+    0,
+    todayAppPaymentsPaise + standalonePvcTodayPaise + todayAdjRefundPaise
+  );
+
+  return {
+    asOfDateKolkata,
+    todayCollection: fromPaiseInt(todayCollectionPaise),
+    todayBreakdown: {
+      applicationPayments: fromPaiseInt(todayAppPaymentsPaise),
+      standalonePvcPayments: fromPaiseInt(standalonePvcTodayPaise),
+      adjustmentsAndRefunds: fromPaiseInt(todayAdjRefundPaise),
+    },
+    totalCollection: fromPaiseInt(Math.max(0, totalCollectionPaise)),
+    totalDue: fromPaiseInt(applicationDuePaise + standalonePvcDuePaise),
+    dueBreakdown: {
+      applicationDue: fromPaiseInt(applicationDuePaise),
+      standalonePvcDue: fromPaiseInt(standalonePvcDuePaise),
+      excludedLinkedPvcCount,
+      excludedLinkedPvcDue: fromPaiseInt(excludedLinkedPvcDuePaise),
+      applicationsWithDue,
+      standalonePvcWithDue,
+    },
+  };
+}
+

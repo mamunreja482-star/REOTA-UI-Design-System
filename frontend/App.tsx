@@ -15,7 +15,10 @@ import {
   TransactionRecord,
   UserProfile,
 } from './modules/types';
-import { computeApplicationPaymentState } from '../shared/paymentLedger';
+import {
+  computeUnifiedKpiSummary,
+  getKolkataTodayIso,
+} from '../shared/paymentLedger';
 import { NavSubItemConfig, SIDEBAR_NAV_ITEMS, SIDEBAR_SUBMENUS } from './modules/navigation';
 import {
   cacheUiPrefs,
@@ -1367,8 +1370,9 @@ export function MunComputerApp() {
                 customerPhone: a.customerSnapshot.mobile,
                 serviceName: a.serviceSnapshot.name,
                 category: a.serviceSnapshot.categoryName,
-                feeAmount: a.financialSummary.serviceCharge,
-                paidAmount: a.financialSummary.totalPaid,
+                feeAmount: a.financialSummary.netPayable ?? a.financialSummary.serviceCharge,
+                paidAmount: a.financialSummary.netCollected ?? a.financialSummary.totalPaid,
+                balanceDue: a.financialSummary.balanceDue,
                 assignedTo: a.assignedStaffId || 'Unassigned',
                 status:
                   a.status === 'Completed' || a.status === 'Approved'
@@ -1675,7 +1679,7 @@ export function MunComputerApp() {
         const sig = hashSyncFields(
           activeApps.length,
           (i) =>
-            `${activeApps[i].applicationNo}|${activeApps[i].updatedAt || activeApps[i].createdAt}|${activeApps[i].status}|${activeApps[i].assignedStaffId || ''}|${activeApps[i].financialSummary?.totalPaid ?? 0}|${activeApps[i].financialSummary?.serviceCharge ?? 0}`
+            `${activeApps[i].applicationNo}|${activeApps[i].updatedAt || activeApps[i].createdAt}|${activeApps[i].status}|${activeApps[i].assignedStaffId || ''}|${activeApps[i].financialSummary?.totalPaid ?? 0}|${activeApps[i].financialSummary?.netPayable ?? activeApps[i].financialSummary?.serviceCharge ?? 0}|${activeApps[i].financialSummary?.balanceDue ?? 0}`
         );
         if (lastSyncSignaturesRef.current.apps === sig) return;
         lastSyncSignaturesRef.current.apps = sig;
@@ -1690,8 +1694,9 @@ export function MunComputerApp() {
             customerPhone: a.customerSnapshot.mobile,
             serviceName: a.serviceSnapshot.name,
             category: a.serviceSnapshot.categoryName,
-            feeAmount: a.financialSummary.serviceCharge,
-            paidAmount: a.financialSummary.totalPaid,
+            feeAmount: a.financialSummary.netPayable ?? a.financialSummary.serviceCharge,
+            paidAmount: a.financialSummary.netCollected ?? a.financialSummary.totalPaid,
+            balanceDue: a.financialSummary.balanceDue,
             assignedTo: a.assignedStaffId || 'Unassigned',
             status:
               a.status === 'Completed' || a.status === 'Approved'
@@ -1875,23 +1880,34 @@ export function MunComputerApp() {
     ) {
       return;
     }
-    const todayPrefix = new Date().toISOString().slice(0, 10);
-    let totalCollection = 0;
-    let todayCollection = 0;
-    const paymentsByApp = new Map<string, typeof fsRawPayments>();
+    const asOfDateKolkata = getKolkataTodayIso();
+    const embeddedRefunds = fsRawApps.flatMap((a) => a.refunds ?? []);
+    const embeddedCorrections = fsRawApps.flatMap((a) => a.paymentCorrections ?? []);
+    const seenPayIds = new Set<string>();
+    const combinedPayments: typeof fsRawPayments = [];
     for (const p of fsRawPayments) {
-      if (p.applicationNo) {
-        const list = paymentsByApp.get(p.applicationNo);
-        if (list) list.push(p);
-        else paymentsByApp.set(p.applicationNo, [p]);
-      }
-      if (p.verificationStatus !== 'Confirmed' || p.isVoided) continue;
-      const amt = Number(p.amount || 0);
-      totalCollection += amt;
-      if (String(p.recordedAt || '').startsWith(todayPrefix)) {
-        todayCollection += amt;
+      const k = String(p.transactionId || p.receiptNo || p.id);
+      if (seenPayIds.has(k)) continue;
+      seenPayIds.add(k);
+      combinedPayments.push(p);
+    }
+    for (const a of fsRawApps) {
+      for (const p of a.payments ?? []) {
+        const k = String(p.transactionId || p.receiptNo || p.id);
+        if (seenPayIds.has(k)) continue;
+        seenPayIds.add(k);
+        combinedPayments.push(p);
       }
     }
+    const unifiedKpi = computeUnifiedKpiSummary({
+      applications: fsRawApps,
+      payments: combinedPayments,
+      refunds: embeddedRefunds,
+      corrections: embeddedCorrections,
+      asOfDateKolkata,
+    });
+    const totalCollection = unifiedKpi.totalCollection;
+    const todayCollection = unifiedKpi.todayCollection;
     let totalExpenses = 0;
     for (const e of fsRawExpenses) {
       if (e.status === 'Approved') {
@@ -1904,7 +1920,6 @@ export function MunComputerApp() {
     let completedApplications = 0;
     let rejectedOrCancelled = 0;
     let unassignedApplications = 0;
-    let totalOutstanding = 0;
     for (const a of fsRawApps) {
       breakdown[a.status] = (breakdown[a.status] || 0) + 1;
       if (a.status === 'Completed') {
@@ -1920,26 +1935,8 @@ export function MunComputerApp() {
       if (!a.assignedStaffId) {
         unassignedApplications += 1;
       }
-      const appPays = paymentsByApp.get(a.applicationNo) ?? a.payments ?? [];
-      const appRefs = a.refunds ?? [];
-      const appCorrs = a.paymentCorrections ?? [];
-      const hasEmbeddedFinancialSummary =
-        typeof a.financialSummary?.balanceDue === 'number' &&
-        appPays.length === (a.payments?.length ?? 0) &&
-        appCorrs.length === 0;
-      const computedDue = hasEmbeddedFinancialSummary
-        ? a.status === 'Cancelled' || a.status === 'Rejected'
-          ? 0
-          : Math.max(0, Number(a.financialSummary.balanceDue || 0))
-        : computeApplicationPaymentState({
-            application: a,
-            payments: appPays,
-            refunds: appRefs,
-            corrections: appCorrs,
-          }).balanceDue;
-      totalOutstanding += computedDue;
     }
-    totalOutstanding = Math.round((totalOutstanding + Number.EPSILON) * 100) / 100;
+    const totalOutstanding = unifiedKpi.totalDue;
     const recentApplications = fsRawApps.slice(0, 10);
     const recentPayments = fsRawPayments.slice(0, 10);
     setErpSummary((prev) => {
@@ -1949,10 +1946,18 @@ export function MunComputerApp() {
       const nextTotalApps = fsSyncLoadedRef.current.apps
         ? fsRawApps.length
         : Math.max(fsRawApps.length, prev?.kpis.totalApplications ?? 0);
+      const prevStandalonePvcDue = prev?.kpis.dueBreakdown?.standalonePvcDue ?? 0;
       const nextTotalOutstanding =
         fsSyncLoadedRef.current.apps && fsRawApps.length > 0
-          ? totalOutstanding
+          ? Math.round((totalOutstanding + prevStandalonePvcDue + Number.EPSILON) * 100) / 100
           : prev?.kpis.totalOutstanding ?? totalOutstanding;
+      const nextDueBreakdown = prev?.kpis.dueBreakdown
+        ? {
+            ...prev.kpis.dueBreakdown,
+            applicationDue: unifiedKpi.dueBreakdown.applicationDue,
+            applicationsWithDue: unifiedKpi.dueBreakdown.applicationsWithDue,
+          }
+        : unifiedKpi.dueBreakdown;
       const nextNetCash = totalCollection - totalExpenses;
       if (
         prev &&
@@ -1962,9 +1967,11 @@ export function MunComputerApp() {
         prev.kpis.pendingApplications === pendingApplications &&
         prev.kpis.completedApplications === completedApplications &&
         prev.kpis.rejectedOrCancelled === rejectedOrCancelled &&
+        prev.kpis.asOfDateKolkata === asOfDateKolkata &&
         prev.kpis.todayCollection === todayCollection &&
         prev.kpis.totalCollection === totalCollection &&
         prev.kpis.totalOutstanding === nextTotalOutstanding &&
+        prev.kpis.dueBreakdown?.applicationDue === nextDueBreakdown.applicationDue &&
         prev.kpis.totalExpenses === totalExpenses &&
         prev.kpis.netCashBalance === nextNetCash &&
         prev.recentApplications.length === recentApplications.length &&
@@ -1982,9 +1989,12 @@ export function MunComputerApp() {
           pendingApplications,
           completedApplications,
           rejectedOrCancelled,
+          asOfDateKolkata,
           todayCollection,
+          todayBreakdown: unifiedKpi.todayBreakdown,
           totalCollection,
           totalOutstanding: nextTotalOutstanding,
+          dueBreakdown: nextDueBreakdown,
           totalExpenses,
           netCashBalance: nextNetCash,
         },

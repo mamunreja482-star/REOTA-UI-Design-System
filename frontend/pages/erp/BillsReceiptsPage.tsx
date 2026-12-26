@@ -17,11 +17,13 @@ import { formatDateIST, formatIndianMobile } from '../../services/formatters';
 import { Button } from '../../components/Button';
 import { Pagination } from '../../components/Pagination';
 import { ApplicationProfileView } from './ApplicationProfileView';
+import { AdminReconciliationPanel } from '../../components/erp/AdminReconciliationPanel';
 import {
   BillFilterKind,
   BillOrReceiptRow,
   buildUnifiedBillAndReceiptRows,
 } from '../../../shared/billsDedupe';
+import { computeApplicationPaymentState } from '../../../shared/paymentLedger';
 
 interface BillsReceiptsPageProps {
   currentUser: UserProfile;
@@ -182,7 +184,15 @@ export const BillsReceiptsPage: React.FC<BillsReceiptsPageProps> = ({
     for (const a of mergedApplications) {
       appNoSet.add(a.applicationNo);
       if (a.status === 'Cancelled' || a.status === 'Rejected') continue;
-      const due = Math.max(0, Number(a.financialSummary?.balanceDue ?? 0));
+      const due =
+        typeof a.financialSummary?.balanceDue === 'number'
+          ? Math.max(0, a.financialSummary.balanceDue)
+          : computeApplicationPaymentState({
+              application: a,
+              payments: a.payments ?? [],
+              refunds: a.refunds ?? [],
+              corrections: a.paymentCorrections ?? [],
+            }).balanceDue;
       if (due > 0) {
         dueCount += 1;
         totalDueAmount += due;
@@ -240,6 +250,10 @@ export const BillsReceiptsPage: React.FC<BillsReceiptsPageProps> = ({
           </div>
         </div>
       </div>
+
+      {currentUser.role === 'ADMIN' && (
+        <AdminReconciliationPanel onShowToast={onShowToast} />
+      )}
 
       {/* Search & Filter Bar */}
       <div className="bg-white dark:bg-[#0B132B]/90 border border-slate-200 dark:border-slate-800 rounded-lg p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">

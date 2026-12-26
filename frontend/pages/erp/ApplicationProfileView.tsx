@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  AlertTriangle,
   Archive,
   CheckCircle2,
   CreditCard,
@@ -37,6 +38,11 @@ import {
 } from '../../../shared/paymentLedger';
 import { erpApi, readFileAsBase64 } from '../../services/erpApi';
 import { SecurityApiError } from '../../services/securityApi';
+import {
+  diffApplicationSnapshot,
+  isRevisionConflictError,
+  type RevisionDiffEntry,
+} from '../../utils/revisionConflict';
 import { cscApi, CscReceiptPayload } from '../../services/cscApi';
 import { CscReceiptPrintModal } from '../csc/CscReceiptPrintModal';
 import {
@@ -49,6 +55,7 @@ import {
 } from '../../services/erpFirestore';
 import { saveDeliveryRecordToFirestore } from '../../services/erpLedgerFirestore';
 import { saveRuntimeSnapshotNow } from '../../services/runtimeSync';
+import { API_SYNC_TOPICS, emitApiSyncTopic } from '../../services/realtimeApiSync';
 import {
   downloadCloudAttachment,
   uploadAttachmentToFirebaseStorage,
@@ -178,6 +185,12 @@ export const ApplicationProfileView: React.FC<ApplicationProfileViewProps> = ({
   const [deletingApp, setDeletingApp] = useState(false);
   const [archivingApp, setArchivingApp] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [conflictState, setConflictState] = useState<{
+    action: 'status' | 'payment';
+    message: string;
+    changes: RevisionDiffEntry[];
+    loadedAt: string;
+  } | null>(null);
   const [editingForm, setEditingForm] = useState(false);
   const [editFormValues, setEditFormValues] = useState<Record<string, unknown>>({});
   const [editFormErrors, setEditFormErrors] = useState<Record<string, string>>({});
@@ -225,6 +238,7 @@ export const ApplicationProfileView: React.FC<ApplicationProfileViewProps> = ({
     const isSameAppRefresh = loadedAppNoRef.current === applicationNo;
     if (!isSameAppRefresh) {
       setLoading(true);
+      setConflictState(null);
     }
     try {
       let loadedApp: ErpApplicationItem | null = null;
@@ -406,56 +420,28 @@ export const ApplicationProfileView: React.FC<ApplicationProfileViewProps> = ({
     const idempotencyKey = transitionKeyRef.current;
     setBusyAction('status');
     try {
-      let updatedFromExpress: ErpApplicationItem | null = null;
-      try {
-        const res = await erpApi.transitionStatus(
-          app.applicationNo,
-          {
-            nextStatus,
-            reason: effectiveReason,
-            remarks: effectiveReason,
-            ...(isDraftSubmit && canSetPromise && trimmedPromise
-              ? {
-                  promisedPaymentDate: trimmedPromise,
-                  syncNextFollowUp: draftSubmitSyncFollowUp,
-                  ...(effectiveFollowUpDate ? { nextFollowUpDate: effectiveFollowUpDate } : {}),
-                }
-              : {}),
-          },
-          { idempotencyKey }
-        );
-        updatedFromExpress = res.data;
-      } catch (err) {
-        const msg = err instanceof Error ? err.message.toLowerCase() : '';
-        if (!(msg.includes('not found') || msg.includes('404'))) throw err;
-        const nowIso = new Date().toISOString();
-        const nextSt = nextStatus as ErpApplicationStatus;
-        updatedFromExpress = {
-          ...app,
-          status: nextSt,
-          submissionDate: app.status === 'Draft' && nextSt === 'Submitted' ? app.submissionDate || nowIso : app.submissionDate,
-          actualCompletionDate: nextSt === 'Completed' || nextSt === 'Approved' ? app.actualCompletionDate || nowIso : app.actualCompletionDate,
-          ...(trimmedPromise ? { promisedPaymentDate: trimmedPromise } : {}),
-          ...(effectiveFollowUpDate ? { nextFollowUpDate: effectiveFollowUpDate } : {}),
-          statusHistory: [
-            {
-              id: Date.now(),
-              previousStatus: app.status,
-              newStatus: nextSt,
-              changedBy: currentUser.userId,
-              changedByRole: currentUser.role,
-              remarks: effectiveReason,
-              reason: effectiveReason,
-              changedAt: nowIso,
-            },
-            ...app.statusHistory,
-          ],
-          updatedAt: nowIso,
-        };
-      }
+      const res = await erpApi.transitionStatus(
+        app.applicationNo,
+        {
+          nextStatus,
+          expectedRev: app._rev,
+          reason: effectiveReason,
+          remarks: effectiveReason,
+          ...(isDraftSubmit && canSetPromise && trimmedPromise
+            ? {
+                promisedPaymentDate: trimmedPromise,
+                syncNextFollowUp: draftSubmitSyncFollowUp,
+                ...(effectiveFollowUpDate ? { nextFollowUpDate: effectiveFollowUpDate } : {}),
+              }
+            : {}),
+        },
+        { idempotencyKey, expectedRev: app._rev }
+      );
+      const updatedFromExpress = res.data;
       const saved = await saveApplicationToFirestore(updatedFromExpress);
       await saveRuntimeSnapshotNow().catch(() => false);
       transitionKeyRef.current = null;
+      setConflictState(null);
       setApp(saved);
       const nextFollowupOpts = ALLOWED_TRANSITIONS[saved.status] ?? [];
       setNextStatus(nextFollowupOpts[0] ?? '');
@@ -463,7 +449,26 @@ export const ApplicationProfileView: React.FC<ApplicationProfileViewProps> = ({
       onShowToast('success', 'Workflow Saved to Cloud', `${app.applicationNo} -> ${nextStatus}`);
       onUpdated();
     } catch (err) {
-      onShowToast('error', 'Transition Rejected', extractFriendlyErrorMessage(err));
+      if (isRevisionConflictError(err)) {
+        const beforeSnap = app;
+        transitionKeyRef.current = null;
+        const latest = await loadDetail().catch(() => null);
+        const changes = diffApplicationSnapshot(beforeSnap, latest);
+        setConflictState({
+          action: 'status',
+          message:
+            'This application was updated by another user or tab. The latest version has been loaded below — review the changes and re-confirm before applying.',
+          changes,
+          loadedAt: new Date().toISOString(),
+        });
+        onShowToast(
+          'error',
+          'Revision Conflict (409) — Reloaded',
+          'Another update changed this record. Review the changes and submit again.'
+        );
+      } else {
+        onShowToast('error', 'Transition Rejected', extractFriendlyErrorMessage(err));
+      }
     } finally {
       setBusyAction(null);
     }
@@ -1137,6 +1142,54 @@ export const ApplicationProfileView: React.FC<ApplicationProfileViewProps> = ({
           </div>
         </div>
 
+        {conflictState && (
+          <div
+            role="alert"
+            className="rounded border border-amber-400 bg-amber-50 dark:border-amber-600/60 dark:bg-amber-950/40 p-3 text-xs space-y-2 no-print"
+          >
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="flex items-start gap-2 text-amber-900 dark:text-amber-200">
+                <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                <div>
+                  <div className="font-semibold">
+                    {conflictState.action === 'payment'
+                      ? 'Payment Not Sent — Record Changed (409 Conflict)'
+                      : 'Status Not Changed — Record Changed (409 Conflict)'}
+                  </div>
+                  <p className="text-[11px] opacity-90 mt-0.5">{conflictState.message}</p>
+                </div>
+              </div>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => setConflictState(null)}
+              >
+                Acknowledge &amp; Re-confirm
+              </Button>
+            </div>
+            {conflictState.changes.length > 0 && (
+              <div className="rounded border border-amber-200 dark:border-amber-800/60 bg-white/80 dark:bg-[#070D1F]/70 divide-y divide-amber-100 dark:divide-amber-900/50">
+                {conflictState.changes.map((ch) => (
+                  <div
+                    key={ch.field}
+                    className="px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2 font-mono text-[11px]"
+                  >
+                    <span className="font-semibold text-neutral-700 dark:text-neutral-200">
+                      {ch.field}
+                    </span>
+                    <span className="text-neutral-600 dark:text-neutral-300">
+                      <span className="line-through opacity-70 mr-2">{ch.before}</span>
+                      <span className="font-semibold text-emerald-700 dark:text-emerald-300">
+                        {ch.after}
+                      </span>
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Sub-navigation Tabs */}
         <div className="flex flex-wrap gap-1.5 border-b border-slate-200 dark:border-slate-800 pb-2 text-xs no-print">
           {(
@@ -1275,7 +1328,13 @@ export const ApplicationProfileView: React.FC<ApplicationProfileViewProps> = ({
                       </label>
                     </div>
                   )}
-                <Button size="sm" variant="primary" loading={busyAction === 'status'} onClick={handleStatusTransition} disabled={!nextStatus || Boolean(busyAction)}>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  loading={busyAction === 'status'}
+                  onClick={handleStatusTransition}
+                  disabled={!nextStatus || Boolean(busyAction) || conflictState?.action === 'status'}
+                >
                   Apply Status Transition
                 </Button>
               </div>
@@ -2547,7 +2606,8 @@ export const ApplicationProfileView: React.FC<ApplicationProfileViewProps> = ({
                     acknowledgementFinancials.isCancelledOrRejected ||
                     acknowledgementFinancials.balanceDue <= 0 ||
                     !payAmountValidation.ok ||
-                    Boolean(busyAction)
+                    Boolean(busyAction) ||
+                    conflictState?.action === 'payment'
                   }
                   onClick={async () => {
                     if (!payAmountValidation.ok) {
@@ -2563,11 +2623,12 @@ export const ApplicationProfileView: React.FC<ApplicationProfileViewProps> = ({
                       const res = await erpApi.recordPayment(
                         {
                           applicationNo: app.applicationNo,
+                          expectedRev: app._rev,
                           amount: payAmountValidation.rupees,
                           paymentMethod: payMethod,
                           upiReference: payUpiRef,
                         },
-                        { idempotencyKey }
+                        { idempotencyKey, expectedRev: app._rev }
                       );
                       const paymentItem: ErpPaymentItem = res.data;
                       const updatedApp = await syncMutatedApp((prev) => {
@@ -2584,10 +2645,10 @@ export const ApplicationProfileView: React.FC<ApplicationProfileViewProps> = ({
                         const statusText = bal <= 0 ? 'Fully Paid' : 'Partially Paid';
                         return {
                           ...prev,
+                          _rev: typeof prev._rev === 'number' ? prev._rev + 1 : prev._rev,
                           payments: nextPayments,
                           financialSummary: {
                             ...prev.financialSummary,
-                            serviceCharge: targetNetPayable,
                             netPayable: targetNetPayable,
                             totalPaid: paid,
                             netCollected: net,
@@ -2599,12 +2660,39 @@ export const ApplicationProfileView: React.FC<ApplicationProfileViewProps> = ({
                         };
                       });
                       await savePaymentToFirestore(paymentItem, updatedApp);
+                      emitApiSyncTopic([
+                        API_SYNC_TOPICS.payments,
+                        API_SYNC_TOPICS.receipts,
+                        API_SYNC_TOPICS.invoices,
+                        API_SYNC_TOPICS.applications,
+                      ]);
                       paymentKeyRef.current = null;
+                      setConflictState(null);
                       setPayAmountInput(String(updatedApp.financialSummary?.balanceDue || 0));
                       onShowToast('success', 'Receipt Issued & Saved', paymentItem.receiptNo);
                       onUpdated();
                     } catch (err) {
-                      onShowToast('error', 'Payment Rejected', extractFriendlyErrorMessage(err));
+                      if (isRevisionConflictError(err)) {
+                        // NEVER auto-retry a payment on 409 — reload latest and require explicit re-confirm.
+                        const beforeSnap = app;
+                        paymentKeyRef.current = null;
+                        const latest = await loadDetail().catch(() => null);
+                        const changes = diffApplicationSnapshot(beforeSnap, latest);
+                        setConflictState({
+                          action: 'payment',
+                          message:
+                            'Payment was NOT retried automatically because another user or tab changed this record. The latest balance is loaded — review the changes and confirm again if you still want to collect.',
+                          changes,
+                          loadedAt: new Date().toISOString(),
+                        });
+                        onShowToast(
+                          'error',
+                          'Revision Conflict (409) — Payment Reloaded',
+                          'Latest balance loaded. Review changes and confirm again.'
+                        );
+                      } else {
+                        onShowToast('error', 'Payment Rejected', extractFriendlyErrorMessage(err));
+                      }
                     } finally {
                       setBusyAction(null);
                     }

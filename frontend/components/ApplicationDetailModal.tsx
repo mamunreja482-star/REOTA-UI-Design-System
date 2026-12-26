@@ -24,7 +24,10 @@ export const ApplicationDetailModal: React.FC<ApplicationDetailModalProps> = ({
 
   if (!application) return null;
 
-  const balanceDue = Math.max(0, application.feeAmount - application.paidAmount);
+  const balanceDue =
+    typeof application.balanceDue === 'number'
+      ? Math.max(0, application.balanceDue)
+      : Math.max(0, application.feeAmount - application.paidAmount);
 
   return (
     <Modal

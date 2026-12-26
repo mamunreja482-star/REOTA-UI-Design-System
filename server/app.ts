@@ -56,10 +56,8 @@ import {
   evaluateOriginAllowed,
 } from '../shared/originPolicy.js';
 import { registerAuthRoutes } from './authRoutes.js';
-import {
-  isFast2SmsConfigured,
-  sendFast2SmsTemplateMessage,
-} from './fast2smsService.js';
+import { isFast2SmsConfigured } from './fast2smsService.js';
+import { dispatchSmsOutboxBatch, enqueueSmsOutboxRecord } from './smsOutbox.js';
 import {
   assertAuthoritativeAuthPersistenceAsync,
   assertRequiredAdminFirestoreWrite,
@@ -2808,6 +2806,9 @@ export function createApp(
       const rewardsExpiry = await runRewardExpiryJob(erpStore, { actorUserId: 'SYSTEM_CRON' });
       const rewardsReconciliation = runRewardReconciliationJob(erpStore);
       const smsOutbox = await processSmsOutboxBatch(erpStore);
+      const transactionalSmsOutbox = await dispatchSmsOutboxBatch({
+        runtimeConfig: phase03Store.getSmsGatewayConfig(),
+      });
       return apiSuccess(
         res,
         {
@@ -2816,11 +2817,59 @@ export function createApp(
           rewardsExpiry,
           rewardsReconciliation,
           smsOutbox,
+          transactionalSmsOutbox,
         },
-        'Scheduled report, backup, and rewards tasks completed.'
+        'Scheduled report, backup, rewards, and SMS outbox tasks completed.'
       );
     } catch (err) {
       const safeMsg = err instanceof Error ? redactSensitiveErrorText(err.message) : 'Scheduler execution failed.';
+      return apiError(res, safeMsg, 500);
+    }
+  });
+
+  // Protected internal endpoint invoked by Cloudflare Worker Cron Trigger.
+  // The Worker never accesses Firestore or Fast2SMS directly.
+  app.post('/api/internal/sms-outbox/dispatch', async (req, res) => {
+    const expectedSecret = String(
+      process.env.SMS_OUTBOX_CRON_SECRET || process.env.CRON_SECRET || ''
+    ).trim();
+    if (!expectedSecret) {
+      return apiError(res, 'SMS_OUTBOX_CRON_SECRET is not configured on the server.', 503);
+    }
+    const internalHeader =
+      typeof req.headers['x-internal-cron-secret'] === 'string'
+        ? req.headers['x-internal-cron-secret'].trim()
+        : '';
+    const cronHeader =
+      typeof req.headers['x-cron-secret'] === 'string' ? req.headers['x-cron-secret'].trim() : '';
+    const authHeader =
+      typeof req.headers.authorization === 'string' ? req.headers.authorization.trim() : '';
+    const bearerSecret = authHeader.toLowerCase().startsWith('bearer ')
+      ? authHeader.slice(7).trim()
+      : '';
+    const provided = internalHeader || cronHeader || bearerSecret;
+    if (!provided) {
+      return apiError(res, 'Missing internal cron secret credential.', 401);
+    }
+    const expectedHash = crypto.createHash('sha256').update(expectedSecret, 'utf8').digest();
+    const providedHash = crypto.createHash('sha256').update(provided, 'utf8').digest();
+    if (!crypto.timingSafeEqual(expectedHash, providedHash)) {
+      return apiError(res, 'Forbidden: Invalid internal cron secret.', 403);
+    }
+
+    const rawBatchSize = Number(req.body?.batchSize ?? 20);
+    const batchSize = Number.isFinite(rawBatchSize)
+      ? Math.max(1, Math.min(50, Math.trunc(rawBatchSize)))
+      : 20;
+    try {
+      const result = await dispatchSmsOutboxBatch({
+        batchSize,
+        runtimeConfig: phase03Store.getSmsGatewayConfig(),
+      });
+      return apiSuccess(res, result, 'SMS outbox dispatch tick completed.');
+    } catch (err) {
+      const safeMsg =
+        err instanceof Error ? redactSensitiveErrorText(err.message) : 'SMS outbox dispatch failed.';
       return apiError(res, safeMsg, 500);
     }
   });
@@ -3210,15 +3259,19 @@ export function createApp(
         message: `Your ${newUser.role} account (${newUser.userId}) is active under ${resolvedDept}.`,
         severity: 'INFO',
       });
-      void sendFast2SmsTemplateMessage({
-        mobile: newUser.mobile,
-        purpose: 'ACCOUNT_REGISTRATION',
-        variables: [newUser.userId, newUser.fullName],
-        fallbackText: `MUN COMPUTER: Account registered successfully. User ID: ${newUser.userId}.`,
-        runtimeConfig: phase03Store.getSmsGatewayConfig(),
-      }).catch((err) => {
-        console.warn('[Fast2SMS Warning] create user SMS:', err instanceof Error ? err.message : 'SMS dispatch failed');
-      });
+      try {
+        await enqueueSmsOutboxRecord({
+          outboxId: `USER:${newUser.userId}:CREATED:1`,
+          mobile: newUser.mobile,
+          purpose: 'ACCOUNT_REGISTRATION',
+          variables: [newUser.userId, newUser.fullName],
+          fallbackText: `MUN COMPUTER: Account registered successfully. User ID: ${newUser.userId}.`,
+          sourceType: 'USER_ACCOUNT',
+          sourceId: newUser.userId,
+        });
+      } catch (err) {
+        console.warn('[SMS Outbox Warning] create user SMS:', err instanceof Error ? err.message : 'SMS enqueue failed');
+      }
 
       return apiSuccess(
         res,
@@ -3648,15 +3701,22 @@ export function createApp(
       const remainingTtlMs = Math.max(1000, currentSess.maxAllowedExpiresAt - Date.now());
       setSessionCookies(res, refreshedRawToken, refreshedCsrf, remainingTtlMs);
     }
-    void sendFast2SmsTemplateMessage({
-      mobile: target.mobile,
-      purpose: 'PASSWORD_CHANGED',
-      variables: [target.userId],
-      fallbackText: `MUN COMPUTER: Your account password (${target.userId}) was changed successfully.`,
-      runtimeConfig: phase03Store.getSmsGatewayConfig(),
-    }).catch((err) => {
-      console.warn('[Fast2SMS Warning] password change SMS:', err instanceof Error ? err.message : 'SMS dispatch failed');
-    });
+    const pwdChangeOutboxKey =
+      extractIdempotencyKey(req) ||
+      sha256(String(prevTarget.passwordHash || prevTarget.passwordChangedAt || 'INIT')).slice(0, 16);
+    try {
+      await enqueueSmsOutboxRecord({
+        outboxId: `USER:${target.userId}:PASSWORD_CHANGED:${pwdChangeOutboxKey}`,
+        mobile: target.mobile,
+        purpose: 'PASSWORD_CHANGED',
+        variables: [target.userId],
+        fallbackText: `MUN COMPUTER: Your account password (${target.userId}) was changed successfully.`,
+        sourceType: 'AUTH_PASSWORD_CHANGED',
+        sourceId: target.userId,
+      });
+    } catch (err) {
+      console.warn('[SMS Outbox Warning] password change SMS:', err instanceof Error ? err.message : 'SMS enqueue failed');
+    }
 
       return apiSuccess(
         res,
@@ -4517,15 +4577,19 @@ export function createApp(
         message: `Your account ${issuedUserId} has been approved and activated.`,
         severity: 'INFO',
       });
-      void sendFast2SmsTemplateMessage({
-        mobile: newUser.mobile,
-        purpose: 'ACCOUNT_REGISTRATION',
-        variables: [issuedUserId, newUser.fullName],
-        fallbackText: `MUN COMPUTER: Account approved & activated. User ID: ${issuedUserId}.`,
-        runtimeConfig: phase03Store.getSmsGatewayConfig(),
-      }).catch((err) => {
-        console.warn('[Fast2SMS Warning] approve registration SMS:', err instanceof Error ? err.message : 'SMS dispatch failed');
-      });
+      try {
+        await enqueueSmsOutboxRecord({
+          outboxId: `REG:${reqRecord.requestId}:APPROVED:1`,
+          mobile: newUser.mobile,
+          purpose: 'ACCOUNT_REGISTRATION',
+          variables: [issuedUserId, newUser.fullName],
+          fallbackText: `MUN COMPUTER: Account approved & activated. User ID: ${issuedUserId}.`,
+          sourceType: 'USER_ACCOUNT',
+          sourceId: issuedUserId,
+        });
+      } catch (err) {
+        console.warn('[SMS Outbox Warning] approve registration SMS:', err instanceof Error ? err.message : 'SMS enqueue failed');
+      }
 
       return apiSuccess(
         res,

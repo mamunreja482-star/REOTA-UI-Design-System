@@ -24,10 +24,15 @@ import {
 import { QuickCreateMode } from '../components/QuickCreateModal';
 import { CscAdminDashboardKpis } from '../../shared/cscTypes';
 import { cscApi } from '../services/cscApi';
+import { erpApi } from '../services/erpApi';
 import { SecurityApiError } from '../services/securityApi';
 import { extractFriendlyErrorMessage } from '../services/firebase';
-import { formatINR, getTodayIsoIST } from '../services/formatters';
+import { formatINR } from '../services/formatters';
 import { API_SYNC_TOPICS } from '../services/realtimeApiSync';
+import {
+  computeUnifiedKpiSummary,
+  getKolkataTodayIso,
+} from '../../shared/paymentLedger';
 import {
   RevenueBucketPoint,
   RevenueCashUpiChart,
@@ -172,10 +177,12 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   onShowToast,
 }) => {
   const [cscKpis, setCscKpis] = useState<CscAdminDashboardKpis | null>(null);
+  const [liveErpSummary, setLiveErpSummary] = useState<ErpDashboardSummary | null>(null);
   const [recentAppsLimit, setRecentAppsLimit] = useState<number>(10);
   const [recentTxnsLimit, setRecentTxnsLimit] = useState<number>(10);
 
   const role = currentUser?.role ?? 'ADMIN';
+  const activeErpSummary = liveErpSummary ?? erpSummary;
 
   const loadCscKpis = useCallback(
     async (opts?: { notifyOnError?: boolean }) => {
@@ -199,13 +206,33 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     [role, onShowToast]
   );
 
+  const loadErpSummary = useCallback(async () => {
+    if (role === 'CUSTOMER' || role === 'EMPLOYEE') return;
+    try {
+      const res = await erpApi.getDashboardSummary();
+      if (res?.data) {
+        setLiveErpSummary(res.data);
+      }
+    } catch (err) {
+      if (err instanceof SecurityApiError && (err.status === 401 || err.status === 403)) {
+        return;
+      }
+    }
+  }, [role]);
+
   useEffect(() => {
     void loadCscKpis({ notifyOnError: false });
-  }, [loadCscKpis]);
+    void loadErpSummary();
+  }, [loadCscKpis, loadErpSummary]);
 
   useEffect(() => {
     if (typeof window === 'undefined' || role === 'CUSTOMER') return;
     const topics = [
+      API_SYNC_TOPICS.payments,
+      API_SYNC_TOPICS.receipts,
+      API_SYNC_TOPICS.invoices,
+      API_SYNC_TOPICS.refunds,
+      API_SYNC_TOPICS.applications,
       API_SYNC_TOPICS.services,
       API_SYNC_TOPICS.csc,
       API_SYNC_TOPICS.serviceRates,
@@ -217,6 +244,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       if (syncTimer) clearTimeout(syncTimer);
       syncTimer = setTimeout(() => {
         void loadCscKpis({ notifyOnError: false });
+        void loadErpSummary();
       }, 150);
     };
     for (const evt of topics) window.addEventListener(evt, handleSync);
@@ -224,7 +252,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       if (syncTimer) clearTimeout(syncTimer);
       for (const evt of topics) window.removeEventListener(evt, handleSync);
     };
-  }, [role, loadCscKpis]);
+  }, [role, loadCscKpis, loadErpSummary]);
 
   // Unified applications list (deduplicated)
   const allApplications = useMemo<ApplicationRecord[]>(() => {
@@ -232,8 +260,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     for (const app of applications) {
       if (app.applicationNo) byNo.set(app.applicationNo, app);
     }
-    if (erpSummary?.recentApplications) {
-      for (const a of erpSummary.recentApplications) {
+    if (activeErpSummary?.recentApplications) {
+      for (const a of activeErpSummary.recentApplications) {
         const mapped: ApplicationRecord = {
           id: a.id,
           applicationNo: a.applicationNo,
@@ -243,8 +271,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           customerPhone: a.customerSnapshot.mobile,
           serviceName: a.serviceSnapshot.name,
           category: a.serviceSnapshot.categoryName,
-          feeAmount: a.financialSummary.serviceCharge,
-          paidAmount: a.financialSummary.totalPaid,
+          feeAmount: a.financialSummary.netPayable ?? a.financialSummary.serviceCharge,
+          paidAmount: a.financialSummary.netCollected ?? a.financialSummary.totalPaid,
+          balanceDue: a.financialSummary.balanceDue,
           assignedTo: a.assignedStaffId || 'Unassigned',
           status:
             a.status === 'Completed' || a.status === 'Approved'
@@ -268,14 +297,14 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       const ty = Date.parse(y.submittedAt || '') || 0;
       return ty - tx;
     });
-  }, [erpSummary, applications]);
+  }, [activeErpSummary, applications]);
 
   // Unified transactions list (deduplicated, sorted newest first)
   const allTransactions = useMemo<UnifiedTxnRow[]>(() => {
     const byKey = new Map<string, UnifiedTxnRow>();
 
-    if (erpSummary?.recentPayments) {
-      for (const p of erpSummary.recentPayments) {
+    if (activeErpSummary?.recentPayments) {
+      for (const p of activeErpSummary.recentPayments) {
         if (p.isVoided) continue;
         const key = String(p.receiptNo || p.transactionId || p.id);
         byKey.set(key, {
@@ -315,10 +344,10 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       const tb = Date.parse(b.recordedAt || '') || 0;
       return tb - ta;
     });
-  }, [erpSummary?.recentPayments, transactions]);
+  }, [activeErpSummary?.recentPayments, transactions]);
 
-  // Daily Cash vs UPI buckets
-  const todayIso = getTodayIsoIST(0);
+  // Daily Cash vs UPI buckets (strictly Asia/Kolkata)
+  const todayIso = activeErpSummary?.kpis?.asOfDateKolkata || getKolkataTodayIso();
 
   const dailyChannelMap = useMemo(() => {
     const map = new Map<string, { cash: number; upi: number; cashCount: number; upiCount: number }>();
@@ -391,29 +420,58 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     });
   }, [todayIso, dailyChannelMap]);
 
-  // Top 4 KPI summary values
-  const todayBucket = dailyChannelMap.get(todayIso) || { cash: 0, upi: 0 };
-  const todayCollection = erpSummary
-    ? Math.max(erpSummary.kpis.todayCollection || 0, todayBucket.cash + todayBucket.upi)
-    : todayBucket.cash + todayBucket.upi;
+  // Top 4 KPI summary values (single shared formula: Asia/Kolkata TODAY + App & Standalone PVC DUE)
+  const fallbackKpiSummary = useMemo(
+    () =>
+      computeUnifiedKpiSummary({
+        applications: activeErpSummary?.recentApplications ?? [],
+        payments: activeErpSummary?.recentPayments ?? [],
+        asOfDateKolkata: todayIso,
+      }),
+    [activeErpSummary?.recentApplications, activeErpSummary?.recentPayments, todayIso]
+  );
+
+  const todayCollection =
+    typeof activeErpSummary?.kpis?.todayCollection === 'number'
+      ? Math.max(0, activeErpSummary.kpis.todayCollection)
+      : fallbackKpiSummary.todayCollection;
 
   const dueAmount = useMemo(() => {
-    if (typeof erpSummary?.kpis?.totalOutstanding === 'number') {
-      return Math.max(0, erpSummary.kpis.totalOutstanding);
+    if (typeof activeErpSummary?.kpis?.totalOutstanding === 'number') {
+      return Math.max(0, activeErpSummary.kpis.totalOutstanding);
     }
-    return allApplications.reduce((sum, app) => sum + Math.max(0, app.feeAmount - app.paidAmount), 0);
-  }, [erpSummary, allApplications]);
+    if (activeErpSummary?.recentApplications?.length) {
+      return fallbackKpiSummary.totalDue;
+    }
+    return allApplications.reduce(
+      (sum, app) =>
+        sum +
+        (typeof app.balanceDue === 'number'
+          ? Math.max(0, app.balanceDue)
+          : Math.max(0, app.feeAmount - app.paidAmount)),
+      0
+    );
+  }, [activeErpSummary, fallbackKpiSummary.totalDue, allApplications]);
 
-  const activeApplications = erpSummary
-    ? erpSummary.kpis.activeApplications
+  const dueBreakdown = activeErpSummary?.kpis?.dueBreakdown ?? null;
+  const dueBreakdownLabel = dueBreakdown
+    ? `Apps ${formatINR(dueBreakdown.applicationDue)} · PVC ${formatINR(dueBreakdown.standalonePvcDue)}${
+        dueBreakdown.excludedLinkedPvcCount > 0
+          ? ` (${dueBreakdown.excludedLinkedPvcCount} linked excl.)`
+          : ''
+      }`
+    : null;
+
+  const activeApplications = activeErpSummary
+    ? activeErpSummary.kpis.activeApplications
     : allApplications.filter((a) => a.status === 'Processing' || a.status === 'Pending').length;
 
-  const totalApplications = erpSummary
-    ? Math.max(erpSummary.kpis.totalApplications || 0, allApplications.length)
+  const totalApplications = activeErpSummary
+    ? Math.max(activeErpSummary.kpis.totalApplications || 0, allApplications.length)
     : allApplications.length;
 
   const pvcPendingCount = cscKpis?.pvcPendingOrders ?? 0;
-  const pendingDocsCount = erpSummary?.reminders?.missingOrPendingDocs ?? 0;
+  const pendingDocsCount = activeErpSummary?.reminders?.missingOrPendingDocs ?? 0;
 
   const openDueScope = () => {
     if (onOpenApplicationScope) {
@@ -472,6 +530,11 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           <div className="mt-1.5 text-xl sm:text-[26px] font-extrabold font-mono tabular-nums text-amber-600 dark:text-amber-400 leading-tight truncate">
             {formatINR(dueAmount)}
           </div>
+          {dueBreakdownLabel && (
+            <div className="mt-1 text-[10.5px] font-medium text-slate-500 dark:text-slate-400 truncate" title={dueBreakdownLabel}>
+              {dueBreakdownLabel}
+            </div>
+          )}
         </button>
 
         <button
@@ -537,8 +600,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                   <div className="text-[13px] font-bold text-slate-900 dark:text-white truncate">
                     Balance Due
                   </div>
-                  <div className="text-[11.5px] text-slate-500 dark:text-slate-400 truncate">
-                    Open pending payment queue
+                  <div className="text-[11.5px] text-slate-500 dark:text-slate-400 truncate" title={dueBreakdownLabel || 'Open pending payment queue'}>
+                    {dueBreakdownLabel || 'Open pending payment queue'}
                   </div>
                 </div>
               </div>

@@ -35,10 +35,15 @@ import { fromPaise, toPaise } from '../shared/billingDiscount.js';
 import { sanitizeText } from './crypto.js';
 import type { ErpStore } from './erpStore.js';
 import type { ErpApplication, ErpPaymentRecord } from './erpTypes.js';
-import { isFast2SmsConfigured, sendFast2SmsTemplateMessage } from './fast2smsService.js';
+import { isFast2SmsConfigured } from './fast2smsService.js';
+import { enqueueSmsOutboxRecord } from './smsOutbox.js';
 import { FirestorePersistenceError } from './firebaseAdminDb.js';
 import {
+  buildApplicationPaymentPatchFromLive,
+  buildApplicationPaymentReconcilePatch,
+  buildApplicationRecoveryMetaPatch,
   commitRecordRevisionsAtomic,
+  evaluateLiveApplicationPaymentCheck,
   isErpAuxSectionQuarantined,
 } from './firestoreRepo.js';
 import { stripUndefinedForFirestore } from './referenceFirestoreAdapter.js';
@@ -457,15 +462,19 @@ export function registerPaymentRecoveryRoutes(
         } else if (!isFast2SmsConfigured()) {
           deliveryStatus = 'Not Configured';
         } else {
-          const smsRes = await sendFast2SmsTemplateMessage({
+          const queued = await enqueueSmsOutboxRecord({
+            outboxId: `RECOVERY:${eventKey}`,
             mobile: params.row.mobileNumber,
             purpose: 'PAYMENT_RECEIVED',
             variables: [params.row.customerName, params.row.applicationNo, params.row.remainingDue],
             fallbackText: params.message,
-          }).catch(() => ({ sent: false }));
-          if (smsRes && smsRes.sent) {
+            sourceType: 'PAYMENT_RECOVERY',
+            sourceId: params.row.applicationNo,
+            customerId: params.row.customerId,
+          }).catch(() => null);
+          if (queued) {
             channel = 'SMS';
-            deliveryStatus = 'Delivered';
+            deliveryStatus = 'Pending Provider';
           } else {
             deliveryStatus = 'Failed';
           }
@@ -909,13 +918,9 @@ export function registerPaymentRecoveryRoutes(
                 const rcCreated = await erp.phase03Store.docSequence.createRecordWithTransaction(
                   'RC',
                   { transactionId: revId, correctionId, applicationNo: appNo, entryKind: 'REVERSAL' },
-                  (tx, payload) => {
-                    const candidate = buildRevPay(payload.referenceNo);
-                    const txWriter = tx as { set?: (ref: unknown, data: Record<string, unknown>) => void } | null;
-                    if (refDb && txWriter && typeof txWriter.set === 'function') {
-                      txWriter.set(refDb.collection('payments').doc(revId), stripUndefinedForFirestore(candidate) as unknown as Record<string, unknown>);
-                    }
-                    return candidate;
+                  (_tx, payload) => {
+                    // Do NOT write payments/{revId} before commitRecordRevisionsAtomic; commit atomically below.
+                    return buildRevPay(payload.referenceNo);
                   },
                   {
                     idempotencyKey: idempotencyKey ? `${idempotencyKey}:rc:rev:${orig.transactionId}` : undefined,
@@ -1000,13 +1005,9 @@ export function registerPaymentRecoveryRoutes(
               const rcCreated = await erp.phase03Store.docSequence.createRecordWithTransaction(
                 'RC',
                 { transactionId: revId, correctionId, applicationNo: appNo, entryKind: 'REVERSAL' },
-                (tx, payload) => {
-                  const candidate = buildAdjPay(payload.referenceNo);
-                  const txWriter = tx as { set?: (ref: unknown, data: Record<string, unknown>) => void } | null;
-                  if (refDb && txWriter && typeof txWriter.set === 'function') {
-                    txWriter.set(refDb.collection('payments').doc(revId), stripUndefinedForFirestore(candidate) as unknown as Record<string, unknown>);
-                  }
-                  return candidate;
+                (_tx, payload) => {
+                  // Do NOT write payments/{revId} before commitRecordRevisionsAtomic; commit atomically below.
+                  return buildAdjPay(payload.referenceNo);
                 },
                 {
                   idempotencyKey: idempotencyKey ? `${idempotencyKey}:rc:rev` : undefined,
@@ -1068,13 +1069,9 @@ export function registerPaymentRecoveryRoutes(
             const rcCreated = await erp.phase03Store.docSequence.createRecordWithTransaction(
               'RC',
               { transactionId: payId, correctionId, applicationNo: appNo, entryKind: 'PAYMENT' },
-              (tx, payload) => {
-                const candidate = buildCorPay(payload.referenceNo);
-                const txWriter = tx as { set?: (ref: unknown, data: Record<string, unknown>) => void } | null;
-                if (refDb && txWriter && typeof txWriter.set === 'function') {
-                  txWriter.set(refDb.collection('payments').doc(payId), stripUndefinedForFirestore(candidate) as unknown as Record<string, unknown>);
-                }
-                return candidate;
+              (_tx, payload) => {
+                // Do NOT write payments/{payId} before commitRecordRevisionsAtomic; commit atomically below.
+                return buildCorPay(payload.referenceNo);
               },
               {
                 idempotencyKey: idempotencyKey ? `${idempotencyKey}:rc:pay` : undefined,
@@ -1256,14 +1253,55 @@ export function registerPaymentRecoveryRoutes(
           collection: 'applications',
           docId: application.applicationNo,
           record: application as unknown as Record<string, unknown>,
-          requireExpectedIfExisting: false,
+          buildWritePayload: ({ now: txNow }) => {
+            const moneyPatch = buildApplicationPaymentReconcilePatch({
+              netPayable: newState.netPayable,
+              paidAmount: newState.cumulativePaid,
+              balanceDue: newState.remainingDue,
+              paymentStatus: newState.paymentStatus,
+              clearPromisesWhenPaid: !createdPromise,
+              now: txNow,
+            });
+            if (createdPromise) {
+              moneyPatch.promisedPaymentDate = promisedDate;
+              moneyPatch.nextFollowUpDate = nextFollowUpDate || promisedDate;
+            }
+            return moneyPatch;
+          },
         });
         for (const p of touchedPayments) {
+          const isExistingReversalMutation = Boolean(p.isReversed);
           masterEntries.push({
             collection: 'payments',
             docId: p.transactionId,
             record: p as unknown as Record<string, unknown>,
-            requireExpectedIfExisting: false,
+            requireExpectedIfExisting: isExistingReversalMutation ? true : false,
+            ...(isExistingReversalMutation
+              ? {
+                  buildWritePayload: ({ liveData, exists, now: txNow }: {
+                    liveData: Record<string, unknown> | undefined;
+                    exists: boolean;
+                    nextRev: number;
+                    now: string;
+                  }) => {
+                    if (!exists || !liveData) {
+                      return { ...(p as unknown as Record<string, unknown>), updatedAt: txNow };
+                    }
+                    return {
+                      isReversed: p.isReversed,
+                      reversedAt: p.reversedAt,
+                      reversedBy: p.reversedBy,
+                      reversalReason: p.reversalReason,
+                      verificationStatus: p.verificationStatus,
+                      linkedTransactionId: p.linkedTransactionId,
+                      editedAt: p.editedAt,
+                      editedBy: p.editedBy,
+                      editHistory: p.editHistory,
+                      updatedAt: txNow,
+                    };
+                  },
+                }
+              : {}),
           });
         }
         masterEntries.push({
@@ -1469,13 +1507,9 @@ export function registerPaymentRecoveryRoutes(
           const rcCreated = await erp.phase03Store.docSequence.createRecordWithTransaction(
             'RC',
             { transactionId: txnId, applicationNo: appNo, amount },
-            (tx, payload) => {
-              const candidate = buildRecoveryPayment(payload.referenceNo);
-              const txWriter = tx as { set?: (ref: unknown, data: Record<string, unknown>) => void } | null;
-              if (refDb && txWriter && typeof txWriter.set === 'function') {
-                txWriter.set(refDb.collection('payments').doc(txnId), stripUndefinedForFirestore(candidate) as unknown as Record<string, unknown>);
-              }
-              return candidate;
+            (_tx, payload) => {
+              // Do NOT write payments/{txnId} before commitRecordRevisionsAtomic; commit atomically below.
+              return buildRecoveryPayment(payload.referenceNo);
             },
             {
               idempotencyKey: idempotencyKey ? `${idempotencyKey}:rc` : undefined,
@@ -1561,12 +1595,37 @@ export function registerPaymentRecoveryRoutes(
             collection: 'applications',
             docId: application.applicationNo,
             record: application as unknown as Record<string, unknown>,
-            requireExpectedIfExisting: false,
+            preWriteCheck: (liveData) =>
+              evaluateLiveApplicationPaymentCheck({
+                liveData,
+                amount: payment.amount,
+                applicationNo: application.applicationNo,
+                fallback: {
+                  netPayable: prevState.netPayable,
+                  paidAmount: prevState.cumulativePaid,
+                  balanceDue: prevState.remainingDue,
+                },
+              }),
+            buildWritePayload: ({ liveData, now: txNow }) =>
+              buildApplicationPaymentPatchFromLive({
+                liveData,
+                paymentAmount: payment.amount,
+                verificationStatus: payment.verificationStatus,
+                fallback: {
+                  netPayable: prevState.netPayable,
+                  paidAmount: prevState.cumulativePaid,
+                  balanceDue: prevState.remainingDue,
+                },
+                now: txNow,
+              }),
           },
           {
             collection: 'payments',
             docId: payment.transactionId,
-            record: payment as unknown as Record<string, unknown>,
+            record: {
+              ...payment,
+              paymentPurpose: 'APPLICATION',
+            } as unknown as Record<string, unknown>,
             requireExpectedIfExisting: false,
             uniqueRefs: [
               {
@@ -1574,6 +1633,15 @@ export function registerPaymentRecoveryRoutes(
                 key: payment.receiptNo,
                 message: `Duplicate receipt number (${payment.receiptNo}) detected.`,
               },
+              ...(idempotencyKey
+                ? [
+                    {
+                      namespace: 'payment_idem_key',
+                      key: idempotencyKey,
+                      message: `Duplicate payment idempotency key (${idempotencyKey}) already committed.`,
+                    },
+                  ]
+                : []),
               ...(payment.upiReference
                 ? [
                     {
@@ -1616,11 +1684,16 @@ export function registerPaymentRecoveryRoutes(
             requireExpectedIfExisting: false,
           });
         }
-        await commitRecordRevisionsAtomic({
-          req,
-          actorUserId: actor.userId,
-          entries: persistEntries,
-        });
+        try {
+          await commitRecordRevisionsAtomic({
+            req,
+            actorUserId: actor.userId,
+            entries: persistEntries,
+          });
+        } catch (txErr) {
+          erp.payments = erp.payments.filter((p) => p.transactionId !== txnId);
+          throw txErr;
+        }
 
         return {
           payment,
@@ -1889,6 +1962,12 @@ export function registerPaymentRecoveryRoutes(
           docId: application.applicationNo,
           record: application as unknown as Record<string, unknown>,
           requireExpectedIfExisting: false,
+          buildWritePayload: ({ now: txNow }) =>
+            buildApplicationRecoveryMetaPatch({
+              promisedPaymentDate,
+              nextFollowUpDate,
+              now: txNow,
+            }),
         },
         ...(prevPromise
           ? [
@@ -2073,6 +2152,17 @@ export function registerPaymentRecoveryRoutes(
                 docId: application.applicationNo,
                 record: application as unknown as Record<string, unknown>,
                 requireExpectedIfExisting: false,
+                buildWritePayload: ({ now: txNow }: {
+                  liveData: Record<string, unknown> | undefined;
+                  exists: boolean;
+                  nextRev: number;
+                  now: string;
+                }) =>
+                  buildApplicationRecoveryMetaPatch({
+                    promisedPaymentDate: currentPromisedDate,
+                    ...(nextFollowUpDate ? { nextFollowUpDate } : {}),
+                    now: txNow,
+                  }),
               },
             ]
           : []),
@@ -2268,6 +2358,17 @@ export function registerPaymentRecoveryRoutes(
                 docId: application.applicationNo,
                 record: application as unknown as Record<string, unknown>,
                 requireExpectedIfExisting: false,
+                buildWritePayload: ({ now: txNow }: {
+                  liveData: Record<string, unknown> | undefined;
+                  exists: boolean;
+                  nextRev: number;
+                  now: string;
+                }) =>
+                  buildApplicationRecoveryMetaPatch({
+                    ...(newPromiseRec ? { promisedPaymentDate: fu.currentPromisedDate } : {}),
+                    ...(isValidIsoDateStr(b.nextFollowUpDate) ? { nextFollowUpDate: fu.nextFollowUpDate } : {}),
+                    now: txNow,
+                  }),
               },
             ]
           : []),

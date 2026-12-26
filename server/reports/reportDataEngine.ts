@@ -14,6 +14,7 @@ import { buildFormDataSummaryText } from '../../shared/farmerFormHelpers.js';
 import {
   computeApplicationPaymentState,
   computeCustomerBalanceSummary,
+  getKolkataTodayIso,
   isPaymentVoided,
 } from '../../shared/paymentLedger.js';
 import {
@@ -654,7 +655,7 @@ export class ReportDataEngine {
       string,
       { staffId: string; staffName: string; totalAssigned: number; completed: number; pending: number; overdue: number; collectionsHandled: number }
     >();
-    const nowIso = new Date().toISOString().slice(0, 10);
+    const nowIso = getKolkataTodayIso();
     for (const a of apps) {
       const sid = a.assignedStaffId || 'Unassigned';
       const userObj = this.securityStore.findUserByUserId(sid);

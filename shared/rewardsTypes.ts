@@ -322,6 +322,8 @@ export type SmsOutboxStatus =
   | 'QUEUED'
   | 'SENDING'
   | 'SENT'
+  | 'FAILED'
+  | 'NEEDS_MANUAL_REVIEW'
   | 'RETRY_WAIT'
   | 'DEAD_LETTER'
   | 'SUPPRESSED';

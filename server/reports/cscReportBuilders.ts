@@ -6,6 +6,7 @@ import {
   BlockMunicipalityRecord,
   resolveBlockMunicipalityDisplay,
 } from '../../shared/blockMunicipalityMaster.js';
+import { isStandalonePvcOrder } from '../../shared/paymentLedger.js';
 import { ReportCatalogItem, ReportDataset, ReportFilterInput } from './reportTypes.js';
 
 function inDateRangeCsc(dateStr: string | null | undefined, filters?: ReportFilterInput): boolean {
@@ -174,7 +175,9 @@ export function buildCscReportDataset(
         cur.pvcSales = round2(cur.pvcSales + p.grandTotal);
         cur.totalSales = round2(cur.totalSales + p.grandTotal);
         cur.collected = round2(cur.collected + p.totalPaid);
-        cur.due = round2(cur.due + p.remainingDue);
+        if (isStandalonePvcOrder(p)) {
+          cur.due = round2(cur.due + p.remainingDue);
+        }
       }
       const rows = Array.from(bucket.values()).sort((a, b) => a.period.localeCompare(b.period));
       return {
@@ -251,7 +254,7 @@ export function buildCscReportDataset(
             orderDate: o.orderDate,
           })),
         ...pvcOrders
-          .filter((p) => p.remainingDue > 0 && p.deliveryStatus !== 'Cancelled')
+          .filter((p) => isStandalonePvcOrder(p) && p.remainingDue > 0)
           .map((p) => ({
             orderId: p.orderId,
             category: `PVC (${p.orderMode})`,
@@ -889,7 +892,9 @@ export function buildCscReportDataset(
         }
         for (const p of custPvcSet) {
           valueSum += p.grandTotal;
-          dueSum += p.remainingDue;
+          if (isStandalonePvcOrder(p)) {
+            dueSum += p.remainingDue;
+          }
         }
         for (const g of custGrvSet) {
           valueSum += g.totalAmount;

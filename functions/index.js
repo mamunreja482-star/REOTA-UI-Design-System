@@ -5,6 +5,7 @@ const { defineSecret } = require('firebase-functions/params');
 
 const fast2smsApiKey = defineSecret('FAST2SMS_API_KEY');
 const sessionSecret = defineSecret('SESSION_SECRET');
+const smsOutboxCronSecret = defineSecret('SMS_OUTBOX_CRON_SECRET');
 
 let cachedHandler = null;
 
@@ -28,7 +29,7 @@ exports.api = onRequest(
     region: 'asia-south1',
     timeoutSeconds: 60,
     memory: '512MiB',
-    secrets: [fast2smsApiKey, sessionSecret],
+    secrets: [fast2smsApiKey, sessionSecret, smsOutboxCronSecret],
   },
   async (req, res) => {
     // Cloud Functions has its own service account: use ADC (no JSON key or reserved .env keys needed).
@@ -52,6 +53,15 @@ exports.api = onRequest(
       const sessionSecretValue = sessionSecret.value();
       if (typeof sessionSecretValue === 'string' && sessionSecretValue.trim()) {
         process.env.SESSION_SECRET = sessionSecretValue.trim();
+      }
+    } catch {
+      // Allow local emulator / unconfigured runtime to fall through to fail-closed secret checks
+    }
+
+    try {
+      const cronSecretValue = smsOutboxCronSecret.value();
+      if (typeof cronSecretValue === 'string' && cronSecretValue.trim()) {
+        process.env.SMS_OUTBOX_CRON_SECRET = cronSecretValue.trim();
       }
     } catch {
       // Allow local emulator / unconfigured runtime to fall through to fail-closed secret checks

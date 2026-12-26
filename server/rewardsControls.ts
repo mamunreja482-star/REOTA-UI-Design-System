@@ -690,6 +690,7 @@ export async function processSmsOutboxBatch(
   sent: number;
   retried: number;
   deadLettered: number;
+  needsManualReview: number;
 }> {
   const nowIso = options?.nowIso || new Date().toISOString();
   const nowMs = Date.parse(nowIso) || Date.now();
@@ -714,6 +715,22 @@ export async function processSmsOutboxBatch(
   let sent = 0;
   let retried = 0;
   let deadLettered = 0;
+  let needsManualReview = 0;
+  const stuckSendingMs = 5 * 60 * 1000;
+
+  // Sweep records stuck in SENDING past lease timeout -> NEEDS_MANUAL_REVIEW (never auto-resend)
+  for (const doc of erp.smsOutbox) {
+    if (doc.status === 'SENDING') {
+      const updatedMs = Date.parse(doc.updatedAt || doc.createdAt || '');
+      if (!Number.isFinite(updatedMs) || nowMs - updatedMs >= stuckSendingMs) {
+        doc.status = 'NEEDS_MANUAL_REVIEW';
+        doc.nextAttemptAt = null;
+        doc.lastError = 'Claim remained in SENDING past lease timeout; manual review required (auto-resend blocked).';
+        doc.updatedAt = nowIso;
+        needsManualReview += 1;
+      }
+    }
+  }
 
   for (const doc of candidates) {
     doc.status = 'SENDING';
@@ -734,7 +751,11 @@ export async function processSmsOutboxBatch(
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       doc.lastError = msg.slice(0, 240);
-      if (doc.attempts >= doc.maxAttempts) {
+      if (/timeout|timed out|abort/i.test(msg)) {
+        doc.status = 'NEEDS_MANUAL_REVIEW';
+        doc.nextAttemptAt = null;
+        needsManualReview += 1;
+      } else if (doc.attempts >= doc.maxAttempts) {
         doc.status = 'DEAD_LETTER';
         doc.nextAttemptAt = null;
         deadLettered += 1;
@@ -753,6 +774,7 @@ export async function processSmsOutboxBatch(
     sent,
     retried,
     deadLettered,
+    needsManualReview,
   };
 }
 

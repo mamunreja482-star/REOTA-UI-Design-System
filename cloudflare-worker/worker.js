@@ -18,6 +18,12 @@ function normalizeBackendOrigin(raw) {
     .replace(/\/+$/, '');
 }
 
+export function buildSmsOutboxDispatchUrl(rawOrigin) {
+  const originBase = normalizeBackendOrigin(rawOrigin);
+  const apiRoot = originBase.endsWith('/api') ? originBase : `${originBase}/api`;
+  return `${apiRoot}/internal/sms-outbox/dispatch`;
+}
+
 function normalizeOriginValue(raw, requireScheme = false) {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
@@ -391,6 +397,49 @@ export default {
       statusText: upstreamRes.statusText,
       headers: responseHeaders,
     });
+  },
+
+  async scheduled(_event, env, ctx) {
+    const cronSecret = String(env?.SMS_OUTBOX_CRON_SECRET || env?.CRON_SECRET || '').trim();
+    if (!cronSecret) {
+      console.error('[sms-outbox-cron] SMS_OUTBOX_CRON_SECRET is not configured; skipping tick.');
+      return;
+    }
+    const dispatchUrl = buildSmsOutboxDispatchUrl(env?.BACKEND_API_ORIGIN);
+    const headers = new Headers({
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      'X-Internal-Cron-Secret': cronSecret,
+      'X-CF-Proxy-Hop': '1',
+    });
+    const proxySecret = String(env?.CF_PROXY_SHARED_SECRET || '').trim();
+    if (proxySecret) {
+      headers.set('X-CF-Proxy-Secret', proxySecret);
+    }
+
+    const work = fetch(dispatchUrl, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ batchSize: 20 }),
+    })
+      .then(async (res) => {
+        if (!res.ok) {
+          const text = await res.text().catch(() => '');
+          console.error(`[sms-outbox-cron] backend returned HTTP ${res.status}: ${text.slice(0, 200)}`);
+        }
+      })
+      .catch((err) => {
+        console.error(
+          '[sms-outbox-cron] dispatch request failed:',
+          err instanceof Error ? err.message : String(err)
+        );
+      });
+
+    if (ctx && typeof ctx.waitUntil === 'function') {
+      ctx.waitUntil(work);
+    } else {
+      await work;
+    }
   },
 };
 

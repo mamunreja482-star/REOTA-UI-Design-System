@@ -14,7 +14,7 @@ import {
   resolveBlockMunicipalityRecord,
   sanitizeBlockMunicipalityName,
 } from '../shared/blockMunicipalityMaster.js';
-import { sendFast2SmsTemplateMessage } from './fast2smsService.js';
+import type { SmsOutboxEnqueueInput } from './smsOutbox.js';
 import {
   creditReferralIncomeForInvoice,
   filterFeedbacksForActor,
@@ -40,6 +40,7 @@ import {
 } from '../shared/photoPolicy.js';
 import { validateStrongPassword } from '../shared/passwordPolicy.js';
 import {
+  buildCscOrderStatusWritePatch,
   commitRecordRevision,
   commitRecordRevisionsAtomic,
   executeIdempotentMutation,
@@ -1670,13 +1671,35 @@ export function registerCscRoutes(
             );
           }
 
-          await commitRecordRevision({
+          await commitRecordRevisionsAtomic({
             req,
-            collection: 'cscOrders',
-            docId: createdOrder.orderId,
-            record: createdOrder as unknown as Record<string, unknown>,
             actorUserId: actor.userId,
-            requireExpectedIfExisting: false,
+            entries: [
+              {
+                collection: 'cscOrders',
+                docId: createdOrder.orderId,
+                record: createdOrder as unknown as Record<string, unknown>,
+                requireExpectedIfExisting: false,
+              },
+            ],
+            outboxBuilder: ({ committedRevs }) => {
+              if (!phase03Store || !createdOrder.mobile) return [];
+              const nextRev = committedRevs[0] || 1;
+              return [
+                {
+                  outboxId: `CSC:${createdOrder.orderId}:CREATED:${nextRev}`,
+                  mobile: createdOrder.mobile,
+                  purpose: 'SERVICE_REQUEST',
+                  variables: [createdOrder.orderId, createdOrder.customerName],
+                  fallbackText: `Dear ${createdOrder.customerName}, service request ${createdOrder.orderId} registered at MUN COMPUTER.`,
+                  sourceType: 'CSC_ORDER_CREATE',
+                  sourceId: createdOrder.orderId,
+                  targetStatus: 'CREATED',
+                  revision: nextRev,
+                  customerId: createdOrder.customerId,
+                },
+              ];
+            },
           });
           const prevRedeemedApplied = Boolean(createdOrder.rewardsRedeemedApplied);
           await resolveCscOrderRewardsHooks(createdOrder, actor.userId, createdOrder.payments[0]?.receiptNumber);
@@ -1705,17 +1728,6 @@ export function registerCscRoutes(
         details: `Created CSC order ${order.orderId} for ${order.customerName} (₹${order.totalAmount}).`,
         ipAddress: getClientIp(req),
       });
-      if (phase03Store && order.mobile) {
-        void sendFast2SmsTemplateMessage({
-          mobile: order.mobile,
-          purpose: 'SERVICE_REQUEST',
-          variables: [order.orderId, order.customerName],
-          fallbackText: `Dear ${order.customerName}, service request ${order.orderId} registered at MUN COMPUTER.`,
-          runtimeConfig: phase03Store.getSmsGatewayConfig(),
-        }).catch((err) => {
-          console.warn('[Fast2SMS Warning] csc order create SMS:', err instanceof Error ? err.message : 'SMS send failed');
-        });
-      }
       onPersistRuntime?.();
       return ok(res, order, 'CSC Order created.', 201);
     } catch (err) {
@@ -1745,35 +1757,83 @@ export function registerCscRoutes(
           req.body?.ekycStatus,
           req.body?.externalAckNo
         );
-        await commitRecordRevision({
+        const latestStatusEvent = updated.statusHistory[0];
+        const cscStatusRes = await commitRecordRevisionsAtomic({
           req,
-          collection: 'cscOrders',
-          docId: updated.orderId,
-          record: updated as unknown as Record<string, unknown>,
           actorUserId: actor.userId,
+          entries: [
+            {
+              collection: 'cscOrders',
+              docId: updated.orderId,
+              record: updated as unknown as Record<string, unknown>,
+              preWriteCheck: (liveData) => {
+                const liveStatus = String(liveData?.applicationStatus || '');
+                if (liveStatus && liveStatus === String(updated.applicationStatus)) {
+                  return { noOp: true };
+                }
+              },
+              buildWritePayload: ({ liveData, now: txNow }) =>
+                buildCscOrderStatusWritePatch({
+                  liveData,
+                  targetStatus: updated.applicationStatus,
+                  statusEvent: latestStatusEvent as unknown as Record<string, unknown>,
+                  now: txNow,
+                  ekycStatus: req.body?.ekycStatus ? updated.ekycStatus : undefined,
+                  externalAckNo:
+                    req.body?.externalAckNo !== undefined ? updated.externalAckNo : undefined,
+                  adminRemarks: req.body?.remarks ? updated.adminRemarks : undefined,
+                }),
+            },
+          ],
+          outboxBuilder: ({ committedRevs }) => {
+            if (
+              !phase03Store ||
+              !updated.mobile ||
+              !(
+                updated.applicationStatus === 'Completed' ||
+                updated.applicationStatus === 'Delivered' ||
+                updated.applicationStatus === 'Approved'
+              )
+            ) {
+              return [];
+            }
+            const nextRev = committedRevs[0] || 1;
+            const items: SmsOutboxEnqueueInput[] = [
+              {
+                outboxId: `CSC:${updated.orderId}:${updated.applicationStatus}:${nextRev}`,
+                mobile: updated.mobile,
+                purpose: 'TASK_COMPLETED',
+                variables: [updated.orderId, updated.applicationStatus],
+                fallbackText: `Dear ${updated.customerName}, your CSC order ${updated.orderId} is ${updated.applicationStatus} at MUN COMPUTER.`,
+                sourceType: 'CSC_ORDER_STATUS',
+                sourceId: updated.orderId,
+                targetStatus: updated.applicationStatus,
+                revision: nextRev,
+                customerId: updated.customerId,
+              },
+            ];
+            return items;
+          },
         });
+        if (cscStatusRes.__noOp) {
+          cscStore.hydrateSnapshot(prevCscSnap);
+          const restoredOrder = cscStore.orders.find(
+            (o) => o.orderId === updated.orderId || o.id === updated.orderId
+          );
+          if (restoredOrder && cscStatusRes[0]) {
+            Object.assign(restoredOrder, cscStatusRes[0]);
+          }
+          return ok(
+            res,
+            restoredOrder ?? cscStatusRes[0] ?? updated,
+            `Order is already '${updated.applicationStatus}' (no changes made).`
+          );
+        }
         if (erpStore && (updated.applicationStatus === 'Cancelled' || updated.applicationStatus === 'Rejected')) {
           await reverseRewardsForInvoice(erpStore, {
             invoiceRef: updated.orderId,
             reason: `CSC Order moved to ${updated.applicationStatus}`,
             actorUserId: actor.userId,
-          });
-        }
-        if (
-          phase03Store &&
-          updated.mobile &&
-          (updated.applicationStatus === 'Completed' ||
-            updated.applicationStatus === 'Delivered' ||
-            updated.applicationStatus === 'Approved')
-        ) {
-          void sendFast2SmsTemplateMessage({
-            mobile: updated.mobile,
-            purpose: 'TASK_COMPLETED',
-            variables: [updated.orderId, updated.applicationStatus],
-            fallbackText: `Dear ${updated.customerName}, your CSC order ${updated.orderId} is ${updated.applicationStatus} at MUN COMPUTER.`,
-            runtimeConfig: phase03Store.getSmsGatewayConfig(),
-          }).catch((err) => {
-            console.warn('[Fast2SMS Warning] csc order status SMS:', err instanceof Error ? err.message : 'SMS send failed');
           });
         }
         onPersistRuntime?.();
@@ -1853,12 +1913,34 @@ export function registerCscRoutes(
           } else {
             collected = cscStore.collectOrderPayment(req.params.orderId, req.body ?? {}, actor);
           }
-          await commitRecordRevision({
+          await commitRecordRevisionsAtomic({
             req,
-            collection: 'cscOrders',
-            docId: collected.order.orderId,
-            record: collected.order as unknown as Record<string, unknown>,
             actorUserId: actor.userId,
+            entries: [
+              {
+                collection: 'cscOrders',
+                docId: collected.order.orderId,
+                record: collected.order as unknown as Record<string, unknown>,
+              },
+            ],
+            outboxBuilder: ({ committedRevs }) => {
+              if (!phase03Store || !collected.order?.mobile) return [];
+              const paidAmt = Number(req.body?.amount ?? collected.order.totalPaid ?? 0);
+              const payKey = collected.receipt?.receiptNumber || `${collected.order.orderId}:${committedRevs[0] || 1}`;
+              return [
+                {
+                  outboxId: `CSC_PAY:${payKey}:RECEIVED`,
+                  mobile: collected.order.mobile,
+                  purpose: 'PAYMENT_RECEIVED',
+                  variables: [String(paidAmt), collected.order.orderId],
+                  fallbackText: `MUN COMPUTER: Payment of Rs.${paidAmt} received for CSC order ${collected.order.orderId}.`,
+                  sourceType: 'CSC_ORDER_PAYMENT',
+                  sourceId: collected.order.orderId,
+                  revision: committedRevs[0] || 1,
+                  customerId: collected.order.customerId,
+                },
+              ];
+            },
           });
           if (erpStore) {
             if (collected.order.paymentStatus === 'Refunded') {
@@ -1890,18 +1972,6 @@ export function registerCscRoutes(
       });
       if (duplicate) {
         return ok(res, result, 'Order payment already recorded (idempotent replay).', 200);
-      }
-      if (phase03Store && result.order?.mobile) {
-        const paidAmt = Number(req.body?.amount ?? result.order.totalPaid ?? 0);
-        void sendFast2SmsTemplateMessage({
-          mobile: result.order.mobile,
-          purpose: 'PAYMENT_RECEIVED',
-          variables: [String(paidAmt), result.order.orderId],
-          fallbackText: `MUN COMPUTER: Payment of Rs.${paidAmt} received for CSC order ${result.order.orderId}.`,
-          runtimeConfig: phase03Store.getSmsGatewayConfig(),
-        }).catch((err) => {
-          console.warn('[Fast2SMS Warning] csc payment SMS:', err instanceof Error ? err.message : 'SMS send failed');
-        });
       }
       onPersistRuntime?.();
       return ok(res, result, 'Order payment updated.', 201);

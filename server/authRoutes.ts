@@ -20,8 +20,8 @@ import {
   isFast2SmsConfigured,
   isSandboxOtpAllowed,
   sendFast2SmsOtp,
-  sendFast2SmsTemplateMessage,
 } from './fast2smsService.js';
+import { enqueueSmsOutboxRecord } from './smsOutbox.js';
 import {
   assertAuthoritativeAuthPersistenceAsync,
   assertRequiredAdminFirestoreWrite,
@@ -2541,18 +2541,22 @@ export function registerAuthRoutes(deps: AuthRoutesDeps): void {
       });
       persistSecurityState?.();
       persistRuntimeState?.();
-      void sendFast2SmsTemplateMessage({
-        mobile: user.mobile,
-        purpose: 'PASSWORD_CHANGED',
-        variables: [user.userId],
-        fallbackText: `MUN COMPUTER: Password changed for User ID ${user.userId}. If this was not you, contact Admin immediately.`,
-        runtimeConfig: phase03Store.getSmsGatewayConfig(),
-      }).catch((err) => {
+      try {
+        await enqueueSmsOutboxRecord({
+          outboxId: `USER:${user.userId}:PASSWORD_RESET:${prevChallengeSnap.id}`,
+          mobile: user.mobile,
+          purpose: 'PASSWORD_CHANGED',
+          variables: [user.userId],
+          fallbackText: `MUN COMPUTER: Password changed for User ID ${user.userId}. If this was not you, contact Admin immediately.`,
+          sourceType: 'AUTH_PASSWORD_CHANGED',
+          sourceId: user.userId,
+        });
+      } catch (err) {
         console.warn(
-          '[Auth Password Change SMS Warning]',
+          '[Auth Password Change SMS Outbox Warning]',
           redactSensitiveErrorText(err)
         );
-      });
+      }
 
       return apiSuccess(res, { reset: true }, 'Password has been reset. Please sign in.');
     } catch (err) {
