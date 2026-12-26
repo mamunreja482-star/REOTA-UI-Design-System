@@ -35884,6 +35884,70 @@ var NOTICE_RECORD_TYPE = {
   useNewReference: true
 };
 
+// shared/firestoreSanitize.ts
+function sanitizeFirestorePayload(value, seen = /* @__PURE__ */ new WeakMap()) {
+  if (value === null || typeof value !== "object") {
+    return value;
+  }
+  const obj = value;
+  if (seen.has(obj)) {
+    return seen.get(obj);
+  }
+  if (Array.isArray(value)) {
+    const out2 = new Array(value.length);
+    seen.set(obj, out2);
+    for (let i = 0; i < value.length; i++) {
+      out2[i] = sanitizeFirestorePayload(value[i], seen);
+    }
+    return out2;
+  }
+  if (value instanceof Date || value instanceof RegExp || value instanceof ArrayBuffer || ArrayBuffer.isView(value) || typeof Buffer !== "undefined" && Buffer.isBuffer(value)) {
+    return value;
+  }
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) {
+    return value;
+  }
+  const out = proto === null ? /* @__PURE__ */ Object.create(null) : {};
+  seen.set(obj, out);
+  for (const [k, v] of Object.entries(value)) {
+    if (v !== void 0) {
+      out[k] = sanitizeFirestorePayload(v, seen);
+    }
+  }
+  return out;
+}
+function sanitizeAuditHistoryEntry(entry) {
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+    return entry;
+  }
+  const base = {
+    ...entry,
+    reason: entry.reason === void 0 || entry.reason === null ? "" : String(entry.reason)
+  };
+  return sanitizeFirestorePayload(base);
+}
+function sanitizeAppointmentAuditHistory(entries) {
+  if (!Array.isArray(entries)) {
+    return entries;
+  }
+  return entries.map(
+    (item) => item && typeof item === "object" && !Array.isArray(item) ? sanitizeAuditHistoryEntry(item) : sanitizeFirestorePayload(item)
+  );
+}
+function sanitizeAppointmentForFirestore(appointment) {
+  if (!appointment || typeof appointment !== "object") {
+    return appointment;
+  }
+  const next = {
+    ...appointment
+  };
+  if (Array.isArray(next.auditHistory)) {
+    next.auditHistory = sanitizeAppointmentAuditHistory(next.auditHistory);
+  }
+  return sanitizeFirestorePayload(next);
+}
+
 // server/firebaseAdminDb.ts
 var import_node_crypto3 = __toESM(require("node:crypto"), 1);
 var import_node_fs = __toESM(require("node:fs"), 1);
@@ -43208,10 +43272,14 @@ function ensureFirebaseAdminInitialized() {
       });
     }
     firestoreInstance = firestoreDbId ? fbFirestore.getFirestore(adminAppInstance, firestoreDbId) : fbFirestore.getFirestore(adminAppInstance);
-    if (isServerlessPreferRestEnv() && firestoreInstance && typeof firestoreInstance.settings === "function") {
+    if (firestoreInstance && typeof firestoreInstance.settings === "function") {
       try {
-        firestoreInstance.settings({ preferRest: true });
-        resolvedPreferRest = true;
+        const preferRest = isServerlessPreferRestEnv();
+        firestoreInstance.settings({
+          ...preferRest ? { preferRest: true } : {},
+          ignoreUndefinedProperties: true
+        });
+        if (preferRest) resolvedPreferRest = true;
       } catch {
       }
     }
@@ -45498,7 +45566,8 @@ async function syncAppointmentToFirebase(appointment) {
   const firestore = await requireAdminFirestore("appointment write");
   const safeId = sanitizeKey(appointment.appointmentId);
   try {
-    await firestore.collection("appointments").doc(safeId).set(appointment, { merge: true });
+    const safeAppointment = sanitizeAppointmentForFirestore(appointment);
+    await firestore.collection("appointments").doc(safeId).set(safeAppointment, { merge: true });
   } catch (err) {
     throw formatAdminFirestoreError(`appointments/${safeId}`, err);
   }
@@ -84836,7 +84905,7 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
             displayMessage: "displayMessage" in redacted ? String(redacted.displayMessage) : "Scratch to reveal",
             expiresAt: redacted.expiresAt,
             serviceName: redacted.serviceName,
-            invoiceRef: redacted.invoiceRef
+            invoiceRef: doc.invoiceRef
           };
           try {
             await updateFeedbackRecordDurable(feedbackDocId, {
@@ -98938,7 +99007,7 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
               dailyLimitPlan.commit();
               tx.set(
                 otpDb.collection("appointments").doc(safeAppId),
-                stripUndefinedDeep(record2)
+                sanitizeAppointmentForFirestore(record2)
               );
             })
           });
@@ -100077,7 +100146,7 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
                 limitPlan.commit();
                 for (const rec of sortedEligible) {
                   const ref = phase1Db.collection("appointments").doc(sanitizeKey(rec.appointmentId));
-                  tx.set(ref, stripUndefinedDeep(rec));
+                  tx.set(ref, sanitizeAppointmentForFirestore(rec));
                 }
               })
             });
@@ -100106,7 +100175,7 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
               const batch = phase1Db.batch();
               for (const rec of chunk) {
                 const ref = phase1Db.collection("appointments").doc(sanitizeKey(rec.appointmentId));
-                batch.set(ref, stripUndefinedDeep(rec));
+                batch.set(ref, sanitizeAppointmentForFirestore(rec));
               }
               await batch.commit();
             }
@@ -101389,7 +101458,7 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
               dailyLimitPlan.commit();
               tx.set(
                 phase1Db.collection("appointments").doc(safeAppId),
-                stripUndefinedDeep(record2)
+                sanitizeAppointmentForFirestore(record2)
               );
             })
           });
@@ -101873,27 +101942,31 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
       record2.updatedAt = nowIso;
       const newSummary = `${record2.customerName} (${maskMobile2(record2.mobile)}) \xB7 ${nextServiceItems.length} service(s) \xB7 ${formatDateDdMmYyyy(record2.appointmentDate)} ${formatSlotRange12h(record2.slotStartTime, record2.slotEndTime)} IST (${nextTotalUnits} slot(s) \xB7 ${record2.tokenNumber})`;
       const reason = sanitizeText(String(req.body?.reason || ""));
-      record2.auditHistory.push({
-        at: nowIso,
-        actorUserId: actor.userId,
-        actorRole: actor.role,
-        action: "EDITED",
-        previousValue: prevSummary,
-        newValue: newSummary,
-        reason: reason || editOverrideReason || void 0,
-        notes: changedFields.length > 0 ? `Updated fields: ${changedFields.join(", ")}` : "Appointment details saved"
-      });
-      if (usedPastSlotOverrideOnEdit) {
-        record2.auditHistory.push({
+      record2.auditHistory.push(
+        sanitizeAuditHistoryEntry({
           at: nowIso,
           actorUserId: actor.userId,
           actorRole: actor.role,
-          action: "PAST_SLOT_OVERRIDE",
+          action: "EDITED",
           previousValue: prevSummary,
-          newValue: `${formatDateDdMmYyyy(record2.appointmentDate)} ${formatSlotRange12h(record2.slotStartTime, record2.slotEndTime)} IST`,
-          reason: editOverrideReason || void 0,
-          notes: `Admin Override / Past Slot applied during edit by ${actor.userId} (${actor.role})`
-        });
+          newValue: newSummary,
+          reason: reason || editOverrideReason || "",
+          notes: changedFields.length > 0 ? `Updated fields: ${changedFields.join(", ")}` : "Appointment details saved"
+        })
+      );
+      if (usedPastSlotOverrideOnEdit) {
+        record2.auditHistory.push(
+          sanitizeAuditHistoryEntry({
+            at: nowIso,
+            actorUserId: actor.userId,
+            actorRole: actor.role,
+            action: "PAST_SLOT_OVERRIDE",
+            previousValue: prevSummary,
+            newValue: `${formatDateDdMmYyyy(record2.appointmentDate)} ${formatSlotRange12h(record2.slotStartTime, record2.slotEndTime)} IST`,
+            reason: editOverrideReason || "",
+            notes: `Admin Override / Past Slot applied during edit by ${actor.userId} (${actor.role})`
+          })
+        );
         securityStore.addSecurityLog({
           actorUserId: actor.userId,
           eventType: "SENSITIVE_ACTION",
@@ -101951,7 +102024,7 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
               dailyLimitPlan.commit();
               tx.set(
                 phase1Db.collection("appointments").doc(safeAppId),
-                stripUndefinedDeep(record2)
+                sanitizeAppointmentForFirestore(record2)
               );
             })
           });
@@ -102278,7 +102351,7 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
               dailyLimitPlan.commit();
               tx.set(
                 phase1Db.collection("appointments").doc(safeAppId),
-                stripUndefinedDeep(record2)
+                sanitizeAppointmentForFirestore(record2)
               );
             })
           });
@@ -102491,16 +102564,19 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
         record2.completedByUserId = null;
       }
       record2.updatedAt = nowIso;
-      record2.auditHistory.push({
-        at: nowIso,
-        actorUserId: actor.userId,
-        actorRole: actor.role,
-        action: targetStatus === "Cancelled" ? "CANCELLED" : "STATUS_CHANGED",
-        previousValue: prevStatus,
-        newValue: targetStatus,
-        reason: reason || void 0,
-        notes: targetStatus === "Completed" ? notes || `Marked completed by ${actor.fullName || actor.userId}` : notes || void 0
-      });
+      const statusNote = targetStatus === "Completed" ? notes || `Marked completed by ${actor.fullName || actor.userId}` : notes || "";
+      record2.auditHistory.push(
+        sanitizeAuditHistoryEntry({
+          at: nowIso,
+          actorUserId: actor.userId,
+          actorRole: actor.role,
+          action: targetStatus === "Cancelled" ? "CANCELLED" : "STATUS_CHANGED",
+          previousValue: prevStatus,
+          newValue: targetStatus,
+          reason: reason || "",
+          ...statusNote ? { notes: statusNote } : {}
+        })
+      );
       const phase1Db = getPhase1Firestore();
       try {
         if (phase1Db && wasActive !== nextActive) {
@@ -102558,7 +102634,7 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
               dailyLimitPlan.commit();
               tx.set(
                 phase1Db.collection("appointments").doc(safeAppId),
-                stripUndefinedDeep(record2)
+                sanitizeAppointmentForFirestore(record2)
               );
             })
           });
@@ -102687,15 +102763,18 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
       record2.assignedStaffName = staffUser?.fullName || null;
       record2.assignedCounterCode = assignedCounterCode;
       record2.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
-      record2.auditHistory.push({
-        at: record2.updatedAt,
-        actorUserId: actor.userId,
-        actorRole: actor.role,
-        action: "STAFF_ASSIGNED",
-        previousValue: prevAssign,
-        newValue: `${record2.assignedStaffId || "Unassigned"} / ${record2.assignedCounterCode || "No Counter"}`,
-        notes: notes || void 0
-      });
+      record2.auditHistory.push(
+        sanitizeAuditHistoryEntry({
+          at: record2.updatedAt,
+          actorUserId: actor.userId,
+          actorRole: actor.role,
+          action: "STAFF_ASSIGNED",
+          previousValue: prevAssign,
+          newValue: `${record2.assignedStaffId || "Unassigned"} / ${record2.assignedCounterCode || "No Counter"}`,
+          reason: "",
+          ...notes ? { notes } : {}
+        })
+      );
       try {
         await runCoordinatorProtectedDirectWrite({
           collection: "appointments",
@@ -103275,7 +103354,7 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
               dailyLimitPlan.commit();
               tx.set(
                 phase1Db.collection("appointments").doc(safeAppId),
-                stripUndefinedDeep(record2)
+                sanitizeAppointmentForFirestore(record2)
               );
             })
           });
@@ -103461,7 +103540,7 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
               dailyLimitPlan.commit();
               tx.set(
                 phase1Db.collection("appointments").doc(safeAppId),
-                stripUndefinedDeep(record2)
+                sanitizeAppointmentForFirestore(record2)
               );
             })
           });
@@ -103779,7 +103858,7 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
               dailyLimitPlan.commit();
               tx.set(
                 phase1Db.collection("appointments").doc(safeAppId),
-                stripUndefinedDeep(record2)
+                sanitizeAppointmentForFirestore(record2)
               );
             })
           });

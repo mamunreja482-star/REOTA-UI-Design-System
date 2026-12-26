@@ -1,4 +1,5 @@
 import { deriveCustomerReferenceNo } from '../shared/referenceRegistry.js';
+import { sanitizeAppointmentForFirestore } from '../shared/firestoreSanitize.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
@@ -777,10 +778,14 @@ export function ensureFirebaseAdminInitialized(): {
     firestoreInstance = firestoreDbId
       ? fbFirestore.getFirestore(adminAppInstance, firestoreDbId)
       : fbFirestore.getFirestore(adminAppInstance);
-    if (isServerlessPreferRestEnv() && firestoreInstance && typeof firestoreInstance.settings === 'function') {
+    if (firestoreInstance && typeof firestoreInstance.settings === 'function') {
       try {
-        firestoreInstance.settings({ preferRest: true });
-        resolvedPreferRest = true;
+        const preferRest = isServerlessPreferRestEnv();
+        firestoreInstance.settings({
+          ...(preferRest ? { preferRest: true } : {}),
+          ignoreUndefinedProperties: true,
+        });
+        if (preferRest) resolvedPreferRest = true;
       } catch {
         // Ignore if Firestore settings were already frozen on an existing default instance
       }
@@ -4110,7 +4115,8 @@ export async function syncAppointmentToFirebase(appointment: AppointmentRecord):
   const firestore = await requireAdminFirestore('appointment write');
   const safeId = sanitizeKey(appointment.appointmentId);
   try {
-    await firestore.collection('appointments').doc(safeId).set(appointment, { merge: true });
+    const safeAppointment = sanitizeAppointmentForFirestore(appointment);
+    await firestore.collection('appointments').doc(safeId).set(safeAppointment, { merge: true });
   } catch (err) {
     throw formatAdminFirestoreError(`appointments/${safeId}`, err);
   }

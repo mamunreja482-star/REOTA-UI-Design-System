@@ -18,23 +18,21 @@ import {
 } from './realtimeApiSync';
 import { securityRequest } from './securityApi';
 
-const MODULE_KEY = 'appointments';
+import {
+  sanitizeAppointmentAuditHistory,
+  sanitizeAppointmentForFirestore,
+  sanitizeAuditHistoryEntry,
+  sanitizeFirestorePayload,
+} from '../../shared/firestoreSanitize';
 
-function stripUndefinedDeep<T>(value: T): T {
-  if (Array.isArray(value)) {
-    return value.map((item) => stripUndefinedDeep(item)) as unknown as T;
-  }
-  if (value && typeof value === 'object') {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      if (v !== undefined) {
-        out[k] = stripUndefinedDeep(v);
-      }
-    }
-    return out as T;
-  }
-  return value;
-}
+export {
+  sanitizeAppointmentAuditHistory,
+  sanitizeAppointmentForFirestore,
+  sanitizeAuditHistoryEntry,
+  sanitizeFirestorePayload,
+};
+
+const MODULE_KEY = 'appointments';
 
 export async function saveAppointmentToFirestore(
   record: AppointmentRecord
@@ -45,7 +43,7 @@ export async function saveAppointmentToFirestore(
   }
   const nowIso = new Date().toISOString();
   const normalized: AppointmentRecord = {
-    ...stripUndefinedDeep(record),
+    ...sanitizeAppointmentForFirestore(record),
     createdAt: record.createdAt || nowIso,
     updatedAt: record.updatedAt || nowIso,
   };

@@ -37,6 +37,7 @@ import {
   doc,
   getDocFromServer,
   getFirestore,
+  initializeFirestore,
 } from 'firebase/firestore';
 
 import firebaseAppletConfig from '../../firebase-applet-config.json';
@@ -254,10 +255,14 @@ try {
       }
     }
     const normalizedDbId = resolvedFirebaseConfig.firestoreDatabaseId.trim();
-    dbInstance =
-      normalizedDbId && normalizedDbId !== '(default)'
-        ? getFirestore(app, normalizedDbId)
-        : getFirestore(app);
+    const dbArg = normalizedDbId && normalizedDbId !== '(default)' ? normalizedDbId : undefined;
+    try {
+      dbInstance = dbArg
+        ? initializeFirestore(app, { ignoreUndefinedProperties: true }, dbArg)
+        : initializeFirestore(app, { ignoreUndefinedProperties: true });
+    } catch {
+      dbInstance = dbArg ? getFirestore(app, dbArg) : getFirestore(app);
+    }
   }
 } catch (err) {
   initErrorMsg = err instanceof Error ? err.message : 'Firebase SDK initialization failed.';
