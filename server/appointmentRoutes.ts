@@ -514,6 +514,8 @@ function buildConfirmationSlip(
     financialYear,
     tokenNumber: record.tokenNumber,
     status: record.status,
+    completedAt: record.completedAt || null,
+    completedBy: record.completedBy || null,
     confirmationMode: record.confirmationMode,
     bookingSource: record.bookingSource,
     appointmentDate: record.appointmentDate,
@@ -643,6 +645,7 @@ function buildPublicConfirmationSlip(
     financialYear: full.financialYear,
     tokenNumber: full.tokenNumber,
     status: full.status,
+    completedAt: full.completedAt || null,
     confirmationMode: full.confirmationMode,
     bookingSource: full.bookingSource,
     appointmentDate: full.appointmentDate,
@@ -6114,10 +6117,25 @@ export function registerAppointmentRoutes(
     const serviceFilter = typeof req.query.serviceId === 'string' ? req.query.serviceId.trim() : '';
     const todayIst = getTodayIstDate();
 
+    const statusFilterUpper = statusFilter.toUpperCase();
+    const matchesStatusFilter = (st: AppointmentStatus): boolean => {
+      if (!statusFilter || statusFilterUpper === 'ALL') return true;
+      if (statusFilterUpper === 'PENDING' || statusFilterUpper === 'BOOKED') {
+        return st === 'Confirmed' || st === 'Waiting' || st === 'Checked In';
+      }
+      if (statusFilterUpper === 'IN_PROGRESS') {
+        return st === 'In Progress' || st === 'Serving';
+      }
+      if (statusFilterUpper === 'COMPLETED') {
+        return st === 'Completed';
+      }
+      return st === statusFilter;
+    };
+
     const filtered = erp.appointments
       .filter((a) => {
         if (dateFilter && dateFilter !== 'ALL' && a.appointmentDate !== dateFilter) return false;
-        if (statusFilter && statusFilter !== 'ALL' && a.status !== statusFilter) return false;
+        if (!matchesStatusFilter(a.status)) return false;
         if (sourceFilter && sourceFilter !== 'ALL' && a.bookingSource !== sourceFilter) return false;
         if (serviceFilter && serviceFilter !== 'ALL' && a.serviceId !== serviceFilter) return false;
         if (q) {
@@ -6151,6 +6169,19 @@ export function registerAppointmentRoutes(
     const summarySlotInfo = generateSlotsForDate(erp, targetSummaryDate, new Date(), serviceFilter && serviceFilter !== 'ALL' ? serviceFilter : undefined, false, undefined, { ignoreAdvanceWindow: true });
     const occupiedUnitsForDate = calculateDayBookedUnits(activeOnDate, targetSummaryDate);
 
+    const toIstDateIso = (iso?: string | null): string => {
+      if (!iso) return '';
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return '';
+      const istMs = d.getTime() + 330 * 60 * 1000;
+      return new Date(istMs).toISOString().slice(0, 10);
+    };
+    const completedTodayCount = erp.appointments.filter((a) => {
+      if (a.status !== 'Completed') return false;
+      const doneIst = toIstDateIso(a.completedAt);
+      return doneIst ? doneIst === todayIst : a.appointmentDate === todayIst;
+    }).length;
+
     const staffList = securityStore.users
       .filter((u) => u.status === 'ACTIVE' && ['ADMIN', 'MANAGER', 'STAFF', 'EMPLOYEE'].includes(u.role))
       .map((u) => ({ userId: u.userId, fullName: u.fullName, role: u.role }));
@@ -6179,6 +6210,7 @@ export function registerAppointmentRoutes(
         servingCount: dateRecords.filter((a) => a.status === 'Serving').length,
         inProgressCount: dateRecords.filter((a) => a.status === 'In Progress').length,
         completedCount: dateRecords.filter((a) => a.status === 'Completed').length,
+        completedTodayCount,
         cancelledCount: dateRecords.filter((a) => a.status === 'Cancelled').length,
         noShowCount: dateRecords.filter((a) => a.status === 'No Show').length,
         publicCount: activeOnDate.filter((a) => a.bookingSource === 'Public Online Booking').length,
@@ -7914,9 +7946,40 @@ export function registerAppointmentRoutes(
         return { errorStatus: 400, errorMessage: 'Cancelled appointments cannot be reopened. Create a new booking instead.' };
       }
 
+      const rawExpectedRev = req.body?.expectedRev ?? req.body?._rev;
+      if (rawExpectedRev !== undefined && rawExpectedRev !== null && rawExpectedRev !== '') {
+        const expectedRev = Number(rawExpectedRev);
+        const currentRev = Number(record._rev ?? 0);
+        if (Number.isFinite(expectedRev) && expectedRev !== currentRev) {
+          return {
+            errorStatus: 409,
+            errorMessage:
+              'Revision conflict: This appointment was updated by another operator. Please refresh and try again.',
+            errorData: {
+              code: 'REVISION_CONFLICT',
+              expectedRev,
+              currentRev,
+              appointment: sanitizeAppointmentForResponse(record),
+            },
+          };
+        }
+      }
+
+      // Idempotent duplicate-click protection: preserve original completion timestamp & operator
+      if (record.status === 'Completed' && targetStatus === 'Completed') {
+        return { record, alreadyCompleted: true };
+      }
+
       const prevAuditSnapshot = buildAuditSnapshot(record);
       const prevStatus = record.status;
       const prevCancelReason = record.cancelReason;
+      const prevCompletedAt = record.completedAt;
+      const prevCompletedBy = record.completedBy;
+      const prevCompletedByUserId = record.completedByUserId;
+      const prevRev = record._rev;
+      const prevServiceItems = Array.isArray(record.serviceItems)
+        ? record.serviceItems.map((si) => ({ ...si }))
+        : undefined;
       const prevUpdatedAt = record.updatedAt;
       const prevAuditLen = record.auditHistory.length;
       const wasActive = !INACTIVE_SLOT_STATUSES.has(prevStatus);
@@ -7945,8 +8008,23 @@ export function registerAppointmentRoutes(
 
       const nowIso = new Date().toISOString();
       record.status = targetStatus;
+      record._rev = (Number(record._rev) || 0) + 1;
       if (targetStatus === 'Cancelled') {
         record.cancelReason = reason;
+      }
+      if (targetStatus === 'Completed') {
+        record.completedAt = nowIso;
+        record.completedBy = actor.fullName || actor.userId;
+        record.completedByUserId = actor.userId;
+        if (Array.isArray(record.serviceItems)) {
+          record.serviceItems = record.serviceItems.map((si) =>
+            si.serviceStatus === 'Cancelled' ? si : { ...si, serviceStatus: 'Completed' }
+          );
+        }
+      } else if (prevStatus === 'Completed') {
+        record.completedAt = null;
+        record.completedBy = null;
+        record.completedByUserId = null;
       }
       record.updatedAt = nowIso;
       record.auditHistory.push({
@@ -7957,7 +8035,10 @@ export function registerAppointmentRoutes(
         previousValue: prevStatus,
         newValue: targetStatus,
         reason: reason || undefined,
-        notes: notes || undefined,
+        notes:
+          targetStatus === 'Completed'
+            ? notes || `Marked completed by ${actor.fullName || actor.userId}`
+            : notes || undefined,
       });
 
       const phase1Db = getPhase1Firestore();
@@ -8048,6 +8129,11 @@ export function registerAppointmentRoutes(
         if (!hasContextDurableOrUncertainWrites(opCtx) && !isFirestoreTimeoutError(err)) {
           record.status = prevStatus;
           record.cancelReason = prevCancelReason;
+          record.completedAt = prevCompletedAt;
+          record.completedBy = prevCompletedBy;
+          record.completedByUserId = prevCompletedByUserId;
+          record._rev = prevRev;
+          if (prevServiceItems) record.serviceItems = prevServiceItems;
           record.updatedAt = prevUpdatedAt;
           record.auditHistory.length = prevAuditLen;
         }
@@ -8069,6 +8155,11 @@ export function registerAppointmentRoutes(
           if (!hasContextDurableOrUncertainWrites(opCtx) && !isFirestoreTimeoutError(err)) {
             record.status = prevStatus;
             record.cancelReason = prevCancelReason;
+            record.completedAt = prevCompletedAt;
+            record.completedBy = prevCompletedBy;
+            record.completedByUserId = prevCompletedByUserId;
+            record._rev = prevRev;
+            if (prevServiceItems) record.serviceItems = prevServiceItems;
             record.updatedAt = prevUpdatedAt;
             record.auditHistory.length = prevAuditLen;
           }
@@ -8086,7 +8177,10 @@ export function registerAppointmentRoutes(
         before: prevAuditSnapshot,
         after: buildAuditSnapshot(record),
         reason: reason || undefined,
-        notes: notes || undefined,
+        notes:
+          targetStatus === 'Completed'
+            ? notes || `Marked completed by ${actor.fullName || actor.userId}`
+            : notes || undefined,
         at: nowIso,
       }).catch(() => {});
 
@@ -8095,7 +8189,8 @@ export function registerAppointmentRoutes(
     });
 
     if ('errorStatus' in result && result.errorStatus) {
-      return fail(res, result.errorMessage, result.errorStatus);
+      const errorData = 'errorData' in result ? result.errorData : null;
+      return fail(res, result.errorMessage, result.errorStatus, errorData);
     }
 
     const { record } = result as { record: AppointmentRecord };

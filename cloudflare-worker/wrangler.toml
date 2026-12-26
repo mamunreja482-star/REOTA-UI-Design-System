@@ -14,13 +14,30 @@ routes = [
 [vars]
 APP_URL = "https://muncomputer.org"
 BACKEND_API_ORIGIN = "https://asia-south1-appmuncomputerorg.cloudfunctions.net/api"
+# Optional edge-only Annapurna bundle guard (currently omitted so backend validates authoritatively):
+# FIREBASE_PROJECT_ID = "appmuncomputerorg"
+# FIREBASE_DATABASE_ID = "(default)"
 
+# ------------------------------------------------------------------------------
+# Cron trigger PAUSED pending final smsOutbox live audit (last step).
+# Keeping `crons = []` ensures no scheduled tick runs every minute until ready.
+# Once smsOutbox audit is signed off AND secrets are set on both Worker and
+# Cloud Functions, replace `crons = []` with `crons = ["* * * * *"]`.
+# ------------------------------------------------------------------------------
 [triggers]
-crons = ["* * * * *"]
+crons = []
+# crons = ["* * * * *"]
 
-# Set secrets via Wrangler secret (never commit plaintext):
+# Required Cloudflare Worker secrets (set via Wrangler CLI; NEVER commit plaintext):
 #   wrangler secret put CF_PROXY_SHARED_SECRET
 #   wrangler secret put SMS_OUTBOX_CRON_SECRET
+#
+# Do NOT put Fast2SMS variables/secrets on this Worker.
+# The Worker never calls Fast2SMS or Firestore in scheduled() — Fast2SMS belongs
+# on the Cloud Functions / backend runtime (`functions/index.js` already binds
+# `FAST2SMS_API_KEY`, `SESSION_SECRET`, and `SMS_OUTBOX_CRON_SECRET`).
+#
 # Ensure the Cloud Functions backend (functions/) is rebuilt & deployed too:
 #   npm run build && firebase deploy --only functions
 # Never set APP_URL or VITE_API_BASE_URL to an ais-dev / ais-pre preview URL in production.
+

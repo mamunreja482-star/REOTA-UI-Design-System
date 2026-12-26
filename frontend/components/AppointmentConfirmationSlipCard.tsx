@@ -7,6 +7,7 @@ import {
 } from '../services/appointmentApi';
 import {
   AppointmentServiceItem,
+  formatDateTime12hIST,
   formatSlotRange12h,
   formatTime12h,
   MANDATORY_EARLY_ARRIVAL_NOTICE,
@@ -117,6 +118,8 @@ export const AppointmentConfirmationSlipCard: React.FC<AppointmentConfirmationSl
   const appointmentId = slip?.appointmentId || record?.appointmentId || '';
   const tokenNumber = slip?.tokenNumber || record?.tokenNumber || '';
   const status = (slip?.status || record?.status || 'Confirmed').toUpperCase();
+  const completedAt = slip?.completedAt || record?.completedAt || null;
+  const completedBy = showLegacyAuditDetail ? slip?.completedBy || record?.completedBy || null : null;
   const appointmentDate = slip?.appointmentDate || record?.appointmentDate || '';
   const slotStartTime = slip?.slotStartTime || record?.slotStartTime || '';
   const slotEndTime = slip?.slotEndTime || record?.slotEndTime || '';
@@ -325,7 +328,9 @@ export const AppointmentConfirmationSlipCard: React.FC<AppointmentConfirmationSl
       ? 'border-red-700 bg-red-50 text-red-900'
       : status === 'COMPLETED'
         ? 'border-emerald-700 bg-emerald-50 text-emerald-900'
-        : 'border-neutral-800 bg-emerald-50/70 text-neutral-900';
+        : status === 'IN PROGRESS' || status === 'SERVING'
+          ? 'border-blue-700 bg-blue-50 text-blue-900'
+          : 'border-amber-600 bg-amber-50 text-amber-900';
 
   return (
     <section
@@ -387,8 +392,14 @@ export const AppointmentConfirmationSlipCard: React.FC<AppointmentConfirmationSl
               compact ? 'text-[8.5px]' : 'text-[10px]'
             } font-mono font-bold uppercase rounded ${statusBadgeClass}`}
           >
-            {status}
+            {status === 'COMPLETED' ? 'COMPLETED ✓' : status}
           </div>
+          {status === 'COMPLETED' && completedAt && (
+            <div className={`${compact ? 'text-[8px]' : 'text-[9.5px]'} font-mono text-emerald-800 mt-0.5 tabular-nums`}>
+              {formatDateTime12hIST(completedAt)}
+              {completedBy ? ` · ${completedBy}` : ''}
+            </div>
+          )}
         </div>
       </header>
 

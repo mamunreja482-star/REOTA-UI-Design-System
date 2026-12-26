@@ -49675,10 +49675,280 @@ async function dispatchSmsOutboxBatch(options) {
 }
 
 // server/firestoreRepo.ts
-var import_node_crypto7 = __toESM(require("node:crypto"), 1);
+var import_node_crypto8 = __toESM(require("node:crypto"), 1);
+
+// server/referenceFirestoreAdapter.ts
+var import_node_crypto6 = __toESM(require("node:crypto"), 1);
+var REF_COUNTERS_COLLECTION = "ref_counters";
+var REF_IDEMPOTENCY_COLLECTION = "ref_idempotency_keys";
+function buildRefIdempotencyDocId(prefix, idempotencyKey) {
+  const cleanPrefix = String(prefix || "").trim().toUpperCase();
+  const cleanKey = String(idempotencyKey || "").trim();
+  return import_node_crypto6.default.createHash("sha256").update(`${cleanPrefix}::${cleanKey}`, "utf8").digest("hex");
+}
+function stripUndefinedForFirestore(value) {
+  if (value === null || value === void 0) return value;
+  if (Array.isArray(value)) {
+    return value.map((item) => stripUndefinedForFirestore(item));
+  }
+  if (typeof value === "object" && !(value instanceof Date)) {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (v !== void 0) {
+        out[k] = stripUndefinedForFirestore(v);
+      }
+    }
+    return out;
+  }
+  return value;
+}
+function parseCounterSerialFailClosed(prefix, raw) {
+  if (raw === void 0 || raw === null) {
+    return 0n;
+  }
+  const str = typeof raw === "bigint" ? raw.toString() : String(raw).trim();
+  if (!/^\d+$/.test(str)) {
+    throw new FirestorePersistenceError(
+      `Corrupt universal reference counter for prefix "${prefix}". Allocation aborted (fail-closed; counter will NOT reset).`,
+      500,
+      "REFERENCE_COUNTER_CORRUPT"
+    );
+  }
+  return BigInt(str);
+}
+function requireTransactionalFirestore(getDb, prefix) {
+  const db = getDb();
+  if (!db || typeof db.runTransaction !== "function") {
+    throw new FirestorePersistenceError(
+      `Authoritative Firestore transaction store is unavailable for universal reference prefix "${prefix}". In-memory and Date.now() fallbacks are disabled.`,
+      503,
+      "REFERENCE_STORE_UNAVAILABLE"
+    );
+  }
+  return db;
+}
+function parseReplayDoc(entry, docId, data) {
+  const refNo = typeof data?.referenceNo === "string" ? data.referenceNo.trim() : "";
+  const parsed = parseUniversalRef(refNo);
+  if (!parsed || parsed.prefix !== entry.prefix) {
+    throw new FirestorePersistenceError(
+      `Corrupt universal reference idempotency record "${docId}" for prefix "${entry.prefix}".`,
+      500,
+      "REFERENCE_IDEMPOTENCY_CORRUPT"
+    );
+  }
+  return {
+    referenceNo: parsed.raw,
+    prefix: entry.prefix,
+    recordType: entry.recordType,
+    serial: parsed.serial,
+    fy: typeof data?.fy === "string" && data.fy ? data.fy : getAsiaKolkataTimestampParts().fy,
+    createdAtIst: typeof data?.createdAtIst === "string" && data.createdAtIst ? data.createdAtIst : getAsiaKolkataTimestampParts().isoIst,
+    gapless: entry.gapless,
+    idempotentReplay: true
+  };
+}
+function buildNextAllocation(entry, currentSerial, date, idempotencyKey, actorUserId) {
+  const nextSerial = currentSerial + 1n;
+  const referenceNo = formatUniversalRef(entry.prefix, nextSerial);
+  const parsed = parseUniversalRef(referenceNo);
+  if (!parsed || parsed.prefix !== entry.prefix) {
+    throw new FirestorePersistenceError(
+      `Generated invalid universal reference "${referenceNo}" for prefix "${entry.prefix}".`,
+      500,
+      "REFERENCE_GENERATION_INVALID"
+    );
+  }
+  const parts = getAsiaKolkataTimestampParts(date);
+  const nowUtc = date.toISOString();
+  const cleanKey = typeof idempotencyKey === "string" ? idempotencyKey.trim() : "";
+  const actor = typeof actorUserId === "string" && actorUserId.trim() ? actorUserId.trim() : void 0;
+  const ref = {
+    referenceNo: parsed.raw,
+    prefix: entry.prefix,
+    recordType: entry.recordType,
+    serial: parsed.serial,
+    fy: parts.fy,
+    createdAtIst: parts.isoIst,
+    gapless: entry.gapless,
+    ...cleanKey ? { idempotencyKey: cleanKey } : {},
+    idempotentReplay: false
+  };
+  const counterDoc = {
+    prefix: entry.prefix,
+    recordType: entry.recordType,
+    lastSerial: nextSerial.toString(),
+    lastReferenceNo: parsed.raw,
+    gapless: entry.gapless,
+    updatedAtIst: parts.isoIst,
+    updatedAt: nowUtc,
+    ...actor ? { actorUserId: actor } : {}
+  };
+  const idempDoc = cleanKey ? {
+    prefix: entry.prefix,
+    recordType: entry.recordType,
+    keyHash: buildRefIdempotencyDocId(entry.prefix, cleanKey),
+    referenceNo: parsed.raw,
+    serial: parsed.serial,
+    fy: parts.fy,
+    createdAtIst: parts.isoIst,
+    gapless: entry.gapless,
+    ...actor ? { actorUserId: actor } : {},
+    createdAt: nowUtc
+  } : null;
+  return { ref, counterDoc, idempDoc };
+}
+function createFirestoreReferenceAdapter(getDb = () => getFirebaseAdminFirestore()) {
+  return {
+    getFirestore: () => getDb(),
+    async allocateInTransaction(entry, opts) {
+      const db = requireTransactionalFirestore(getDb, entry.prefix);
+      const cleanKey = typeof opts.idempotencyKey === "string" ? opts.idempotencyKey.trim() : "";
+      const counterRef = db.collection(REF_COUNTERS_COLLECTION).doc(entry.prefix);
+      const idempRef = cleanKey ? db.collection(REF_IDEMPOTENCY_COLLECTION).doc(buildRefIdempotencyDocId(entry.prefix, cleanKey)) : null;
+      return db.runTransaction(async (tx) => {
+        const [idempSnap, counterSnap] = await Promise.all([
+          idempRef ? tx.get(idempRef) : Promise.resolve(null),
+          tx.get(counterRef)
+        ]);
+        if (idempSnap?.exists) {
+          const replay = parseReplayDoc(
+            entry,
+            idempRef.id,
+            idempSnap.data()
+          );
+          return cleanKey ? { ...replay, idempotencyKey: cleanKey } : replay;
+        }
+        const currentSerial = counterSnap.exists ? parseCounterSerialFailClosed(
+          entry.prefix,
+          counterSnap.data()?.lastSerial
+        ) : 0n;
+        const baseSerial = opts.minSerial && opts.minSerial > currentSerial ? opts.minSerial : currentSerial;
+        const { ref, counterDoc, idempDoc } = buildNextAllocation(
+          entry,
+          baseSerial,
+          opts.date,
+          cleanKey || void 0,
+          opts.actorUserId
+        );
+        tx.set(counterRef, counterDoc);
+        if (idempRef && idempDoc) {
+          tx.set(idempRef, idempDoc);
+        }
+        return ref;
+      });
+    },
+    async createRecordInTransaction(entry, data, persistInTx, opts) {
+      const db = requireTransactionalFirestore(getDb, entry.prefix);
+      const cleanKey = typeof opts.idempotencyKey === "string" ? opts.idempotencyKey.trim() : "";
+      const counterRef = db.collection(REF_COUNTERS_COLLECTION).doc(entry.prefix);
+      const idempRef = cleanKey ? db.collection(REF_IDEMPOTENCY_COLLECTION).doc(buildRefIdempotencyDocId(entry.prefix, cleanKey)) : null;
+      const companions = (opts.companionAllocations || []).map((comp) => {
+        const compKey = typeof comp.idempotencyKey === "string" ? comp.idempotencyKey.trim() : "";
+        return {
+          entry: comp.entry,
+          cleanKey: compKey,
+          counterRef: db.collection(REF_COUNTERS_COLLECTION).doc(comp.entry.prefix),
+          idempRef: compKey ? db.collection(REF_IDEMPOTENCY_COLLECTION).doc(buildRefIdempotencyDocId(comp.entry.prefix, compKey)) : null
+        };
+      });
+      return db.runTransaction(async (tx) => {
+        const [idempSnap, counterSnap, ...companionSnaps] = await Promise.all([
+          idempRef ? tx.get(idempRef) : Promise.resolve(null),
+          tx.get(counterRef),
+          ...companions.flatMap((c) => [
+            c.idempRef ? tx.get(c.idempRef) : Promise.resolve(null),
+            tx.get(c.counterRef)
+          ])
+        ]);
+        if (idempSnap?.exists) {
+          const replayBase = parseReplayDoc(
+            entry,
+            idempRef.id,
+            idempSnap.data()
+          );
+          const replayRef = cleanKey ? { ...replayBase, idempotencyKey: cleanKey } : replayBase;
+          const record2 = opts.onReplay ? await opts.onReplay(tx, replayRef) : void 0;
+          return { ref: replayRef, record: record2 };
+        }
+        const currentSerial = counterSnap.exists ? parseCounterSerialFailClosed(
+          entry.prefix,
+          counterSnap.data()?.lastSerial
+        ) : 0n;
+        const { ref, counterDoc, idempDoc } = buildNextAllocation(
+          entry,
+          currentSerial,
+          opts.date,
+          cleanKey || void 0,
+          opts.actorUserId
+        );
+        const companionRefs = {};
+        const pendingCompanionWrites = [];
+        for (let i = 0; i < companions.length; i += 1) {
+          const comp = companions[i];
+          const compIdempSnap = companionSnaps[i * 2];
+          const compCounterSnap = companionSnaps[i * 2 + 1];
+          if (compIdempSnap?.exists && comp.idempRef) {
+            const compReplay = parseReplayDoc(
+              comp.entry,
+              comp.idempRef.id,
+              compIdempSnap.data()
+            );
+            companionRefs[comp.entry.prefix] = comp.cleanKey ? { ...compReplay, idempotencyKey: comp.cleanKey } : compReplay;
+          } else {
+            const compCurrentSerial = compCounterSnap?.exists ? parseCounterSerialFailClosed(
+              comp.entry.prefix,
+              compCounterSnap.data()?.lastSerial
+            ) : 0n;
+            const built = buildNextAllocation(
+              comp.entry,
+              compCurrentSerial,
+              opts.date,
+              comp.cleanKey || void 0,
+              opts.actorUserId
+            );
+            companionRefs[comp.entry.prefix] = built.ref;
+            pendingCompanionWrites.push({
+              counterRef: comp.counterRef,
+              counterDoc: built.counterDoc,
+              idempRef: comp.idempRef,
+              idempDoc: built.idempDoc
+            });
+          }
+        }
+        const record = await persistInTx(
+          tx,
+          {
+            ...data,
+            referenceNo: ref.referenceNo,
+            refFy: ref.fy,
+            refCreatedAtIst: ref.createdAtIst
+          },
+          ref,
+          companions.length > 0 ? companionRefs : void 0
+        );
+        tx.set(counterRef, counterDoc);
+        if (idempRef && idempDoc) {
+          tx.set(idempRef, idempDoc);
+        }
+        for (const write of pendingCompanionWrites) {
+          tx.set(write.counterRef, write.counterDoc);
+          if (write.idempRef && write.idempDoc) {
+            tx.set(write.idempRef, write.idempDoc);
+          }
+        }
+        return {
+          ref,
+          ...companions.length > 0 ? { companionRefs } : {},
+          record
+        };
+      });
+    }
+  };
+}
 
 // server/operationSafety.ts
-var import_node_crypto6 = __toESM(require("node:crypto"), 1);
+var import_node_crypto7 = __toESM(require("node:crypto"), 1);
 var import_node_async_hooks = require("node:async_hooks");
 var operationContextStorage = new import_node_async_hooks.AsyncLocalStorage();
 var CROSS_DOMAIN_OPS_COLLECTION = "crossDomainOperations";
@@ -49688,7 +49958,7 @@ var OPERATION_LEASE_TTL_MS = 12e4;
 var COMPLETED_IDEMPOTENCY_TTL_MS = 7 * 864e5;
 var FAILED_BEFORE_COMMIT_IDEMPOTENCY_TTL_MS = 24 * 36e5;
 function generateOperationId() {
-  return `OP-${Date.now()}-${import_node_crypto6.default.randomBytes(6).toString("hex")}`;
+  return `OP-${Date.now()}-${import_node_crypto7.default.randomBytes(6).toString("hex")}`;
 }
 function normalizeApiRequestPath(reqPath, originalUrl) {
   const raw = String(originalUrl || reqPath || "").trim();
@@ -49748,7 +50018,7 @@ function computeCanonicalRequestHash(params) {
     actorScope,
     body: canonicalBody
   });
-  return import_node_crypto6.default.createHash("sha256").update(canonicalEnvelope, "utf8").digest("hex");
+  return import_node_crypto7.default.createHash("sha256").update(canonicalEnvelope, "utf8").digest("hex");
 }
 function computeRequestHashFromExpressReq(req, actorScope) {
   return computeCanonicalRequestHash({
@@ -49929,7 +50199,7 @@ var FIRESTORE_REQUIRED_READ_TIMEOUT_MS = 8e3;
 var JOURNAL_LEASE_TTL_MS = 12e4;
 var RESOLVED_JOURNAL_TTL_MS = 7 * 864e5;
 var MAX_RESOLVED_JOURNALS = 50;
-var PROCESS_WORKER_ID = `mbw_${process.pid}_${import_node_crypto7.default.randomUUID().slice(0, 8)}`;
+var PROCESS_WORKER_ID = `mbw_${process.pid}_${import_node_crypto8.default.randomUUID().slice(0, 8)}`;
 var MULTI_BATCH_JOURNAL_COLLECTION = "firestore_operation_journals";
 var MULTI_BATCH_JOURNAL_CHUNK_COLLECTION = "firestore_operation_journal_chunks";
 function splitStringChunks(serialized, maxBytes = BLOB_SHARD_LIMIT) {
@@ -49962,7 +50232,7 @@ function buildChunkedBlobOps(params) {
     );
   }
   const shardLimit = params.shardBytes ?? BLOB_SHARD_LIMIT;
-  const bundleSha256 = import_node_crypto7.default.createHash("sha256").update(params.payload, "utf8").digest("hex");
+  const bundleSha256 = import_node_crypto8.default.createHash("sha256").update(params.payload, "utf8").digest("hex");
   const now = (/* @__PURE__ */ new Date()).toISOString();
   const safeParent = sanitizeKey(params.parentId);
   const ops = [];
@@ -50031,7 +50301,7 @@ function reconstructChunkedBlobFromDocs(params) {
       );
     }
     if (typeof manifest.bundleSha256 === "string" && manifest.bundleSha256) {
-      const actualSha = import_node_crypto7.default.createHash("sha256").update(inlineVal, "utf8").digest("hex");
+      const actualSha = import_node_crypto8.default.createHash("sha256").update(inlineVal, "utf8").digest("hex");
       if (actualSha !== manifest.bundleSha256) {
         throw new FirestorePersistenceError(
           `SHA-256 checksum mismatch in ${parentCollection}/${parentId}.`,
@@ -50098,7 +50368,7 @@ function reconstructChunkedBlobFromDocs(params) {
       );
     }
     if (typeof manifest.bundleSha256 === "string" && manifest.bundleSha256) {
-      const actualSha = import_node_crypto7.default.createHash("sha256").update(joined, "utf8").digest("hex");
+      const actualSha = import_node_crypto8.default.createHash("sha256").update(joined, "utf8").digest("hex");
       if (actualSha !== manifest.bundleSha256) {
         throw new FirestorePersistenceError(
           `Reconstructed SHA-256 checksum mismatch for ${parentCollection}/${parentId}.`,
@@ -50190,7 +50460,7 @@ function pushShardedBundleOps(ops, opts) {
             "STORAGE_NOT_ENABLED"
           );
         }
-        const bundleSha256 = import_node_crypto7.default.createHash("sha256").update(serialized, "utf8").digest("hex");
+        const bundleSha256 = import_node_crypto8.default.createHash("sha256").update(serialized, "utf8").digest("hex");
         const chunks = splitStringChunks(serialized, SHARD_TARGET_BYTES);
         const shardIds = chunks.map((_, idx) => `${opts.manifestId}__${key}__${String(idx).padStart(4, "0")}`);
         chunks.forEach((chunkData, idx) => {
@@ -50447,7 +50717,7 @@ function reconstructShardedBundle(legacyDoc, manifestDoc, shardDocs, options) {
         );
       }
       if (typeof ref.bundleSha256 === "string" && ref.bundleSha256) {
-        const actualSha = import_node_crypto7.default.createHash("sha256").update(joined, "utf8").digest("hex");
+        const actualSha = import_node_crypto8.default.createHash("sha256").update(joined, "utf8").digest("hex");
         if (actualSha !== ref.bundleSha256) {
           throw new FirestorePersistenceError(
             `Object shard SHA-256 mismatch for section ${key}.`,
@@ -51152,7 +51422,7 @@ function getOrHashLargeString(value) {
   if (existing !== void 0) {
     return existing;
   }
-  const digest2 = import_node_crypto7.default.createHash("sha1").update(`s:${value.length}:`).update(value, "utf8").digest("hex");
+  const digest2 = import_node_crypto8.default.createHash("sha1").update(`s:${value.length}:`).update(value, "utf8").digest("hex");
   if (STRING_SHA1_CACHE.size >= MAX_STRING_SHA1_CACHE) {
     const oldestKey = STRING_SHA1_CACHE.keys().next().value;
     if (oldestKey !== void 0) {
@@ -51238,7 +51508,7 @@ function writeCanonicalParts(parts, value, seen) {
       return false;
     }
     if (Buffer.isBuffer(value) || value instanceof Uint8Array) {
-      const digest2 = import_node_crypto7.default.createHash("sha1").update(value).digest("hex");
+      const digest2 = import_node_crypto8.default.createHash("sha1").update(value).digest("hex");
       parts.push("Y:", String(value.byteLength), ":", digest2, ";");
       return false;
     }
@@ -51365,7 +51635,7 @@ function computeRawJsonFastSig(obj) {
 function stableHashWithPlainCheck(value) {
   const parts = [];
   const isPlainJson = writeCanonicalParts(parts, value, /* @__PURE__ */ new WeakSet());
-  const hash2 = import_node_crypto7.default.createHash("sha1").update(parts.join(""), "utf8").digest("hex");
+  const hash2 = import_node_crypto8.default.createHash("sha1").update(parts.join(""), "utf8").digest("hex");
   return { hash: hash2, isPlainJson };
 }
 function stableHash(value) {
@@ -52326,7 +52596,7 @@ async function verifyPersistedJournalChunks(firestore, manifest, expectedChunks,
     }
     rebuiltParts.push(data.chunkData);
   }
-  const rebuiltSha = import_node_crypto7.default.createHash("sha256").update(rebuiltParts.join(""), "utf8").digest("hex");
+  const rebuiltSha = import_node_crypto8.default.createHash("sha256").update(rebuiltParts.join(""), "utf8").digest("hex");
   if (rebuiltSha !== expectedSha256) {
     throw new FirestorePersistenceError(
       `Journal chunk verification failed for ${manifest.journalId}: SHA-256 mismatch.`,
@@ -52338,7 +52608,7 @@ async function verifyPersistedJournalChunks(firestore, manifest, expectedChunks,
 async function persistJournalChunksAndManifest(firestore, manifest, payloadJson) {
   const sealedEnvelope = sealJournalPayload(payloadJson);
   const totalBytes = Buffer.byteLength(sealedEnvelope, "utf8");
-  const payloadSha256 = import_node_crypto7.default.createHash("sha256").update(sealedEnvelope, "utf8").digest("hex");
+  const payloadSha256 = import_node_crypto8.default.createHash("sha256").update(sealedEnvelope, "utf8").digest("hex");
   manifest.totalBytes = totalBytes;
   manifest.payloadSha256 = payloadSha256;
   if (totalBytes <= SHARD_TARGET_BYTES) {
@@ -52361,7 +52631,7 @@ async function persistJournalChunksAndManifest(firestore, manifest, payloadJson)
   }
   const chunks = splitStringChunks(sealedEnvelope, SHARD_TARGET_BYTES);
   const rejoinedInMemory = chunks.join("");
-  const inMemorySha = import_node_crypto7.default.createHash("sha256").update(rejoinedInMemory, "utf8").digest("hex");
+  const inMemorySha = import_node_crypto8.default.createHash("sha256").update(rejoinedInMemory, "utf8").digest("hex");
   if (rejoinedInMemory !== sealedEnvelope || inMemorySha !== payloadSha256) {
     throw new FirestorePersistenceError(
       `Journal chunk split verification failed for ${manifest.journalId}.`,
@@ -52488,7 +52758,7 @@ async function reconstructJournalPayload(firestore, manifest) {
   }
   if (!rawJson) return null;
   if (manifest.payloadSha256) {
-    const actualSha = import_node_crypto7.default.createHash("sha256").update(rawJson, "utf8").digest("hex");
+    const actualSha = import_node_crypto8.default.createHash("sha256").update(rawJson, "utf8").digest("hex");
     if (actualSha !== manifest.payloadSha256) return null;
   }
   try {
@@ -52713,7 +52983,7 @@ async function flushOpsInBatches(firestore, ops, context, opts) {
   const totalBatches = Math.ceil(ops.length / MAX_BATCH_OPS);
   const preImages = await capturePreImagesForOps(firestore, ops);
   const now = (/* @__PURE__ */ new Date()).toISOString();
-  const journalId = `MBJ-${Date.now()}-${import_node_crypto7.default.randomBytes(4).toString("hex")}`;
+  const journalId = `MBJ-${Date.now()}-${import_node_crypto8.default.randomBytes(4).toString("hex")}`;
   const leaseExpiresAt = new Date(Date.now() + JOURNAL_LEASE_TTL_MS).toISOString();
   const sanitizedOps = ops.map((op) => ({
     collection: op.collection,
@@ -56108,6 +56378,7 @@ function buildCustomerAdvanceCreditPatch(params) {
 }
 async function commitRecordRevisionsAtomic(opts) {
   const now = (/* @__PURE__ */ new Date()).toISOString();
+  const reservations = opts.universalRefReservations ?? [];
   const storeBundle = opts.req?.app?.locals?.storeBundle;
   const quarantinedAuxSections = storeBundle ? new Set(
     getQuarantinedShardedSections(storeBundle).filter((q) => q.manifestId === "erpWorkflowAux").map((q) => q.sectionKey)
@@ -56202,57 +56473,93 @@ async function commitRecordRevisionsAtomic(opts) {
       }));
       out2.__noOp = true;
       out2.__queuedOutboxIds = [];
+      out2.__allocatedRefs = {};
       return out2;
     }
+    const engineSnapshots = [];
+    const seenEngines = /* @__PURE__ */ new Set();
+    for (const r of reservations) {
+      if (r.engine && !seenEngines.has(r.engine)) {
+        seenEngines.add(r.engine);
+        engineSnapshots.push({ engine: r.engine, state: r.engine.exportState() });
+      }
+    }
+    const allocatedRefsMem = {};
     const out = [];
     const nextRevs = [];
-    for (const item of normalized) {
-      const existingRev = Number(item.cleanPayload._rev || 0);
-      if (item.expectedRev !== void 0 && existingRev > 0 && existingRev !== item.expectedRev) {
-        throw new FirestorePersistenceError(
-          `Concurrency conflict on ${item.entry.collection}/${item.cleanId}: expected revision ${item.expectedRev}, current revision is ${existingRev}.`,
-          409,
-          "REVISION_CONFLICT"
-        );
-      }
-      const nextRev = typeof item.expectedRev === "number" ? item.expectedRev + 1 : Math.max(1, existingRev + 1);
-      nextRevs.push(nextRev);
-      if (item.entry.buildWritePayload) {
-        const patch = item.entry.buildWritePayload({
-          liveData: item.entry.record,
-          exists: existingRev > 0,
-          nextRev,
-          now
+    try {
+      for (const r of reservations) {
+        if (!r.engine) {
+          throw new FirestorePersistenceError(
+            `Universal reference reservation "${r.slot}" requires an engine instance in non-Firestore mode.`,
+            500,
+            "REFERENCE_ENGINE_MISSING"
+          );
+        }
+        allocatedRefsMem[r.slot] = r.engine.allocateSync(r.prefix, {
+          date: new Date(now),
+          ...r.idempotencyKey ? { idempotencyKey: r.idempotencyKey } : {},
+          ...r.actorUserId ? { actorUserId: r.actorUserId } : opts.actorUserId ? { actorUserId: opts.actorUserId } : {},
+          ...r.minSerial ? { minSerial: r.minSerial } : {},
+          insideTransaction: true
         });
-        const merged = stripUndefinedDeep({
-          ...item.entry.record,
-          ...patch,
-          _rev: nextRev,
-          updatedAt: now
+      }
+      for (const item of normalized) {
+        const existingRev = Number(item.cleanPayload._rev || 0);
+        if (item.expectedRev !== void 0 && existingRev > 0 && existingRev !== item.expectedRev) {
+          throw new FirestorePersistenceError(
+            `Concurrency conflict on ${item.entry.collection}/${item.cleanId}: expected revision ${item.expectedRev}, current revision is ${existingRev}.`,
+            409,
+            "REVISION_CONFLICT"
+          );
+        }
+        const nextRev = typeof item.expectedRev === "number" ? item.expectedRev + 1 : Math.max(1, existingRev + 1);
+        nextRevs.push(nextRev);
+        if (item.entry.buildWritePayload) {
+          const patch = item.entry.buildWritePayload({
+            liveData: item.entry.record,
+            exists: existingRev > 0,
+            nextRev,
+            now,
+            allocatedRefs: allocatedRefsMem
+          });
+          const merged = stripUndefinedDeep({
+            ...item.entry.record,
+            ...patch,
+            _rev: nextRev,
+            updatedAt: now
+          });
+          Object.assign(item.entry.record, merged);
+          out.push({ ...merged, _rev: nextRev, updatedAt: now });
+        } else {
+          Object.assign(item.entry.record, { _rev: nextRev, updatedAt: now });
+          out.push({ ...item.cleanPayload, _rev: nextRev, updatedAt: now });
+        }
+      }
+      const queuedOutboxIds = [];
+      if (opts.outboxBuilder) {
+        const planned = opts.outboxBuilder({
+          committedRevs: nextRevs,
+          docExists: normalized.map((n) => Number(n.cleanPayload._rev || 0) > 0),
+          liveDocs: normalized.map((n) => n.cleanPayload),
+          now,
+          allocatedRefs: allocatedRefsMem
         });
-        Object.assign(item.entry.record, merged);
-        out.push({ ...merged, _rev: nextRev, updatedAt: now });
-      } else {
-        Object.assign(item.entry.record, { _rev: nextRev, updatedAt: now });
-        out.push({ ...item.cleanPayload, _rev: nextRev, updatedAt: now });
+        for (const item of planned) {
+          const res = enqueueInMemorySmsOutboxRecord(item, now);
+          if (res.created) queuedOutboxIds.push(res.outboxId);
+        }
       }
-    }
-    const queuedOutboxIds = [];
-    if (opts.outboxBuilder) {
-      const planned = opts.outboxBuilder({
-        committedRevs: nextRevs,
-        docExists: normalized.map((n) => Number(n.cleanPayload._rev || 0) > 0),
-        liveDocs: normalized.map((n) => n.cleanPayload),
-        now
-      });
-      for (const item of planned) {
-        const res = enqueueInMemorySmsOutboxRecord(item, now);
-        if (res.created) queuedOutboxIds.push(res.outboxId);
+      out.__noOp = false;
+      out.__queuedOutboxIds = queuedOutboxIds;
+      out.__allocatedRefs = allocatedRefsMem;
+      return out;
+    } catch (memErr) {
+      for (const snap of engineSnapshots) {
+        snap.engine.restoreState(snap.state);
       }
+      throw memErr;
     }
-    out.__noOp = false;
-    out.__queuedOutboxIds = queuedOutboxIds;
-    return out;
   }
   const label = normalized.map((n) => `${n.entry.collection}/${n.cleanId}`).join(",");
   const lockKey = `atomic:${normalized.map((n) => `${n.entry.collection}:${n.cleanId}`).sort().join("|")}`;
@@ -56272,11 +56579,13 @@ async function commitRecordRevisionsAtomic(opts) {
     const stagedPayloadsOut = new Array(normalized.length).fill(void 0);
     let txNoOp = false;
     let txQueuedOutboxIds = [];
+    let txAllocatedRefsOut = {};
     try {
       const runTxBody = async () => {
         await firestore.runTransaction(async (tx) => {
           txNoOp = false;
           txQueuedOutboxIds = [];
+          txAllocatedRefsOut = {};
           const coordRef = activeCtx?.fenceGuard ? firestore.collection(CROSS_DOMAIN_OPS_COLLECTION).doc(sanitizeKey(activeCtx.fenceGuard.operationId)) : null;
           const docRefs = normalized.map(
             (item) => firestore.collection(item.entry.collection).doc(item.cleanId)
@@ -56296,13 +56605,76 @@ async function commitRecordRevisionsAtomic(opts) {
               });
             }
           }
-          const [coordSnap, ...restSnaps] = await Promise.all([
+          const refMeta = reservations.map((res) => {
+            if (!res.engine) {
+              throw new FirestorePersistenceError(
+                `Universal reference reservation "${res.slot}" requires an engine instance.`,
+                500,
+                "REFERENCE_ENGINE_MISSING"
+              );
+            }
+            const entry = res.engine.getPrefixEntry(res.prefix);
+            const cleanKey = typeof res.idempotencyKey === "string" ? res.idempotencyKey.trim() : "";
+            const memFloor = res.engine.getCurrentSerialWatermark(entry.prefix);
+            const minSerial = res.minSerial && res.minSerial > memFloor ? res.minSerial : memFloor > 0n ? memFloor : 0n;
+            return {
+              slot: res.slot,
+              entry,
+              cleanKey,
+              actorUserId: res.actorUserId ?? opts.actorUserId,
+              minSerial,
+              counterRef: firestore.collection(REF_COUNTERS_COLLECTION).doc(entry.prefix),
+              idempRef: cleanKey ? firestore.collection(REF_IDEMPOTENCY_COLLECTION).doc(buildRefIdempotencyDocId(entry.prefix, cleanKey)) : null
+            };
+          });
+          const [coordSnap, docSnaps, uniqueSnaps, refSnaps] = await Promise.all([
             coordRef ? tx.get(coordRef) : Promise.resolve(null),
-            ...docRefs.map((ref) => tx.get(ref)),
-            ...uniqueChecks.map((u) => tx.get(u.ref))
+            Promise.all(docRefs.map((ref) => tx.get(ref))),
+            Promise.all(uniqueChecks.map((u) => tx.get(u.ref))),
+            Promise.all(
+              refMeta.flatMap((m) => [
+                m.idempRef ? tx.get(m.idempRef) : Promise.resolve(null),
+                tx.get(m.counterRef)
+              ])
+            )
           ]);
-          const docSnaps = restSnaps.slice(0, docRefs.length);
-          const uniqueSnaps = restSnaps.slice(docRefs.length);
+          const pendingRefWrites = [];
+          const allocatedRefs = {};
+          const txNowDate = new Date(now);
+          for (let i = 0; i < refMeta.length; i += 1) {
+            const m = refMeta[i];
+            const idempSnap = refSnaps[i * 2];
+            const counterSnap = refSnaps[i * 2 + 1];
+            if (idempSnap?.exists && m.idempRef) {
+              const replay = parseReplayDoc(
+                m.entry,
+                m.idempRef.id,
+                idempSnap.data()
+              );
+              allocatedRefs[m.slot] = m.cleanKey ? { ...replay, idempotencyKey: m.cleanKey } : replay;
+            } else {
+              const currentSerial = counterSnap?.exists ? parseCounterSerialFailClosed(
+                m.entry.prefix,
+                counterSnap.data()?.lastSerial
+              ) : 0n;
+              const baseSerial = m.minSerial > currentSerial ? m.minSerial : currentSerial;
+              const built = buildNextAllocation(
+                m.entry,
+                baseSerial,
+                txNowDate,
+                m.cleanKey || void 0,
+                m.actorUserId
+              );
+              allocatedRefs[m.slot] = built.ref;
+              pendingRefWrites.push({
+                counterRef: m.counterRef,
+                counterDoc: built.counterDoc,
+                idempRef: m.idempRef,
+                idempDoc: built.idempDoc
+              });
+            }
+          }
+          txAllocatedRefsOut = allocatedRefs;
           if (coordSnap?.exists && activeCtx?.fenceGuard) {
             const coordData = coordSnap.data();
             if (typeof coordData?.fenceToken === "number" && (coordData.fenceToken !== activeCtx.fenceGuard.fenceToken || coordData.leaseOwner && coordData.leaseOwner !== activeCtx.fenceGuard.leaseOwner)) {
@@ -56327,6 +56699,44 @@ async function commitRecordRevisionsAtomic(opts) {
               }
             }
           }
+          const dynamicUniqueChecks = [];
+          for (const item of normalized) {
+            if (!item.entry.buildUniqueRefs) continue;
+            for (const u of item.entry.buildUniqueRefs({ allocatedRefs }) ?? []) {
+              const cleanUniqueKey = sanitizeKey(`${u.namespace}__${String(u.key).trim().toLowerCase()}`);
+              if (!cleanUniqueKey) continue;
+              dynamicUniqueChecks.push({
+                ref: firestore.collection(FINANCIAL_UNIQUE_REFS_COLLECTION).doc(cleanUniqueKey),
+                namespace: u.namespace,
+                rawKey: String(u.key).trim(),
+                targetCollection: item.entry.collection,
+                targetDocId: item.cleanId,
+                message: u.message
+              });
+            }
+          }
+          if (dynamicUniqueChecks.length > 0) {
+            const dynSnaps = await Promise.all(dynamicUniqueChecks.map((u) => tx.get(u.ref)));
+            for (let i = 0; i < dynamicUniqueChecks.length; i += 1) {
+              const snap = dynSnaps[i];
+              const chk = dynamicUniqueChecks[i];
+              if (snap.exists) {
+                const uData = snap.data();
+                if (uData && uData.status !== "RELEASED" && (uData.targetCollection !== chk.targetCollection || uData.targetDocId !== chk.targetDocId)) {
+                  throw new FirestorePersistenceError(
+                    chk.message || `Duplicate financial reference (${chk.namespace}:${chk.rawKey}) already bound to ${uData.targetCollection}/${uData.targetDocId}.`,
+                    409,
+                    "DUPLICATE_FINANCIAL_REFERENCE"
+                  );
+                }
+              }
+            }
+          }
+          const allUniqueChecks = [...uniqueChecks, ...dynamicUniqueChecks];
+          const docExistsByKey = {};
+          for (let i = 0; i < normalized.length; i += 1) {
+            docExistsByKey[`${normalized[i].entry.collection}/${normalized[i].cleanId}`] = Boolean(docSnaps[i]?.exists);
+          }
           const stagedWrites = [];
           const docExistsArr = [];
           const liveDocsArr = [];
@@ -56340,7 +56750,11 @@ async function commitRecordRevisionsAtomic(opts) {
             const currentRev = Number(existingData?._rev || 0);
             let preCheckResult = void 0;
             if (item.entry.preWriteCheck) {
-              preCheckResult = item.entry.preWriteCheck(existingData);
+              preCheckResult = item.entry.preWriteCheck(existingData, {
+                allocatedRefs,
+                docExists: snap.exists,
+                docExistsByKey
+              });
               if (preCheckResult?.noOp) {
                 txNoOp = true;
                 committedRevs[i] = currentRev;
@@ -56375,7 +56789,8 @@ async function commitRecordRevisionsAtomic(opts) {
                 liveData: existingData,
                 exists: snap.exists,
                 nextRev,
-                now
+                now,
+                allocatedRefs
               });
               toWrite = stripUndefinedDeep({
                 ...livePatch,
@@ -56406,7 +56821,8 @@ async function commitRecordRevisionsAtomic(opts) {
               committedRevs: [...committedRevs],
               docExists: docExistsArr,
               liveDocs: liveDocsArr,
-              now
+              now,
+              allocatedRefs
             });
             if (planned.length > 0) {
               const seenIds = /* @__PURE__ */ new Set();
@@ -56437,7 +56853,7 @@ async function commitRecordRevisionsAtomic(opts) {
             tx.set(ow.ref, ow.data);
             txQueuedOutboxIds.push(ow.id);
           }
-          for (const chk of uniqueChecks) {
+          for (const chk of allUniqueChecks) {
             tx.set(
               chk.ref,
               stripUndefinedDeep({
@@ -56451,6 +56867,12 @@ async function commitRecordRevisionsAtomic(opts) {
               }),
               { merge: true }
             );
+          }
+          for (const rw of pendingRefWrites) {
+            tx.set(rw.counterRef, rw.counterDoc);
+            if (rw.idempRef && rw.idempDoc) {
+              tx.set(rw.idempRef, rw.idempDoc);
+            }
           }
         });
       };
@@ -56494,7 +56916,14 @@ async function commitRecordRevisionsAtomic(opts) {
       }
       results.__noOp = true;
       results.__queuedOutboxIds = [];
+      results.__allocatedRefs = {};
       return results;
+    }
+    for (const res of reservations) {
+      const allocated = txAllocatedRefsOut[res.slot];
+      if (allocated && res.engine) {
+        res.engine.recordCommittedExternalAllocation(allocated, res.idempotencyKey);
+      }
     }
     for (let i = 0; i < normalized.length; i += 1) {
       const item = normalized[i];
@@ -56532,6 +56961,7 @@ async function commitRecordRevisionsAtomic(opts) {
     }
     results.__noOp = false;
     results.__queuedOutboxIds = txQueuedOutboxIds;
+    results.__allocatedRefs = txAllocatedRefsOut;
     return results;
   });
 }
@@ -56567,7 +56997,7 @@ function timingSafeHexEqual(a, b) {
   const cleanB = String(b || "").trim().toLowerCase();
   if (!cleanA || !cleanB || cleanA.length !== cleanB.length) return false;
   try {
-    return import_node_crypto7.default.timingSafeEqual(Buffer.from(cleanA, "utf8"), Buffer.from(cleanB, "utf8"));
+    return import_node_crypto8.default.timingSafeEqual(Buffer.from(cleanA, "utf8"), Buffer.from(cleanB, "utf8"));
   } catch {
     return false;
   }
@@ -56584,7 +57014,7 @@ function computeCoordinatorIntentHash(params) {
     requestHash: params.requestHash,
     redactedPayload: params.redactedPayload ?? null
   });
-  return import_node_crypto7.default.createHash("sha256").update(JSON.stringify(envelope), "utf8").digest("hex");
+  return import_node_crypto8.default.createHash("sha256").update(JSON.stringify(envelope), "utf8").digest("hex");
 }
 function verifyCoordinatorIntentIntegrity(coord, intent) {
   if (!coord || !coord.operationId) {
@@ -57852,7 +58282,7 @@ async function repairTombstoneChunksInFirestore(stores, opts) {
 }
 
 // server/phase08/phase08Crypto.ts
-var import_node_crypto8 = __toESM(require("node:crypto"), 1);
+var import_node_crypto9 = __toESM(require("node:crypto"), 1);
 var DEVICE_BINDING_COOKIE = "mun_device_id";
 function parseBackupVersionedKeyMap() {
   const raw = (process.env.BACKUP_MASTER_KEYS_JSON || "").trim();
@@ -57884,7 +58314,7 @@ function getBackupMasterMaterial(keyVersion) {
       `${runtimeEnv} backup encryption secret is missing: configure BACKUP_MASTER_KEY (or SESSION_SECRET).`
     );
   }
-  return import_node_crypto8.default.createHash("sha256").update("mun-computer-phase08-backup-master-key-seed").digest("hex");
+  return import_node_crypto9.default.createHash("sha256").update("mun-computer-phase08-backup-master-key-seed").digest("hex");
 }
 function getCandidateBackupMasterMaterials(keyVersion) {
   const candidates = [];
@@ -57906,18 +58336,18 @@ function getCandidateBackupMasterMaterials(keyVersion) {
   return Array.from(new Set(candidates.filter(Boolean)));
 }
 function deriveKeyMaterial(keyVersion, masterMaterial) {
-  const encKey = import_node_crypto8.default.scryptSync(
+  const encKey = import_node_crypto9.default.scryptSync(
     `${masterMaterial}:${keyVersion}`,
     `mun-aes-salt-${keyVersion}`,
     32,
     { N: 16384, r: 8, p: 1 }
   );
-  const hmacKey = import_node_crypto8.default.createHmac("sha256", masterMaterial).update(`mun-sig-${keyVersion}`).digest();
+  const hmacKey = import_node_crypto9.default.createHmac("sha256", masterMaterial).update(`mun-sig-${keyVersion}`).digest();
   return { encKey, hmacKey };
 }
 var derivedKeyCache = /* @__PURE__ */ new Map();
 function getKeysForVersionAndMaterial(keyVersion, masterMaterial) {
-  const matTag = import_node_crypto8.default.createHash("sha256").update(masterMaterial).digest("hex").slice(0, 16);
+  const matTag = import_node_crypto9.default.createHash("sha256").update(masterMaterial).digest("hex").slice(0, 16);
   const cacheKey = `${keyVersion}:${matTag}`;
   let cached = derivedKeyCache.get(cacheKey);
   if (!cached) {
@@ -57934,13 +58364,13 @@ function getKeysForVersion(keyVersion) {
 }
 function encryptBackupSnapshot(snapshotJson, keyVersion) {
   const { encKey, hmacKey } = getKeysForVersion(keyVersion);
-  const iv = import_node_crypto8.default.randomBytes(12);
-  const cipher = import_node_crypto8.default.createCipheriv("aes-256-gcm", encKey, iv);
+  const iv = import_node_crypto9.default.randomBytes(12);
+  const cipher = import_node_crypto9.default.createCipheriv("aes-256-gcm", encKey, iv);
   const encrypted = Buffer.concat([cipher.update(snapshotJson, "utf8"), cipher.final()]);
   const authTag = cipher.getAuthTag();
   const ciphertextBase64 = encrypted.toString("base64");
-  const checksumSha256 = import_node_crypto8.default.createHash("sha256").update(ciphertextBase64, "utf8").digest("hex");
-  const signatureHmac = import_node_crypto8.default.createHmac("sha256", hmacKey).update(`${keyVersion}:${iv.toString("hex")}:${authTag.toString("hex")}:${checksumSha256}`).digest("hex");
+  const checksumSha256 = import_node_crypto9.default.createHash("sha256").update(ciphertextBase64, "utf8").digest("hex");
+  const signatureHmac = import_node_crypto9.default.createHmac("sha256", hmacKey).update(`${keyVersion}:${iv.toString("hex")}:${authTag.toString("hex")}:${checksumSha256}`).digest("hex");
   const envelope = {
     version: 1,
     keyVersion,
@@ -57969,7 +58399,7 @@ function verifyAndDecryptBackupBundle(serializedBundle, knownKeys, expectedCheck
   if (!envelope || typeof envelope !== "object" || typeof envelope.ciphertextBase64 !== "string" || typeof envelope.keyVersion !== "string" || typeof envelope.ivHex !== "string" || typeof envelope.authTagHex !== "string" || typeof envelope.checksumSha256 !== "string") {
     throw new Error("Backup integrity verification failed: incomplete backup envelope metadata.");
   }
-  const computedSha = import_node_crypto8.default.createHash("sha256").update(String(envelope.ciphertextBase64 || ""), "utf8").digest("hex");
+  const computedSha = import_node_crypto9.default.createHash("sha256").update(String(envelope.ciphertextBase64 || ""), "utf8").digest("hex");
   const checksumMatch = computedSha === envelope.checksumSha256 && (!expectedChecksumSha256 || expectedChecksumSha256 === computedSha);
   const keyRegistered = knownKeys.some((k) => k.keyVersion === envelope.keyVersion);
   if (!keyRegistered) {
@@ -57984,11 +58414,11 @@ function verifyAndDecryptBackupBundle(serializedBundle, knownKeys, expectedCheck
   let matchedKeys = null;
   for (const material of candidateMaterials) {
     const keys = getKeysForVersionAndMaterial(envelope.keyVersion, material);
-    const expectedSig = import_node_crypto8.default.createHmac("sha256", keys.hmacKey).update(
+    const expectedSig = import_node_crypto9.default.createHmac("sha256", keys.hmacKey).update(
       `${envelope.keyVersion}:${envelope.ivHex}:${envelope.authTagHex}:${envelope.checksumSha256}`
     ).digest("hex");
     const expectedSigBuf = Buffer.from(expectedSig, "hex");
-    if (providedSigBuf.length === expectedSigBuf.length && import_node_crypto8.default.timingSafeEqual(expectedSigBuf, providedSigBuf)) {
+    if (providedSigBuf.length === expectedSigBuf.length && import_node_crypto9.default.timingSafeEqual(expectedSigBuf, providedSigBuf)) {
       matchedKeys = keys;
       break;
     }
@@ -58002,7 +58432,7 @@ function verifyAndDecryptBackupBundle(serializedBundle, knownKeys, expectedCheck
   if (ivBuf.length !== 12 || authTagBuf.length !== 16) {
     throw new Error("Backup decryption failed: invalid AES-GCM IV or authentication tag length.");
   }
-  const decipher = import_node_crypto8.default.createDecipheriv("aes-256-gcm", matchedKeys.encKey, ivBuf);
+  const decipher = import_node_crypto9.default.createDecipheriv("aes-256-gcm", matchedKeys.encKey, ivBuf);
   decipher.setAuthTag(authTagBuf);
   const decrypted = Buffer.concat([
     decipher.update(Buffer.from(envelope.ciphertextBase64, "base64")),
@@ -58032,15 +58462,15 @@ function parsePrivacyDeviceMetadata(userAgent, clientDeviceLabel) {
   else if (/Linux/i.test(ua)) osInfo = "Linux";
   const cleanLabel = String(clientDeviceLabel || "").replace(/[<>]/g, "").trim().slice(0, 64);
   const deviceName = cleanLabel || `${browserInfo} on ${osInfo}`;
-  const deviceId = `DEV-${import_node_crypto8.default.createHash("sha256").update(`${osInfo}|${browserInfo}|${cleanLabel || ua.slice(0, 80)}`).digest("hex").slice(0, 12).toUpperCase()}`;
+  const deviceId = `DEV-${import_node_crypto9.default.createHash("sha256").update(`${osInfo}|${browserInfo}|${cleanLabel || ua.slice(0, 80)}`).digest("hex").slice(0, 12).toUpperCase()}`;
   return { deviceId, deviceName, browserInfo, osInfo };
 }
 function generateRandomDeviceId() {
-  return `DEV-${import_node_crypto8.default.randomBytes(6).toString("hex").toUpperCase()}`;
+  return `DEV-${import_node_crypto9.default.randomBytes(6).toString("hex").toUpperCase()}`;
 }
 function signDeviceBindingToken(deviceId) {
   const cleanId = deviceId.trim().toUpperCase();
-  const sig2 = import_node_crypto8.default.createHmac("sha256", getServerSecret()).update(`device-bind:v1:${cleanId}`).digest("hex").slice(0, 32);
+  const sig2 = import_node_crypto9.default.createHmac("sha256", getServerSecret()).update(`device-bind:v1:${cleanId}`).digest("hex").slice(0, 32);
   return `dev1.${cleanId}.${sig2}`;
 }
 function verifyDeviceBindingToken(rawToken) {
@@ -58050,7 +58480,7 @@ function verifyDeviceBindingToken(rawToken) {
   const [, deviceId, providedSig] = match;
   const secrets = [getServerSecret(), ...getPreviousServerSecrets()];
   for (const secret of secrets) {
-    const expectedSig = import_node_crypto8.default.createHmac("sha256", secret).update(`device-bind:v1:${deviceId}`).digest("hex").slice(0, 32);
+    const expectedSig = import_node_crypto9.default.createHmac("sha256", secret).update(`device-bind:v1:${deviceId}`).digest("hex").slice(0, 32);
     if (verifyTimingSafeHex(expectedSig, providedSig)) {
       return deviceId;
     }
@@ -60873,7 +61303,7 @@ function registerAuthRoutes(deps) {
 }
 
 // server/phase03Store.ts
-var import_node_crypto9 = __toESM(require("node:crypto"), 1);
+var import_node_crypto10 = __toESM(require("node:crypto"), 1);
 
 // shared/blockMunicipalityMaster.ts
 var BLOCK_MUNICIPALITY_NAME_MAX_LENGTH = 60;
@@ -61297,6 +61727,32 @@ var UniversalReferenceEngine = class {
       }
       return this.allocateSync(entry.prefix, opts);
     });
+  }
+  /**
+   * Synchronizes the in-memory watermark, issued set, and idempotency cache after
+   * an allocation commits inside an external Firestore transaction (e.g., commitRecordRevisionsAtomic).
+   */
+  recordCommittedExternalAllocation(res, idempotencyKey) {
+    const parsed = parseUniversalRef(res.referenceNo);
+    if (!parsed) return;
+    const prev = this.counters.get(parsed.prefix) ?? 0n;
+    if (parsed.serialNumber > prev) {
+      this.counters.set(parsed.prefix, parsed.serialNumber);
+    }
+    this.issued.add(res.referenceNo);
+    const cleanKey = typeof idempotencyKey === "string" ? idempotencyKey.trim() : res.idempotencyKey?.trim() || "";
+    if (cleanKey) {
+      this.idempotency.set(`${parsed.prefix}::${cleanKey}`, res);
+    }
+  }
+  /** Returns the current in-memory serial watermark for a prefix (for minSerial floors). */
+  getCurrentSerialWatermark(prefixOrType) {
+    const entry = this.resolveEntry(prefixOrType);
+    return this.counters.get(entry.prefix) ?? 0n;
+  }
+  /** Resolves a registered prefix entry without throwing on callers needing metadata. */
+  getPrefixEntry(prefixOrType) {
+    return this.resolveEntry(prefixOrType);
   }
   /**
    * Atomic payment transaction ID generator replacing Date.now() IDs.
@@ -62292,7 +62748,7 @@ var Phase03Store = class {
   addBlockMunicipalityAudit(entry) {
     const now = /* @__PURE__ */ new Date();
     const record = {
-      id: `BMA-${Date.now()}-${import_node_crypto9.default.randomBytes(3).toString("hex").toUpperCase()}`,
+      id: `BMA-${Date.now()}-${import_node_crypto10.default.randomBytes(3).toString("hex").toUpperCase()}`,
       ...entry,
       timestampIso: now.toISOString(),
       timestampIst: formatBlockIstTimestamp(now)
@@ -62454,7 +62910,7 @@ var Phase03Store = class {
     const now = (/* @__PURE__ */ new Date()).toISOString();
     const record = {
       id: this.nextBackupId++,
-      backupCode: `BKP-${Date.now().toString().slice(-6)}-${import_node_crypto9.default.randomBytes(2).toString("hex").toUpperCase()}`,
+      backupCode: `BKP-${Date.now().toString().slice(-6)}-${import_node_crypto10.default.randomBytes(2).toString("hex").toUpperCase()}`,
       storageTarget,
       encryptionAlgo: "AES-256-GCM",
       checksumSha256,
@@ -62630,7 +63086,7 @@ var Phase03Store = class {
 };
 
 // server/phase03Routes.ts
-var import_node_crypto10 = __toESM(require("node:crypto"), 1);
+var import_node_crypto11 = __toESM(require("node:crypto"), 1);
 
 // server/finance/accountingEngine.ts
 function round2(n) {
@@ -65519,7 +65975,7 @@ function registerPhase03Routes(app, securityStore, p3, requireAuth, persistSecur
     }
     const item = {
       id: p3.uploadedDocuments.length + 1,
-      fileUuid: `doc-${import_node_crypto10.default.randomUUID()}`,
+      fileUuid: `doc-${import_node_crypto11.default.randomUUID()}`,
       originalName: sanitizeText(rawName),
       mimeType: mimeStr,
       fileSizeBytes: Number(fileSizeBytes),
@@ -67180,276 +67636,6 @@ function resolveAppointmentRequiredDocuments(params) {
 
 // server/erpRoutes.ts
 var import_node_crypto14 = __toESM(require("node:crypto"), 1);
-
-// server/referenceFirestoreAdapter.ts
-var import_node_crypto11 = __toESM(require("node:crypto"), 1);
-var REF_COUNTERS_COLLECTION = "ref_counters";
-var REF_IDEMPOTENCY_COLLECTION = "ref_idempotency_keys";
-function buildRefIdempotencyDocId(prefix, idempotencyKey) {
-  const cleanPrefix = String(prefix || "").trim().toUpperCase();
-  const cleanKey = String(idempotencyKey || "").trim();
-  return import_node_crypto11.default.createHash("sha256").update(`${cleanPrefix}::${cleanKey}`, "utf8").digest("hex");
-}
-function stripUndefinedForFirestore(value) {
-  if (value === null || value === void 0) return value;
-  if (Array.isArray(value)) {
-    return value.map((item) => stripUndefinedForFirestore(item));
-  }
-  if (typeof value === "object" && !(value instanceof Date)) {
-    const out = {};
-    for (const [k, v] of Object.entries(value)) {
-      if (v !== void 0) {
-        out[k] = stripUndefinedForFirestore(v);
-      }
-    }
-    return out;
-  }
-  return value;
-}
-function parseCounterSerialFailClosed(prefix, raw) {
-  if (raw === void 0 || raw === null) {
-    return 0n;
-  }
-  const str = typeof raw === "bigint" ? raw.toString() : String(raw).trim();
-  if (!/^\d+$/.test(str)) {
-    throw new FirestorePersistenceError(
-      `Corrupt universal reference counter for prefix "${prefix}". Allocation aborted (fail-closed; counter will NOT reset).`,
-      500,
-      "REFERENCE_COUNTER_CORRUPT"
-    );
-  }
-  return BigInt(str);
-}
-function requireTransactionalFirestore(getDb, prefix) {
-  const db = getDb();
-  if (!db || typeof db.runTransaction !== "function") {
-    throw new FirestorePersistenceError(
-      `Authoritative Firestore transaction store is unavailable for universal reference prefix "${prefix}". In-memory and Date.now() fallbacks are disabled.`,
-      503,
-      "REFERENCE_STORE_UNAVAILABLE"
-    );
-  }
-  return db;
-}
-function parseReplayDoc(entry, docId, data) {
-  const refNo = typeof data?.referenceNo === "string" ? data.referenceNo.trim() : "";
-  const parsed = parseUniversalRef(refNo);
-  if (!parsed || parsed.prefix !== entry.prefix) {
-    throw new FirestorePersistenceError(
-      `Corrupt universal reference idempotency record "${docId}" for prefix "${entry.prefix}".`,
-      500,
-      "REFERENCE_IDEMPOTENCY_CORRUPT"
-    );
-  }
-  return {
-    referenceNo: parsed.raw,
-    prefix: entry.prefix,
-    recordType: entry.recordType,
-    serial: parsed.serial,
-    fy: typeof data?.fy === "string" && data.fy ? data.fy : getAsiaKolkataTimestampParts().fy,
-    createdAtIst: typeof data?.createdAtIst === "string" && data.createdAtIst ? data.createdAtIst : getAsiaKolkataTimestampParts().isoIst,
-    gapless: entry.gapless,
-    idempotentReplay: true
-  };
-}
-function buildNextAllocation(entry, currentSerial, date, idempotencyKey, actorUserId) {
-  const nextSerial = currentSerial + 1n;
-  const referenceNo = formatUniversalRef(entry.prefix, nextSerial);
-  const parsed = parseUniversalRef(referenceNo);
-  if (!parsed || parsed.prefix !== entry.prefix) {
-    throw new FirestorePersistenceError(
-      `Generated invalid universal reference "${referenceNo}" for prefix "${entry.prefix}".`,
-      500,
-      "REFERENCE_GENERATION_INVALID"
-    );
-  }
-  const parts = getAsiaKolkataTimestampParts(date);
-  const nowUtc = date.toISOString();
-  const cleanKey = typeof idempotencyKey === "string" ? idempotencyKey.trim() : "";
-  const actor = typeof actorUserId === "string" && actorUserId.trim() ? actorUserId.trim() : void 0;
-  const ref = {
-    referenceNo: parsed.raw,
-    prefix: entry.prefix,
-    recordType: entry.recordType,
-    serial: parsed.serial,
-    fy: parts.fy,
-    createdAtIst: parts.isoIst,
-    gapless: entry.gapless,
-    ...cleanKey ? { idempotencyKey: cleanKey } : {},
-    idempotentReplay: false
-  };
-  const counterDoc = {
-    prefix: entry.prefix,
-    recordType: entry.recordType,
-    lastSerial: nextSerial.toString(),
-    lastReferenceNo: parsed.raw,
-    gapless: entry.gapless,
-    updatedAtIst: parts.isoIst,
-    updatedAt: nowUtc,
-    ...actor ? { actorUserId: actor } : {}
-  };
-  const idempDoc = cleanKey ? {
-    prefix: entry.prefix,
-    recordType: entry.recordType,
-    keyHash: buildRefIdempotencyDocId(entry.prefix, cleanKey),
-    referenceNo: parsed.raw,
-    serial: parsed.serial,
-    fy: parts.fy,
-    createdAtIst: parts.isoIst,
-    gapless: entry.gapless,
-    ...actor ? { actorUserId: actor } : {},
-    createdAt: nowUtc
-  } : null;
-  return { ref, counterDoc, idempDoc };
-}
-function createFirestoreReferenceAdapter(getDb = () => getFirebaseAdminFirestore()) {
-  return {
-    getFirestore: () => getDb(),
-    async allocateInTransaction(entry, opts) {
-      const db = requireTransactionalFirestore(getDb, entry.prefix);
-      const cleanKey = typeof opts.idempotencyKey === "string" ? opts.idempotencyKey.trim() : "";
-      const counterRef = db.collection(REF_COUNTERS_COLLECTION).doc(entry.prefix);
-      const idempRef = cleanKey ? db.collection(REF_IDEMPOTENCY_COLLECTION).doc(buildRefIdempotencyDocId(entry.prefix, cleanKey)) : null;
-      return db.runTransaction(async (tx) => {
-        const [idempSnap, counterSnap] = await Promise.all([
-          idempRef ? tx.get(idempRef) : Promise.resolve(null),
-          tx.get(counterRef)
-        ]);
-        if (idempSnap?.exists) {
-          const replay = parseReplayDoc(
-            entry,
-            idempRef.id,
-            idempSnap.data()
-          );
-          return cleanKey ? { ...replay, idempotencyKey: cleanKey } : replay;
-        }
-        const currentSerial = counterSnap.exists ? parseCounterSerialFailClosed(
-          entry.prefix,
-          counterSnap.data()?.lastSerial
-        ) : 0n;
-        const baseSerial = opts.minSerial && opts.minSerial > currentSerial ? opts.minSerial : currentSerial;
-        const { ref, counterDoc, idempDoc } = buildNextAllocation(
-          entry,
-          baseSerial,
-          opts.date,
-          cleanKey || void 0,
-          opts.actorUserId
-        );
-        tx.set(counterRef, counterDoc);
-        if (idempRef && idempDoc) {
-          tx.set(idempRef, idempDoc);
-        }
-        return ref;
-      });
-    },
-    async createRecordInTransaction(entry, data, persistInTx, opts) {
-      const db = requireTransactionalFirestore(getDb, entry.prefix);
-      const cleanKey = typeof opts.idempotencyKey === "string" ? opts.idempotencyKey.trim() : "";
-      const counterRef = db.collection(REF_COUNTERS_COLLECTION).doc(entry.prefix);
-      const idempRef = cleanKey ? db.collection(REF_IDEMPOTENCY_COLLECTION).doc(buildRefIdempotencyDocId(entry.prefix, cleanKey)) : null;
-      const companions = (opts.companionAllocations || []).map((comp) => {
-        const compKey = typeof comp.idempotencyKey === "string" ? comp.idempotencyKey.trim() : "";
-        return {
-          entry: comp.entry,
-          cleanKey: compKey,
-          counterRef: db.collection(REF_COUNTERS_COLLECTION).doc(comp.entry.prefix),
-          idempRef: compKey ? db.collection(REF_IDEMPOTENCY_COLLECTION).doc(buildRefIdempotencyDocId(comp.entry.prefix, compKey)) : null
-        };
-      });
-      return db.runTransaction(async (tx) => {
-        const [idempSnap, counterSnap, ...companionSnaps] = await Promise.all([
-          idempRef ? tx.get(idempRef) : Promise.resolve(null),
-          tx.get(counterRef),
-          ...companions.flatMap((c) => [
-            c.idempRef ? tx.get(c.idempRef) : Promise.resolve(null),
-            tx.get(c.counterRef)
-          ])
-        ]);
-        if (idempSnap?.exists) {
-          const replayBase = parseReplayDoc(
-            entry,
-            idempRef.id,
-            idempSnap.data()
-          );
-          const replayRef = cleanKey ? { ...replayBase, idempotencyKey: cleanKey } : replayBase;
-          const record2 = opts.onReplay ? await opts.onReplay(tx, replayRef) : void 0;
-          return { ref: replayRef, record: record2 };
-        }
-        const currentSerial = counterSnap.exists ? parseCounterSerialFailClosed(
-          entry.prefix,
-          counterSnap.data()?.lastSerial
-        ) : 0n;
-        const { ref, counterDoc, idempDoc } = buildNextAllocation(
-          entry,
-          currentSerial,
-          opts.date,
-          cleanKey || void 0,
-          opts.actorUserId
-        );
-        const companionRefs = {};
-        const pendingCompanionWrites = [];
-        for (let i = 0; i < companions.length; i += 1) {
-          const comp = companions[i];
-          const compIdempSnap = companionSnaps[i * 2];
-          const compCounterSnap = companionSnaps[i * 2 + 1];
-          if (compIdempSnap?.exists && comp.idempRef) {
-            const compReplay = parseReplayDoc(
-              comp.entry,
-              comp.idempRef.id,
-              compIdempSnap.data()
-            );
-            companionRefs[comp.entry.prefix] = comp.cleanKey ? { ...compReplay, idempotencyKey: comp.cleanKey } : compReplay;
-          } else {
-            const compCurrentSerial = compCounterSnap?.exists ? parseCounterSerialFailClosed(
-              comp.entry.prefix,
-              compCounterSnap.data()?.lastSerial
-            ) : 0n;
-            const built = buildNextAllocation(
-              comp.entry,
-              compCurrentSerial,
-              opts.date,
-              comp.cleanKey || void 0,
-              opts.actorUserId
-            );
-            companionRefs[comp.entry.prefix] = built.ref;
-            pendingCompanionWrites.push({
-              counterRef: comp.counterRef,
-              counterDoc: built.counterDoc,
-              idempRef: comp.idempRef,
-              idempDoc: built.idempDoc
-            });
-          }
-        }
-        const record = await persistInTx(
-          tx,
-          {
-            ...data,
-            referenceNo: ref.referenceNo,
-            refFy: ref.fy,
-            refCreatedAtIst: ref.createdAtIst
-          },
-          ref,
-          companions.length > 0 ? companionRefs : void 0
-        );
-        tx.set(counterRef, counterDoc);
-        if (idempRef && idempDoc) {
-          tx.set(idempRef, idempDoc);
-        }
-        for (const write of pendingCompanionWrites) {
-          tx.set(write.counterRef, write.counterDoc);
-          if (write.idempRef && write.idempDoc) {
-            tx.set(write.idempRef, write.idempDoc);
-          }
-        }
-        return {
-          ref,
-          ...companions.length > 0 ? { companionRefs } : {},
-          record
-        };
-      });
-    }
-  };
-}
 
 // shared/paymentLedger.ts
 function toPaiseInt(n) {
@@ -77195,7 +77381,11 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
           let initialPaymentTxnId = "";
           let initialPaymentInvoiceNo;
           let initialPaymentConfirmed = false;
+          let initialUseAtomicRc = false;
+          let initialRcIdemKey;
+          let initialPayAudit = null;
           let createdPaymentRecord = null;
+          const PENDING_INTAKE_RC = "__PENDING_RC__";
           if (mode === "Submitted" && validatedInitialPayAmtPaise > 0) {
             const amt = fromPaise(validatedInitialPayAmtPaise);
             const method = validatedInitialPayMethod;
@@ -77232,25 +77422,9 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
             });
             let initialPaymentRecord;
             if (p3.docSequence.universal.isNewReferenceEnabled("RC")) {
-              const refDb = p3.docSequence.universal.getFirestore();
-              const rcCreated = await p3.docSequence.createRecordWithTransaction(
-                "RC",
-                { transactionId: txId, applicationNo, amount: amt },
-                (_tx, payload) => {
-                  return buildInitialPayment(payload.referenceNo);
-                },
-                {
-                  idempotencyKey: intakeIdemKey ? `${intakeIdemKey}:rc` : void 0,
-                  actorUserId: actor.userId,
-                  onReplay: (_tx, existingRef) => {
-                    const existingPay = erp.payments.find(
-                      (p) => p.receiptNo === existingRef.referenceNo || p.transactionId === txId
-                    );
-                    return existingPay ?? buildInitialPayment(existingRef.referenceNo);
-                  }
-                }
-              );
-              initialPaymentRecord = rcCreated.record;
+              initialUseAtomicRc = true;
+              initialRcIdemKey = intakeIdemKey ? `${intakeIdemKey}:rc` : void 0;
+              initialPaymentRecord = buildInitialPayment(PENDING_INTAKE_RC);
             } else {
               const receiptNo2 = await p3.docSequence.allocateNext("RECEIPT", p3.globalConfig.prefixes.RECEIPT);
               initialPaymentRecord = buildInitialPayment(receiptNo2);
@@ -77264,6 +77438,17 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
             initialPaymentTxnId = initialPaymentRecord.transactionId;
             initialPaymentInvoiceNo = invoiceNo;
             initialPaymentConfirmed = initialPaymentRecord.verificationStatus === "Confirmed";
+            const syncedIntakePayState = computeApplicationPaymentState({
+              application: newApp,
+              payments: [initialPaymentRecord],
+              refunds: [],
+              corrections: []
+            });
+            newApp.netPayable = syncedIntakePayState.netPayable;
+            newApp.paidAmount = syncedIntakePayState.netCollected;
+            newApp.dueAmount = syncedIntakePayState.dueAmount;
+            newApp.isOverpaid = syncedIntakePayState.isOverpaid;
+            newApp.paymentStatus = syncedIntakePayState.paymentStatus;
             const payAudit = {
               auditId: makeRecId("PAUD"),
               applicationNo,
@@ -77276,6 +77461,7 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
               metadata: { transactionId: initialPaymentRecord.transactionId, receiptNo, amount: amt, method },
               createdAt: now
             };
+            initialPayAudit = payAudit;
             erp.paymentAuditLogs.unshift(payAudit);
             createdMasterEntries.push({
               collection: "masterSettings",
@@ -77527,15 +77713,37 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
             actorUserId: actor.userId,
             actorRole: actor.role
           });
-          await commitRecordRevisionsAtomic({
+          const intakeCommitRes = await commitRecordRevisionsAtomic({
             req,
             actorUserId: actor.userId,
+            ...initialUseAtomicRc ? {
+              universalRefReservations: [
+                {
+                  slot: "RC",
+                  prefix: "RC",
+                  idempotencyKey: initialRcIdemKey,
+                  actorUserId: actor.userId,
+                  engine: p3.docSequence.universal
+                }
+              ]
+            } : {},
             entries: [
               {
                 collection: "applications",
                 docId: newApp.applicationNo,
                 record: newApp,
-                requireExpectedIfExisting: false
+                requireExpectedIfExisting: false,
+                ...initialUseAtomicRc && newApp.wbsedclSnapshot ? {
+                  buildWritePayload: ({ allocatedRefs }) => {
+                    const rc = allocatedRefs.RC?.referenceNo || createdPaymentRecord?.receiptNo || "";
+                    const wbSnap = newApp.wbsedclSnapshot ? { ...newApp.wbsedclSnapshot, receiptNo: rc } : void 0;
+                    const svcSnap = newApp.serviceSnapshot.wbsedclSnapshot ? { ...newApp.serviceSnapshot, wbsedclSnapshot: wbSnap } : newApp.serviceSnapshot;
+                    return {
+                      ...newApp,
+                      ...wbSnap ? { wbsedclSnapshot: wbSnap, serviceSnapshot: svcSnap } : {}
+                    };
+                  }
+                } : {}
               },
               ...createdPaymentRecord ? [
                 {
@@ -77543,8 +77751,27 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
                   docId: createdPaymentRecord.transactionId,
                   record: createdPaymentRecord,
                   requireExpectedIfExisting: false,
+                  ...initialUseAtomicRc ? {
+                    buildWritePayload: ({ allocatedRefs }) => {
+                      const rc = allocatedRefs.RC?.referenceNo || createdPaymentRecord.receiptNo;
+                      return {
+                        ...createdPaymentRecord,
+                        receiptNo: rc
+                      };
+                    },
+                    buildUniqueRefs: ({ allocatedRefs }) => {
+                      const rc = allocatedRefs.RC?.referenceNo || "";
+                      return rc ? [
+                        {
+                          namespace: "receipt_no",
+                          key: rc,
+                          message: `Duplicate receipt number (${rc}) detected.`
+                        }
+                      ] : [];
+                    }
+                  } : {},
                   uniqueRefs: [
-                    ...createdPaymentRecord.receiptNo ? [
+                    ...!initialUseAtomicRc && createdPaymentRecord.receiptNo ? [
                       {
                         namespace: "receipt_no",
                         key: createdPaymentRecord.receiptNo,
@@ -77573,7 +77800,19 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
                   collection: "pvcOrders",
                   docId: createdPvcOrder.orderId || String(createdPvcOrder.id),
                   record: createdPvcOrder,
-                  requireExpectedIfExisting: false
+                  requireExpectedIfExisting: false,
+                  ...initialUseAtomicRc ? {
+                    buildWritePayload: ({ allocatedRefs }) => {
+                      const rc = allocatedRefs.RC?.referenceNo || "";
+                      const nextPays = (createdPvcOrder.payments || []).map(
+                        (p) => p.receiptNumber === PENDING_INTAKE_RC ? { ...p, receiptNumber: rc } : p
+                      );
+                      return {
+                        ...createdPvcOrder,
+                        payments: nextPays
+                      };
+                    }
+                  } : {}
                 }
               ] : [],
               ...createdGlVoucher ? [
@@ -77581,12 +77820,36 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
                   collection: "vouchers",
                   docId: createdGlVoucher.voucherNo,
                   record: createdGlVoucher,
-                  requireExpectedIfExisting: false
+                  requireExpectedIfExisting: false,
+                  ...initialUseAtomicRc ? {
+                    buildWritePayload: ({ allocatedRefs }) => {
+                      const rc = allocatedRefs.RC?.referenceNo || "";
+                      return {
+                        ...createdGlVoucher,
+                        narration: String(createdGlVoucher.narration || "").replaceAll(
+                          PENDING_INTAKE_RC,
+                          rc
+                        )
+                      };
+                    }
+                  } : {}
                 }
               ] : [],
-              ...createdMasterEntries
+              ...createdMasterEntries.map(
+                (me) => initialUseAtomicRc && initialPayAudit && me.docId === `paymentAuditLog:${initialPayAudit.auditId}` ? {
+                  ...me,
+                  buildWritePayload: ({ allocatedRefs }) => {
+                    const rc = allocatedRefs.RC?.referenceNo || "";
+                    return {
+                      ...initialPayAudit,
+                      summary: initialPayAudit.summary.replaceAll(PENDING_INTAKE_RC, rc),
+                      metadata: { ...initialPayAudit.metadata || {}, receiptNo: rc }
+                    };
+                  }
+                } : me
+              )
             ],
-            outboxBuilder: ({ committedRevs }) => {
+            outboxBuilder: ({ committedRevs, allocatedRefs }) => {
               const items = [];
               const appRev = committedRevs[0] || 1;
               if (mode === "Submitted" && customer.consents.find((c) => c.category === "SMS_CONSENT")?.granted && customer.mobile) {
@@ -77604,13 +77867,14 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
                 });
               }
               if (createdPaymentRecord && createdPaymentRecord.verificationStatus === "Confirmed" && (customer.consents.find((c) => c.category === "SMS_CONSENT")?.granted || customer.consents.find((c) => c.category === "PAYMENT_REMINDER_CONSENT")?.granted) && customer.mobile) {
-                const payKey = createdPaymentRecord.receiptNo || createdPaymentRecord.transactionId;
+                const committedRc = allocatedRefs.RC?.referenceNo || createdPaymentRecord.receiptNo;
+                const payKey = committedRc || createdPaymentRecord.transactionId;
                 items.push({
                   outboxId: `PAYMENT:${payKey}:RECEIVED`,
                   mobile: customer.mobile,
                   purpose: "PAYMENT_RECEIVED",
-                  variables: [String(createdPaymentRecord.amount), createdPaymentRecord.receiptNo, applicationNo],
-                  fallbackText: `MUN COMPUTER: Payment of Rs.${createdPaymentRecord.amount} received (${createdPaymentRecord.receiptNo}) for ${applicationNo}.`,
+                  variables: [String(createdPaymentRecord.amount), committedRc, applicationNo],
+                  fallbackText: `MUN COMPUTER: Payment of Rs.${createdPaymentRecord.amount} received (${committedRc}) for ${applicationNo}.`,
                   sourceType: "APPLICATION_PAYMENT",
                   sourceId: applicationNo,
                   revision: appRev,
@@ -77620,6 +77884,45 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
               return items;
             }
           });
+          if (initialUseAtomicRc && createdPaymentRecord) {
+            const committedRc = intakeCommitRes.__allocatedRefs?.RC?.referenceNo;
+            if (committedRc) {
+              createdPaymentRecord.receiptNo = committedRc;
+              if (initialPayAudit) {
+                initialPayAudit.summary = initialPayAudit.summary.replaceAll(
+                  PENDING_INTAKE_RC,
+                  committedRc
+                );
+                if (initialPayAudit.metadata) {
+                  initialPayAudit.metadata.receiptNo = committedRc;
+                }
+              }
+              if (createdGlVoucher && typeof createdGlVoucher.narration === "string") {
+                createdGlVoucher.narration = createdGlVoucher.narration.replaceAll(
+                  PENDING_INTAKE_RC,
+                  committedRc
+                );
+              }
+              if (createdPvcOrder && Array.isArray(createdPvcOrder.payments)) {
+                for (const p of createdPvcOrder.payments) {
+                  if (p.receiptNumber === PENDING_INTAKE_RC) {
+                    p.receiptNumber = committedRc;
+                  }
+                }
+              }
+              if (newApp.wbsedclSnapshot && newApp.wbsedclSnapshot.receiptNo === PENDING_INTAKE_RC) {
+                newApp.wbsedclSnapshot.receiptNo = committedRc;
+              }
+              if (newApp.serviceSnapshot.wbsedclSnapshot && newApp.serviceSnapshot.wbsedclSnapshot.receiptNo === PENDING_INTAKE_RC) {
+                newApp.serviceSnapshot.wbsedclSnapshot.receiptNo = committedRc;
+              }
+              for (const wt of erp.wbsedclTransactions) {
+                if (wt.transactionId === createdPaymentRecord.transactionId && wt.receiptNo === PENDING_INTAKE_RC) {
+                  wt.receiptNo = committedRc;
+                }
+              }
+            }
+          }
           const postCommitTasks = [];
           if (createdPaymentRecord) {
             postCommitTasks.push(
@@ -78016,6 +78319,10 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
           let createdPaymentRecord = null;
           let createdGlVoucher = null;
           let mirroredPvc = null;
+          let draftUseAtomicRc = false;
+          let draftRcIdemKey;
+          let draftPayAudit = null;
+          const PENDING_DRAFT_RC = "__PENDING_RC__";
           const customer = erp.customers.find((c) => c.customerId === application.customerId);
           if (effectiveIsDraftSubmit) {
             const stateBeforePay = computeApplicationPaymentState({
@@ -78060,22 +78367,9 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
                 notes: sanitizeText(String(b.initialPayment?.notes ?? "Initial payment collected on Draft submit"))
               });
               if (p3.docSequence.universal.isNewReferenceEnabled("RC")) {
-                const rcCreated = await p3.docSequence.createRecordWithTransaction(
-                  "RC",
-                  { transactionId: txId, applicationNo: application.applicationNo, amount: amt },
-                  (_tx, payload) => buildDraftPayment(payload.referenceNo),
-                  {
-                    idempotencyKey: draftIdemKey ? `${draftIdemKey}:draftpay:rc` : void 0,
-                    actorUserId: actor.userId,
-                    onReplay: (_tx, existingRef) => {
-                      const existingPay = erp.payments.find(
-                        (p) => p.receiptNo === existingRef.referenceNo || p.transactionId === txId
-                      );
-                      return existingPay ?? buildDraftPayment(existingRef.referenceNo);
-                    }
-                  }
-                );
-                createdPaymentRecord = rcCreated.record;
+                draftUseAtomicRc = true;
+                draftRcIdemKey = draftIdemKey ? `${draftIdemKey}:draftpay:rc` : void 0;
+                createdPaymentRecord = buildDraftPayment(PENDING_DRAFT_RC);
               } else {
                 const receiptNo2 = await p3.docSequence.allocateNext("RECEIPT", p3.globalConfig.prefixes.RECEIPT);
                 createdPaymentRecord = buildDraftPayment(receiptNo2);
@@ -78084,17 +78378,39 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
               if (!erp.payments.some((p) => p.transactionId === createdPaymentRecord.transactionId)) {
                 erp.payments.unshift(createdPaymentRecord);
               }
+              const draftPayRefForClosure = createdPaymentRecord;
               atomicEntries.push({
                 collection: "payments",
                 docId: createdPaymentRecord.transactionId,
                 record: createdPaymentRecord,
                 requireExpectedIfExisting: false,
-                uniqueRefs: [
-                  {
-                    namespace: "receipt_no",
-                    key: createdPaymentRecord.receiptNo,
-                    message: `Duplicate receipt number (${createdPaymentRecord.receiptNo}) detected.`
+                ...draftUseAtomicRc ? {
+                  buildWritePayload: ({ allocatedRefs }) => {
+                    const rc = allocatedRefs.RC?.referenceNo || draftPayRefForClosure.receiptNo;
+                    return {
+                      ...draftPayRefForClosure,
+                      receiptNo: rc
+                    };
                   },
+                  buildUniqueRefs: ({ allocatedRefs }) => {
+                    const rc = allocatedRefs.RC?.referenceNo || "";
+                    return rc ? [
+                      {
+                        namespace: "receipt_no",
+                        key: rc,
+                        message: `Duplicate receipt number (${rc}) detected.`
+                      }
+                    ] : [];
+                  }
+                } : {},
+                uniqueRefs: [
+                  ...!draftUseAtomicRc ? [
+                    {
+                      namespace: "receipt_no",
+                      key: createdPaymentRecord.receiptNo,
+                      message: `Duplicate receipt number (${createdPaymentRecord.receiptNo}) detected.`
+                    }
+                  ] : [],
                   ...createdPaymentRecord.invoiceNo ? [
                     {
                       namespace: "invoice_no",
@@ -78117,11 +78433,24 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
                   actor.userId
                 );
                 if (createdGlVoucher) {
+                  const voucherRef = createdGlVoucher;
                   atomicEntries.push({
                     collection: "vouchers",
                     docId: createdGlVoucher.voucherNo,
                     record: createdGlVoucher,
-                    requireExpectedIfExisting: false
+                    requireExpectedIfExisting: false,
+                    ...draftUseAtomicRc ? {
+                      buildWritePayload: ({ allocatedRefs }) => {
+                        const rc = allocatedRefs.RC?.referenceNo || "";
+                        return {
+                          ...voucherRef,
+                          narration: String(voucherRef.narration || "").replaceAll(
+                            PENDING_DRAFT_RC,
+                            rc
+                          )
+                        };
+                      }
+                    } : {}
                   });
                 }
               }
@@ -78190,15 +78519,22 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
                     docId: mirroredPvc.order.orderId || String(mirroredPvc.order.id),
                     record: mirroredPvc.order,
                     requireExpectedIfExisting: false,
-                    buildWritePayload: ({ liveData, exists, now: txNow }) => buildMirroredPvcPaymentPatch({
-                      liveData,
-                      exists,
-                      action: "upsert",
-                      receiptNumber: draftPayRec.receiptNo,
-                      paymentEntry: mirrorPaymentEntry ? mirrorPaymentEntry : void 0,
-                      fallbackOrder: mirroredPvc.order,
-                      now: txNow
-                    })
+                    buildWritePayload: ({ liveData, exists, now: txNow, allocatedRefs }) => {
+                      const rc = allocatedRefs.RC?.referenceNo || draftPayRec.receiptNo;
+                      const patchedMirrorEntry = mirrorPaymentEntry ? {
+                        ...mirrorPaymentEntry,
+                        receiptNumber: rc
+                      } : void 0;
+                      return buildMirroredPvcPaymentPatch({
+                        liveData,
+                        exists,
+                        action: "upsert",
+                        receiptNumber: rc,
+                        paymentEntry: patchedMirrorEntry,
+                        fallbackOrder: mirroredPvc.order,
+                        now: txNow
+                      });
+                    }
                   });
                 }
               }
@@ -78214,12 +78550,23 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
                 metadata: { transactionId: createdPaymentRecord.transactionId, receiptNo, amount: amt },
                 createdAt: now
               };
+              draftPayAudit = payAudit;
               erp.paymentAuditLogs.unshift(payAudit);
               atomicEntries.push({
                 collection: "masterSettings",
                 docId: `paymentAuditLog:${payAudit.auditId}`,
                 record: payAudit,
-                requireExpectedIfExisting: false
+                requireExpectedIfExisting: false,
+                ...draftUseAtomicRc ? {
+                  buildWritePayload: ({ allocatedRefs }) => {
+                    const rc = allocatedRefs.RC?.referenceNo || "";
+                    return {
+                      ...payAudit,
+                      summary: payAudit.summary.replaceAll(PENDING_DRAFT_RC, rc),
+                      metadata: { ...payAudit.metadata || {}, receiptNo: rc }
+                    };
+                  }
+                } : {}
               });
             }
             const stateAfterPay = computeApplicationPaymentState({
@@ -78386,19 +78733,58 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
                 };
               }
             },
-            buildWritePayload: ({ liveData, now: txNow }) => buildApplicationStatusWritePatch({
-              liveData,
-              targetStatus,
-              statusEvent,
-              now: txNow,
-              draftSubmitPatch: Object.keys(draftSubmitPatch).length > 0 ? draftSubmitPatch : void 0
-            })
+            buildWritePayload: ({ liveData, now: txNow, allocatedRefs }) => {
+              const committedRc = allocatedRefs.RC?.referenceNo || createdPaymentRecord?.receiptNo;
+              const effectiveDraftPatch = Object.keys(draftSubmitPatch).length > 0 ? { ...draftSubmitPatch } : void 0;
+              if (effectiveDraftPatch && committedRc && effectiveDraftPatch.wbsedclSnapshot && typeof effectiveDraftPatch.wbsedclSnapshot === "object") {
+                const wb = {
+                  ...effectiveDraftPatch.wbsedclSnapshot,
+                  receiptNo: committedRc
+                };
+                effectiveDraftPatch.wbsedclSnapshot = wb;
+                if (effectiveDraftPatch.serviceSnapshot && typeof effectiveDraftPatch.serviceSnapshot === "object") {
+                  effectiveDraftPatch.serviceSnapshot = {
+                    ...effectiveDraftPatch.serviceSnapshot,
+                    wbsedclSnapshot: wb
+                  };
+                }
+              }
+              const basePatch = buildApplicationStatusWritePatch({
+                liveData,
+                targetStatus,
+                statusEvent,
+                now: txNow,
+                draftSubmitPatch: effectiveDraftPatch
+              });
+              if (effectiveIsDraftSubmit && createdPaymentRecord) {
+                const liveForPay = effectiveDraftPatch?.grossBillAmount !== void 0 ? { ...liveData ?? {}, ...effectiveDraftPatch } : liveData;
+                const payPatch = buildApplicationPaymentPatchFromLive({
+                  liveData: liveForPay,
+                  paymentAmount: createdPaymentRecord.amount,
+                  verificationStatus: createdPaymentRecord.verificationStatus,
+                  now: txNow
+                });
+                Object.assign(basePatch, payPatch);
+              }
+              return basePatch;
+            }
           });
           const statusCommitRes = await commitRecordRevisionsAtomic({
             req,
             actorUserId: actor.userId,
+            ...draftUseAtomicRc ? {
+              universalRefReservations: [
+                {
+                  slot: "RC",
+                  prefix: "RC",
+                  idempotencyKey: draftRcIdemKey,
+                  actorUserId: actor.userId,
+                  engine: p3.docSequence.universal
+                }
+              ]
+            } : {},
             entries: atomicEntries,
-            outboxBuilder: ({ committedRevs }) => {
+            outboxBuilder: ({ committedRevs, allocatedRefs }) => {
               const items = [];
               const nextRev = committedRevs[0] || 1;
               if (customer && (targetStatus === "Completed" || targetStatus === "Approved") && customer.consents.find((c) => c.category === "SMS_CONSENT")?.granted && customer.mobile) {
@@ -78416,17 +78802,18 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
                 });
               }
               if (createdPaymentRecord && customer && createdPaymentRecord.verificationStatus === "Confirmed" && (customer.consents.find((c) => c.category === "SMS_CONSENT")?.granted || customer.consents.find((c) => c.category === "PAYMENT_REMINDER_CONSENT")?.granted) && customer.mobile) {
-                const payKey = createdPaymentRecord.receiptNo || createdPaymentRecord.transactionId;
+                const committedRc = allocatedRefs.RC?.referenceNo || createdPaymentRecord.receiptNo;
+                const payKey = committedRc || createdPaymentRecord.transactionId;
                 items.push({
                   outboxId: `PAYMENT:${payKey}:RECEIVED`,
                   mobile: customer.mobile,
                   purpose: "PAYMENT_RECEIVED",
                   variables: [
                     String(createdPaymentRecord.amount),
-                    createdPaymentRecord.receiptNo,
+                    committedRc,
                     application.applicationNo
                   ],
-                  fallbackText: `MUN COMPUTER: Payment of Rs.${createdPaymentRecord.amount} received (${createdPaymentRecord.receiptNo}) for ${application.applicationNo}.`,
+                  fallbackText: `MUN COMPUTER: Payment of Rs.${createdPaymentRecord.amount} received (${committedRc}) for ${application.applicationNo}.`,
                   sourceType: "APPLICATION_PAYMENT",
                   sourceId: application.applicationNo,
                   revision: nextRev,
@@ -78447,6 +78834,45 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
               targetStatus,
               noOp: true
             };
+          }
+          if (draftUseAtomicRc && createdPaymentRecord) {
+            const committedRc = statusCommitRes.__allocatedRefs?.RC?.referenceNo;
+            if (committedRc) {
+              createdPaymentRecord.receiptNo = committedRc;
+              if (draftPayAudit) {
+                draftPayAudit.summary = draftPayAudit.summary.replaceAll(
+                  PENDING_DRAFT_RC,
+                  committedRc
+                );
+                if (draftPayAudit.metadata) {
+                  draftPayAudit.metadata.receiptNo = committedRc;
+                }
+              }
+              if (createdGlVoucher && typeof createdGlVoucher.narration === "string") {
+                createdGlVoucher.narration = createdGlVoucher.narration.replaceAll(
+                  PENDING_DRAFT_RC,
+                  committedRc
+                );
+              }
+              if (mirroredPvc?.order && Array.isArray(mirroredPvc.order.payments)) {
+                for (const p of mirroredPvc.order.payments) {
+                  if (p.receiptNumber === PENDING_DRAFT_RC) {
+                    p.receiptNumber = committedRc;
+                  }
+                }
+              }
+              if (application.wbsedclSnapshot && application.wbsedclSnapshot.receiptNo === PENDING_DRAFT_RC) {
+                application.wbsedclSnapshot.receiptNo = committedRc;
+              }
+              if (application.serviceSnapshot.wbsedclSnapshot && application.serviceSnapshot.wbsedclSnapshot.receiptNo === PENDING_DRAFT_RC) {
+                application.serviceSnapshot.wbsedclSnapshot.receiptNo = committedRc;
+              }
+              for (const wt of erp.wbsedclTransactions) {
+                if (wt.transactionId === createdPaymentRecord.transactionId && wt.receiptNo === PENDING_DRAFT_RC) {
+                  wt.receiptNo = committedRc;
+                }
+              }
+            }
           }
           if (targetStatus === "Cancelled" || targetStatus === "Rejected") {
             await reverseRewardsForInvoice(erp, {
@@ -80389,45 +80815,18 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
             notes: sanitizeText(String(notes ?? ""))
           });
           let payment;
+          let counterUseAtomicRc = false;
+          let counterRcIdemKey;
+          const PENDING_COUNTER_RC = "__PENDING_RC__";
           if (p3.docSequence.universal.isNewReferenceEnabled("RC")) {
-            const refDb = p3.docSequence.universal.getFirestore();
-            const rcCreated = await p3.docSequence.createRecordWithTransaction(
-              "RC",
-              { transactionId: txId, applicationNo: application.applicationNo, amount: amt },
-              (_tx, payload) => {
-                return buildCounterPayment(payload.referenceNo);
-              },
-              {
-                idempotencyKey: payIdemKey ? `${payIdemKey}:rc` : void 0,
-                actorUserId: actor.userId,
-                onReplay: (_tx, existingRef) => {
-                  const existingPay = erp.payments.find(
-                    (p) => p.receiptNo === existingRef.referenceNo || p.transactionId === txId
-                  );
-                  return existingPay ?? buildCounterPayment(existingRef.referenceNo);
-                }
-              }
-            );
-            if (rcCreated.ref.idempotentReplay && erp.payments.some((p) => p.receiptNo === rcCreated.ref.referenceNo)) {
-              return {
-                payment: rcCreated.record,
-                application: {
-                  ...application,
-                  financialSummary: computeApplicationPaymentState({
-                    application,
-                    payments: erp.payments,
-                    refunds: erp.refunds,
-                    corrections: erp.paymentCorrections
-                  })
-                }
-              };
-            }
-            payment = rcCreated.record;
+            counterUseAtomicRc = true;
+            counterRcIdemKey = payIdemKey ? `${payIdemKey}:rc` : void 0;
+            payment = buildCounterPayment(PENDING_COUNTER_RC);
           } else {
             const receiptNo2 = await p3.docSequence.allocateNext("RECEIPT", p3.globalConfig.prefixes.RECEIPT);
             payment = buildCounterPayment(receiptNo2);
           }
-          const receiptNo = payment.receiptNo;
+          let receiptNo = payment.receiptNo;
           createdTxnId = payment.transactionId;
           if (!erp.payments.some((p) => p.transactionId === payment.transactionId)) {
             erp.payments.unshift(payment);
@@ -80525,24 +80924,40 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
           }
           const mirroredPvcPaymentEntry = mirroredPvc ? mirroredPvc.order.payments.find((p) => p.receiptNumber === payment.receiptNo) : void 0;
           application.updatedAt = now;
-          await commitRecordRevisionsAtomic({
+          const counterCommitRes = await commitRecordRevisionsAtomic({
             req,
             actorUserId: actor.userId,
+            ...counterUseAtomicRc ? {
+              universalRefReservations: [
+                {
+                  slot: "RC",
+                  prefix: "RC",
+                  idempotencyKey: counterRcIdemKey,
+                  actorUserId: actor.userId,
+                  engine: p3.docSequence.universal
+                }
+              ]
+            } : {},
             entries: [
               {
                 collection: "applications",
                 docId: application.applicationNo,
                 record: application,
-                preWriteCheck: (liveData) => evaluateLiveApplicationPaymentCheck({
-                  liveData,
-                  amount: payment.amount,
-                  applicationNo: application.applicationNo,
-                  fallback: {
-                    netPayable: appState.netPayable,
-                    paidAmount: appState.netCollected,
-                    balanceDue: appState.balanceDue
+                preWriteCheck: (liveData, ctx) => {
+                  if (ctx?.docExistsByKey?.[`payments/${payment.transactionId}`]) {
+                    return { noOp: true };
                   }
-                }),
+                  return evaluateLiveApplicationPaymentCheck({
+                    liveData,
+                    amount: payment.amount,
+                    applicationNo: application.applicationNo,
+                    fallback: {
+                      netPayable: appState.netPayable,
+                      paidAmount: appState.netCollected,
+                      balanceDue: appState.balanceDue
+                    }
+                  });
+                },
                 buildWritePayload: ({ liveData, now: txNow }) => buildApplicationPaymentPatchFromLive({
                   liveData,
                   paymentAmount: payment.amount,
@@ -80564,12 +80979,40 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
                   ...payIdemKey ? { idempotencyKey: payIdemKey } : {}
                 },
                 requireExpectedIfExisting: false,
-                uniqueRefs: [
-                  {
-                    namespace: "receipt_no",
-                    key: payment.receiptNo,
-                    message: `Duplicate receipt number (${payment.receiptNo}) detected.`
+                preWriteCheck: (_liveData, ctx) => {
+                  if (ctx?.docExists) {
+                    return { noOp: true };
+                  }
+                },
+                ...counterUseAtomicRc ? {
+                  buildWritePayload: ({ allocatedRefs }) => {
+                    const rc = allocatedRefs.RC?.referenceNo || payment.receiptNo;
+                    return {
+                      ...payment,
+                      receiptNo: rc,
+                      paymentPurpose: "APPLICATION",
+                      ...payIdemKey ? { idempotencyKey: payIdemKey } : {}
+                    };
                   },
+                  buildUniqueRefs: ({ allocatedRefs }) => {
+                    const rc = allocatedRefs.RC?.referenceNo || "";
+                    return rc ? [
+                      {
+                        namespace: "receipt_no",
+                        key: rc,
+                        message: `Duplicate receipt number (${rc}) detected.`
+                      }
+                    ] : [];
+                  }
+                } : {},
+                uniqueRefs: [
+                  ...!counterUseAtomicRc ? [
+                    {
+                      namespace: "receipt_no",
+                      key: payment.receiptNo,
+                      message: `Duplicate receipt number (${payment.receiptNo}) detected.`
+                    }
+                  ] : [],
                   ...payIdemKey ? [
                     {
                       namespace: "payment_idem_key",
@@ -80606,15 +81049,22 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
                   docId: mirroredPvc.order.orderId || String(mirroredPvc.order.id),
                   record: mirroredPvc.order,
                   requireExpectedIfExisting: false,
-                  buildWritePayload: ({ liveData, exists, now: txNow }) => buildMirroredPvcPaymentPatch({
-                    liveData,
-                    exists,
-                    action: "upsert",
-                    receiptNumber: payment.receiptNo,
-                    paymentEntry: mirroredPvcPaymentEntry ? mirroredPvcPaymentEntry : void 0,
-                    fallbackOrder: mirroredPvc.order,
-                    now: txNow
-                  })
+                  buildWritePayload: ({ liveData, exists, now: txNow, allocatedRefs }) => {
+                    const rc = allocatedRefs.RC?.referenceNo || payment.receiptNo;
+                    const patchedEntry = mirroredPvcPaymentEntry ? {
+                      ...mirroredPvcPaymentEntry,
+                      receiptNumber: rc
+                    } : void 0;
+                    return buildMirroredPvcPaymentPatch({
+                      liveData,
+                      exists,
+                      action: "upsert",
+                      receiptNumber: rc,
+                      paymentEntry: patchedEntry,
+                      fallbackOrder: mirroredPvc.order,
+                      now: txNow
+                    });
+                  }
                 }
               ] : [],
               ...createdGlVoucher ? [
@@ -80622,24 +81072,37 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
                   collection: "vouchers",
                   docId: createdGlVoucher.voucherNo,
                   record: createdGlVoucher,
-                  requireExpectedIfExisting: false
+                  requireExpectedIfExisting: false,
+                  ...counterUseAtomicRc ? {
+                    buildWritePayload: ({ allocatedRefs }) => {
+                      const rc = allocatedRefs.RC?.referenceNo || "";
+                      return {
+                        ...createdGlVoucher,
+                        narration: String(createdGlVoucher.narration || "").replaceAll(
+                          PENDING_COUNTER_RC,
+                          rc
+                        )
+                      };
+                    }
+                  } : {}
                 }
               ] : [],
               ...postPayMasterEntries
             ],
-            outboxBuilder: ({ committedRevs }) => {
+            outboxBuilder: ({ committedRevs, allocatedRefs }) => {
               const payCustomer = erp.customers.find((c) => c.customerId === payment.customerId);
               if (!payCustomer || payment.verificationStatus !== "Confirmed" || !(payCustomer.consents.find((c) => c.category === "SMS_CONSENT")?.granted || payCustomer.consents.find((c) => c.category === "PAYMENT_REMINDER_CONSENT")?.granted) || !payCustomer.mobile) {
                 return [];
               }
-              const payKey = payment.receiptNo || payment.transactionId;
+              const committedRc = allocatedRefs.RC?.referenceNo || payment.receiptNo;
+              const payKey = committedRc || payment.transactionId;
               return [
                 {
                   outboxId: `PAYMENT:${payKey}:RECEIVED`,
                   mobile: payCustomer.mobile,
                   purpose: "PAYMENT_RECEIVED",
-                  variables: [String(payment.amount), payment.receiptNo, application.applicationNo],
-                  fallbackText: `MUN COMPUTER: Payment of Rs.${payment.amount} received (${payment.receiptNo}) for ${application.applicationNo}.`,
+                  variables: [String(payment.amount), committedRc, application.applicationNo],
+                  fallbackText: `MUN COMPUTER: Payment of Rs.${payment.amount} received (${committedRc}) for ${application.applicationNo}.`,
                   sourceType: "APPLICATION_PAYMENT",
                   sourceId: application.applicationNo,
                   revision: committedRevs[0] || 1,
@@ -80648,6 +81111,34 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
               ];
             }
           });
+          if (counterCommitRes.__noOp) {
+            const existingLivePay = counterCommitRes[1] ?? payment;
+            erp.payments = erp.payments.filter((p) => p.transactionId !== payment.transactionId);
+            if (!erp.payments.some((p) => p.transactionId === existingLivePay.transactionId)) {
+              erp.payments.unshift(existingLivePay);
+            }
+            return { payment: existingLivePay, receiptNo: existingLivePay.receiptNo };
+          }
+          if (counterUseAtomicRc) {
+            const committedRc = counterCommitRes.__allocatedRefs?.RC?.referenceNo;
+            if (committedRc) {
+              payment.receiptNo = committedRc;
+              receiptNo = committedRc;
+              if (createdGlVoucher && typeof createdGlVoucher.narration === "string") {
+                createdGlVoucher.narration = createdGlVoucher.narration.replaceAll(
+                  PENDING_COUNTER_RC,
+                  committedRc
+                );
+              }
+              if (mirroredPvc?.order && Array.isArray(mirroredPvc.order.payments)) {
+                for (const p of mirroredPvc.order.payments) {
+                  if (p.receiptNumber === PENDING_COUNTER_RC) {
+                    p.receiptNumber = committedRc;
+                  }
+                }
+              }
+            }
+          }
           const paymentPostTasks = [];
           if (payment.verificationStatus === "Confirmed") {
             paymentPostTasks.push(
@@ -86481,35 +86972,14 @@ function registerPaymentRecoveryRoutes(app, securityStore, erp, requireAuth) {
         });
         let receiptNo = "";
         let payment;
+        let recoveryUseAtomicRc = false;
+        let recoveryRcIdemKey;
+        const PENDING_RECOVERY_RC = "__PENDING_RC__";
         if (erp.phase03Store.docSequence.universal.isNewReferenceEnabled("RC")) {
-          const refDb = erp.phase03Store.docSequence.universal.getFirestore();
-          const rcCreated = await erp.phase03Store.docSequence.createRecordWithTransaction(
-            "RC",
-            { transactionId: txnId, applicationNo: appNo, amount },
-            (_tx, payload) => {
-              return buildRecoveryPayment(payload.referenceNo);
-            },
-            {
-              idempotencyKey: idempotencyKey ? `${idempotencyKey}:rc` : void 0,
-              actorUserId: actor.userId,
-              onReplay: (_tx, existingRef) => {
-                const replayPay = erp.payments.find(
-                  (p) => p.receiptNo === existingRef.referenceNo || p.transactionId === txnId
-                );
-                return replayPay;
-              }
-            }
-          );
-          if (rcCreated.ref.idempotentReplay && rcCreated.record) {
-            return {
-              payment: rcCreated.record,
-              financialState: prevState,
-              row: buildRowForApp(application, todayKolkata),
-              replayed: true
-            };
-          }
-          receiptNo = rcCreated.ref.referenceNo;
-          payment = rcCreated.record;
+          recoveryUseAtomicRc = true;
+          recoveryRcIdemKey = idempotencyKey ? `${idempotencyKey}:rc` : void 0;
+          receiptNo = PENDING_RECOVERY_RC;
+          payment = buildRecoveryPayment(PENDING_RECOVERY_RC);
         } else {
           receiptNo = await erp.phase03Store.docSequence.allocateNext(
             "RECEIPT",
@@ -86568,16 +87038,21 @@ function registerPaymentRecoveryRoutes(app, securityStore, erp, requireAuth) {
             collection: "applications",
             docId: application.applicationNo,
             record: application,
-            preWriteCheck: (liveData) => evaluateLiveApplicationPaymentCheck({
-              liveData,
-              amount: payment.amount,
-              applicationNo: application.applicationNo,
-              fallback: {
-                netPayable: prevState.netPayable,
-                paidAmount: prevState.cumulativePaid,
-                balanceDue: prevState.remainingDue
+            preWriteCheck: (liveData, ctx) => {
+              if (ctx?.docExistsByKey?.[`payments/${payment.transactionId}`]) {
+                return { noOp: true };
               }
-            }),
+              return evaluateLiveApplicationPaymentCheck({
+                liveData,
+                amount: payment.amount,
+                applicationNo: application.applicationNo,
+                fallback: {
+                  netPayable: prevState.netPayable,
+                  paidAmount: prevState.cumulativePaid,
+                  balanceDue: prevState.remainingDue
+                }
+              });
+            },
             buildWritePayload: ({ liveData, now: txNow }) => buildApplicationPaymentPatchFromLive({
               liveData,
               paymentAmount: payment.amount,
@@ -86598,12 +87073,39 @@ function registerPaymentRecoveryRoutes(app, securityStore, erp, requireAuth) {
               paymentPurpose: "APPLICATION"
             },
             requireExpectedIfExisting: false,
-            uniqueRefs: [
-              {
-                namespace: "receipt_no",
-                key: payment.receiptNo,
-                message: `Duplicate receipt number (${payment.receiptNo}) detected.`
+            preWriteCheck: (_liveData, ctx) => {
+              if (ctx?.docExists) {
+                return { noOp: true };
+              }
+            },
+            ...recoveryUseAtomicRc ? {
+              buildWritePayload: ({ allocatedRefs }) => {
+                const rc = allocatedRefs.RC?.referenceNo || payment.receiptNo;
+                return {
+                  ...payment,
+                  receiptNo: rc,
+                  paymentPurpose: "APPLICATION"
+                };
               },
+              buildUniqueRefs: ({ allocatedRefs }) => {
+                const rc = allocatedRefs.RC?.referenceNo || "";
+                return rc ? [
+                  {
+                    namespace: "receipt_no",
+                    key: rc,
+                    message: `Duplicate receipt number (${rc}) detected.`
+                  }
+                ] : [];
+              }
+            } : {},
+            uniqueRefs: [
+              ...!recoveryUseAtomicRc ? [
+                {
+                  namespace: "receipt_no",
+                  key: payment.receiptNo,
+                  message: `Duplicate receipt number (${payment.receiptNo}) detected.`
+                }
+              ] : [],
               ...idempotencyKey ? [
                 {
                   namespace: "payment_idem_key",
@@ -86624,7 +87126,16 @@ function registerPaymentRecoveryRoutes(app, securityStore, erp, requireAuth) {
             collection: "masterSettings",
             docId: `paymentAuditLog:${payAudit.auditId}`,
             record: payAudit,
-            requireExpectedIfExisting: false
+            requireExpectedIfExisting: false,
+            ...recoveryUseAtomicRc ? {
+              buildWritePayload: ({ allocatedRefs }) => {
+                const rc = allocatedRefs.RC?.referenceNo || "";
+                return {
+                  ...payAudit,
+                  metadata: { ...payAudit.metadata || {}, receiptNo: rc }
+                };
+              }
+            } : {}
           }
         ];
         for (const fuRec of erp.recoveryFollowUps.filter((f) => f.applicationNo === appNo)) {
@@ -86651,15 +87162,50 @@ function registerPaymentRecoveryRoutes(app, securityStore, erp, requireAuth) {
             requireExpectedIfExisting: false
           });
         }
+        let recCommitRes;
         try {
-          await commitRecordRevisionsAtomic({
+          recCommitRes = await commitRecordRevisionsAtomic({
             req,
             actorUserId: actor.userId,
+            ...recoveryUseAtomicRc ? {
+              universalRefReservations: [
+                {
+                  slot: "RC",
+                  prefix: "RC",
+                  idempotencyKey: recoveryRcIdemKey,
+                  actorUserId: actor.userId,
+                  engine: erp.phase03Store.docSequence.universal
+                }
+              ]
+            } : {},
             entries: persistEntries
           });
         } catch (txErr) {
           erp.payments = erp.payments.filter((p) => p.transactionId !== txnId);
           throw txErr;
+        }
+        if (recCommitRes.__noOp) {
+          const existingLivePay = recCommitRes[1] ?? payment;
+          erp.payments = erp.payments.filter((p) => p.transactionId !== txnId);
+          if (!erp.payments.some((p) => p.transactionId === existingLivePay.transactionId)) {
+            erp.payments.unshift(existingLivePay);
+          }
+          return {
+            payment: existingLivePay,
+            financialState: prevState,
+            row: buildRowForApp(application, todayKolkata),
+            replayed: true
+          };
+        }
+        if (recoveryUseAtomicRc) {
+          const committedRc = recCommitRes.__allocatedRefs?.RC?.referenceNo;
+          if (committedRc) {
+            receiptNo = committedRc;
+            payment.receiptNo = committedRc;
+            if (payAudit.metadata) {
+              payAudit.metadata.receiptNo = committedRc;
+            }
+          }
         }
         return {
           payment,
@@ -94464,6 +95010,7 @@ function sanitizePublicAppointment(record) {
     appointmentId: record.appointmentId,
     tokenNumber: record.tokenNumber,
     status: record.status,
+    completedAt: record.completedAt || null,
     confirmationMode: record.confirmationMode,
     bookingSource: record.bookingSource,
     appointmentDate: record.appointmentDate,
@@ -94489,6 +95036,8 @@ function buildAuditSnapshot(record) {
   return {
     appointmentId: record.appointmentId,
     status: record.status,
+    completedAt: record.completedAt || null,
+    completedBy: record.completedBy || null,
     appointmentDate: record.appointmentDate,
     slotStartTime: record.slotStartTime,
     slotEndTime: record.slotEndTime,
@@ -95509,6 +96058,8 @@ function buildConfirmationSlip(record, p3) {
     financialYear,
     tokenNumber: record.tokenNumber,
     status: record.status,
+    completedAt: record.completedAt || null,
+    completedBy: record.completedBy || null,
     confirmationMode: record.confirmationMode,
     bookingSource: record.bookingSource,
     appointmentDate: record.appointmentDate,
@@ -95620,6 +96171,7 @@ function buildPublicConfirmationSlip(record, p3, options) {
     financialYear: full.financialYear,
     tokenNumber: full.tokenNumber,
     status: full.status,
+    completedAt: full.completedAt || null,
     confirmationMode: full.confirmationMode,
     bookingSource: full.bookingSource,
     appointmentDate: full.appointmentDate,
@@ -99905,9 +100457,23 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
     const q = typeof req.query.q === "string" ? req.query.q.trim().toLowerCase() : "";
     const serviceFilter = typeof req.query.serviceId === "string" ? req.query.serviceId.trim() : "";
     const todayIst = getTodayIstDate();
+    const statusFilterUpper = statusFilter.toUpperCase();
+    const matchesStatusFilter = (st) => {
+      if (!statusFilter || statusFilterUpper === "ALL") return true;
+      if (statusFilterUpper === "PENDING" || statusFilterUpper === "BOOKED") {
+        return st === "Confirmed" || st === "Waiting" || st === "Checked In";
+      }
+      if (statusFilterUpper === "IN_PROGRESS") {
+        return st === "In Progress" || st === "Serving";
+      }
+      if (statusFilterUpper === "COMPLETED") {
+        return st === "Completed";
+      }
+      return st === statusFilter;
+    };
     const filtered = erp.appointments.filter((a) => {
       if (dateFilter && dateFilter !== "ALL" && a.appointmentDate !== dateFilter) return false;
-      if (statusFilter && statusFilter !== "ALL" && a.status !== statusFilter) return false;
+      if (!matchesStatusFilter(a.status)) return false;
       if (sourceFilter && sourceFilter !== "ALL" && a.bookingSource !== sourceFilter) return false;
       if (serviceFilter && serviceFilter !== "ALL" && a.serviceId !== serviceFilter) return false;
       if (q) {
@@ -99935,6 +100501,18 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
     const activeOnDate = dateRecords.filter((a) => !INACTIVE_SLOT_STATUSES.has(a.status));
     const summarySlotInfo = generateSlotsForDate(erp, targetSummaryDate, /* @__PURE__ */ new Date(), serviceFilter && serviceFilter !== "ALL" ? serviceFilter : void 0, false, void 0, { ignoreAdvanceWindow: true });
     const occupiedUnitsForDate = calculateDayBookedUnits(activeOnDate, targetSummaryDate);
+    const toIstDateIso = (iso) => {
+      if (!iso) return "";
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return "";
+      const istMs = d.getTime() + 330 * 60 * 1e3;
+      return new Date(istMs).toISOString().slice(0, 10);
+    };
+    const completedTodayCount = erp.appointments.filter((a) => {
+      if (a.status !== "Completed") return false;
+      const doneIst = toIstDateIso(a.completedAt);
+      return doneIst ? doneIst === todayIst : a.appointmentDate === todayIst;
+    }).length;
     const staffList = securityStore.users.filter((u) => u.status === "ACTIVE" && ["ADMIN", "MANAGER", "STAFF", "EMPLOYEE"].includes(u.role)).map((u) => ({ userId: u.userId, fullName: u.fullName, role: u.role }));
     return ok4(res, {
       appointments: filtered,
@@ -99960,6 +100538,7 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
         servingCount: dateRecords.filter((a) => a.status === "Serving").length,
         inProgressCount: dateRecords.filter((a) => a.status === "In Progress").length,
         completedCount: dateRecords.filter((a) => a.status === "Completed").length,
+        completedTodayCount,
         cancelledCount: dateRecords.filter((a) => a.status === "Cancelled").length,
         noShowCount: dateRecords.filter((a) => a.status === "No Show").length,
         publicCount: activeOnDate.filter((a) => a.bookingSource === "Public Online Booking").length,
@@ -101454,9 +102033,34 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
       if (record2.status === "Cancelled" && targetStatus !== "Cancelled") {
         return { errorStatus: 400, errorMessage: "Cancelled appointments cannot be reopened. Create a new booking instead." };
       }
+      const rawExpectedRev = req.body?.expectedRev ?? req.body?._rev;
+      if (rawExpectedRev !== void 0 && rawExpectedRev !== null && rawExpectedRev !== "") {
+        const expectedRev = Number(rawExpectedRev);
+        const currentRev = Number(record2._rev ?? 0);
+        if (Number.isFinite(expectedRev) && expectedRev !== currentRev) {
+          return {
+            errorStatus: 409,
+            errorMessage: "Revision conflict: This appointment was updated by another operator. Please refresh and try again.",
+            errorData: {
+              code: "REVISION_CONFLICT",
+              expectedRev,
+              currentRev,
+              appointment: sanitizeAppointmentForResponse(record2)
+            }
+          };
+        }
+      }
+      if (record2.status === "Completed" && targetStatus === "Completed") {
+        return { record: record2, alreadyCompleted: true };
+      }
       const prevAuditSnapshot = buildAuditSnapshot(record2);
       const prevStatus = record2.status;
       const prevCancelReason = record2.cancelReason;
+      const prevCompletedAt = record2.completedAt;
+      const prevCompletedBy = record2.completedBy;
+      const prevCompletedByUserId = record2.completedByUserId;
+      const prevRev = record2._rev;
+      const prevServiceItems = Array.isArray(record2.serviceItems) ? record2.serviceItems.map((si) => ({ ...si })) : void 0;
       const prevUpdatedAt = record2.updatedAt;
       const prevAuditLen = record2.auditHistory.length;
       const wasActive = !INACTIVE_SLOT_STATUSES.has(prevStatus);
@@ -101484,8 +102088,23 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
       );
       const nowIso = (/* @__PURE__ */ new Date()).toISOString();
       record2.status = targetStatus;
+      record2._rev = (Number(record2._rev) || 0) + 1;
       if (targetStatus === "Cancelled") {
         record2.cancelReason = reason;
+      }
+      if (targetStatus === "Completed") {
+        record2.completedAt = nowIso;
+        record2.completedBy = actor.fullName || actor.userId;
+        record2.completedByUserId = actor.userId;
+        if (Array.isArray(record2.serviceItems)) {
+          record2.serviceItems = record2.serviceItems.map(
+            (si) => si.serviceStatus === "Cancelled" ? si : { ...si, serviceStatus: "Completed" }
+          );
+        }
+      } else if (prevStatus === "Completed") {
+        record2.completedAt = null;
+        record2.completedBy = null;
+        record2.completedByUserId = null;
       }
       record2.updatedAt = nowIso;
       record2.auditHistory.push({
@@ -101496,7 +102115,7 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
         previousValue: prevStatus,
         newValue: targetStatus,
         reason: reason || void 0,
-        notes: notes || void 0
+        notes: targetStatus === "Completed" ? notes || `Marked completed by ${actor.fullName || actor.userId}` : notes || void 0
       });
       const phase1Db = getPhase1Firestore();
       try {
@@ -101582,6 +102201,11 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
         if (!hasContextDurableOrUncertainWrites(opCtx) && !isFirestoreTimeoutError(err)) {
           record2.status = prevStatus;
           record2.cancelReason = prevCancelReason;
+          record2.completedAt = prevCompletedAt;
+          record2.completedBy = prevCompletedBy;
+          record2.completedByUserId = prevCompletedByUserId;
+          record2._rev = prevRev;
+          if (prevServiceItems) record2.serviceItems = prevServiceItems;
           record2.updatedAt = prevUpdatedAt;
           record2.auditHistory.length = prevAuditLen;
         }
@@ -101602,6 +102226,11 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
           if (!hasContextDurableOrUncertainWrites(opCtx) && !isFirestoreTimeoutError(err)) {
             record2.status = prevStatus;
             record2.cancelReason = prevCancelReason;
+            record2.completedAt = prevCompletedAt;
+            record2.completedBy = prevCompletedBy;
+            record2.completedByUserId = prevCompletedByUserId;
+            record2._rev = prevRev;
+            if (prevServiceItems) record2.serviceItems = prevServiceItems;
             record2.updatedAt = prevUpdatedAt;
             record2.auditHistory.length = prevAuditLen;
           }
@@ -101618,7 +102247,7 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
         before: prevAuditSnapshot,
         after: buildAuditSnapshot(record2),
         reason: reason || void 0,
-        notes: notes || void 0,
+        notes: targetStatus === "Completed" ? notes || `Marked completed by ${actor.fullName || actor.userId}` : notes || void 0,
         at: nowIso
       }).catch(() => {
       });
@@ -101626,7 +102255,8 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
       return { record: record2 };
     });
     if ("errorStatus" in result && result.errorStatus) {
-      return fail4(res, result.errorMessage, result.errorStatus);
+      const errorData = "errorData" in result ? result.errorData : null;
+      return fail4(res, result.errorMessage, result.errorStatus, errorData);
     }
     const { record } = result;
     return ok4(

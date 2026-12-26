@@ -402,6 +402,7 @@ export interface AdminAppointmentsListResponse {
     servingCount: number;
     inProgressCount?: number;
     completedCount: number;
+    completedTodayCount?: number;
     cancelledCount: number;
     noShowCount: number;
     publicCount: number;
@@ -992,7 +993,13 @@ export const appointmentApi = {
 
   updateStatus: (
     appointmentId: string,
-    payload: { status: AppointmentStatus; reason?: string; notes?: string }
+    payload: {
+      status: AppointmentStatus;
+      reason?: string;
+      notes?: string;
+      expectedRev?: number;
+      _rev?: number;
+    }
   ) =>
     apiRequest<{ appointment: AppointmentRecord }>(
       `/api/appointments/${encodeURIComponent(appointmentId)}/status`,

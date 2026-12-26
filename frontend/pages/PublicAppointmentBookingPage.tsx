@@ -38,6 +38,7 @@ import {
   AppointmentSlotSession,
   calculateCapacityUnits,
   DEFAULT_MAX_SERVICES_PER_APPOINTMENT,
+  formatDateTime12hIST,
   MANDATORY_EARLY_ARRIVAL_NOTICE,
   PUBLIC_MAX_ADVANCE_BOOKING_DAYS,
   resolveBaseSlotMinutes,
@@ -910,7 +911,13 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
         if (/^[6-9]\d{9}$/.test(resolvedMobileDigits)) {
           setTrackMobile(resolvedMobileDigits);
         }
-        setConfirmedSlip(res.slip);
+        const maskedMob = res.appointment?.mobileMasked || res.slip.mobileMasked || '';
+        setConfirmedSlip({
+          ...res.slip,
+          mobile: maskedMob || res.slip.mobile,
+          completedAt: res.appointment?.completedAt || res.slip.completedAt || null,
+          completedBy: null,
+        });
         setConfirmedTrackingToken(cleanedToken);
         setTrackingTokenCopied(false);
       } catch (err) {
@@ -1448,15 +1455,57 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
         ) : confirmedSlip ? (
           /* UNIFIED CONFIRMED PRINTABLE SLIP VIEW */
           <div className="space-y-4">
-            <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 print:hidden">
+            <div
+              className={`rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 print:hidden border ${
+                confirmedSlip.status === 'Completed'
+                  ? 'bg-emerald-50 border-emerald-300'
+                  : confirmedSlip.status === 'In Progress' || confirmedSlip.status === 'Serving'
+                    ? 'bg-blue-50 border-blue-300'
+                    : confirmedSlip.status === 'Cancelled' || confirmedSlip.status === 'No Show'
+                      ? 'bg-red-50 border-red-200'
+                      : 'bg-amber-50 border-amber-300'
+              }`}
+            >
               <div className="flex items-start gap-3 min-w-0">
-                <CheckCircle2 className="h-5 w-5 text-emerald-700 shrink-0 mt-0.5" />
+                <CheckCircle2
+                  className={`h-5 w-5 shrink-0 mt-0.5 ${
+                    confirmedSlip.status === 'Completed'
+                      ? 'text-emerald-700'
+                      : confirmedSlip.status === 'In Progress' || confirmedSlip.status === 'Serving'
+                        ? 'text-blue-700'
+                        : confirmedSlip.status === 'Cancelled' || confirmedSlip.status === 'No Show'
+                          ? 'text-red-700'
+                          : 'text-amber-700'
+                  }`}
+                />
                 <div className="min-w-0">
-                  <div className="text-sm font-bold text-emerald-950">
-                    Appointment {confirmedSlip.status} —{' '}
+                  <div
+                    className={`text-sm font-bold ${
+                      confirmedSlip.status === 'Completed'
+                        ? 'text-emerald-950'
+                        : confirmedSlip.status === 'In Progress' || confirmedSlip.status === 'Serving'
+                          ? 'text-blue-950'
+                          : confirmedSlip.status === 'Cancelled' || confirmedSlip.status === 'No Show'
+                            ? 'text-red-950'
+                            : 'text-amber-950'
+                    }`}
+                  >
+                    {confirmedSlip.status === 'Completed'
+                      ? 'Appointment Completed ✓ — '
+                      : `Appointment ${confirmedSlip.status} — `}
                     <span className="font-mono">{confirmedSlip.appointmentId}</span>
                   </div>
-                  <div className="text-xs text-emerald-800 flex flex-wrap gap-x-2 gap-y-0.5 mt-0.5">
+                  <div
+                    className={`text-xs flex flex-wrap gap-x-2 gap-y-0.5 mt-0.5 ${
+                      confirmedSlip.status === 'Completed'
+                        ? 'text-emerald-800'
+                        : confirmedSlip.status === 'In Progress' || confirmedSlip.status === 'Serving'
+                          ? 'text-blue-800'
+                          : confirmedSlip.status === 'Cancelled' || confirmedSlip.status === 'No Show'
+                            ? 'text-red-800'
+                            : 'text-amber-800'
+                    }`}
+                  >
                     <span>
                       Token <strong className="font-mono">{confirmedSlip.tokenNumber}</strong>
                     </span>
@@ -1469,6 +1518,11 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                       · {formatAppointmentDateDDMMYYYY(confirmedSlip.appointmentDate)} ·{' '}
                       {confirmedSlip.slotRangeIst || formatTimeIST(confirmedSlip.slotStartTime)}
                     </span>
+                    {confirmedSlip.status === 'Completed' && confirmedSlip.completedAt && (
+                      <span className="font-mono font-semibold">
+                        · Completed on {formatDateTime12hIST(confirmedSlip.completedAt)}
+                      </span>
+                    )}
                   </div>
                 </div>
               </div>

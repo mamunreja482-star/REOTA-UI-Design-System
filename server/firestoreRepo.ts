@@ -48,6 +48,17 @@ import {
   type CustomerCollectionSource,
 } from './customerIntegrity.js';
 import { getFeedbackFirestoreDocId } from '../shared/referenceRegistry.js';
+import type { AllocatedUniversalRef, UniversalReferenceEngine } from './referenceEngine.js';
+import {
+  REF_COUNTERS_COLLECTION,
+  REF_IDEMPOTENCY_COLLECTION,
+  buildNextAllocation,
+  buildRefIdempotencyDocId,
+  parseCounterSerialFailClosed,
+  parseReplayDoc,
+  type RefCounterDoc,
+  type RefIdempotencyDoc,
+} from './referenceFirestoreAdapter.js';
 import {
   buildOperationCommitResult,
   canonicalizeJsonValue,
@@ -7946,6 +7957,21 @@ export function extractExpectedRevision(req: Request): number | undefined {
   return Number.isFinite(num) && num >= 0 ? num : undefined;
 }
 
+export interface AtomicUniversalRefReservation {
+  /** Logical slot name exposed in allocatedRefs (e.g., 'RC'). */
+  slot: string;
+  /** Registered universal reference prefix (e.g., 'RC'). */
+  prefix: string;
+  /** Optional idempotency key (hashed via SHA-256). */
+  idempotencyKey?: string;
+  /** Optional actor user ID stored on ref_counters and ref_idempotency_keys. */
+  actorUserId?: string;
+  /** Optional minimum serial floor. */
+  minSerial?: bigint;
+  /** Optional reference engine instance for prefix metadata, in-memory mode, and post-commit watermark sync. */
+  engine?: UniversalReferenceEngine;
+}
+
 export interface AtomicRevisionEntry<T extends Record<string, unknown> = Record<string, unknown>> {
   collection: string;
   docId: string;
@@ -7955,9 +7981,16 @@ export interface AtomicRevisionEntry<T extends Record<string, unknown> = Record<
   /**
    * Authoritative validation executed against the LIVE Firestore document inside
    * runTransaction (never relying on in-memory store state). Return { noOp: true }
-   * to skip all writes and revision bumps (e.g. targetStatus already equals live status).
+   * to skip all writes, ref allocations, and revision bumps (e.g. targetStatus already equals live status).
    */
-  preWriteCheck?: (liveData: Record<string, unknown> | undefined) => {
+  preWriteCheck?: (
+    liveData: Record<string, unknown> | undefined,
+    ctx?: {
+      allocatedRefs: Record<string, AllocatedUniversalRef>;
+      docExists?: boolean;
+      docExistsByKey?: Record<string, boolean>;
+    }
+  ) => {
     noOp?: boolean;
     error?: FirestorePersistenceError;
   } | void;
@@ -7972,8 +8005,21 @@ export interface AtomicRevisionEntry<T extends Record<string, unknown> = Record<
     exists: boolean;
     nextRev: number;
     now: string;
+    allocatedRefs: Record<string, AllocatedUniversalRef>;
   }) => Record<string, unknown>;
   uniqueRefs?: Array<{
+    namespace: string;
+    key: string;
+    message?: string;
+  }>;
+  /**
+   * Optional dynamic unique refs builder evaluated inside runTransaction AFTER
+   * universalRefReservations are resolved (e.g., binding receipt_no to the RC ref
+   * allocated in this exact transaction). Checked strictly BEFORE any writes.
+   */
+  buildUniqueRefs?: (ctx: {
+    allocatedRefs: Record<string, AllocatedUniversalRef>;
+  }) => Array<{
     namespace: string;
     key: string;
     message?: string;
@@ -8312,6 +8358,13 @@ export async function commitRecordRevisionsAtomic(opts: {
   entries: AtomicRevisionEntry[];
   actorUserId?: string;
   /**
+   * Optional universal reference reservations allocated inside the exact SAME
+   * Firestore transaction (or rolled back atomically in-memory).
+   * If any preWriteCheck fails, expectedRev conflicts, or txNoOp triggers,
+   * zero counters are incremented and zero idempotency keys are written.
+   */
+  universalRefReservations?: AtomicUniversalRefReservation[];
+  /**
    * Optional transactional SMS outbox builder evaluated inside runTransaction
    * using live committed revisions. Outbox docs are created ONLY if the
    * transaction commits and never overwrite an existing doc with the same ID.
@@ -8321,6 +8374,7 @@ export async function commitRecordRevisionsAtomic(opts: {
     docExists: boolean[];
     liveDocs: Array<Record<string, unknown> | undefined>;
     now: string;
+    allocatedRefs: Record<string, AllocatedUniversalRef>;
   }) => SmsOutboxEnqueueInput[];
   /** Optional override for emulator/transactional unit tests. */
   firestoreOverride?: Firestore;
@@ -8328,9 +8382,11 @@ export async function commitRecordRevisionsAtomic(opts: {
   Array<Record<string, unknown> & { _rev: number; updatedAt: string }> & {
     __noOp?: boolean;
     __queuedOutboxIds?: string[];
+    __allocatedRefs?: Record<string, AllocatedUniversalRef>;
   }
 > {
   const now = new Date().toISOString();
+  const reservations = opts.universalRefReservations ?? [];
   const storeBundle = (opts.req as { app?: { locals?: { storeBundle?: object } } })?.app?.locals
     ?.storeBundle;
   const quarantinedAuxSections = storeBundle
@@ -8467,65 +8523,109 @@ export async function commitRecordRevisionsAtomic(opts: {
       })) as Array<Record<string, unknown> & { _rev: number; updatedAt: string }> & {
         __noOp?: boolean;
         __queuedOutboxIds?: string[];
+        __allocatedRefs?: Record<string, AllocatedUniversalRef>;
       };
       out.__noOp = true;
       out.__queuedOutboxIds = [];
+      out.__allocatedRefs = {};
       return out;
     }
 
+    // Snapshot any reservation engines BEFORE allocating so any throw rolls back zero gaps.
+    const engineSnapshots: Array<{
+      engine: UniversalReferenceEngine;
+      state: ReturnType<UniversalReferenceEngine['exportState']>;
+    }> = [];
+    const seenEngines = new Set<UniversalReferenceEngine>();
+    for (const r of reservations) {
+      if (r.engine && !seenEngines.has(r.engine)) {
+        seenEngines.add(r.engine);
+        engineSnapshots.push({ engine: r.engine, state: r.engine.exportState() });
+      }
+    }
+
+    const allocatedRefsMem: Record<string, AllocatedUniversalRef> = {};
     const out = [] as Array<Record<string, unknown> & { _rev: number; updatedAt: string }> & {
       __noOp?: boolean;
       __queuedOutboxIds?: string[];
+      __allocatedRefs?: Record<string, AllocatedUniversalRef>;
     };
     const nextRevs: number[] = [];
-    for (const item of normalized) {
-      const existingRev = Number((item.cleanPayload._rev as number | undefined) || 0);
-      if (item.expectedRev !== undefined && existingRev > 0 && existingRev !== item.expectedRev) {
-        throw new FirestorePersistenceError(
-          `Concurrency conflict on ${item.entry.collection}/${item.cleanId}: expected revision ${item.expectedRev}, current revision is ${existingRev}.`,
-          409,
-          'REVISION_CONFLICT'
-        );
-      }
-      const nextRev =
-        typeof item.expectedRev === 'number' ? item.expectedRev + 1 : Math.max(1, existingRev + 1);
-      nextRevs.push(nextRev);
-      if (item.entry.buildWritePayload) {
-        const patch = item.entry.buildWritePayload({
-          liveData: item.entry.record,
-          exists: existingRev > 0,
-          nextRev,
-          now,
+    try {
+      for (const r of reservations) {
+        if (!r.engine) {
+          throw new FirestorePersistenceError(
+            `Universal reference reservation "${r.slot}" requires an engine instance in non-Firestore mode.`,
+            500,
+            'REFERENCE_ENGINE_MISSING'
+          );
+        }
+        allocatedRefsMem[r.slot] = r.engine.allocateSync(r.prefix, {
+          date: new Date(now),
+          ...(r.idempotencyKey ? { idempotencyKey: r.idempotencyKey } : {}),
+          ...(r.actorUserId ? { actorUserId: r.actorUserId } : opts.actorUserId ? { actorUserId: opts.actorUserId } : {}),
+          ...(r.minSerial ? { minSerial: r.minSerial } : {}),
+          insideTransaction: true,
         });
-        const merged = stripUndefinedDeep({
-          ...item.entry.record,
-          ...patch,
-          _rev: nextRev,
-          updatedAt: now,
-        }) as Record<string, unknown>;
-        Object.assign(item.entry.record, merged);
-        out.push({ ...merged, _rev: nextRev, updatedAt: now });
-      } else {
-        Object.assign(item.entry.record, { _rev: nextRev, updatedAt: now });
-        out.push({ ...(item.cleanPayload as Record<string, unknown>), _rev: nextRev, updatedAt: now });
       }
-    }
-    const queuedOutboxIds: string[] = [];
-    if (opts.outboxBuilder) {
-      const planned = opts.outboxBuilder({
-        committedRevs: nextRevs,
-        docExists: normalized.map((n) => Number(n.cleanPayload._rev || 0) > 0),
-        liveDocs: normalized.map((n) => n.cleanPayload),
-        now,
-      });
-      for (const item of planned) {
-        const res = enqueueInMemorySmsOutboxRecord(item, now);
-        if (res.created) queuedOutboxIds.push(res.outboxId);
+
+      for (const item of normalized) {
+        const existingRev = Number((item.cleanPayload._rev as number | undefined) || 0);
+        if (item.expectedRev !== undefined && existingRev > 0 && existingRev !== item.expectedRev) {
+          throw new FirestorePersistenceError(
+            `Concurrency conflict on ${item.entry.collection}/${item.cleanId}: expected revision ${item.expectedRev}, current revision is ${existingRev}.`,
+            409,
+            'REVISION_CONFLICT'
+          );
+        }
+        const nextRev =
+          typeof item.expectedRev === 'number' ? item.expectedRev + 1 : Math.max(1, existingRev + 1);
+        nextRevs.push(nextRev);
+        if (item.entry.buildWritePayload) {
+          const patch = item.entry.buildWritePayload({
+            liveData: item.entry.record,
+            exists: existingRev > 0,
+            nextRev,
+            now,
+            allocatedRefs: allocatedRefsMem,
+          });
+          const merged = stripUndefinedDeep({
+            ...item.entry.record,
+            ...patch,
+            _rev: nextRev,
+            updatedAt: now,
+          }) as Record<string, unknown>;
+          Object.assign(item.entry.record, merged);
+          out.push({ ...merged, _rev: nextRev, updatedAt: now });
+        } else {
+          Object.assign(item.entry.record, { _rev: nextRev, updatedAt: now });
+          out.push({ ...(item.cleanPayload as Record<string, unknown>), _rev: nextRev, updatedAt: now });
+        }
       }
+      const queuedOutboxIds: string[] = [];
+      if (opts.outboxBuilder) {
+        const planned = opts.outboxBuilder({
+          committedRevs: nextRevs,
+          docExists: normalized.map((n) => Number(n.cleanPayload._rev || 0) > 0),
+          liveDocs: normalized.map((n) => n.cleanPayload),
+          now,
+          allocatedRefs: allocatedRefsMem,
+        });
+        for (const item of planned) {
+          const res = enqueueInMemorySmsOutboxRecord(item, now);
+          if (res.created) queuedOutboxIds.push(res.outboxId);
+        }
+      }
+      out.__noOp = false;
+      out.__queuedOutboxIds = queuedOutboxIds;
+      out.__allocatedRefs = allocatedRefsMem;
+      return out;
+    } catch (memErr) {
+      for (const snap of engineSnapshots) {
+        snap.engine.restoreState(snap.state);
+      }
+      throw memErr;
     }
-    out.__noOp = false;
-    out.__queuedOutboxIds = queuedOutboxIds;
-    return out;
   }
 
   const label = normalized.map((n) => `${n.entry.collection}/${n.cleanId}`).join(',');
@@ -8550,11 +8650,13 @@ export async function commitRecordRevisionsAtomic(opts: {
     const stagedPayloadsOut: Array<Record<string, unknown> | undefined> = new Array(normalized.length).fill(undefined);
     let txNoOp = false;
     let txQueuedOutboxIds: string[] = [];
+    let txAllocatedRefsOut: Record<string, AllocatedUniversalRef> = {};
     try {
       const runTxBody = async () => {
         await firestore.runTransaction(async (tx) => {
           txNoOp = false;
           txQueuedOutboxIds = [];
+          txAllocatedRefsOut = {};
           const coordRef = activeCtx?.fenceGuard
             ? firestore
                 .collection(CROSS_DOMAIN_OPS_COLLECTION)
@@ -8586,14 +8688,92 @@ export async function commitRecordRevisionsAtomic(opts: {
             }
           }
 
-          // Phase 1: read coordinator fence + target docs + unique ref docs in ONE parallel tx roundtrip.
-          const [coordSnap, ...restSnaps] = await Promise.all([
+          const refMeta = reservations.map((res) => {
+            if (!res.engine) {
+              throw new FirestorePersistenceError(
+                `Universal reference reservation "${res.slot}" requires an engine instance.`,
+                500,
+                'REFERENCE_ENGINE_MISSING'
+              );
+            }
+            const entry = res.engine.getPrefixEntry(res.prefix);
+            const cleanKey = typeof res.idempotencyKey === 'string' ? res.idempotencyKey.trim() : '';
+            const memFloor = res.engine.getCurrentSerialWatermark(entry.prefix);
+            const minSerial =
+              res.minSerial && res.minSerial > memFloor ? res.minSerial : memFloor > 0n ? memFloor : 0n;
+            return {
+              slot: res.slot,
+              entry,
+              cleanKey,
+              actorUserId: res.actorUserId ?? opts.actorUserId,
+              minSerial,
+              counterRef: firestore.collection(REF_COUNTERS_COLLECTION).doc(entry.prefix),
+              idempRef: cleanKey
+                ? firestore
+                    .collection(REF_IDEMPOTENCY_COLLECTION)
+                    .doc(buildRefIdempotencyDocId(entry.prefix, cleanKey))
+                : null,
+            };
+          });
+
+          // Phase 1: read coordinator fence + target docs + static unique refs + ref counters/idempotency keys in ONE parallel tx roundtrip.
+          const [coordSnap, docSnaps, uniqueSnaps, refSnaps] = await Promise.all([
             coordRef ? tx.get(coordRef) : Promise.resolve(null),
-            ...docRefs.map((ref) => tx.get(ref)),
-            ...uniqueChecks.map((u) => tx.get(u.ref)),
+            Promise.all(docRefs.map((ref) => tx.get(ref))),
+            Promise.all(uniqueChecks.map((u) => tx.get(u.ref))),
+            Promise.all(
+              refMeta.flatMap((m) => [
+                m.idempRef ? tx.get(m.idempRef) : Promise.resolve(null),
+                tx.get(m.counterRef),
+              ])
+            ),
           ]);
-          const docSnaps = restSnaps.slice(0, docRefs.length);
-          const uniqueSnaps = restSnaps.slice(docRefs.length);
+
+          // Resolve reserved universal references in-RAM ONLY (no writes until Phase 2 after all checks pass).
+          const pendingRefWrites: Array<{
+            counterRef: ReturnType<ReturnType<Firestore['collection']>['doc']>;
+            counterDoc: RefCounterDoc;
+            idempRef: ReturnType<ReturnType<Firestore['collection']>['doc']> | null;
+            idempDoc: RefIdempotencyDoc | null;
+          }> = [];
+          const allocatedRefs: Record<string, AllocatedUniversalRef> = {};
+          const txNowDate = new Date(now);
+          for (let i = 0; i < refMeta.length; i += 1) {
+            const m = refMeta[i];
+            const idempSnap = refSnaps[i * 2];
+            const counterSnap = refSnaps[i * 2 + 1];
+            if (idempSnap?.exists && m.idempRef) {
+              const replay = parseReplayDoc(
+                m.entry,
+                m.idempRef.id,
+                idempSnap.data() as Record<string, unknown> | undefined
+              );
+              allocatedRefs[m.slot] = m.cleanKey ? { ...replay, idempotencyKey: m.cleanKey } : replay;
+            } else {
+              const currentSerial = counterSnap?.exists
+                ? parseCounterSerialFailClosed(
+                    m.entry.prefix,
+                    (counterSnap.data() as Record<string, unknown> | undefined)?.lastSerial
+                  )
+                : 0n;
+              const baseSerial = m.minSerial > currentSerial ? m.minSerial : currentSerial;
+              const built = buildNextAllocation(
+                m.entry,
+                baseSerial,
+                txNowDate,
+                m.cleanKey || undefined,
+                m.actorUserId
+              );
+              allocatedRefs[m.slot] = built.ref;
+              pendingRefWrites.push({
+                counterRef: m.counterRef,
+                counterDoc: built.counterDoc,
+                idempRef: m.idempRef,
+                idempDoc: built.idempDoc,
+              });
+            }
+          }
+          txAllocatedRefsOut = allocatedRefs;
 
           if (coordSnap?.exists && activeCtx?.fenceGuard) {
             const coordData = coordSnap.data() as {
@@ -8637,6 +8817,57 @@ export async function commitRecordRevisionsAtomic(opts: {
             }
           }
 
+          // Collect dynamic unique refs derived from allocatedRefs (read strictly BEFORE any tx.set writes).
+          const dynamicUniqueChecks: typeof uniqueChecks = [];
+          for (const item of normalized) {
+            if (!item.entry.buildUniqueRefs) continue;
+            for (const u of item.entry.buildUniqueRefs({ allocatedRefs }) ?? []) {
+              const cleanUniqueKey = sanitizeKey(`${u.namespace}__${String(u.key).trim().toLowerCase()}`);
+              if (!cleanUniqueKey) continue;
+              dynamicUniqueChecks.push({
+                ref: firestore.collection(FINANCIAL_UNIQUE_REFS_COLLECTION).doc(cleanUniqueKey),
+                namespace: u.namespace,
+                rawKey: String(u.key).trim(),
+                targetCollection: item.entry.collection,
+                targetDocId: item.cleanId,
+                message: u.message,
+              });
+            }
+          }
+          if (dynamicUniqueChecks.length > 0) {
+            const dynSnaps = await Promise.all(dynamicUniqueChecks.map((u) => tx.get(u.ref)));
+            for (let i = 0; i < dynamicUniqueChecks.length; i += 1) {
+              const snap = dynSnaps[i];
+              const chk = dynamicUniqueChecks[i];
+              if (snap.exists) {
+                const uData = snap.data() as {
+                  targetCollection?: string;
+                  targetDocId?: string;
+                  status?: string;
+                } | undefined;
+                if (
+                  uData &&
+                  uData.status !== 'RELEASED' &&
+                  (uData.targetCollection !== chk.targetCollection || uData.targetDocId !== chk.targetDocId)
+                ) {
+                  throw new FirestorePersistenceError(
+                    chk.message ||
+                      `Duplicate financial reference (${chk.namespace}:${chk.rawKey}) already bound to ${uData.targetCollection}/${uData.targetDocId}.`,
+                    409,
+                    'DUPLICATE_FINANCIAL_REFERENCE'
+                  );
+                }
+              }
+            }
+          }
+          const allUniqueChecks = [...uniqueChecks, ...dynamicUniqueChecks];
+
+          const docExistsByKey: Record<string, boolean> = {};
+          for (let i = 0; i < normalized.length; i += 1) {
+            docExistsByKey[`${normalized[i].entry.collection}/${normalized[i].cleanId}`] =
+              Boolean(docSnaps[i]?.exists);
+          }
+
           const stagedWrites: Array<{
             ref: ReturnType<ReturnType<Firestore['collection']>['doc']>;
             data: Record<string, unknown>;
@@ -8661,7 +8892,11 @@ export async function commitRecordRevisionsAtomic(opts: {
             //    so a stale user sees what changed and re-confirms instead of getting a misleading 422.
             let preCheckResult: { noOp?: boolean; error?: FirestorePersistenceError } | void = undefined;
             if (item.entry.preWriteCheck) {
-              preCheckResult = item.entry.preWriteCheck(existingData);
+              preCheckResult = item.entry.preWriteCheck(existingData, {
+                allocatedRefs,
+                docExists: snap.exists,
+                docExistsByKey,
+              });
               if (preCheckResult?.noOp) {
                 txNoOp = true;
                 committedRevs[i] = currentRev;
@@ -8701,6 +8936,7 @@ export async function commitRecordRevisionsAtomic(opts: {
                 exists: snap.exists,
                 nextRev,
                 now,
+                allocatedRefs,
               });
               toWrite = stripUndefinedDeep({
                 ...livePatch,
@@ -8746,6 +8982,7 @@ export async function commitRecordRevisionsAtomic(opts: {
               docExists: docExistsArr,
               liveDocs: liveDocsArr,
               now,
+              allocatedRefs,
             });
             if (planned.length > 0) {
               const seenIds = new Set<string>();
@@ -8780,7 +9017,7 @@ export async function commitRecordRevisionsAtomic(opts: {
             tx.set(ow.ref, ow.data);
             txQueuedOutboxIds.push(ow.id);
           }
-          for (const chk of uniqueChecks) {
+          for (const chk of allUniqueChecks) {
             tx.set(
               chk.ref,
               stripUndefinedDeep({
@@ -8794,6 +9031,12 @@ export async function commitRecordRevisionsAtomic(opts: {
               }) as Record<string, unknown>,
               { merge: true }
             );
+          }
+          for (const rw of pendingRefWrites) {
+            tx.set(rw.counterRef, rw.counterDoc);
+            if (rw.idempRef && rw.idempDoc) {
+              tx.set(rw.idempRef, rw.idempDoc);
+            }
           }
         });
       };
@@ -8825,6 +9068,7 @@ export async function commitRecordRevisionsAtomic(opts: {
     const results = [] as Array<Record<string, unknown> & { _rev: number; updatedAt: string }> & {
       __noOp?: boolean;
       __queuedOutboxIds?: string[];
+      __allocatedRefs?: Record<string, AllocatedUniversalRef>;
     };
     if (txNoOp) {
       for (let i = 0; i < normalized.length; i += 1) {
@@ -8842,7 +9086,15 @@ export async function commitRecordRevisionsAtomic(opts: {
       }
       results.__noOp = true;
       results.__queuedOutboxIds = [];
+      results.__allocatedRefs = {};
       return results;
+    }
+
+    for (const res of reservations) {
+      const allocated = txAllocatedRefsOut[res.slot];
+      if (allocated && res.engine) {
+        res.engine.recordCommittedExternalAllocation(allocated, res.idempotencyKey);
+      }
     }
 
     for (let i = 0; i < normalized.length; i += 1) {
@@ -8884,6 +9136,7 @@ export async function commitRecordRevisionsAtomic(opts: {
     }
     results.__noOp = false;
     results.__queuedOutboxIds = txQueuedOutboxIds;
+    results.__allocatedRefs = txAllocatedRefsOut;
     return results;
   });
 }

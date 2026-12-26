@@ -991,6 +991,10 @@ export interface AppointmentRecord {
   pastSlotOverride?: boolean;
   pastSlotOverrideReason?: string | null;
   overrideLabel?: string | null;
+  completedAt?: string | null;
+  completedBy?: string | null;
+  completedByUserId?: string | null;
+  _rev?: number;
   trackingTokenHash?: string;
   trackingTokenExpiresAt?: string;
   qrPayload?: string;

@@ -7482,7 +7482,11 @@ export function registerErpRoutes(
           let initialPaymentTxnId = '';
           let initialPaymentInvoiceNo: string | undefined;
           let initialPaymentConfirmed = false;
+          let initialUseAtomicRc = false;
+          let initialRcIdemKey: string | undefined;
+          let initialPayAudit: PaymentAuditLogRecord | null = null;
           let createdPaymentRecord: (typeof erp.payments)[number] | null = null;
+          const PENDING_INTAKE_RC = '__PENDING_RC__';
           if (mode === 'Submitted' && validatedInitialPayAmtPaise > 0) {
             const amt = fromPaise(validatedInitialPayAmtPaise);
             const method = validatedInitialPayMethod;
@@ -7527,28 +7531,10 @@ export function registerErpRoutes(
             });
             let initialPaymentRecord: ReturnType<typeof buildInitialPayment>;
             if (p3.docSequence.universal.isNewReferenceEnabled('RC')) {
-              const refDb = p3.docSequence.universal.getFirestore() as {
-                collection: (name: string) => { doc: (id: string) => unknown };
-              } | null;
-              const rcCreated = await p3.docSequence.createRecordWithTransaction(
-                'RC',
-                { transactionId: txId, applicationNo, amount: amt },
-                (_tx, payload) => {
-                  // Do NOT write payments/{txId} here; it commits atomically with application + voucher + outbox below.
-                  return buildInitialPayment(payload.referenceNo);
-                },
-                {
-                  idempotencyKey: intakeIdemKey ? `${intakeIdemKey}:rc` : undefined,
-                  actorUserId: actor.userId,
-                  onReplay: (_tx, existingRef) => {
-                    const existingPay = erp.payments.find(
-                      (p) => p.receiptNo === existingRef.referenceNo || p.transactionId === txId
-                    );
-                    return (existingPay ?? buildInitialPayment(existingRef.referenceNo)) as ReturnType<typeof buildInitialPayment>;
-                  },
-                }
-              );
-              initialPaymentRecord = rcCreated.record;
+              // Commit 3a: allocate RC strictly INSIDE commitRecordRevisionsAtomic so no receipt is ever burned on failure.
+              initialUseAtomicRc = true;
+              initialRcIdemKey = intakeIdemKey ? `${intakeIdemKey}:rc` : undefined;
+              initialPaymentRecord = buildInitialPayment(PENDING_INTAKE_RC);
             } else {
               const receiptNo = await p3.docSequence.allocateNext('RECEIPT', p3.globalConfig.prefixes.RECEIPT);
               initialPaymentRecord = buildInitialPayment(receiptNo);
@@ -7563,6 +7549,19 @@ export function registerErpRoutes(
             initialPaymentInvoiceNo = invoiceNo;
             initialPaymentConfirmed = initialPaymentRecord.verificationStatus === 'Confirmed';
 
+            // Commit 3a: keep newApp's stored paidAmount/dueAmount/paymentStatus in sync with confirmed initial payment.
+            const syncedIntakePayState = computeApplicationPaymentState({
+              application: newApp,
+              payments: [initialPaymentRecord],
+              refunds: [],
+              corrections: [],
+            });
+            newApp.netPayable = syncedIntakePayState.netPayable;
+            newApp.paidAmount = syncedIntakePayState.netCollected;
+            newApp.dueAmount = syncedIntakePayState.dueAmount;
+            newApp.isOverpaid = syncedIntakePayState.isOverpaid;
+            newApp.paymentStatus = syncedIntakePayState.paymentStatus;
+
             const payAudit: PaymentAuditLogRecord = {
               auditId: makeRecId('PAUD'),
               applicationNo,
@@ -7575,6 +7574,7 @@ export function registerErpRoutes(
               metadata: { transactionId: initialPaymentRecord.transactionId, receiptNo, amount: amt, method },
               createdAt: now,
             };
+            initialPayAudit = payAudit;
             erp.paymentAuditLogs.unshift(payAudit);
             createdMasterEntries.push({
               collection: 'masterSettings',
@@ -7864,15 +7864,45 @@ export function registerErpRoutes(
             actorUserId: actor.userId,
             actorRole: actor.role,
           });
-          await commitRecordRevisionsAtomic({
+          const intakeCommitRes = await commitRecordRevisionsAtomic({
             req,
             actorUserId: actor.userId,
+            ...(initialUseAtomicRc
+              ? {
+                  universalRefReservations: [
+                    {
+                      slot: 'RC',
+                      prefix: 'RC',
+                      idempotencyKey: initialRcIdemKey,
+                      actorUserId: actor.userId,
+                      engine: p3.docSequence.universal,
+                    },
+                  ],
+                }
+              : {}),
             entries: [
               {
                 collection: 'applications',
                 docId: newApp.applicationNo,
                 record: newApp as unknown as Record<string, unknown>,
                 requireExpectedIfExisting: false,
+                ...(initialUseAtomicRc && newApp.wbsedclSnapshot
+                  ? {
+                      buildWritePayload: ({ allocatedRefs }) => {
+                        const rc = allocatedRefs.RC?.referenceNo || createdPaymentRecord?.receiptNo || '';
+                        const wbSnap = newApp.wbsedclSnapshot
+                          ? { ...newApp.wbsedclSnapshot, receiptNo: rc }
+                          : undefined;
+                        const svcSnap = newApp.serviceSnapshot.wbsedclSnapshot
+                          ? { ...newApp.serviceSnapshot, wbsedclSnapshot: wbSnap }
+                          : newApp.serviceSnapshot;
+                        return {
+                          ...newApp,
+                          ...(wbSnap ? { wbsedclSnapshot: wbSnap, serviceSnapshot: svcSnap } : {}),
+                        } as unknown as Record<string, unknown>;
+                      },
+                    }
+                  : {}),
               },
               ...(createdPaymentRecord
                 ? [
@@ -7881,8 +7911,36 @@ export function registerErpRoutes(
                       docId: createdPaymentRecord.transactionId,
                       record: createdPaymentRecord as unknown as Record<string, unknown>,
                       requireExpectedIfExisting: false,
+                      ...(initialUseAtomicRc
+                        ? {
+                            buildWritePayload: ({ allocatedRefs }: {
+                              allocatedRefs: Record<string, { referenceNo: string }>;
+                            }) => {
+                              const rc =
+                                allocatedRefs.RC?.referenceNo || createdPaymentRecord!.receiptNo;
+                              return {
+                                ...createdPaymentRecord!,
+                                receiptNo: rc,
+                              } as unknown as Record<string, unknown>;
+                            },
+                            buildUniqueRefs: ({ allocatedRefs }: {
+                              allocatedRefs: Record<string, { referenceNo: string }>;
+                            }) => {
+                              const rc = allocatedRefs.RC?.referenceNo || '';
+                              return rc
+                                ? [
+                                    {
+                                      namespace: 'receipt_no',
+                                      key: rc,
+                                      message: `Duplicate receipt number (${rc}) detected.`,
+                                    },
+                                  ]
+                                : [];
+                            },
+                          }
+                        : {}),
                       uniqueRefs: [
-                        ...(createdPaymentRecord.receiptNo
+                        ...(!initialUseAtomicRc && createdPaymentRecord.receiptNo
                           ? [
                               {
                                 namespace: 'receipt_no',
@@ -7920,6 +7978,24 @@ export function registerErpRoutes(
                       docId: createdPvcOrder.orderId || String(createdPvcOrder.id),
                       record: createdPvcOrder as unknown as Record<string, unknown>,
                       requireExpectedIfExisting: false,
+                      ...(initialUseAtomicRc
+                        ? {
+                            buildWritePayload: ({ allocatedRefs }: {
+                              allocatedRefs: Record<string, { referenceNo: string }>;
+                            }) => {
+                              const rc = allocatedRefs.RC?.referenceNo || '';
+                              const nextPays = (createdPvcOrder!.payments || []).map((p) =>
+                                p.receiptNumber === PENDING_INTAKE_RC
+                                  ? { ...p, receiptNumber: rc }
+                                  : p
+                              );
+                              return {
+                                ...createdPvcOrder!,
+                                payments: nextPays,
+                              } as unknown as Record<string, unknown>;
+                            },
+                          }
+                        : {}),
                     },
                   ]
                 : []),
@@ -7930,12 +8006,46 @@ export function registerErpRoutes(
                       docId: createdGlVoucher.voucherNo,
                       record: createdGlVoucher as unknown as Record<string, unknown>,
                       requireExpectedIfExisting: false,
+                      ...(initialUseAtomicRc
+                        ? {
+                            buildWritePayload: ({ allocatedRefs }: {
+                              allocatedRefs: Record<string, { referenceNo: string }>;
+                            }) => {
+                              const rc = allocatedRefs.RC?.referenceNo || '';
+                              return {
+                                ...createdGlVoucher!,
+                                narration: String(createdGlVoucher!.narration || '').replaceAll(
+                                  PENDING_INTAKE_RC,
+                                  rc
+                                ),
+                              } as unknown as Record<string, unknown>;
+                            },
+                          }
+                        : {}),
                     },
                   ]
                 : []),
-              ...createdMasterEntries,
+              ...createdMasterEntries.map((me) =>
+                initialUseAtomicRc &&
+                initialPayAudit &&
+                me.docId === `paymentAuditLog:${initialPayAudit.auditId}`
+                  ? {
+                      ...me,
+                      buildWritePayload: ({ allocatedRefs }: {
+                        allocatedRefs: Record<string, { referenceNo: string }>;
+                      }) => {
+                        const rc = allocatedRefs.RC?.referenceNo || '';
+                        return {
+                          ...initialPayAudit!,
+                          summary: initialPayAudit!.summary.replaceAll(PENDING_INTAKE_RC, rc),
+                          metadata: { ...(initialPayAudit!.metadata || {}), receiptNo: rc },
+                        } as unknown as Record<string, unknown>;
+                      },
+                    }
+                  : me
+              ),
             ],
-            outboxBuilder: ({ committedRevs }) => {
+            outboxBuilder: ({ committedRevs, allocatedRefs }) => {
               const items: SmsOutboxEnqueueInput[] = [];
               const appRev = committedRevs[0] || 1;
               if (
@@ -7963,13 +8073,15 @@ export function registerErpRoutes(
                   customer.consents.find((c) => c.category === 'PAYMENT_REMINDER_CONSENT')?.granted) &&
                 customer.mobile
               ) {
-                const payKey = createdPaymentRecord.receiptNo || createdPaymentRecord.transactionId;
+                const committedRc =
+                  allocatedRefs.RC?.referenceNo || createdPaymentRecord.receiptNo;
+                const payKey = committedRc || createdPaymentRecord.transactionId;
                 items.push({
                   outboxId: `PAYMENT:${payKey}:RECEIVED`,
                   mobile: customer.mobile,
                   purpose: 'PAYMENT_RECEIVED',
-                  variables: [String(createdPaymentRecord.amount), createdPaymentRecord.receiptNo, applicationNo],
-                  fallbackText: `MUN COMPUTER: Payment of Rs.${createdPaymentRecord.amount} received (${createdPaymentRecord.receiptNo}) for ${applicationNo}.`,
+                  variables: [String(createdPaymentRecord.amount), committedRc, applicationNo],
+                  fallbackText: `MUN COMPUTER: Payment of Rs.${createdPaymentRecord.amount} received (${committedRc}) for ${applicationNo}.`,
                   sourceType: 'APPLICATION_PAYMENT',
                   sourceId: applicationNo,
                   revision: appRev,
@@ -7979,6 +8091,50 @@ export function registerErpRoutes(
               return items;
             },
           });
+
+          // Finalize in-memory records with the committed RC reference number.
+          if (initialUseAtomicRc && createdPaymentRecord) {
+            const committedRc = intakeCommitRes.__allocatedRefs?.RC?.referenceNo;
+            if (committedRc) {
+              createdPaymentRecord.receiptNo = committedRc;
+              if (initialPayAudit) {
+                initialPayAudit.summary = initialPayAudit.summary.replaceAll(
+                  PENDING_INTAKE_RC,
+                  committedRc
+                );
+                if (initialPayAudit.metadata) {
+                  initialPayAudit.metadata.receiptNo = committedRc;
+                }
+              }
+              if (createdGlVoucher && typeof createdGlVoucher.narration === 'string') {
+                createdGlVoucher.narration = createdGlVoucher.narration.replaceAll(
+                  PENDING_INTAKE_RC,
+                  committedRc
+                );
+              }
+              if (createdPvcOrder && Array.isArray(createdPvcOrder.payments)) {
+                for (const p of createdPvcOrder.payments) {
+                  if (p.receiptNumber === PENDING_INTAKE_RC) {
+                    p.receiptNumber = committedRc;
+                  }
+                }
+              }
+              if (newApp.wbsedclSnapshot && newApp.wbsedclSnapshot.receiptNo === PENDING_INTAKE_RC) {
+                newApp.wbsedclSnapshot.receiptNo = committedRc;
+              }
+              if (
+                newApp.serviceSnapshot.wbsedclSnapshot &&
+                newApp.serviceSnapshot.wbsedclSnapshot.receiptNo === PENDING_INTAKE_RC
+              ) {
+                newApp.serviceSnapshot.wbsedclSnapshot.receiptNo = committedRc;
+              }
+              for (const wt of erp.wbsedclTransactions) {
+                if (wt.transactionId === createdPaymentRecord.transactionId && wt.receiptNo === PENDING_INTAKE_RC) {
+                  wt.receiptNo = committedRc;
+                }
+              }
+            }
+          }
 
           const postCommitTasks: Array<Promise<unknown>> = [];
           if (createdPaymentRecord) {
@@ -8454,6 +8610,10 @@ export function registerErpRoutes(
           let createdPaymentRecord: (typeof erp.payments)[number] | null = null;
           let createdGlVoucher: ReturnType<FinanceStore['syncErpPaymentToGl']> = null;
           let mirroredPvc: ReturnType<CscStore['mirrorApplicationPaymentToPvcOrder']> = null;
+          let draftUseAtomicRc = false;
+          let draftRcIdemKey: string | undefined;
+          let draftPayAudit: PaymentAuditLogRecord | null = null;
+          const PENDING_DRAFT_RC = '__PENDING_RC__';
           const customer = erp.customers.find((c) => c.customerId === application.customerId);
 
           if (effectiveIsDraftSubmit) {
@@ -8504,25 +8664,11 @@ export function registerErpRoutes(
                 notes: sanitizeText(String(b.initialPayment?.notes ?? 'Initial payment collected on Draft submit')),
               });
               if (p3.docSequence.universal.isNewReferenceEnabled('RC')) {
-                // Allocate the RC reference number only; write payments/{txId} exclusively
-                // inside commitRecordRevisionsAtomic so no orphaned receipt can persist
-                // if the status transaction returns noOp or fails.
-                const rcCreated = await p3.docSequence.createRecordWithTransaction(
-                  'RC',
-                  { transactionId: txId, applicationNo: application.applicationNo, amount: amt },
-                  (_tx, payload) => buildDraftPayment(payload.referenceNo),
-                  {
-                    idempotencyKey: draftIdemKey ? `${draftIdemKey}:draftpay:rc` : undefined,
-                    actorUserId: actor.userId,
-                    onReplay: (_tx, existingRef) => {
-                      const existingPay = erp.payments.find(
-                        (p) => p.receiptNo === existingRef.referenceNo || p.transactionId === txId
-                      );
-                      return (existingPay ?? buildDraftPayment(existingRef.referenceNo)) as ReturnType<typeof buildDraftPayment>;
-                    },
-                  }
-                );
-                createdPaymentRecord = rcCreated.record;
+                // Commit 3a: allocate RC strictly INSIDE commitRecordRevisionsAtomic so no receipt is
+                // ever burned if the status transaction returns noOp or fails.
+                draftUseAtomicRc = true;
+                draftRcIdemKey = draftIdemKey ? `${draftIdemKey}:draftpay:rc` : undefined;
+                createdPaymentRecord = buildDraftPayment(PENDING_DRAFT_RC);
               } else {
                 const receiptNo = await p3.docSequence.allocateNext('RECEIPT', p3.globalConfig.prefixes.RECEIPT);
                 createdPaymentRecord = buildDraftPayment(receiptNo);
@@ -8532,17 +8678,45 @@ export function registerErpRoutes(
                 erp.payments.unshift(createdPaymentRecord);
               }
 
+              const draftPayRefForClosure = createdPaymentRecord;
               atomicEntries.push({
                 collection: 'payments',
                 docId: createdPaymentRecord.transactionId,
                 record: createdPaymentRecord as unknown as Record<string, unknown>,
                 requireExpectedIfExisting: false,
+                ...(draftUseAtomicRc
+                  ? {
+                      buildWritePayload: ({ allocatedRefs }) => {
+                        const rc = allocatedRefs.RC?.referenceNo || draftPayRefForClosure.receiptNo;
+                        return {
+                          ...draftPayRefForClosure,
+                          receiptNo: rc,
+                        } as unknown as Record<string, unknown>;
+                      },
+                      buildUniqueRefs: ({ allocatedRefs }) => {
+                        const rc = allocatedRefs.RC?.referenceNo || '';
+                        return rc
+                          ? [
+                              {
+                                namespace: 'receipt_no',
+                                key: rc,
+                                message: `Duplicate receipt number (${rc}) detected.`,
+                              },
+                            ]
+                          : [];
+                      },
+                    }
+                  : {}),
                 uniqueRefs: [
-                  {
-                    namespace: 'receipt_no',
-                    key: createdPaymentRecord.receiptNo,
-                    message: `Duplicate receipt number (${createdPaymentRecord.receiptNo}) detected.`,
-                  },
+                  ...(!draftUseAtomicRc
+                    ? [
+                        {
+                          namespace: 'receipt_no',
+                          key: createdPaymentRecord.receiptNo,
+                          message: `Duplicate receipt number (${createdPaymentRecord.receiptNo}) detected.`,
+                        },
+                      ]
+                    : []),
                   ...(createdPaymentRecord.invoiceNo
                     ? [
                         {
@@ -8570,11 +8744,26 @@ export function registerErpRoutes(
                   actor.userId
                 );
                 if (createdGlVoucher) {
+                  const voucherRef = createdGlVoucher;
                   atomicEntries.push({
                     collection: 'vouchers',
                     docId: createdGlVoucher.voucherNo,
                     record: createdGlVoucher as unknown as Record<string, unknown>,
                     requireExpectedIfExisting: false,
+                    ...(draftUseAtomicRc
+                      ? {
+                          buildWritePayload: ({ allocatedRefs }) => {
+                            const rc = allocatedRefs.RC?.referenceNo || '';
+                            return {
+                              ...voucherRef,
+                              narration: String(voucherRef.narration || '').replaceAll(
+                                PENDING_DRAFT_RC,
+                                rc
+                              ),
+                            } as unknown as Record<string, unknown>;
+                          },
+                        }
+                      : {}),
                   });
                 }
               }
@@ -8647,18 +8836,24 @@ export function registerErpRoutes(
                     docId: mirroredPvc.order.orderId || String(mirroredPvc.order.id),
                     record: mirroredPvc.order as unknown as Record<string, unknown>,
                     requireExpectedIfExisting: false,
-                    buildWritePayload: ({ liveData, exists, now: txNow }) =>
-                      buildMirroredPvcPaymentPatch({
+                    buildWritePayload: ({ liveData, exists, now: txNow, allocatedRefs }) => {
+                      const rc = allocatedRefs.RC?.referenceNo || draftPayRec.receiptNo;
+                      const patchedMirrorEntry = mirrorPaymentEntry
+                        ? {
+                            ...(mirrorPaymentEntry as unknown as Record<string, unknown>),
+                            receiptNumber: rc,
+                          }
+                        : undefined;
+                      return buildMirroredPvcPaymentPatch({
                         liveData,
                         exists,
                         action: 'upsert',
-                        receiptNumber: draftPayRec.receiptNo,
-                        paymentEntry: mirrorPaymentEntry
-                          ? (mirrorPaymentEntry as unknown as Record<string, unknown>)
-                          : undefined,
+                        receiptNumber: rc,
+                        paymentEntry: patchedMirrorEntry,
                         fallbackOrder: mirroredPvc!.order as unknown as Record<string, unknown>,
                         now: txNow,
-                      }),
+                      });
+                    },
                   });
                 }
               }
@@ -8675,12 +8870,25 @@ export function registerErpRoutes(
                 metadata: { transactionId: createdPaymentRecord.transactionId, receiptNo, amount: amt },
                 createdAt: now,
               };
+              draftPayAudit = payAudit;
               erp.paymentAuditLogs.unshift(payAudit);
               atomicEntries.push({
                 collection: 'masterSettings',
                 docId: `paymentAuditLog:${payAudit.auditId}`,
                 record: payAudit as unknown as Record<string, unknown>,
                 requireExpectedIfExisting: false,
+                ...(draftUseAtomicRc
+                  ? {
+                      buildWritePayload: ({ allocatedRefs }) => {
+                        const rc = allocatedRefs.RC?.referenceNo || '';
+                        return {
+                          ...payAudit,
+                          summary: payAudit.summary.replaceAll(PENDING_DRAFT_RC, rc),
+                          metadata: { ...(payAudit.metadata || {}), receiptNo: rc },
+                        } as unknown as Record<string, unknown>;
+                      },
+                    }
+                  : {}),
               });
             }
 
@@ -8854,22 +9062,74 @@ export function registerErpRoutes(
                 };
               }
             },
-            buildWritePayload: ({ liveData, now: txNow }) =>
-              buildApplicationStatusWritePatch({
+            buildWritePayload: ({ liveData, now: txNow, allocatedRefs }) => {
+              const committedRc = allocatedRefs.RC?.referenceNo || createdPaymentRecord?.receiptNo;
+              const effectiveDraftPatch =
+                Object.keys(draftSubmitPatch).length > 0 ? { ...draftSubmitPatch } : undefined;
+              if (
+                effectiveDraftPatch &&
+                committedRc &&
+                effectiveDraftPatch.wbsedclSnapshot &&
+                typeof effectiveDraftPatch.wbsedclSnapshot === 'object'
+              ) {
+                const wb = {
+                  ...(effectiveDraftPatch.wbsedclSnapshot as Record<string, unknown>),
+                  receiptNo: committedRc,
+                };
+                effectiveDraftPatch.wbsedclSnapshot = wb;
+                if (
+                  effectiveDraftPatch.serviceSnapshot &&
+                  typeof effectiveDraftPatch.serviceSnapshot === 'object'
+                ) {
+                  effectiveDraftPatch.serviceSnapshot = {
+                    ...(effectiveDraftPatch.serviceSnapshot as Record<string, unknown>),
+                    wbsedclSnapshot: wb,
+                  };
+                }
+              }
+              const basePatch = buildApplicationStatusWritePatch({
                 liveData,
                 targetStatus,
                 statusEvent: statusEvent as unknown as Record<string, unknown>,
                 now: txNow,
-                draftSubmitPatch:
-                  Object.keys(draftSubmitPatch).length > 0 ? draftSubmitPatch : undefined,
-              }),
+                draftSubmitPatch: effectiveDraftPatch,
+              });
+              // Commit 3a: Draft -> Submitted with initial payment MUST update paidAmount/dueAmount/paymentStatus atomically.
+              if (effectiveIsDraftSubmit && createdPaymentRecord) {
+                const liveForPay =
+                  effectiveDraftPatch?.grossBillAmount !== undefined
+                    ? { ...(liveData ?? {}), ...effectiveDraftPatch }
+                    : liveData;
+                const payPatch = buildApplicationPaymentPatchFromLive({
+                  liveData: liveForPay,
+                  paymentAmount: createdPaymentRecord.amount,
+                  verificationStatus: createdPaymentRecord.verificationStatus,
+                  now: txNow,
+                });
+                Object.assign(basePatch, payPatch);
+              }
+              return basePatch;
+            },
           });
 
           const statusCommitRes = await commitRecordRevisionsAtomic({
             req,
             actorUserId: actor.userId,
+            ...(draftUseAtomicRc
+              ? {
+                  universalRefReservations: [
+                    {
+                      slot: 'RC',
+                      prefix: 'RC',
+                      idempotencyKey: draftRcIdemKey,
+                      actorUserId: actor.userId,
+                      engine: p3.docSequence.universal,
+                    },
+                  ],
+                }
+              : {}),
             entries: atomicEntries,
-            outboxBuilder: ({ committedRevs }) => {
+            outboxBuilder: ({ committedRevs, allocatedRefs }) => {
               const items: SmsOutboxEnqueueInput[] = [];
               const nextRev = committedRevs[0] || 1;
               if (
@@ -8899,17 +9159,19 @@ export function registerErpRoutes(
                   customer.consents.find((c) => c.category === 'PAYMENT_REMINDER_CONSENT')?.granted) &&
                 customer.mobile
               ) {
-                const payKey = createdPaymentRecord.receiptNo || createdPaymentRecord.transactionId;
+                const committedRc =
+                  allocatedRefs.RC?.referenceNo || createdPaymentRecord.receiptNo;
+                const payKey = committedRc || createdPaymentRecord.transactionId;
                 items.push({
                   outboxId: `PAYMENT:${payKey}:RECEIVED`,
                   mobile: customer.mobile,
                   purpose: 'PAYMENT_RECEIVED',
                   variables: [
                     String(createdPaymentRecord.amount),
-                    createdPaymentRecord.receiptNo,
+                    committedRc,
                     application.applicationNo,
                   ],
-                  fallbackText: `MUN COMPUTER: Payment of Rs.${createdPaymentRecord.amount} received (${createdPaymentRecord.receiptNo}) for ${application.applicationNo}.`,
+                  fallbackText: `MUN COMPUTER: Payment of Rs.${createdPaymentRecord.amount} received (${committedRc}) for ${application.applicationNo}.`,
                   sourceType: 'APPLICATION_PAYMENT',
                   sourceId: application.applicationNo,
                   revision: nextRev,
@@ -8931,6 +9193,56 @@ export function registerErpRoutes(
               targetStatus,
               noOp: true,
             };
+          }
+
+          // Finalize in-memory Draft submit records with the committed RC reference number.
+          if (draftUseAtomicRc && createdPaymentRecord) {
+            const committedRc = statusCommitRes.__allocatedRefs?.RC?.referenceNo;
+            if (committedRc) {
+              createdPaymentRecord.receiptNo = committedRc;
+              if (draftPayAudit) {
+                draftPayAudit.summary = draftPayAudit.summary.replaceAll(
+                  PENDING_DRAFT_RC,
+                  committedRc
+                );
+                if (draftPayAudit.metadata) {
+                  draftPayAudit.metadata.receiptNo = committedRc;
+                }
+              }
+              if (createdGlVoucher && typeof createdGlVoucher.narration === 'string') {
+                createdGlVoucher.narration = createdGlVoucher.narration.replaceAll(
+                  PENDING_DRAFT_RC,
+                  committedRc
+                );
+              }
+              if (mirroredPvc?.order && Array.isArray(mirroredPvc.order.payments)) {
+                for (const p of mirroredPvc.order.payments) {
+                  if (p.receiptNumber === PENDING_DRAFT_RC) {
+                    p.receiptNumber = committedRc;
+                  }
+                }
+              }
+              if (
+                application.wbsedclSnapshot &&
+                application.wbsedclSnapshot.receiptNo === PENDING_DRAFT_RC
+              ) {
+                application.wbsedclSnapshot.receiptNo = committedRc;
+              }
+              if (
+                application.serviceSnapshot.wbsedclSnapshot &&
+                application.serviceSnapshot.wbsedclSnapshot.receiptNo === PENDING_DRAFT_RC
+              ) {
+                application.serviceSnapshot.wbsedclSnapshot.receiptNo = committedRc;
+              }
+              for (const wt of erp.wbsedclTransactions) {
+                if (
+                  wt.transactionId === createdPaymentRecord.transactionId &&
+                  wt.receiptNo === PENDING_DRAFT_RC
+                ) {
+                  wt.receiptNo = committedRc;
+                }
+              }
+            }
           }
 
           if (targetStatus === 'Cancelled' || targetStatus === 'Rejected') {
@@ -11226,49 +11538,21 @@ export function registerErpRoutes(
             notes: sanitizeText(String(notes ?? '')),
           });
           let payment: ReturnType<typeof buildCounterPayment>;
+          let counterUseAtomicRc = false;
+          let counterRcIdemKey: string | undefined;
+          const PENDING_COUNTER_RC = '__PENDING_RC__';
           if (p3.docSequence.universal.isNewReferenceEnabled('RC')) {
-            const refDb = p3.docSequence.universal.getFirestore() as {
-              collection: (name: string) => { doc: (id: string) => unknown };
-            } | null;
-            const rcCreated = await p3.docSequence.createRecordWithTransaction(
-              'RC',
-              { transactionId: txId, applicationNo: application.applicationNo, amount: amt },
-              (_tx, payload) => {
-                // Do NOT write payments/{txId} before commitRecordRevisionsAtomic; everything commits in one transaction.
-                return buildCounterPayment(payload.referenceNo);
-              },
-              {
-                idempotencyKey: payIdemKey ? `${payIdemKey}:rc` : undefined,
-                actorUserId: actor.userId,
-                onReplay: (_tx, existingRef) => {
-                  const existingPay = erp.payments.find(
-                    (p) => p.receiptNo === existingRef.referenceNo || p.transactionId === txId
-                  );
-                  return (existingPay ?? buildCounterPayment(existingRef.referenceNo)) as ReturnType<typeof buildCounterPayment>;
-                },
-              }
-            );
-            if (rcCreated.ref.idempotentReplay && erp.payments.some((p) => p.receiptNo === rcCreated.ref.referenceNo)) {
-              return {
-                payment: rcCreated.record,
-                application: {
-                  ...application,
-                  financialSummary: computeApplicationPaymentState({
-                    application,
-                    payments: erp.payments,
-                    refunds: erp.refunds,
-                    corrections: erp.paymentCorrections,
-                  }),
-                },
-              };
-            }
-            payment = rcCreated.record;
+            // Commit 3a: allocate RC strictly INSIDE commitRecordRevisionsAtomic so failed
+            // payments (422 OVERPAYMENT_REJECTED, 409 CONFLICT, timeout) burn ZERO receipts.
+            counterUseAtomicRc = true;
+            counterRcIdemKey = payIdemKey ? `${payIdemKey}:rc` : undefined;
+            payment = buildCounterPayment(PENDING_COUNTER_RC);
           } else {
             const receiptNo = await p3.docSequence.allocateNext('RECEIPT', p3.globalConfig.prefixes.RECEIPT);
             payment = buildCounterPayment(receiptNo);
           }
 
-          const receiptNo = payment.receiptNo;
+          let receiptNo = payment.receiptNo;
           createdTxnId = payment.transactionId;
           if (!erp.payments.some((p) => p.transactionId === payment.transactionId)) {
             erp.payments.unshift(payment);
@@ -11387,16 +11671,32 @@ export function registerErpRoutes(
             ? mirroredPvc.order.payments.find((p) => p.receiptNumber === payment.receiptNo)
             : undefined;
           application.updatedAt = now;
-          await commitRecordRevisionsAtomic({
+          const counterCommitRes = await commitRecordRevisionsAtomic({
             req,
             actorUserId: actor.userId,
+            ...(counterUseAtomicRc
+              ? {
+                  universalRefReservations: [
+                    {
+                      slot: 'RC',
+                      prefix: 'RC',
+                      idempotencyKey: counterRcIdemKey,
+                      actorUserId: actor.userId,
+                      engine: p3.docSequence.universal,
+                    },
+                  ],
+                }
+              : {}),
             entries: [
               {
                 collection: 'applications',
                 docId: application.applicationNo,
                 record: application as unknown as Record<string, unknown>,
-                preWriteCheck: (liveData) =>
-                  evaluateLiveApplicationPaymentCheck({
+                preWriteCheck: (liveData, ctx) => {
+                  if (ctx?.docExistsByKey?.[`payments/${payment.transactionId}`]) {
+                    return { noOp: true };
+                  }
+                  return evaluateLiveApplicationPaymentCheck({
                     liveData,
                     amount: payment.amount,
                     applicationNo: application.applicationNo,
@@ -11405,7 +11705,8 @@ export function registerErpRoutes(
                       paidAmount: appState.netCollected,
                       balanceDue: appState.balanceDue,
                     },
-                  }),
+                  });
+                },
                 buildWritePayload: ({ liveData, now: txNow }) =>
                   buildApplicationPaymentPatchFromLive({
                     liveData,
@@ -11428,12 +11729,46 @@ export function registerErpRoutes(
                   ...(payIdemKey ? { idempotencyKey: payIdemKey } : {}),
                 } as unknown as Record<string, unknown>,
                 requireExpectedIfExisting: false,
+                preWriteCheck: (_liveData, ctx) => {
+                  if (ctx?.docExists) {
+                    return { noOp: true };
+                  }
+                },
+                ...(counterUseAtomicRc
+                  ? {
+                      buildWritePayload: ({ allocatedRefs }) => {
+                        const rc = allocatedRefs.RC?.referenceNo || payment.receiptNo;
+                        return {
+                          ...payment,
+                          receiptNo: rc,
+                          paymentPurpose: 'APPLICATION',
+                          ...(payIdemKey ? { idempotencyKey: payIdemKey } : {}),
+                        } as unknown as Record<string, unknown>;
+                      },
+                      buildUniqueRefs: ({ allocatedRefs }) => {
+                        const rc = allocatedRefs.RC?.referenceNo || '';
+                        return rc
+                          ? [
+                              {
+                                namespace: 'receipt_no',
+                                key: rc,
+                                message: `Duplicate receipt number (${rc}) detected.`,
+                              },
+                            ]
+                          : [];
+                      },
+                    }
+                  : {}),
                 uniqueRefs: [
-                  {
-                    namespace: 'receipt_no',
-                    key: payment.receiptNo,
-                    message: `Duplicate receipt number (${payment.receiptNo}) detected.`,
-                  },
+                  ...(!counterUseAtomicRc
+                    ? [
+                        {
+                          namespace: 'receipt_no',
+                          key: payment.receiptNo,
+                          message: `Duplicate receipt number (${payment.receiptNo}) detected.`,
+                        },
+                      ]
+                    : []),
                   ...(payIdemKey
                     ? [
                         {
@@ -11479,23 +11814,30 @@ export function registerErpRoutes(
                       docId: mirroredPvc.order.orderId || String(mirroredPvc.order.id),
                       record: mirroredPvc.order as unknown as Record<string, unknown>,
                       requireExpectedIfExisting: false,
-                      buildWritePayload: ({ liveData, exists, now: txNow }: {
+                      buildWritePayload: ({ liveData, exists, now: txNow, allocatedRefs }: {
                         liveData: Record<string, unknown> | undefined;
                         exists: boolean;
                         nextRev: number;
                         now: string;
-                      }) =>
-                        buildMirroredPvcPaymentPatch({
+                        allocatedRefs: Record<string, { referenceNo: string }>;
+                      }) => {
+                        const rc = allocatedRefs.RC?.referenceNo || payment.receiptNo;
+                        const patchedEntry = mirroredPvcPaymentEntry
+                          ? {
+                              ...(mirroredPvcPaymentEntry as unknown as Record<string, unknown>),
+                              receiptNumber: rc,
+                            }
+                          : undefined;
+                        return buildMirroredPvcPaymentPatch({
                           liveData,
                           exists,
                           action: 'upsert',
-                          receiptNumber: payment.receiptNo,
-                          paymentEntry: mirroredPvcPaymentEntry
-                            ? (mirroredPvcPaymentEntry as unknown as Record<string, unknown>)
-                            : undefined,
+                          receiptNumber: rc,
+                          paymentEntry: patchedEntry,
                           fallbackOrder: mirroredPvc!.order as unknown as Record<string, unknown>,
                           now: txNow,
-                        }),
+                        });
+                      },
                     },
                   ]
                 : []),
@@ -11506,12 +11848,28 @@ export function registerErpRoutes(
                       docId: createdGlVoucher.voucherNo,
                       record: createdGlVoucher as unknown as Record<string, unknown>,
                       requireExpectedIfExisting: false,
+                      ...(counterUseAtomicRc
+                        ? {
+                            buildWritePayload: ({ allocatedRefs }: {
+                              allocatedRefs: Record<string, { referenceNo: string }>;
+                            }) => {
+                              const rc = allocatedRefs.RC?.referenceNo || '';
+                              return {
+                                ...createdGlVoucher!,
+                                narration: String(createdGlVoucher!.narration || '').replaceAll(
+                                  PENDING_COUNTER_RC,
+                                  rc
+                                ),
+                              } as unknown as Record<string, unknown>;
+                            },
+                          }
+                        : {}),
                     },
                   ]
                 : []),
               ...postPayMasterEntries,
             ],
-            outboxBuilder: ({ committedRevs }) => {
+            outboxBuilder: ({ committedRevs, allocatedRefs }) => {
               const payCustomer = erp.customers.find((c) => c.customerId === payment.customerId);
               if (
                 !payCustomer ||
@@ -11524,14 +11882,15 @@ export function registerErpRoutes(
               ) {
                 return [];
               }
-              const payKey = payment.receiptNo || payment.transactionId;
+              const committedRc = allocatedRefs.RC?.referenceNo || payment.receiptNo;
+              const payKey = committedRc || payment.transactionId;
               return [
                 {
                   outboxId: `PAYMENT:${payKey}:RECEIVED`,
                   mobile: payCustomer.mobile,
                   purpose: 'PAYMENT_RECEIVED',
-                  variables: [String(payment.amount), payment.receiptNo, application.applicationNo],
-                  fallbackText: `MUN COMPUTER: Payment of Rs.${payment.amount} received (${payment.receiptNo}) for ${application.applicationNo}.`,
+                  variables: [String(payment.amount), committedRc, application.applicationNo],
+                  fallbackText: `MUN COMPUTER: Payment of Rs.${payment.amount} received (${committedRc}) for ${application.applicationNo}.`,
                   sourceType: 'APPLICATION_PAYMENT',
                   sourceId: application.applicationNo,
                   revision: committedRevs[0] || 1,
@@ -11540,6 +11899,36 @@ export function registerErpRoutes(
               ];
             },
           });
+
+          if (counterCommitRes.__noOp) {
+            const existingLivePay = (counterCommitRes[1] ?? payment) as unknown as typeof payment;
+            erp.payments = erp.payments.filter((p) => p.transactionId !== payment.transactionId);
+            if (!erp.payments.some((p) => p.transactionId === existingLivePay.transactionId)) {
+              erp.payments.unshift(existingLivePay);
+            }
+            return { payment: existingLivePay, receiptNo: existingLivePay.receiptNo };
+          }
+
+          if (counterUseAtomicRc) {
+            const committedRc = counterCommitRes.__allocatedRefs?.RC?.referenceNo;
+            if (committedRc) {
+              payment.receiptNo = committedRc;
+              receiptNo = committedRc;
+              if (createdGlVoucher && typeof createdGlVoucher.narration === 'string') {
+                createdGlVoucher.narration = createdGlVoucher.narration.replaceAll(
+                  PENDING_COUNTER_RC,
+                  committedRc
+                );
+              }
+              if (mirroredPvc?.order && Array.isArray(mirroredPvc.order.payments)) {
+                for (const p of mirroredPvc.order.payments) {
+                  if (p.receiptNumber === PENDING_COUNTER_RC) {
+                    p.receiptNumber = committedRc;
+                  }
+                }
+              }
+            }
+          }
 
           const paymentPostTasks: Array<Promise<unknown>> = [];
           if (payment.verificationStatus === 'Confirmed') {

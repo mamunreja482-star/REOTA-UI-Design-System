@@ -107,6 +107,7 @@ export function sanitizePublicAppointment(record: AppointmentRecord) {
     appointmentId: record.appointmentId,
     tokenNumber: record.tokenNumber,
     status: record.status,
+    completedAt: record.completedAt || null,
     confirmationMode: record.confirmationMode,
     bookingSource: record.bookingSource,
     appointmentDate: record.appointmentDate,
@@ -135,6 +136,8 @@ export function buildAuditSnapshot(record: AppointmentRecord): Record<string, un
   return {
     appointmentId: record.appointmentId,
     status: record.status,
+    completedAt: record.completedAt || null,
+    completedBy: record.completedBy || null,
     appointmentDate: record.appointmentDate,
     slotStartTime: record.slotStartTime,
     slotEndTime: record.slotEndTime,

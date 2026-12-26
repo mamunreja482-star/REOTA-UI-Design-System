@@ -1658,6 +1658,7 @@ export interface AppointmentRecord {
   customerName: string;
   fatherOrHusbandName?: string;
   mobile: string;
+  mobileMasked?: string;
   existingCustomerId?: string;
   referenceNumber?: string;
   remarks?: string;
@@ -1674,6 +1675,10 @@ export interface AppointmentRecord {
   overrideLabel?: string | null;
   qrPayload?: string;
   cancelReason?: string | null;
+  completedAt?: string | null;
+  completedBy?: string | null;
+  completedByUserId?: string | null;
+  _rev?: number;
   previousBookingDate?: string | null;
   isRescheduled?: boolean;
   rescheduleReason?: string | null;
@@ -1713,6 +1718,8 @@ export interface AppointmentConfirmationSlip {
   financialYear?: string;
   tokenNumber: string;
   status: AppointmentStatus;
+  completedAt?: string | null;
+  completedBy?: string | null;
   confirmationMode: AppointmentConfirmationMode;
   bookingSource: AppointmentBookingSource;
   appointmentDate: string;

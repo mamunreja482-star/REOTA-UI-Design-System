@@ -1500,38 +1500,16 @@ export function registerPaymentRecoveryRoutes(
         });
         let receiptNo = '';
         let payment: ErpPaymentRecord;
+        let recoveryUseAtomicRc = false;
+        let recoveryRcIdemKey: string | undefined;
+        const PENDING_RECOVERY_RC = '__PENDING_RC__';
         if (erp.phase03Store.docSequence.universal.isNewReferenceEnabled('RC')) {
-          const refDb = erp.phase03Store.docSequence.universal.getFirestore() as {
-            collection: (name: string) => { doc: (id: string) => unknown };
-          } | null;
-          const rcCreated = await erp.phase03Store.docSequence.createRecordWithTransaction(
-            'RC',
-            { transactionId: txnId, applicationNo: appNo, amount },
-            (_tx, payload) => {
-              // Do NOT write payments/{txnId} before commitRecordRevisionsAtomic; commit atomically below.
-              return buildRecoveryPayment(payload.referenceNo);
-            },
-            {
-              idempotencyKey: idempotencyKey ? `${idempotencyKey}:rc` : undefined,
-              actorUserId: actor.userId,
-              onReplay: (_tx, existingRef) => {
-                const replayPay = erp.payments.find(
-                  (p) => p.receiptNo === existingRef.referenceNo || p.transactionId === txnId
-                );
-                return replayPay as ErpPaymentRecord;
-              },
-            }
-          );
-          if (rcCreated.ref.idempotentReplay && rcCreated.record) {
-            return {
-              payment: rcCreated.record,
-              financialState: prevState,
-              row: buildRowForApp(application, todayKolkata),
-              replayed: true,
-            };
-          }
-          receiptNo = rcCreated.ref.referenceNo;
-          payment = rcCreated.record;
+          // Commit 3a: allocate RC strictly INSIDE commitRecordRevisionsAtomic so failed
+          // recovery payments never burn receipt numbers or create orphan ref_idempotency_keys.
+          recoveryUseAtomicRc = true;
+          recoveryRcIdemKey = idempotencyKey ? `${idempotencyKey}:rc` : undefined;
+          receiptNo = PENDING_RECOVERY_RC;
+          payment = buildRecoveryPayment(PENDING_RECOVERY_RC);
         } else {
           receiptNo = await erp.phase03Store.docSequence.allocateNext(
             'RECEIPT',
@@ -1595,8 +1573,11 @@ export function registerPaymentRecoveryRoutes(
             collection: 'applications',
             docId: application.applicationNo,
             record: application as unknown as Record<string, unknown>,
-            preWriteCheck: (liveData) =>
-              evaluateLiveApplicationPaymentCheck({
+            preWriteCheck: (liveData, ctx) => {
+              if (ctx?.docExistsByKey?.[`payments/${payment.transactionId}`]) {
+                return { noOp: true };
+              }
+              return evaluateLiveApplicationPaymentCheck({
                 liveData,
                 amount: payment.amount,
                 applicationNo: application.applicationNo,
@@ -1605,7 +1586,8 @@ export function registerPaymentRecoveryRoutes(
                   paidAmount: prevState.cumulativePaid,
                   balanceDue: prevState.remainingDue,
                 },
-              }),
+              });
+            },
             buildWritePayload: ({ liveData, now: txNow }) =>
               buildApplicationPaymentPatchFromLive({
                 liveData,
@@ -1627,12 +1609,45 @@ export function registerPaymentRecoveryRoutes(
               paymentPurpose: 'APPLICATION',
             } as unknown as Record<string, unknown>,
             requireExpectedIfExisting: false,
+            preWriteCheck: (_liveData, ctx) => {
+              if (ctx?.docExists) {
+                return { noOp: true };
+              }
+            },
+            ...(recoveryUseAtomicRc
+              ? {
+                  buildWritePayload: ({ allocatedRefs }) => {
+                    const rc = allocatedRefs.RC?.referenceNo || payment.receiptNo;
+                    return {
+                      ...payment,
+                      receiptNo: rc,
+                      paymentPurpose: 'APPLICATION',
+                    } as unknown as Record<string, unknown>;
+                  },
+                  buildUniqueRefs: ({ allocatedRefs }) => {
+                    const rc = allocatedRefs.RC?.referenceNo || '';
+                    return rc
+                      ? [
+                          {
+                            namespace: 'receipt_no',
+                            key: rc,
+                            message: `Duplicate receipt number (${rc}) detected.`,
+                          },
+                        ]
+                      : [];
+                  },
+                }
+              : {}),
             uniqueRefs: [
-              {
-                namespace: 'receipt_no',
-                key: payment.receiptNo,
-                message: `Duplicate receipt number (${payment.receiptNo}) detected.`,
-              },
+              ...(!recoveryUseAtomicRc
+                ? [
+                    {
+                      namespace: 'receipt_no',
+                      key: payment.receiptNo,
+                      message: `Duplicate receipt number (${payment.receiptNo}) detected.`,
+                    },
+                  ]
+                : []),
               ...(idempotencyKey
                 ? [
                     {
@@ -1658,6 +1673,17 @@ export function registerPaymentRecoveryRoutes(
             docId: `paymentAuditLog:${payAudit.auditId}`,
             record: payAudit as unknown as Record<string, unknown>,
             requireExpectedIfExisting: false,
+            ...(recoveryUseAtomicRc
+              ? {
+                  buildWritePayload: ({ allocatedRefs }) => {
+                    const rc = allocatedRefs.RC?.referenceNo || '';
+                    return {
+                      ...payAudit,
+                      metadata: { ...(payAudit.metadata || {}), receiptNo: rc },
+                    } as unknown as Record<string, unknown>;
+                  },
+                }
+              : {}),
           },
         ];
         for (const fuRec of erp.recoveryFollowUps.filter((f) => f.applicationNo === appNo)) {
@@ -1684,15 +1710,54 @@ export function registerPaymentRecoveryRoutes(
             requireExpectedIfExisting: false,
           });
         }
+        let recCommitRes;
         try {
-          await commitRecordRevisionsAtomic({
+          recCommitRes = await commitRecordRevisionsAtomic({
             req,
             actorUserId: actor.userId,
+            ...(recoveryUseAtomicRc
+              ? {
+                  universalRefReservations: [
+                    {
+                      slot: 'RC',
+                      prefix: 'RC',
+                      idempotencyKey: recoveryRcIdemKey,
+                      actorUserId: actor.userId,
+                      engine: erp.phase03Store.docSequence.universal,
+                    },
+                  ],
+                }
+              : {}),
             entries: persistEntries,
           });
         } catch (txErr) {
           erp.payments = erp.payments.filter((p) => p.transactionId !== txnId);
           throw txErr;
+        }
+
+        if (recCommitRes.__noOp) {
+          const existingLivePay = (recCommitRes[1] ?? payment) as unknown as ErpPaymentRecord;
+          erp.payments = erp.payments.filter((p) => p.transactionId !== txnId);
+          if (!erp.payments.some((p) => p.transactionId === existingLivePay.transactionId)) {
+            erp.payments.unshift(existingLivePay);
+          }
+          return {
+            payment: existingLivePay,
+            financialState: prevState,
+            row: buildRowForApp(application, todayKolkata),
+            replayed: true,
+          };
+        }
+
+        if (recoveryUseAtomicRc) {
+          const committedRc = recCommitRes.__allocatedRefs?.RC?.referenceNo;
+          if (committedRc) {
+            receiptNo = committedRc;
+            payment.receiptNo = committedRc;
+            if (payAudit.metadata) {
+              payAudit.metadata.receiptNo = committedRc;
+            }
+          }
         }
 
         return {

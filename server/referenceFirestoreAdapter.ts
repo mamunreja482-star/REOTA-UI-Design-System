@@ -78,7 +78,7 @@ export function stripUndefinedForFirestore<T>(value: T): T {
   return value;
 }
 
-function parseCounterSerialFailClosed(prefix: string, raw: unknown): bigint {
+export function parseCounterSerialFailClosed(prefix: string, raw: unknown): bigint {
   if (raw === undefined || raw === null) {
     return 0n;
   }
@@ -105,7 +105,7 @@ function requireTransactionalFirestore(getDb: FirestoreProvider, prefix: string)
   return db;
 }
 
-function parseReplayDoc(
+export function parseReplayDoc(
   entry: RefPrefixEntry,
   docId: string,
   data: Record<string, unknown> | undefined
@@ -134,7 +134,7 @@ function parseReplayDoc(
   };
 }
 
-function buildNextAllocation(
+export function buildNextAllocation(
   entry: RefPrefixEntry,
   currentSerial: bigint,
   date: Date,

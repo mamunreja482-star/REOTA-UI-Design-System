@@ -420,6 +420,38 @@ export class UniversalReferenceEngine {
   }
 
   /**
+   * Synchronizes the in-memory watermark, issued set, and idempotency cache after
+   * an allocation commits inside an external Firestore transaction (e.g., commitRecordRevisionsAtomic).
+   */
+  public recordCommittedExternalAllocation(
+    res: AllocatedUniversalRef,
+    idempotencyKey?: string
+  ): void {
+    const parsed = parseUniversalRef(res.referenceNo);
+    if (!parsed) return;
+    const prev = this.counters.get(parsed.prefix) ?? 0n;
+    if (parsed.serialNumber > prev) {
+      this.counters.set(parsed.prefix, parsed.serialNumber);
+    }
+    this.issued.add(res.referenceNo);
+    const cleanKey = typeof idempotencyKey === 'string' ? idempotencyKey.trim() : res.idempotencyKey?.trim() || '';
+    if (cleanKey) {
+      this.idempotency.set(`${parsed.prefix}::${cleanKey}`, res);
+    }
+  }
+
+  /** Returns the current in-memory serial watermark for a prefix (for minSerial floors). */
+  public getCurrentSerialWatermark(prefixOrType: string): bigint {
+    const entry = this.resolveEntry(prefixOrType);
+    return this.counters.get(entry.prefix) ?? 0n;
+  }
+
+  /** Resolves a registered prefix entry without throwing on callers needing metadata. */
+  public getPrefixEntry(prefixOrType: string): RefPrefixEntry {
+    return this.resolveEntry(prefixOrType);
+  }
+
+  /**
    * Atomic payment transaction ID generator replacing Date.now() IDs.
    * When TX switch is ON -> MC-TX-000000001.
    * When TX switch is OFF -> TXN-000000001 (still atomic, never Date.now()).

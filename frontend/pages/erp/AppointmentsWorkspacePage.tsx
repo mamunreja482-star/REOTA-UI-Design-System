@@ -92,6 +92,7 @@ import {
   buildContiguousSlotAllocations,
   calculateCapacityUnits,
   deriveReservedSlots,
+  formatDateTime12hIST,
   formatSlotRange12h,
   formatTime12h,
   MANDATORY_EARLY_ARRIVAL_NOTICE,
@@ -104,6 +105,7 @@ import {
   synthesizeAppointmentServiceItems,
   validateAppointmentSlotSelection,
 } from '../../../shared/appointmentHelpers';
+import { isRevisionConflictError } from '../../utils/revisionConflict';
 import { clearFormDraft, loadFormDraft, saveFormDraft } from '../../utils/formDraftStorage';
 import { Button } from '../../components/Button';
 import { Modal } from '../../components/Modal';
@@ -396,15 +398,42 @@ interface AppointmentsWorkspacePageProps {
 }
 
 const STATUS_BADGE_MAP: Record<AppointmentStatus, string> = {
-  Confirmed: 'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800',
-  'Checked In': 'bg-[#0D2A6C]/5 text-[#0D2A6C] border-[#0D2A6C]/25 dark:bg-blue-950/40 dark:text-blue-300 dark:border-[#0D2A6C]',
-  Waiting: 'bg-yellow-50 text-yellow-800 border-yellow-200 dark:bg-yellow-950/40 dark:text-yellow-300 dark:border-yellow-800',
-  Serving: 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800',
-  'In Progress': 'bg-[#0D2A6C]/5 text-[#0D2A6C] border-[#0D2A6C]/25 dark:bg-blue-950/40 dark:text-blue-300 dark:border-[#0D2A6C]',
-  Completed: 'bg-neutral-100 text-neutral-800 border-slate-300 dark:bg-neutral-800 dark:text-neutral-200 dark:border-neutral-700',
+  Confirmed: 'bg-amber-50 text-amber-800 border-amber-300 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-700',
+  'Checked In': 'bg-amber-50 text-amber-900 border-amber-300 dark:bg-amber-950/40 dark:text-amber-200 dark:border-amber-700',
+  Waiting: 'bg-yellow-50 text-yellow-800 border-yellow-300 dark:bg-yellow-950/40 dark:text-yellow-300 dark:border-yellow-700',
+  Serving: 'bg-blue-50 text-blue-800 border-blue-300 dark:bg-blue-950/40 dark:text-blue-200 dark:border-blue-700',
+  'In Progress': 'bg-blue-50 text-blue-800 border-blue-300 dark:bg-blue-950/40 dark:text-blue-200 dark:border-blue-700',
+  Completed: 'bg-emerald-50 text-emerald-800 border-emerald-300 dark:bg-emerald-950/50 dark:text-emerald-200 dark:border-emerald-700',
   Cancelled: 'bg-[#E61C24]/5 text-[#E61C24] border-[#E61C24]/25 dark:bg-red-950/40 dark:text-red-300 dark:border-red-800',
   'No Show': 'bg-orange-50 text-orange-800 border-orange-200 dark:bg-orange-950/40 dark:text-orange-300 dark:border-orange-800',
   Rescheduled: 'bg-purple-50 text-purple-800 border-purple-200 dark:bg-purple-950/40 dark:text-purple-300 dark:border-purple-800',
+};
+
+const formatStatusBadgeLabel = (status: AppointmentStatus): string =>
+  status === 'Completed' ? 'Completed ✓' : status;
+
+const matchesGroupedStatusFilter = (status: AppointmentStatus, filter: string): boolean => {
+  if (!filter || filter === 'ALL') return true;
+  if (filter === 'PENDING') {
+    return status === 'Confirmed' || status === 'Waiting' || status === 'Checked In';
+  }
+  if (filter === 'IN_PROGRESS') {
+    return status === 'In Progress' || status === 'Serving';
+  }
+  if (filter === 'COMPLETED') {
+    return status === 'Completed';
+  }
+  return status === filter;
+};
+
+const isCompletableStatus = (status: AppointmentStatus): boolean =>
+  status !== 'Completed' && status !== 'Cancelled' && status !== 'No Show';
+
+const toIstIsoDateFromTimestamp = (iso?: string | null): string => {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return new Date(d.getTime() + 330 * 60 * 1000).toISOString().slice(0, 10);
 };
 
 const SOURCE_BADGE_MAP: Record<string, string> = {
@@ -738,6 +767,7 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
   const [fsAppointments, setFsAppointments] = useState<AppointmentRecord[]>([]);
   const [slotsData, setSlotsData] = useState<AppointmentSlotsResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  const [completingIds, setCompletingIds] = useState<Record<string, boolean>>({});
 
   // Admin New Booking Modal
   const [createOpen, setCreateOpen] = useState(false);
@@ -1823,15 +1853,126 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
       setCancelReason('');
       return;
     }
+    if (nextStatus === 'Completed') {
+      if (record.status === 'Completed' || completingIds[record.appointmentId]) return;
+      const optimisticNow = new Date().toISOString();
+      const operatorName = currentUser.fullName || currentUser.userId || 'Operator';
+      const prevListData = listData;
+      const prevFsAppointments = fsAppointments;
+      const prevInspectTarget = inspectTarget;
+      const optimisticRecord: AppointmentRecord = {
+        ...record,
+        status: 'Completed',
+        completedAt: optimisticNow,
+        completedBy: operatorName,
+        completedByUserId: currentUser.userId,
+        updatedAt: optimisticNow,
+      };
+      setCompletingIds((prev) => ({ ...prev, [record.appointmentId]: true }));
+      setListData((prev) => {
+        if (!prev) return prev;
+        const todayIso = prev.todayIst || getTodayIsoIST();
+        return {
+          ...prev,
+          appointments: prev.appointments.map((item) =>
+            item.appointmentId === record.appointmentId ? optimisticRecord : item
+          ),
+          summary: {
+            ...prev.summary,
+            completedCount: (prev.summary.completedCount ?? 0) + 1,
+            completedTodayCount:
+              (prev.summary.completedTodayCount ??
+                prev.summary.completedCount ??
+                0) + (toIstIsoDateFromTimestamp(optimisticNow) === todayIso ? 1 : 0),
+          },
+        };
+      });
+      setFsAppointments((prev) =>
+        prev.map((item) =>
+          item.appointmentId === record.appointmentId ? optimisticRecord : item
+        )
+      );
+      if (inspectTarget?.appointmentId === record.appointmentId) {
+        setInspectTarget(optimisticRecord);
+      }
+      try {
+        const res = await appointmentApi.updateStatus(record.appointmentId, {
+          status: 'Completed',
+          expectedRev: record._rev,
+          _rev: record._rev,
+        });
+        if (res.data?.appointment) {
+          const saved = res.data.appointment;
+          setListData((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  appointments: prev.appointments.map((item) =>
+                    item.appointmentId === saved.appointmentId ? saved : item
+                  ),
+                }
+              : prev
+          );
+          setFsAppointments((prev) =>
+            prev.map((item) =>
+              item.appointmentId === saved.appointmentId ? saved : item
+            )
+          );
+          if (inspectTarget?.appointmentId === saved.appointmentId) {
+            setInspectTarget(saved);
+          }
+          await saveAppointmentToFirestore(saved);
+        }
+        onShowToast('success', 'Marked Completed ✓', `${record.appointmentId} marked completed by ${operatorName}`);
+        void loadWorkspace({ silent: true });
+      } catch (err) {
+        setListData(prevListData);
+        setFsAppointments(prevFsAppointments);
+        setInspectTarget(prevInspectTarget);
+        if (isRevisionConflictError(err)) {
+          onShowToast(
+            'info',
+            'Appointment Updated Elsewhere',
+            'Another operator modified this appointment. Refreshed latest status.'
+          );
+          void loadWorkspace({ silent: true });
+        } else {
+          onShowToast('error', 'Update Failed', err instanceof Error ? err.message : undefined);
+        }
+      } finally {
+        setCompletingIds((prev) => {
+          const next = { ...prev };
+          delete next[record.appointmentId];
+          return next;
+        });
+      }
+      return;
+    }
     try {
-      const res = await appointmentApi.updateStatus(record.appointmentId, { status: nextStatus });
+      const res = await appointmentApi.updateStatus(record.appointmentId, {
+        status: nextStatus,
+        expectedRev: record._rev,
+        _rev: record._rev,
+      });
       if (res.data?.appointment) {
+        if (inspectTarget?.appointmentId === res.data.appointment.appointmentId) {
+          setInspectTarget(res.data.appointment);
+        }
         await saveAppointmentToFirestore(res.data.appointment);
       }
       onShowToast('success', 'Status Updated', `${record.appointmentId} → ${nextStatus}`);
-      void loadWorkspace();
+      void loadWorkspace({ silent: true });
     } catch (err) {
-      onShowToast('error', 'Update Failed', err instanceof Error ? err.message : undefined);
+      if (isRevisionConflictError(err)) {
+        onShowToast(
+          'info',
+          'Appointment Updated Elsewhere',
+          'Another operator modified this appointment. Refreshed latest status.'
+        );
+        void loadWorkspace({ silent: true });
+      } else {
+        onShowToast('error', 'Update Failed', err instanceof Error ? err.message : undefined);
+      }
     }
   };
 
@@ -1942,7 +2083,7 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
     const byId = new Map<string, AppointmentRecord>();
     for (const item of fsAppointments) {
       if (activeTab !== 'register' && item.appointmentDate !== selectedDate) continue;
-      if (statusFilter !== 'ALL' && item.status !== statusFilter) continue;
+      if (!matchesGroupedStatusFilter(item.status, statusFilter)) continue;
       if (sourceFilter !== 'ALL' && item.bookingSource !== sourceFilter) continue;
       if (searchQuery.trim()) {
         const q = searchQuery.trim().toLowerCase();
@@ -1965,6 +2106,18 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
     );
   }, [listData?.appointments, fsAppointments, activeTab, selectedDate, statusFilter, sourceFilter, searchQuery]);
   const settings = listData?.settings;
+
+  const completedTodayCount = useMemo(() => {
+    if (typeof summary?.completedTodayCount === 'number') {
+      return summary.completedTodayCount;
+    }
+    const todayIst = listData?.todayIst || getTodayIsoIST();
+    return appointments.filter((a) => {
+      if (a.status !== 'Completed') return false;
+      const doneDate = toIstIsoDateFromTimestamp(a.completedAt);
+      return doneDate ? doneDate === todayIst : a.appointmentDate === todayIst;
+    }).length;
+  }, [summary?.completedTodayCount, listData?.todayIst, appointments]);
 
   const queueAppointments = useMemo(
     () =>
@@ -2075,19 +2228,59 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
         </div>
         <div className="bg-white dark:bg-[#0B132B]/90 border border-slate-200 dark:border-slate-800 rounded-lg p-3.5 col-span-2 lg:col-span-1">
           <div className="text-[11px] font-medium text-neutral-500">Completed / Cancelled</div>
-          <div className="text-xl font-bold font-mono tabular-nums text-[#0B132B] dark:text-white mt-1">
+          <div className="text-xl font-bold font-mono tabular-nums text-emerald-700 dark:text-emerald-300 mt-1">
             {summary?.completedCount ?? 0}{' '}
             <span className="text-sm font-normal text-neutral-500">/ {summary?.cancelledCount ?? 0}</span>
           </div>
-          <div className="text-[11px] text-neutral-500 mt-0.5">
-            No-show: {summary?.noShowCount ?? 0}
+          <div className="text-[11px] text-emerald-700 dark:text-emerald-400 font-medium mt-0.5 tabular-nums">
+            Completed Today: {completedTodayCount} · No-show: {summary?.noShowCount ?? 0}
           </div>
         </div>
       </div>
 
       {/* Navigation Tabs & Filters */}
       <div className="bg-white dark:bg-[#0B132B]/90 border border-slate-200 dark:border-slate-800 rounded-lg p-4 space-y-4">
-        <div className="flex flex-col md:flex-row md:items-center justify-end gap-3 border-b border-slate-200 dark:border-slate-800 pb-3">
+        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex items-center rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#070D1F] p-0.5" role="tablist" aria-label="Appointment Status Filter">
+              {([
+                { key: 'ALL', label: 'All' },
+                { key: 'PENDING', label: 'Pending' },
+                { key: 'IN_PROGRESS', label: 'In Progress' },
+                { key: 'Completed', label: 'Completed' },
+              ] as const).map((tab) => {
+                const active =
+                  statusFilter === tab.key ||
+                  (tab.key === 'Completed' && statusFilter === 'COMPLETED');
+                return (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setStatusFilter(tab.key)}
+                    className={`px-2.5 py-1 text-xs font-semibold rounded transition-colors ${
+                      active
+                        ? tab.key === 'Completed'
+                          ? 'bg-emerald-600 text-white'
+                          : tab.key === 'IN_PROGRESS'
+                            ? 'bg-blue-600 text-white'
+                            : tab.key === 'PENDING'
+                              ? 'bg-amber-500 text-white'
+                              : 'bg-[#0D2A6C] text-white'
+                        : 'text-neutral-600 dark:text-neutral-300 hover:bg-white dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-emerald-300 bg-emerald-50 text-emerald-800 dark:bg-emerald-950/50 dark:border-emerald-700 dark:text-emerald-200 text-xs font-semibold tabular-nums">
+              <CheckCircle2 className="h-3.5 w-3.5" />
+              Completed Today: {completedTodayCount}
+            </span>
+          </div>
           <div className="flex flex-wrap items-center gap-2">
             {activeTab !== 'register' && (
               <input
@@ -2126,9 +2319,13 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
               className="h-8 px-2.5 text-xs bg-white dark:bg-[#070D1F] border border-slate-200 dark:border-neutral-700 rounded-md"
             >
               <option value="ALL">All Statuses</option>
+              <option value="PENDING">Pending (All Booked)</option>
               <option value="Confirmed">Confirmed</option>
               <option value="Checked In">Checked In</option>
+              <option value="Waiting">Waiting</option>
+              <option value="IN_PROGRESS">In Progress (All Active)</option>
               <option value="Serving">Serving</option>
+              <option value="In Progress">In Progress</option>
               <option value="Completed">Completed</option>
               <option value="No Show">No Show</option>
               <option value="Cancelled">Cancelled</option>
@@ -2338,11 +2535,21 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
                         </div>
                       )}
                     </div>
-                    <span
-                      className={`px-2 py-0.5 text-[11px] font-semibold rounded border ${STATUS_BADGE_MAP[apt.status]}`}
-                    >
-                      {apt.status}
-                    </span>
+                    <div className="text-right shrink-0 space-y-1">
+                      <span
+                        className={`inline-block px-2 py-0.5 text-[11px] font-semibold rounded border ${STATUS_BADGE_MAP[apt.status]}`}
+                      >
+                        {formatStatusBadgeLabel(apt.status)}
+                      </span>
+                      {apt.status === 'Completed' && apt.completedAt && (
+                        <div className="text-[10px] font-mono text-emerald-700 dark:text-emerald-300 leading-tight">
+                          <div>{formatDateTime12hIST(apt.completedAt)}</div>
+                          {apt.completedBy && (
+                            <div className="font-sans text-[9.5px] opacity-90">by {apt.completedBy}</div>
+                          )}
+                        </div>
+                      )}
+                    </div>
                   </div>
 
                   <div className="space-y-1 text-xs">
@@ -2393,9 +2600,17 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
                           Start Serving
                         </Button>
                       )}
-                      {apt.status === 'Serving' && (
-                        <Button size="sm" variant="primary" onClick={() => void handleStatusChange(apt, 'Completed')}>
-                          Complete
+                      {isCompletableStatus(apt.status) && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          loading={Boolean(completingIds[apt.appointmentId])}
+                          disabled={Boolean(completingIds[apt.appointmentId])}
+                          onClick={() => void handleStatusChange(apt, 'Completed')}
+                          icon={<CheckCircle2 className="h-3 w-3" />}
+                          className="border-emerald-600 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:bg-emerald-950/50 dark:text-emerald-200 dark:border-emerald-700"
+                        >
+                          Mark Completed
                         </Button>
                       )}
                       {apt.status !== 'Completed' && apt.status !== 'No Show' && (
@@ -2550,8 +2765,20 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
                               STATUS_BADGE_MAP[apt.status]
                             }`}
                           >
-                            {apt.status}
+                            {formatStatusBadgeLabel(apt.status)}
                           </span>
+                          {apt.status === 'Completed' && (apt.completedAt || apt.completedBy) && (
+                            <div className="mt-0.5 text-[10px] text-emerald-700 dark:text-emerald-300 leading-tight">
+                              {apt.completedAt && (
+                                <div className="font-mono tabular-nums">
+                                  {formatDateTime12hIST(apt.completedAt)}
+                                </div>
+                              )}
+                              {apt.completedBy && (
+                                <div className="opacity-90">by {apt.completedBy}</div>
+                              )}
+                            </div>
+                          )}
                         </div>
                         {(apt.previousBookingDate || apt.rescheduledFromDate) && (
                           <div>
@@ -2581,6 +2808,19 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
                           >
                             PDF
                           </Button>
+                          {canEdit && isCompletableStatus(apt.status) && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              loading={Boolean(completingIds[apt.appointmentId])}
+                              disabled={Boolean(completingIds[apt.appointmentId])}
+                              onClick={() => void handleStatusChange(apt, 'Completed')}
+                              icon={<CheckCircle2 className="h-3 w-3" />}
+                              className="border-emerald-600 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:bg-emerald-950/50 dark:text-emerald-200 dark:border-emerald-700"
+                            >
+                              Mark Completed
+                            </Button>
+                          )}
                           {canEdit && apt.status !== 'Completed' && apt.status !== 'Cancelled' && (
                             <>
                               <Button
@@ -4076,6 +4316,33 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
               : '';
           return (
             <div className="space-y-5 text-xs">
+              {inspectTarget.status === 'Completed' ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-lg border border-emerald-300 bg-emerald-50 text-emerald-900 dark:bg-emerald-950/40 dark:border-emerald-700 dark:text-emerald-200 print:hidden">
+                  <div className="flex items-center gap-2 font-semibold">
+                    <CheckCircle2 className="h-4 w-4 shrink-0" />
+                    <span>Completed ✓</span>
+                  </div>
+                  <div className="text-[11px] font-mono tabular-nums">
+                    {inspectTarget.completedAt ? formatDateTime12hIST(inspectTarget.completedAt) : 'Completion timestamp recorded'}
+                    {inspectTarget.completedBy ? ` · by ${inspectTarget.completedBy}` : ''}
+                  </div>
+                </div>
+              ) : canEdit && isCompletableStatus(inspectTarget.status) ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-lg border border-amber-300 bg-amber-50 text-amber-900 dark:bg-amber-950/30 dark:border-amber-700 dark:text-amber-200 print:hidden">
+                  <span className="font-semibold">Status: {inspectTarget.status}</span>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    loading={Boolean(completingIds[inspectTarget.appointmentId])}
+                    disabled={Boolean(completingIds[inspectTarget.appointmentId])}
+                    onClick={() => void handleStatusChange(inspectTarget, 'Completed')}
+                    icon={<CheckCircle2 className="h-3.5 w-3.5" />}
+                    className="border-emerald-600 bg-emerald-600 text-white hover:bg-emerald-700"
+                  >
+                    Mark Completed
+                  </Button>
+                </div>
+              ) : null}
               <AppointmentConfirmationSlipCard
                 record={inspectTarget}
                 auditLogs={inspectAuditLogs}
@@ -4218,9 +4485,16 @@ export const AppointmentsWorkspacePage: React.FC<AppointmentsWorkspacePageProps>
                           : `${a.serviceName} (${a.serviceCode})`}
                       </div>
                     </div>
-                    <div className="text-right font-mono">
+                    <div className="text-right font-mono space-y-0.5">
                       <div>{formatAppointmentDateDDMMYYYY(a.appointmentDate)} · {formatTimeIST(a.slotStartTime)}</div>
-                      <span className="text-[11px] font-semibold">{a.status}</span>
+                      <span className={`inline-block px-1.5 py-0.5 rounded border text-[10px] font-semibold font-sans ${STATUS_BADGE_MAP[a.status]}`}>
+                        {formatStatusBadgeLabel(a.status)}
+                      </span>
+                      {a.status === 'Completed' && a.completedAt && (
+                        <div className="text-[10px] text-emerald-700 dark:text-emerald-300">
+                          {formatDateTime12hIST(a.completedAt)}
+                        </div>
+                      )}
                     </div>
                   </div>
                 );
