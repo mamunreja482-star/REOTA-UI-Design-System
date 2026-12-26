@@ -4665,6 +4665,13 @@ function buildDomainOps(domain: RepoDomain, stores: StoreBundle): PendingDocOp[]
           nextSeq: p3.exportCounters().blockMunicipalityNextSeq,
         },
       ],
+      [
+        'wardMaster',
+        {
+          items: p3.wardMaster,
+          seeded: p3.wardMasterSeeded,
+        },
+      ],
       ['wbsedclSlabConfig', p3.wbsedclSlabConfig as unknown as Record<string, unknown>],
     ];
     for (const [docId, docData] of masterDocs) {
@@ -6494,6 +6501,9 @@ export async function hydrateAllStoresFromFirestore(
   const bmMasterDoc = masterMap.get('blockMunicipalityMaster') as
     | { items?: unknown[]; seeded?: boolean; nextSeq?: number }
     | undefined;
+  const wardMasterDoc = masterMap.get('wardMaster') as
+    | { items?: unknown[]; seeded?: boolean }
+    | undefined;
   stores.phase03Store.hydrateSnapshot({
     ...(masterMap.get('companyProfile') ? { companyProfile: masterMap.get('companyProfile') as never } : {}),
     ...(masterMap.get('globalConfig') ? { globalConfig: masterMap.get('globalConfig') as never } : {}),
@@ -6540,6 +6550,12 @@ export async function hydrateAllStoresFromFirestore(
       : {}),
     ...(typeof bmMasterDoc?.nextSeq === 'number'
       ? { blockMunicipalityNextSeq: bmMasterDoc.nextSeq }
+      : {}),
+    ...(Array.isArray(wardMasterDoc?.items)
+      ? { wardMaster: wardMasterDoc!.items as never }
+      : {}),
+    ...(typeof wardMasterDoc?.seeded === 'boolean'
+      ? { wardMasterSeeded: wardMasterDoc.seeded }
       : {}),
     ...(masterMap.get('wbsedclSlabConfig')
       ? { wbsedclSlabConfig: masterMap.get('wbsedclSlabConfig') as never }
@@ -7853,7 +7869,10 @@ export function resolveDomainsForApiPath(method: string, reqPath: string): RepoD
   if (clean.startsWith('/api/qa/') || clean.startsWith('/api/v1/qa/')) {
     return ['qa', 'phase08'];
   }
-  if (clean.startsWith('/api/master-settings/block-municipalities')) {
+  if (
+    clean.startsWith('/api/master-settings/block-municipalities') ||
+    clean.startsWith('/api/master-settings/wards')
+  ) {
     return ['phase03', 'erp', 'csc', 'annapurna', 'phase08'];
   }
   if (
@@ -8134,10 +8153,11 @@ export function buildApplicationPaymentPatchFromLive(params: {
   const live = deriveLiveApplicationTotals(liveData, fallback);
   const deltaPaise = verificationStatus === 'Confirmed' ? Math.max(0, toPaiseSafe(paymentAmount)) : 0;
   const newPaidPaise = live.paidPaise + deltaPaise;
-  const newDuePaise =
+  const signedDuePaise =
     live.status === 'Cancelled' || live.status === 'Rejected'
       ? 0
-      : Math.max(0, live.netPayablePaise - newPaidPaise);
+      : live.netPayablePaise - newPaidPaise;
+  const newDuePaise = Math.max(0, signedDuePaise);
   const paymentStatus =
     live.netPayablePaise === 0
       ? 'Fully Paid'
@@ -8149,7 +8169,8 @@ export function buildApplicationPaymentPatchFromLive(params: {
   const patch: Record<string, unknown> = {
     netPayable: fromPaiseSafe(live.netPayablePaise),
     paidAmount: fromPaiseSafe(newPaidPaise),
-    dueAmount: fromPaiseSafe(newDuePaise),
+    dueAmount: signedDuePaise === 0 ? 0 : fromPaiseSafe(signedDuePaise),
+    isOverpaid: signedDuePaise < 0,
     paymentStatus,
     updatedAt: now,
   };
@@ -8164,19 +8185,30 @@ export function buildApplicationPaymentReconcilePatch(params: {
   netPayable: number;
   paidAmount: number;
   balanceDue: number;
+  dueAmount?: number;
+  isOverpaid?: boolean;
   paymentStatus: string;
   clearPromisesWhenPaid?: boolean;
   now: string;
 }): Record<string, unknown> {
-  const dueVal = Math.max(0, fromPaiseSafe(toPaiseSafe(params.balanceDue)));
+  const netPayablePaise = Math.max(0, toPaiseSafe(params.netPayable));
+  const paidPaise = Math.max(0, toPaiseSafe(params.paidAmount));
+  const signedDuePaise =
+    typeof params.dueAmount === 'number' && Number.isFinite(params.dueAmount)
+      ? toPaiseSafe(params.dueAmount)
+      : netPayablePaise - paidPaise;
+  const dueVal = signedDuePaise === 0 ? 0 : fromPaiseSafe(signedDuePaise);
+  const isOverpaid =
+    typeof params.isOverpaid === 'boolean' ? params.isOverpaid : signedDuePaise < 0;
   const patch: Record<string, unknown> = {
-    netPayable: Math.max(0, fromPaiseSafe(toPaiseSafe(params.netPayable))),
-    paidAmount: Math.max(0, fromPaiseSafe(toPaiseSafe(params.paidAmount))),
+    netPayable: fromPaiseSafe(netPayablePaise),
+    paidAmount: fromPaiseSafe(paidPaise),
     dueAmount: dueVal,
+    isOverpaid,
     paymentStatus: params.paymentStatus,
     updatedAt: params.now,
   };
-  if (params.clearPromisesWhenPaid && dueVal === 0) {
+  if (params.clearPromisesWhenPaid && dueVal <= 0) {
     patch.promisedPaymentDate = null;
     patch.nextFollowUpDate = null;
   }

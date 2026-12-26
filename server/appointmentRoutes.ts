@@ -14,6 +14,7 @@ import {
   SERVICE_CONFIGS_COLLECTION,
   clampFamilyMemberCount,
   computeAnnapurnaBundleTotals,
+  computeBookingFeeBreakdown,
   createDefaultAnnapurnaServiceConfig,
   isAnnapurnaServiceCandidate,
   normalizeAnnapurnaServiceConfig,
@@ -379,6 +380,10 @@ function sanitizeAppointmentForResponse(record: AppointmentRecord) {
       safe.estimatedCharge ??
       serviceItems.reduce((sum, item) => sum + Number(item.feeSnapshot || 0), 0)
   );
+  const bundleFee = Number(safe.bundleFee ?? 0);
+  const serviceFee = Number(
+    safe.serviceFee ?? Math.max(0, Math.round((totalFee - bundleFee) * 100) / 100)
+  );
   const totalDurationMinutes = Number(
     safe.totalDurationMinutes ??
       safe.slotDurationMinutes ??
@@ -394,6 +399,8 @@ function sanitizeAppointmentForResponse(record: AppointmentRecord) {
     serviceItems,
     services: serviceItems,
     totalServices,
+    serviceFee,
+    bundleFee,
     totalFee,
     totalDurationMinutes,
     totalCapacityUnits,
@@ -486,6 +493,10 @@ function buildConfirmationSlip(
       record.estimatedCharge ??
       serviceItems.reduce((sum, item) => sum + Number(item.feeSnapshot || 0), 0)
   );
+  const bundleFee = Number(record.bundleFee ?? 0);
+  const serviceFee = Number(
+    record.serviceFee ?? Math.max(0, Math.round((totalFee - bundleFee) * 100) / 100)
+  );
   const totalDurationMinutes = Number(
     record.totalDurationMinutes ??
       record.slotDurationMinutes ??
@@ -522,6 +533,8 @@ function buildConfirmationSlip(
     serviceItems,
     services: serviceItems,
     totalServices,
+    serviceFee,
+    bundleFee,
     totalFee,
     totalDurationMinutes,
     totalCapacityUnits,
@@ -649,6 +662,8 @@ function buildPublicConfirmationSlip(
     serviceItems: full.serviceItems,
     services: full.serviceItems,
     totalServices: full.totalServices,
+    serviceFee: full.serviceFee,
+    bundleFee: full.bundleFee,
     totalFee: full.totalFee,
     totalDurationMinutes: full.totalDurationMinutes,
     totalCapacityUnits: full.totalCapacityUnits,
@@ -3318,13 +3333,23 @@ export function registerAppointmentRoutes(
     }
 
     const unifiedStore = req.app?.locals?.unifiedServicesStore;
+    const publicFeeBreakdown = computeBookingFeeBreakdown({
+      items: resolvedServices.map((svc) => ({
+        serviceId: svc.serviceId,
+        serviceCode: svc.serviceCode,
+        name: svc.name,
+        unitServiceFee: Number(
+          unifiedStore?.getServiceById?.(svc.serviceId)?.price ??
+            svc.totalCustomerCharge ??
+            svc.customerCharge ??
+            0
+        ),
+        isAnnapurna: Boolean(annapurnaBundleSnap && isAnnapurnaServiceCandidate(svc)),
+      })),
+      annapurnaBundle: annapurnaBundleSnap,
+    });
     const serviceItems: AppointmentServiceItem[] = resolvedServices.map((svc, idx) => {
-      const feeSnapshot = Number(
-        unifiedStore?.getServiceById?.(svc.serviceId)?.price ??
-          svc.totalCustomerCharge ??
-          svc.customerCharge ??
-          0
-      );
+      const feeSnapshot = publicFeeBreakdown.items[idx].totalFee;
       const isAnn = Boolean(annapurnaBundleSnap && isAnnapurnaServiceCandidate(svc));
       const durationSnapshot = isAnn
         ? annapurnaBundleSnap!.totalMinutes
@@ -3344,7 +3369,9 @@ export function registerAppointmentRoutes(
         serviceStatus: 'Pending',
       };
     });
-    const totalFee = serviceItems.reduce((sum, item) => sum + item.feeSnapshot, 0);
+    const serviceFee = publicFeeBreakdown.serviceFee;
+    const bundleFee = publicFeeBreakdown.bundleFee;
+    const totalFee = publicFeeBreakdown.totalFee;
     const totalDurationMinutes = serviceItems.reduce((sum, item) => sum + item.durationSnapshot, 0);
     const totalCapacityUnits = serviceItems.reduce((sum, item) => sum + item.capacityUnits, 0);
     const computedTotalTasks = annapurnaBundleSnap
@@ -3545,6 +3572,8 @@ export function registerAppointmentRoutes(
         estimatedCharge: totalFee,
         serviceItems,
         totalServices: serviceItems.length,
+        serviceFee,
+        bundleFee,
         totalFee,
         appointmentDate,
         slotStartTime: requestedSlot.slotStartTime,
@@ -4281,12 +4310,7 @@ export function registerAppointmentRoutes(
     }
 
     return ok(res, {
-      appointment: {
-        ...sanitizePublicAppointment(record),
-        mobile: record.mobile,
-        existingCustomerId: record.existingCustomerId || '',
-        referenceNumber: record.referenceNumber || '',
-      },
+      appointment: sanitizePublicAppointment(record),
       slip: buildPublicConfirmationSlip(record, p3, { revealVerifiedFields: true }),
     });
   });
@@ -6316,13 +6340,23 @@ export function registerAppointmentRoutes(
     }
 
     const unifiedStore = req.app?.locals?.unifiedServicesStore;
+    const adminFeeBreakdown = computeBookingFeeBreakdown({
+      items: resolvedServices.map((svc) => ({
+        serviceId: svc.serviceId,
+        serviceCode: svc.serviceCode,
+        name: svc.name,
+        unitServiceFee: Number(
+          unifiedStore?.getServiceById?.(svc.serviceId)?.price ??
+            svc.totalCustomerCharge ??
+            svc.customerCharge ??
+            0
+        ),
+        isAnnapurna: Boolean(annapurnaBundleSnap && isAnnapurnaServiceCandidate(svc)),
+      })),
+      annapurnaBundle: annapurnaBundleSnap,
+    });
     const serviceItems: AppointmentServiceItem[] = resolvedServices.map((svc, idx) => {
-      const feeSnapshot = Number(
-        unifiedStore?.getServiceById?.(svc.serviceId)?.price ??
-          svc.totalCustomerCharge ??
-          svc.customerCharge ??
-          0
-      );
+      const feeSnapshot = adminFeeBreakdown.items[idx].totalFee;
       const isAnn = Boolean(annapurnaBundleSnap && isAnnapurnaServiceCandidate(svc));
       const durationSnapshot = isAnn
         ? annapurnaBundleSnap!.totalMinutes
@@ -6342,7 +6376,9 @@ export function registerAppointmentRoutes(
         serviceStatus: 'Pending',
       };
     });
-    const totalFee = serviceItems.reduce((sum, item) => sum + item.feeSnapshot, 0);
+    const serviceFee = adminFeeBreakdown.serviceFee;
+    const bundleFee = adminFeeBreakdown.bundleFee;
+    const totalFee = adminFeeBreakdown.totalFee;
     const totalDurationMinutes = serviceItems.reduce((sum, item) => sum + item.durationSnapshot, 0);
     const totalCapacityUnits = serviceItems.reduce((sum, item) => sum + item.capacityUnits, 0);
     const computedTotalTasks = annapurnaBundleSnap
@@ -6589,6 +6625,8 @@ export function registerAppointmentRoutes(
         estimatedCharge: totalFee,
         serviceItems,
         totalServices: serviceItems.length,
+        serviceFee,
+        bundleFee,
         totalFee,
         appointmentDate,
         slotStartTime,

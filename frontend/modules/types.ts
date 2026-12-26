@@ -356,6 +356,8 @@ export interface ApplicationRecord {
   feeAmount: number;
   paidAmount: number;
   balanceDue?: number;
+  dueAmount?: number;
+  isOverpaid?: boolean;
   assignedTo: string;
   status: ApplicationStatus;
   submittedAt: string;
@@ -366,6 +368,8 @@ export interface ApplicationRecord {
     status?: string;
     financialSummary?: {
       balanceDue?: number;
+      dueAmount?: number;
+      isOverpaid?: boolean;
     };
   } | null;
   notes?: string;
@@ -1258,6 +1262,11 @@ export interface ErpApplicationItem {
   govtFeeAmount?: number;
   otherChargesAmount?: number;
   grossBillAmount?: number;
+  netPayable?: number;
+  paidAmount?: number;
+  dueAmount?: number;
+  isOverpaid?: boolean;
+  paymentStatus?: string;
   discountType?: 'FLAT' | 'PERCENT';
   discountMode?: 'FLAT' | 'PERCENT';
   discountValue?: number;
@@ -1388,6 +1397,8 @@ export interface ErpApplicationItem {
     totalRefunded: number;
     netCollected: number;
     balanceDue: number;
+    dueAmount?: number;
+    isOverpaid?: boolean;
     isZeroPayableSettled?: boolean;
     paymentStatus: string;
     paymentStatusDisplay?: string;
@@ -1625,6 +1636,9 @@ export interface AppointmentRecord {
   serviceName: string;
   categoryName: string;
   estimatedCharge: number;
+  serviceFee?: number;
+  bundleFee?: number;
+  totalFee?: number;
   appointmentDate: string;
   slotStartTime: string;
   slotEndTime: string;
@@ -1714,6 +1728,9 @@ export interface AppointmentConfirmationSlip {
   serviceName: string;
   categoryName: string;
   estimatedCharge: number;
+  serviceFee?: number;
+  bundleFee?: number;
+  totalFee?: number;
   customerName: string;
   fatherOrHusbandName: string;
   mobile: string;

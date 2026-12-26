@@ -44,6 +44,7 @@ import {
   commitRecordRevision,
   commitRecordRevisionsAtomic,
   executeIdempotentMutation,
+  extractExpectedRevision,
   fastCloneSnapshotValue,
   hasContextDurableOrUncertainWrites,
   operationContextStorage,
@@ -66,11 +67,12 @@ function ok(res: Response, data: unknown, message = 'OK', status = 200) {
   });
 }
 
-function fail(res: Response, message: string, status = 400) {
+function fail(res: Response, message: string, status = 400, code?: string) {
   return res.status(status).json({
     success: false,
     message,
-    data: null,
+    data: code ? { code } : null,
+    ...(code ? { error: { code, message } } : {}),
     meta: { timestamp: new Date().toISOString() },
   });
 }
@@ -1210,21 +1212,61 @@ export function registerCscRoutes(
   app.patch('/api/csc/pvc/orders/:id/delivery', requireAuth, async (req: AuthedRequest, res) => {
     const actor = req.authUser!;
     if (!hasOperatorPerm(actor, 'csc.statusUpdate')) {
-      return fail(res, 'Forbidden: missing csc.statusUpdate permission.', 403);
+      return fail(res, 'Forbidden: missing csc.statusUpdate permission.', 403, 'FORBIDDEN');
     }
+    const allowedDeliveryStatuses = new Set<string>([
+      'Pending',
+      'Printing',
+      'Ready for Delivery',
+      'Delivered',
+      'Cancelled',
+    ]);
+    const nextDelivery = String(req.body?.deliveryStatus || '').trim();
+    if (!allowedDeliveryStatuses.has(nextDelivery)) {
+      return fail(res, 'Invalid delivery status.', 422, 'INVALID_DELIVERY_STATUS');
+    }
+    const rawExpectedRev = req.body?.expectedRev;
+    if (
+      rawExpectedRev !== undefined &&
+      rawExpectedRev !== null &&
+      rawExpectedRev !== '' &&
+      (!Number.isInteger(Number(rawExpectedRev)) || Number(rawExpectedRev) < 0)
+    ) {
+      return fail(res, 'expectedRev must be a non-negative integer.', 400, 'INVALID_EXPECTED_REV');
+    }
+    const expectedRev = extractExpectedRevision(req);
+    const existingOrder = cscStore.pvcOrders.find(
+      (o) => o.orderId === req.params.id || o.id === req.params.id
+    );
+    if (!existingOrder) {
+      return fail(res, 'PVC Order not found.', 404, 'PVC_ORDER_NOT_FOUND');
+    }
+    const currentInMemRev = Number(existingOrder._rev || 0);
+    if (expectedRev !== undefined && currentInMemRev > 0 && currentInMemRev !== expectedRev) {
+      return fail(
+        res,
+        `Concurrency conflict on pvcOrders/${existingOrder.orderId}: expected revision ${expectedRev}, current revision is ${currentInMemRev}. Reload to see the latest status.`,
+        409,
+        'REVISION_CONFLICT'
+      );
+    }
+
+    const previousDelivery = existingOrder.deliveryStatus;
     const prevCscSnap = fastCloneSnapshotValue(cscStore.exportSnapshot());
     const prevFinSnap = financeStore ? fastCloneSnapshotValue(financeStore.exportSnapshot()) : null;
     try {
-      const updated = cscStore.updatePvcDeliveryStatus(req.params.id, req.body?.deliveryStatus);
+      const targetDelivery = nextDelivery as import('../shared/cscTypes.js').PvcOrder['deliveryStatus'];
+      const updated = cscStore.updatePvcDeliveryStatus(req.params.id, targetDelivery);
+      // Only reverse GL when transitioning into Cancelled (never touch paymentStatus/remainingDue/totalPaid).
       const reversedVouchers =
-        updated.deliveryStatus === 'Cancelled' && financeStore
+        previousDelivery !== 'Cancelled' && updated.deliveryStatus === 'Cancelled' && financeStore
           ? financeStore.reversePvcOrderGl(
               updated.orderId,
               sanitizeText(String(req.body?.reason || 'PVC Order Cancelled')),
               actor.userId
             )
           : [];
-      await commitRecordRevisionsAtomic({
+      const committed = await commitRecordRevisionsAtomic({
         req,
         actorUserId: actor.userId,
         entries: [
@@ -1232,6 +1274,26 @@ export function registerCscRoutes(
             collection: 'pvcOrders',
             docId: updated.orderId || String(updated.id),
             record: updated as unknown as Record<string, unknown>,
+            expectedRev,
+            requireExpectedIfExisting: true,
+            preWriteCheck: (liveData) => {
+              const liveStatus =
+                liveData === (updated as unknown as Record<string, unknown>)
+                  ? previousDelivery
+                  : liveData?.deliveryStatus;
+              if (
+                liveData &&
+                liveStatus === targetDelivery &&
+                (expectedRev === undefined || Number(liveData._rev || 0) === expectedRev)
+              ) {
+                return { noOp: true };
+              }
+              return undefined;
+            },
+            // Write ONLY changed fields (plus automatic _rev & updatedAt) — never overwrite paymentStatus/payments/amounts.
+            buildWritePayload: () => ({
+              deliveryStatus: targetDelivery,
+            }),
           },
           ...reversedVouchers.map((rv) => ({
             collection: 'vouchers' as const,
@@ -1241,6 +1303,11 @@ export function registerCscRoutes(
           })),
         ],
       });
+      const committedOrder = committed[0];
+      if (committedOrder) {
+        updated._rev = committedOrder._rev;
+        updated.updatedAt = committedOrder.updatedAt;
+      }
       onPersistRuntime?.();
       return ok(res, updated);
     } catch (err) {
@@ -1249,6 +1316,9 @@ export function registerCscRoutes(
         if (financeStore && prevFinSnap) {
           financeStore.hydrateSnapshot(prevFinSnap);
         }
+      }
+      if (err instanceof FirestorePersistenceError) {
+        return fail(res, err.message, err.statusCode, err.code);
       }
       return fail(res, err instanceof Error ? err.message : 'Unable to update delivery.', 422);
     }

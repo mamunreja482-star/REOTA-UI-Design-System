@@ -523,10 +523,21 @@ export const cscApi = {
     );
   },
 
-  updatePvcDelivery(orderId: string, deliveryStatus: PvcOrder['deliveryStatus']) {
+  updatePvcDelivery(
+    orderId: string,
+    deliveryStatus: PvcOrder['deliveryStatus'],
+    options?: { expectedRev?: number; reason?: string }
+  ) {
+    const payload: Record<string, unknown> = { deliveryStatus };
+    if (typeof options?.expectedRev === 'number' && Number.isFinite(options.expectedRev)) {
+      payload.expectedRev = options.expectedRev;
+    }
+    if (options?.reason) {
+      payload.reason = options.reason;
+    }
     return apiRequest<PvcOrder>(`/api/csc/pvc/orders/${encodeURIComponent(orderId)}/delivery`, {
       method: 'PATCH',
-      body: JSON.stringify({ deliveryStatus }),
+      body: JSON.stringify(payload),
     });
   },
 

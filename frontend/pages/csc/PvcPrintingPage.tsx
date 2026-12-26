@@ -9,6 +9,7 @@ import {
   History,
   IndianRupee,
   Layers,
+  Loader2,
   Lock,
   Plus,
   Printer,
@@ -71,6 +72,7 @@ import { useCompanyBranding } from '../../services/companyBranding';
 import { formatDateIST, formatDateTimeIST, formatIndianMobile, formatINR } from '../../services/formatters';
 import { CscReceiptPrintModal } from './CscReceiptPrintModal';
 import { extractFriendlyErrorMessage } from '../../services/firebase';
+import { isRevisionConflictError } from '../../utils/revisionConflict';
 
 interface PvcPrintingPageProps {
   currentUser: UserProfile;
@@ -367,8 +369,19 @@ export const PvcPrintingPage: React.FC<PvcPrintingPageProps> = ({
 
   const orders = useMemo(() => {
     const map = new Map<string, PvcOrder>();
-    for (const o of baseOrders) map.set(o.orderId, o);
-    for (const o of cloudOrders) map.set(o.orderId, o);
+    const pickNewer = (existing: PvcOrder | undefined, candidate: PvcOrder): PvcOrder => {
+      if (!existing) return candidate;
+      const existingRev = Number(existing._rev || 0);
+      const candidateRev = Number(candidate._rev || 0);
+      if (candidateRev !== existingRev) {
+        return candidateRev > existingRev ? candidate : existing;
+      }
+      return String(candidate.updatedAt || '').localeCompare(String(existing.updatedAt || '')) >= 0
+        ? candidate
+        : existing;
+    };
+    for (const o of baseOrders) map.set(o.orderId, pickNewer(map.get(o.orderId), o));
+    for (const o of cloudOrders) map.set(o.orderId, pickNewer(map.get(o.orderId), o));
     return Array.from(map.values()).sort((a, b) =>
       String(b.createdAt || b.orderDate || '').localeCompare(String(a.createdAt || a.orderDate || ''))
     );
@@ -523,6 +536,12 @@ export const PvcPrintingPage: React.FC<PvcPrintingPageProps> = ({
   const [payRef, setPayRef] = useState('');
   const [savingPayment, setSavingPayment] = useState(false);
   const [paymentError, setPaymentError] = useState<string | null>(null);
+  const [savingDeliveryIds, setSavingDeliveryIds] = useState<Record<string, boolean>>({});
+  const [deliveryErrorBanner, setDeliveryErrorBanner] = useState<{
+    orderId: string;
+    message: string;
+    isConflict: boolean;
+  } | null>(null);
   const [receiptPreview, setReceiptPreview] = useState<CscReceiptPayload | null>(null);
 
   const onShowToastRef = useRef(onShowToast);
@@ -1841,6 +1860,42 @@ export const PvcPrintingPage: React.FC<PvcPrintingPageProps> = ({
                 </select>
               </div>
             </div>
+            {deliveryErrorBanner && (
+              <div
+                role="alert"
+                className="mx-4 mt-3 px-3 py-2.5 rounded border border-rose-300 bg-rose-50 dark:border-rose-700/60 dark:bg-rose-950/30 text-xs text-rose-800 dark:text-rose-200 flex flex-wrap items-center justify-between gap-2"
+              >
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+                  <span>
+                    <strong className="font-mono">{deliveryErrorBanner.orderId}:</strong>{' '}
+                    {deliveryErrorBanner.message}
+                  </span>
+                </div>
+                <div className="inline-flex items-center gap-2">
+                  {deliveryErrorBanner.isConflict && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        setDeliveryErrorBanner(null);
+                        void loadAll({ silent: false });
+                      }}
+                    >
+                      Reload Orders
+                    </Button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setDeliveryErrorBanner(null)}
+                    className="text-[11px] font-medium underline cursor-pointer"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              </div>
+            )}
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse text-xs">
                 <thead className="bg-[#F4F6FA] dark:bg-[#070D1F] border-b border-slate-200 dark:border-slate-800 text-neutral-500">
@@ -1898,48 +1953,82 @@ export const PvcPrintingPage: React.FC<PvcPrintingPageProps> = ({
                           </div>
                         </td>
                         <td className="px-3 py-2.5 text-right font-mono tabular-nums font-semibold">
-                          <span className={o.remainingDue > 0 ? 'text-amber-700 dark:text-amber-400' : 'text-emerald-700 dark:text-emerald-400'}>
-                            {formatINR(o.remainingDue)}
-                          </span>
+                          <div className={o.remainingDue > 0 ? 'text-amber-700 dark:text-amber-400' : 'text-emerald-700 dark:text-emerald-400'}>
+                            Due: {formatINR(o.remainingDue)}
+                          </div>
+                          <div className="text-[10px] font-normal text-neutral-500">
+                            {o.paymentStatus}
+                          </div>
                         </td>
                         <td className="px-3 py-2.5">
-                          <select
-                            value={o.deliveryStatus}
-                            onChange={async (e) => {
-                              const nextDelivery = e.target.value as PvcOrder['deliveryStatus'];
-                              try {
-                                let updatedOrder: PvcOrder;
+                          <div className="inline-flex items-center gap-1.5">
+                            <select
+                              aria-label={`Delivery status for ${o.orderId}`}
+                              value={o.deliveryStatus}
+                              disabled={Boolean(savingDeliveryIds[o.orderId])}
+                              onChange={async (e) => {
+                                const nextDelivery = e.target.value as PvcOrder['deliveryStatus'];
+                                if (nextDelivery === o.deliveryStatus || savingDeliveryIds[o.orderId]) return;
+                                setSavingDeliveryIds((prev) => ({ ...prev, [o.orderId]: true }));
+                                setDeliveryErrorBanner((prev) =>
+                                  prev?.orderId === o.orderId ? null : prev
+                                );
                                 try {
-                                  const res = await cscApi.updatePvcDelivery(o.orderId, nextDelivery);
-                                  updatedOrder = res.data;
-                                } catch (apiErr) {
-                                  const apiMsg = apiErr instanceof Error ? apiErr.message.toLowerCase() : '';
-                                  if (!apiMsg.includes('not found') && !apiMsg.includes('404')) throw apiErr;
-                                  updatedOrder = {
-                                    ...o,
-                                    deliveryStatus: nextDelivery,
-                                    updatedAt: new Date().toISOString(),
-                                  };
+                                  const res = await cscApi.updatePvcDelivery(o.orderId, nextDelivery, {
+                                    expectedRev: o._rev,
+                                  });
+                                  const savedOrder = await savePvcOrderToFirestore(res.data);
+                                  setBaseOrders((prev) => [
+                                    savedOrder,
+                                    ...prev.filter((item) => item.orderId !== savedOrder.orderId),
+                                  ]);
+                                  setCloudOrders((prev) => [
+                                    savedOrder,
+                                    ...prev.filter((item) => item.orderId !== savedOrder.orderId),
+                                  ]);
+                                  onShowToast(
+                                    'success',
+                                    'Delivery Status Saved',
+                                    `${savedOrder.orderId} → ${savedOrder.deliveryStatus}`
+                                  );
+                                  await loadAll({ silent: true });
+                                } catch (err) {
+                                  const isConflict = isRevisionConflictError(err);
+                                  const msg = isConflict
+                                    ? 'This order was updated by another user. Reload orders before changing delivery status.'
+                                    : extractFriendlyErrorMessage(
+                                        err,
+                                        'Failed to save delivery status.'
+                                      );
+                                  setDeliveryErrorBanner({
+                                    orderId: o.orderId,
+                                    message: msg,
+                                    isConflict,
+                                  });
+                                  onShowToast('error', 'Update Failed', msg);
+                                } finally {
+                                  setSavingDeliveryIds((prev) => {
+                                    const next = { ...prev };
+                                    delete next[o.orderId];
+                                    return next;
+                                  });
                                 }
-                                const savedOrder = await savePvcOrderToFirestore(updatedOrder);
-                                setCloudOrders((prev) => [
-                                  savedOrder,
-                                  ...prev.filter((item) => item.orderId !== savedOrder.orderId),
-                                ]);
-                                onShowToast('success', 'Delivery Status Saved', `${savedOrder.orderId} → ${nextDelivery}`);
-                                void loadAll();
-                              } catch (err) {
-                                onShowToast('error', 'Update Failed', extractFriendlyErrorMessage(err));
-                              }
-                            }}
-                            className="h-7 px-1.5 text-[11px] bg-white dark:bg-[#070D1F] border border-slate-200 dark:border-neutral-700 rounded"
-                          >
-                            {(['Pending', 'Printing', 'Ready for Delivery', 'Delivered', 'Cancelled'] as const).map((st) => (
-                              <option key={st} value={st}>
-                                {st}
-                              </option>
-                            ))}
-                          </select>
+                              }}
+                              className="h-7 px-1.5 text-[11px] bg-white dark:bg-[#070D1F] border border-slate-200 dark:border-neutral-700 rounded disabled:opacity-60 disabled:cursor-not-allowed"
+                            >
+                              {(['Pending', 'Printing', 'Ready for Delivery', 'Delivered', 'Cancelled'] as const).map((st) => (
+                                <option key={st} value={st}>
+                                  {st}
+                                </option>
+                              ))}
+                            </select>
+                            {savingDeliveryIds[o.orderId] && (
+                              <Loader2
+                                className="h-3.5 w-3.5 animate-spin text-[#0D2A6C] dark:text-blue-400 shrink-0"
+                                aria-label="Saving delivery status"
+                              />
+                            )}
+                          </div>
                         </td>
                         <td className="px-3 py-2.5 text-right">
                           <div className="inline-flex items-center gap-1.5">

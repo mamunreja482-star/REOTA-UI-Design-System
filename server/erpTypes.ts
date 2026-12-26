@@ -758,6 +758,11 @@ export interface ErpApplication {
   duplicateOverrideReason?: string | null;
   subtotalAmount?: number;
   govtFeeAmount?: number;
+  netPayable?: number;
+  paidAmount?: number;
+  dueAmount?: number;
+  isOverpaid?: boolean;
+  paymentStatus?: string;
   otherChargesAmount?: number;
   grossBillAmount?: number;
   discountType?: 'FLAT' | 'PERCENT';
@@ -991,6 +996,8 @@ export interface AppointmentRecord {
   qrPayload?: string;
   serviceItems?: AppointmentServiceItem[];
   totalServices?: number;
+  serviceFee?: number;
+  bundleFee?: number;
   totalFee?: number;
   totalDurationMinutes?: number;
   totalCapacityUnits?: number;

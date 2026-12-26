@@ -41,7 +41,7 @@ export interface PaymentCorrectionRecord {
   requestedBy: string;
   requestedByRole: string;
   approvedBy: string | null;
-  approvedAt: string | null;
+  approvedAt?: string | null;
   rejectedBy?: string | null;
   rejectedAt?: string | null;
   rejectionReason?: string;
@@ -120,11 +120,76 @@ export interface ApplicationPaymentState {
   netCollected: number;
   pendingVerificationAmount: number;
   balanceDue: number;
+  dueAmount: number;
+  isOverpaid: boolean;
   isCancelledOrRejected: boolean;
   isZeroPayableSettled: boolean;
   paymentStatus: CanonicalPaymentStatus;
   paymentStatusDisplay: PaymentStatusDisplay;
   voidedTransactionIds: string[];
+}
+
+export interface SignedDueResult {
+  fee: number;
+  paid: number;
+  dueAmount: number;
+  isOverpaid: boolean;
+}
+
+export interface DueBadgePresentation {
+  tone: 'due' | 'settled' | 'overpaid';
+  dueAmount: number;
+  isOverpaid: boolean;
+  label: string;
+  className: string;
+}
+
+export function computeSignedDue(fee: number, paid: number): SignedDueResult {
+  const feePaise = toPaiseInt(Number(fee) || 0);
+  const paidPaise = toPaiseInt(Number(paid) || 0);
+  const duePaise = feePaise - paidPaise;
+  return {
+    fee: fromPaiseInt(feePaise),
+    paid: fromPaiseInt(paidPaise),
+    dueAmount: fromPaiseInt(duePaise),
+    isOverpaid: duePaise < 0,
+  };
+}
+
+export function formatSignedDueNumber(value: number): string {
+  const rounded = roundCurrency2(Number(value) || 0);
+  if (Number.isInteger(rounded)) return String(rounded);
+  return rounded.toFixed(2);
+}
+
+export function getDueBadgePresentation(dueAmount: number): DueBadgePresentation {
+  const paise = toPaiseInt(Number(dueAmount) || 0);
+  const normalizedDue = paise === 0 ? 0 : fromPaiseInt(paise);
+  if (paise > 0) {
+    return {
+      tone: 'due',
+      dueAmount: normalizedDue,
+      isOverpaid: false,
+      label: `Due ₹${formatSignedDueNumber(normalizedDue)}`,
+      className: 'bg-red-100 text-red-800 border-red-300 font-semibold',
+    };
+  }
+  if (paise < 0) {
+    return {
+      tone: 'overpaid',
+      dueAmount: normalizedDue,
+      isOverpaid: true,
+      label: `Due ${formatSignedDueNumber(normalizedDue)}`,
+      className: 'bg-amber-100 text-amber-900 border-amber-300 font-semibold',
+    };
+  }
+  return {
+    tone: 'settled',
+    dueAmount: 0,
+    isOverpaid: false,
+    label: 'Settled',
+    className: 'bg-emerald-100 text-emerald-800 border-emerald-300 font-medium',
+  };
 }
 
 export interface CustomerBalanceSummary {
@@ -297,9 +362,13 @@ export function computeApplicationPaymentState(params: {
   const totalPaidPaise = Math.max(0, confirmedActivePaidPaise + adjustmentNetPaise);
   const totalRefundedPaise = legacyRefundSumPaise + correctionRefundSumPaise;
   const netCollectedPaise = Math.max(0, totalPaidPaise - totalRefundedPaise);
+  const signedDuePaise = isCancelledOrRejected
+    ? 0
+    : netPayablePaise - netCollectedPaise;
   const balanceDuePaise = isCancelledOrRejected
     ? 0
-    : Math.max(0, netPayablePaise - netCollectedPaise);
+    : Math.max(0, signedDuePaise);
+  const isOverpaid = !isCancelledOrRejected && signedDuePaise < 0;
 
   const isZeroPayableSettled =
     !isCancelledOrRejected && netPayablePaise === 0 && totalRefundedPaise === 0;
@@ -337,6 +406,7 @@ export function computeApplicationPaymentState(params: {
   const totalRefunded = fromPaiseInt(totalRefundedPaise);
   const netCollected = fromPaiseInt(netCollectedPaise);
   const balanceDue = fromPaiseInt(balanceDuePaise);
+  const dueAmount = signedDuePaise === 0 ? 0 : fromPaiseInt(signedDuePaise);
 
   return {
     serviceCharge: fromPaiseInt(serviceChargePaise),
@@ -363,6 +433,8 @@ export function computeApplicationPaymentState(params: {
     netCollected,
     pendingVerificationAmount: fromPaiseInt(pendingVerificationPaise),
     balanceDue,
+    dueAmount,
+    isOverpaid,
     isCancelledOrRejected,
     isZeroPayableSettled,
     paymentStatus,

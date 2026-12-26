@@ -199,7 +199,15 @@ export const AdminReconciliationPanel: React.FC<AdminReconciliationPanelProps> =
                         {row.storedPaidAmount === null ? '—' : formatCurrency(row.storedPaidAmount)}
                       </td>
                       <td className="px-3 py-2 text-right font-mono tabular-nums align-top">
-                        {formatCurrency(row.calculatedPaidAmount)}
+                        {formatCurrency(
+                          row.paidComparisonBasis === 'netCollected'
+                            ? row.calculatedNetCollected
+                            : row.calculatedPaidAmount
+                        )}
+                        {row.paidComparisonBasis === 'netCollected' &&
+                          Math.abs(row.calculatedNetCollected - row.calculatedPaidAmount) >= 0.005 && (
+                            <span className="ml-1 text-[10px] text-neutral-500">(net)</span>
+                          )}
                       </td>
                       <td
                         className={`px-3 py-2 text-right font-mono tabular-nums font-semibold align-top ${

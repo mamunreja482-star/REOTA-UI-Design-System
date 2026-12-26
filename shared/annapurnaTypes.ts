@@ -939,7 +939,10 @@ export interface AnnapurnaBundleComputation {
   totalTasks: number;
   slotUnitMinutes: number;
   configuredFeeSum: number;
+  perPersonBundleFee: number;
+  totalBundleFee: number;
   hasItemFees: boolean;
+  hasConfiguredZeroFees: boolean;
 }
 
 export function createDefaultAnnapurnaBundledServices(): BundledServiceItem[] {
@@ -1135,9 +1138,14 @@ export function computeAnnapurnaBundleTotals(params: {
   });
 
   const hasItemFees = appliedServices.some((item) => typeof item.fee === 'number' && item.fee > 0);
-  const configuredFeeSum = Math.round(
-    appliedServices.reduce((sum, item) => sum + (typeof item.fee === 'number' ? item.fee : 0), 0) * 100
-  ) / 100;
+  const hasConfiguredZeroFees = appliedServices.some((item) => item.fee === undefined || item.fee === 0);
+  const configuredFeePaise = appliedServices.reduce(
+    (sum, item) => sum + (typeof item.fee === 'number' ? Math.round(item.fee * 100) : 0),
+    0
+  );
+  const configuredFeeSum = configuredFeePaise / 100;
+  const perPersonBundleFee = configuredFeeSum;
+  const totalBundleFee = (configuredFeePaise * familyMemberCount) / 100;
   const minutesPerPerson = appliedServices.reduce((sum, item) => sum + item.minutes, 0);
   const totalMinutes = minutesPerPerson * familyMemberCount;
   const totalTasks = appliedServices.length * familyMemberCount;
@@ -1157,7 +1165,119 @@ export function computeAnnapurnaBundleTotals(params: {
     totalTasks,
     slotUnitMinutes,
     configuredFeeSum,
+    perPersonBundleFee,
+    totalBundleFee,
     hasItemFees,
+    hasConfiguredZeroFees,
+  };
+}
+
+export interface BookingFeeItemInput {
+  serviceId?: string | null;
+  serviceCode?: string | null;
+  name?: string | null;
+  unitServiceFee: number;
+  isAnnapurna?: boolean;
+}
+
+export interface BookingFeeItemBreakdown {
+  unitServiceFee: number;
+  memberMultiplier: number;
+  serviceFee: number;
+  bundleFeePerPerson: number;
+  bundleFee: number;
+  totalFee: number;
+  isZeroServiceFee: boolean;
+  isZeroBundleFee: boolean;
+  isZeroTotal: boolean;
+}
+
+export interface BookingFeeBreakdownResult {
+  serviceFee: number;
+  bundleFee: number;
+  totalFee: number;
+  grandTotal: number;
+  isZeroServiceFee: boolean;
+  isZeroBundleFee: boolean;
+  isZeroTotal: boolean;
+  items: BookingFeeItemBreakdown[];
+}
+
+function toPaiseFee(value: unknown): number {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.round((n + Number.EPSILON) * 100);
+}
+
+/**
+ * Single source of truth for booking service fee, bundle fee, and grand total.
+ * Zero-fee services are preserved explicitly without hiding or breaking calculation.
+ */
+export function computeBookingFeeBreakdown(params: {
+  items: BookingFeeItemInput[];
+  annapurnaBundle?: Pick<AnnapurnaBundleComputation, 'perPersonBundleFee' | 'totalBundleFee' | 'familyMemberCount'> | null;
+  multiplyAllServicesByMembers?: number;
+}): BookingFeeBreakdownResult {
+  const bundleMemberCount = clampFamilyMemberCount(
+    params.annapurnaBundle?.familyMemberCount ?? 1
+  );
+  const globalMultiplier = clampFamilyMemberCount(
+    params.multiplyAllServicesByMembers ?? 1
+  );
+  let totalServicePaise = 0;
+  let totalBundlePaise = 0;
+  let bundleApplied = false;
+
+  const items: BookingFeeItemBreakdown[] = params.items.map((item) => {
+    const isAnn =
+      typeof item.isAnnapurna === 'boolean'
+        ? item.isAnnapurna
+        : isAnnapurnaServiceCandidate({
+            serviceId: item.serviceId,
+            serviceCode: item.serviceCode,
+            name: item.name,
+          });
+    const unitPaise = toPaiseFee(item.unitServiceFee);
+    const memberMultiplier = isAnn
+      ? Math.max(bundleMemberCount, globalMultiplier)
+      : globalMultiplier;
+    const servicePaise = unitPaise * memberMultiplier;
+
+    let itemBundlePerPersonPaise = 0;
+    let itemBundlePaise = 0;
+    if (isAnn && !bundleApplied && params.annapurnaBundle) {
+      bundleApplied = true;
+      itemBundlePerPersonPaise = toPaiseFee(params.annapurnaBundle.perPersonBundleFee);
+      itemBundlePaise = toPaiseFee(params.annapurnaBundle.totalBundleFee);
+    }
+
+    const itemTotalPaise = servicePaise + itemBundlePaise;
+    totalServicePaise += servicePaise;
+    totalBundlePaise += itemBundlePaise;
+
+    return {
+      unitServiceFee: unitPaise / 100,
+      memberMultiplier,
+      serviceFee: servicePaise / 100,
+      bundleFeePerPerson: itemBundlePerPersonPaise / 100,
+      bundleFee: itemBundlePaise / 100,
+      totalFee: itemTotalPaise / 100,
+      isZeroServiceFee: servicePaise === 0,
+      isZeroBundleFee: itemBundlePaise === 0,
+      isZeroTotal: itemTotalPaise === 0,
+    };
+  });
+
+  const grandTotalPaise = totalServicePaise + totalBundlePaise;
+  return {
+    serviceFee: totalServicePaise / 100,
+    bundleFee: totalBundlePaise / 100,
+    totalFee: grandTotalPaise / 100,
+    grandTotal: grandTotalPaise / 100,
+    isZeroServiceFee: totalServicePaise === 0,
+    isZeroBundleFee: totalBundlePaise === 0,
+    isZeroTotal: grandTotalPaise === 0,
+    items,
   };
 }
 

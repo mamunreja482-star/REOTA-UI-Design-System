@@ -287,6 +287,16 @@ export function mapFirestoreApplicationDoc(
     documents: Array.isArray(data.documents)
       ? (data.documents as ErpApplicationItem['documents'])
       : [],
+    dueAmount:
+      typeof data.dueAmount === 'number' && Number.isFinite(data.dueAmount)
+        ? data.dueAmount
+        : undefined,
+    isOverpaid:
+      typeof data.isOverpaid === 'boolean'
+        ? data.isOverpaid
+        : typeof data.dueAmount === 'number' && Number.isFinite(data.dueAmount)
+          ? data.dueAmount < 0
+          : undefined,
     financialSummary: (data.financialSummary as ErpApplicationItem['financialSummary']) || {
       serviceCharge: 0,
       serviceCost: 0,
@@ -295,6 +305,16 @@ export function mapFirestoreApplicationDoc(
       totalRefunded: 0,
       netCollected: 0,
       balanceDue: 0,
+      dueAmount:
+        typeof data.dueAmount === 'number' && Number.isFinite(data.dueAmount)
+          ? data.dueAmount
+          : 0,
+      isOverpaid:
+        typeof data.isOverpaid === 'boolean'
+          ? data.isOverpaid
+          : typeof data.dueAmount === 'number' && Number.isFinite(data.dueAmount)
+            ? data.dueAmount < 0
+            : false,
       paymentStatus: 'Unpaid',
     },
     payments: Array.isArray(data.payments) ? (data.payments as ErpPaymentItem[]) : [],

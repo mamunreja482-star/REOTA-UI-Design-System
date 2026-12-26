@@ -24,6 +24,10 @@ export type PaymentReconciliationIssue =
 export interface ReconciliationApplicationInput extends LedgerApplicationLike {
   archivedAt?: string | null;
   deletedAt?: string | null;
+  paidAmount?: number | null;
+  dueAmount?: number | null;
+  netPayable?: number | null;
+  paymentStatus?: string | null;
   customerSnapshot?: {
     fullName?: string;
     mobile?: string;
@@ -72,6 +76,8 @@ export interface PaymentReconciliationMismatchRow {
   dueDiff: number;
   storedPaymentStatus: string | null;
   calculatedPaymentStatus: string;
+  storedSource?: 'top-level' | 'financialSummary' | 'missing';
+  paidComparisonBasis?: 'netCollected' | 'totalPaid';
   issues: PaymentReconciliationIssue[];
 }
 
@@ -124,8 +130,8 @@ function fromPaise(p: number): number {
 
 /**
  * Pure, read-only (dry-run) reconciliation audit comparing stored application
- * financialSummary values against authoritative receipts/refunds/corrections.
- * Mutates nothing.
+ * paidAmount/dueAmount (or financialSummary) values against authoritative
+ * receipts/refunds/corrections. Mutates nothing.
  */
 export function buildPaymentReconciliationReport(params: {
   applications: ReconciliationApplicationInput[];
@@ -248,34 +254,71 @@ export function buildPaymentReconciliationReport(params: {
     });
 
     const fs = app.financialSummary ?? null;
-    const storedPaidAmount =
-      typeof fs?.totalPaid === 'number' && Number.isFinite(fs.totalPaid)
-        ? roundCurrency2(fs.totalPaid)
+    const hasTopLevelPaid =
+      typeof app.paidAmount === 'number' && Number.isFinite(app.paidAmount);
+    const hasTopLevelDue =
+      typeof app.dueAmount === 'number' && Number.isFinite(app.dueAmount);
+    const hasTopLevelNetPayable =
+      typeof app.netPayable === 'number' && Number.isFinite(app.netPayable);
+    const hasTopLevelStatus =
+      typeof app.paymentStatus === 'string' && app.paymentStatus.trim().length > 0;
+
+    const hasSummaryNetCollected =
+      typeof fs?.netCollected === 'number' && Number.isFinite(fs.netCollected);
+    const hasSummaryPaid =
+      typeof fs?.totalPaid === 'number' && Number.isFinite(fs.totalPaid);
+    const hasSummaryDue =
+      typeof fs?.balanceDue === 'number' && Number.isFinite(fs.balanceDue);
+
+    const paidComparisonBasis: 'netCollected' | 'totalPaid' =
+      hasTopLevelPaid || hasSummaryNetCollected ? 'netCollected' : 'totalPaid';
+    const storedSource: 'top-level' | 'financialSummary' | 'missing' =
+      hasTopLevelPaid || hasTopLevelDue
+        ? 'top-level'
+        : hasSummaryNetCollected || hasSummaryPaid || hasSummaryDue
+          ? 'financialSummary'
+          : 'missing';
+
+    // Top-level Firestore paidAmount stores netCollected (confirmed receipts minus approved refunds/voids).
+    const storedPaidAmount = hasTopLevelPaid
+      ? roundCurrency2(app.paidAmount!)
+      : hasSummaryNetCollected
+        ? roundCurrency2(fs!.netCollected!)
+        : hasSummaryPaid
+          ? roundCurrency2(fs!.totalPaid!)
+          : null;
+    const storedNetCollected = hasSummaryNetCollected
+      ? roundCurrency2(fs!.netCollected!)
+      : hasTopLevelPaid
+        ? roundCurrency2(app.paidAmount!)
         : null;
-    const storedNetCollected =
-      typeof fs?.netCollected === 'number' && Number.isFinite(fs.netCollected)
-        ? roundCurrency2(fs.netCollected)
+    const storedDueAmount = hasTopLevelDue
+      ? roundCurrency2(app.dueAmount!)
+      : hasSummaryDue
+        ? roundCurrency2(fs!.balanceDue!)
         : null;
-    const storedDueAmount =
-      typeof fs?.balanceDue === 'number' && Number.isFinite(fs.balanceDue)
-        ? roundCurrency2(fs.balanceDue)
-        : null;
-    const storedNetPayable =
-      typeof fs?.netPayable === 'number' && Number.isFinite(fs.netPayable)
+    const storedNetPayable = hasTopLevelNetPayable
+      ? roundCurrency2(app.netPayable!)
+      : typeof fs?.netPayable === 'number' && Number.isFinite(fs.netPayable)
         ? roundCurrency2(fs.netPayable)
         : null;
-    const storedPaymentStatus =
-      typeof fs?.paymentStatus === 'string' && fs.paymentStatus.trim()
+    const storedPaymentStatus = hasTopLevelStatus
+      ? app.paymentStatus!.trim()
+      : typeof fs?.paymentStatus === 'string' && fs.paymentStatus.trim()
         ? fs.paymentStatus.trim()
         : null;
 
     const calculatedPaidAmount = roundCurrency2(state.totalPaid);
     const calculatedNetCollected = roundCurrency2(state.netCollected);
-    const calculatedDueAmount = roundCurrency2(state.balanceDue);
+    const calculatedDueAmount = roundCurrency2(
+      hasTopLevelDue && state.isOverpaid ? state.dueAmount : state.balanceDue
+    );
     const calculatedNetPayable = roundCurrency2(state.netPayable);
+    const comparedCalculatedPaid =
+      paidComparisonBasis === 'netCollected' ? calculatedNetCollected : calculatedPaidAmount;
 
     const storedPaidPaise = toPaise(storedPaidAmount ?? 0);
-    const calcPaidPaise = toPaise(calculatedPaidAmount);
+    const calcPaidPaise = toPaise(comparedCalculatedPaid);
     const storedDuePaise = toPaise(storedDueAmount ?? 0);
     const calcDuePaise = toPaise(calculatedDueAmount);
     const paidDiffPaise = calcPaidPaise - storedPaidPaise;
@@ -337,6 +380,8 @@ export function buildPaymentReconciliationReport(params: {
       dueDiff: fromPaise(dueDiffPaise),
       storedPaymentStatus,
       calculatedPaymentStatus: state.paymentStatus,
+      storedSource,
+      paidComparisonBasis,
       issues,
     });
   }

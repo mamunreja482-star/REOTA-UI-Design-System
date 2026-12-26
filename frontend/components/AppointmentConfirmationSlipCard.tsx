@@ -531,7 +531,7 @@ export const AppointmentConfirmationSlipCard: React.FC<AppointmentConfirmationSl
                 </div>
                 <div className="divide-y divide-slate-200/70 border border-slate-200 rounded bg-white">
                   {snapServices.map((bs) => {
-                    const hasFee = typeof bs.fee === 'number' && Number.isFinite(bs.fee) && bs.fee > 0;
+                    const bsFee = typeof bs.fee === 'number' && Number.isFinite(bs.fee) ? bs.fee : 0;
                     return (
                       <div
                         key={bs.key}
@@ -544,7 +544,7 @@ export const AppointmentConfirmationSlipCard: React.FC<AppointmentConfirmationSl
                           </span>
                         </span>
                         <span className="font-mono font-semibold text-neutral-900 tabular-nums shrink-0">
-                          {hasFee ? formatINR(bs.fee!) : 'Included'}
+                          {bsFee > 0 ? formatINR(bsFee) : '₹0.00 / Free'}
                         </span>
                       </div>
                     );
@@ -556,9 +556,33 @@ export const AppointmentConfirmationSlipCard: React.FC<AppointmentConfirmationSl
 
           {/* Synced Totals Summary */}
           <div className="mt-2 pt-2 border-t border-slate-300 space-y-1 text-xs font-mono">
+            {(hasAnnapurnaBundle ||
+              typeof (slip?.serviceFee ?? record?.serviceFee) === 'number' ||
+              typeof (slip?.bundleFee ?? record?.bundleFee) === 'number') && (
+              <>
+                <div className="flex items-center justify-between text-neutral-700">
+                  <span className="font-sans">Service Fee</span>
+                  <span className="tabular-nums">
+                    {Number(slip?.serviceFee ?? record?.serviceFee ?? totalFee) > 0
+                      ? formatINR(Number(slip?.serviceFee ?? record?.serviceFee ?? totalFee))
+                      : '₹0.00 / Free'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-[#0A2E8A]">
+                  <span className="font-sans">Bundle Fee</span>
+                  <span className="tabular-nums">
+                    {Number(slip?.bundleFee ?? record?.bundleFee ?? 0) > 0
+                      ? formatINR(Number(slip?.bundleFee ?? record?.bundleFee ?? 0))
+                      : '₹0.00 / Free'}
+                  </span>
+                </div>
+              </>
+            )}
             <div className="flex items-center justify-between font-bold text-neutral-950">
               <span className="font-sans">Total Amount</span>
-              <span className="tabular-nums">{formatINR(totalFee)}</span>
+              <span className="tabular-nums">
+                {totalFee > 0 ? formatINR(totalFee) : '₹0.00 / Free'}
+              </span>
             </div>
             {resolvedPaidAmount !== undefined && (
               <div className="flex items-center justify-between text-emerald-800">

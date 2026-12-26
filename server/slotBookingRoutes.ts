@@ -1,6 +1,8 @@
 import { Express, Request, RequestHandler, Response } from 'express';
 import {
   ANNAPURNA_SERVICE_CONFIG_ID,
+  computeAnnapurnaBundleTotals,
+  computeBookingFeeBreakdown,
   isAnnapurnaServiceCandidate,
   normalizeAnnapurnaServiceConfig,
 } from '../shared/annapurnaTypes.js';
@@ -572,16 +574,44 @@ export function registerSlotBookingRoutes(
           const tokenAlloc = erpStore.allocateNextDailyToken(appointmentDate);
           const trackingToken = generateToken(18);
           const financialYear = phase03Store.docSequence.getCurrentFinancialYear();
-          const totalFee = primaryServiceIds.reduce((sum, sid) => {
-            const s = erpStore.services.find((x) => x.serviceId === sid);
-            return sum + Number(s?.totalCustomerCharge ?? s?.customerCharge ?? 0);
-          }, 0) * plan.familyMemberCount;
-
           const hasAnnapurna = primaryServiceIds.some((sid) => {
             const s = erpStore.services.find((x) => x.serviceId === sid);
             return isAnnapurnaServiceCandidate(s || { serviceId: sid });
           });
           const annapurnaCfg = liveConfigs[ANNAPURNA_SERVICE_CONFIG_ID];
+          const familyAnnapurnaBundle =
+            hasAnnapurna && annapurnaCfg
+              ? computeAnnapurnaBundleTotals({
+                  config: normalizeAnnapurnaServiceConfig({
+                    id: ANNAPURNA_SERVICE_CONFIG_ID,
+                    name: annapurnaCfg.name,
+                    version: annapurnaCfg.version,
+                    updatedAt: annapurnaCfg.updatedAt,
+                    updatedBy: annapurnaCfg.updatedBy,
+                    bundledServices: annapurnaCfg.bundledServices || [],
+                  }),
+                  familyMemberCount: plan.familyMemberCount,
+                  selectedOptionalKeys: selectedOptionalBundleKeys,
+                  baseSlotMinutes: Number(erpStore.appointmentSettings.slotDurationMinutes || 15),
+                })
+              : null;
+          const familyFeeBreakdown = computeBookingFeeBreakdown({
+            items: primaryServiceIds.map((sid) => {
+              const s = erpStore.services.find((x) => x.serviceId === sid);
+              return {
+                serviceId: sid,
+                serviceCode: s?.serviceCode,
+                name: s?.name || liveConfigs[sid]?.name || sid,
+                unitServiceFee: Number(s?.totalCustomerCharge ?? s?.customerCharge ?? 0),
+                isAnnapurna: isAnnapurnaServiceCandidate(s || { serviceId: sid }),
+              };
+            }),
+            annapurnaBundle: familyAnnapurnaBundle,
+            multiplyAllServicesByMembers: plan.familyMemberCount,
+          });
+          const serviceFee = familyFeeBreakdown.serviceFee;
+          const bundleFee = familyFeeBreakdown.bundleFee;
+          const totalFee = familyFeeBreakdown.totalFee;
 
           const apptRecord: AppointmentRecord = {
             id: erpStore.nextNumericId('appointment'),
@@ -605,6 +635,8 @@ export function registerSlotBookingRoutes(
             serviceName: primarySvc.name,
             categoryName: primarySvc.categoryName,
             estimatedCharge: totalFee,
+            serviceFee,
+            bundleFee,
             totalFee,
             totalServices: primaryServiceIds.length,
             appointmentDate,
@@ -625,19 +657,9 @@ export function registerSlotBookingRoutes(
               hasAnnapurna && annapurnaCfg
                 ? annapurnaCfg.version
                 : Object.values(plan.serviceConfigVersions)[0] ?? 1,
-            ...(hasAnnapurna && updatedMembers[0]?.services.find((s) => s.isBundled)
+            ...(hasAnnapurna && familyAnnapurnaBundle
               ? {
-                  appliedServices: (
-                    annapurnaCfg?.bundledServices || []
-                  )
-                    .filter((b) => b.active !== false)
-                    .map((b) => ({
-                      key: b.key,
-                      label: b.label,
-                      minutes: b.minutes,
-                      locked: b.locked,
-                      order: b.order,
-                    })),
+                  appliedServices: familyAnnapurnaBundle.appliedServices,
                 }
               : {}),
             customerName,

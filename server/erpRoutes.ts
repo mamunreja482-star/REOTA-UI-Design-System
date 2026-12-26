@@ -41,6 +41,7 @@ import { normalizeTimeTo24h } from '../shared/appointmentHelpers.js';
 import {
   formatWardLabel,
   normalizeBlockAreaType,
+  parseWardNumberValue,
   resolveBlockMunicipalityRecord,
   sanitizeBlockMunicipalityName,
 } from '../shared/blockMunicipalityMaster.js';
@@ -739,6 +740,11 @@ export function registerErpRoutes(
       promisedPaymentDate: application.promisedPaymentDate ?? null,
       nextFollowUpDate: application.nextFollowUpDate ?? null,
       isZeroPayableSettled: payState.isZeroPayableSettled,
+      netPayable: payState.netPayable,
+      paidAmount: payState.netCollected,
+      dueAmount: payState.dueAmount,
+      isOverpaid: payState.isOverpaid,
+      paymentStatus: payState.paymentStatus,
       checklistSummary: checklist,
       slaStatus: sla,
       documents: docs,
@@ -767,6 +773,8 @@ export function registerErpRoutes(
         totalRefunded: payState.totalRefunded,
         netCollected: payState.netCollected,
         balanceDue: payState.balanceDue,
+        dueAmount: payState.dueAmount,
+        isOverpaid: payState.isOverpaid,
         isZeroPayableSettled: payState.isZeroPayableSettled,
         paymentStatus: payState.paymentStatus,
         paymentStatusDisplay: payState.paymentStatusDisplay,
@@ -2341,8 +2349,17 @@ export function registerErpRoutes(
     let resolvedWardId: string | undefined;
     let resolvedWardNo: string | undefined;
     if (resolvedBlockId && (requestedWardId || requestedWardNo)) {
+      const requestedWardNum = parseWardNumberValue(requestedWardNo);
+      const requestedWardLower = requestedWardNo.toLowerCase();
       const matchedWard = p3.wardMaster.find(
-        (w) => w.municipalityId === resolvedBlockId && (w.wardId === requestedWardId || String(w.wardNo).trim() === requestedWardNo)
+        (w) =>
+          w.municipalityId === resolvedBlockId &&
+          ((requestedWardId && w.wardId === requestedWardId) ||
+            (requestedWardNo &&
+              (String(w.wardNo).trim() === requestedWardNo ||
+                formatWardLabel(w.wardNo, w.wardName).toLowerCase() === requestedWardLower ||
+                String(w.wardName ?? '').trim().toLowerCase() === requestedWardLower ||
+                (requestedWardNum !== null && parseWardNumberValue(w.wardNo) === requestedWardNum))))
       );
       if (matchedWard) {
         if (matchedWard.status !== 'Active') {
@@ -2924,11 +2941,24 @@ export function registerErpRoutes(
         nextWardId = undefined;
         nextWardNo = undefined;
       } else {
+        const reqWardNum = parseWardNumberValue(reqWardNo);
+        const reqWardLower = reqWardNo.toLowerCase();
         const matchedWard = p3.wardMaster.find(
-          (w) => w.municipalityId === targetMId && (w.wardId === reqWardId || String(w.wardNo).trim() === reqWardNo)
+          (w) =>
+            w.municipalityId === targetMId &&
+            ((reqWardId && w.wardId === reqWardId) ||
+              (reqWardNo &&
+                (String(w.wardNo).trim() === reqWardNo ||
+                  formatWardLabel(w.wardNo, w.wardName).toLowerCase() === reqWardLower ||
+                  String(w.wardName ?? '').trim().toLowerCase() === reqWardLower ||
+                  (reqWardNum !== null && parseWardNumberValue(w.wardNo) === reqWardNum))))
         );
         if (matchedWard) {
-          const isKeepingExisting = customer.wardId === matchedWard.wardId || String(customer.wardNo ?? '').trim() === String(matchedWard.wardNo).trim();
+          const existingWardNum = parseWardNumberValue(customer.wardNo);
+          const isKeepingExisting =
+            (customer.wardId && customer.wardId === matchedWard.wardId) ||
+            String(customer.wardNo ?? '').trim() === String(matchedWard.wardNo).trim() ||
+            (existingWardNum !== null && parseWardNumberValue(matchedWard.wardNo) === existingWardNum);
           if (matchedWard.status !== 'Active' && !isKeepingExisting) {
             errors.ward = [`Selected Ward ${matchedWard.wardNo} is inactive.`];
           } else {
@@ -7380,6 +7410,18 @@ export function registerErpRoutes(
             updatedAt: now,
           };
 
+          const initialPayState = computeApplicationPaymentState({
+            application: newApp,
+            payments: [],
+            refunds: [],
+            corrections: [],
+          });
+          newApp.netPayable = initialPayState.netPayable;
+          newApp.paidAmount = initialPayState.netCollected;
+          newApp.dueAmount = initialPayState.dueAmount;
+          newApp.isOverpaid = initialPayState.isOverpaid;
+          newApp.paymentStatus = initialPayState.paymentStatus;
+
           erp.applications.unshift(newApp);
           if (discountAuditRecord) {
             erp.paymentAuditLogs.unshift(discountAuditRecord);
@@ -11711,6 +11753,8 @@ export function registerErpRoutes(
                       netPayable: verifyAppState.netPayable,
                       paidAmount: verifyAppState.netCollected,
                       balanceDue: verifyAppState.balanceDue,
+                      dueAmount: verifyAppState.dueAmount,
+                      isOverpaid: verifyAppState.isOverpaid,
                       paymentStatus: verifyAppState.paymentStatus,
                       clearPromisesWhenPaid: true,
                       now: txNow,
@@ -13047,6 +13091,8 @@ export function registerErpRoutes(
                     netPayable: corrAppState.netPayable,
                     paidAmount: corrAppState.netCollected,
                     balanceDue: corrAppState.balanceDue,
+                    dueAmount: corrAppState.dueAmount,
+                    isOverpaid: corrAppState.isOverpaid,
                     paymentStatus: corrAppState.paymentStatus,
                     now: txNow,
                   }),
@@ -13353,6 +13399,8 @@ export function registerErpRoutes(
                     netPayable: reviewAppState.netPayable,
                     paidAmount: reviewAppState.netCollected,
                     balanceDue: reviewAppState.balanceDue,
+                    dueAmount: reviewAppState.dueAmount,
+                    isOverpaid: reviewAppState.isOverpaid,
                     paymentStatus: reviewAppState.paymentStatus,
                     now: txNow,
                   }),

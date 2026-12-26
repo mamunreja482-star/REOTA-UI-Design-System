@@ -316,6 +316,7 @@ export interface PvcOrder {
   operatorName: string;
   remarks: string;
   payments: CscPaymentEntry[];
+  _rev?: number;
   createdAt: string;
   updatedAt: string;
 }

@@ -34,8 +34,10 @@ import {
 } from '../../../shared/farmerFormHelpers';
 import {
   computeApplicationPaymentState,
+  computeSignedDue,
   formatPaymentStatusLabel,
 } from '../../../shared/paymentLedger';
+import { PaymentDueBadge } from '../../components/PaymentDueBadge';
 import { erpApi, readFileAsBase64 } from '../../services/erpApi';
 import { SecurityApiError } from '../../services/securityApi';
 import {
@@ -644,6 +646,8 @@ export const ApplicationProfileView: React.FC<ApplicationProfileViewProps> = ({
         totalVoided: 0,
         totalRefunded: 0,
         balanceDue: 0,
+        dueAmount: 0,
+        isOverpaid: false,
         pendingVerificationAmount: 0,
         paymentStatusDisplay: 'Due' as ReturnType<typeof formatPaymentStatusLabel>,
         isCancelledOrRejected: false,
@@ -759,6 +763,9 @@ export const ApplicationProfileView: React.FC<ApplicationProfileViewProps> = ({
       flatDiscountAmount: app.discountAmount ?? app.financialSummary?.discountAmount,
     });
     const netPayable = billing.netPayable;
+    const signedDue = ledgerState.isCancelledOrRejected
+      ? { fee: netPayable, paid: paidAmount, dueAmount: 0, isOverpaid: false }
+      : computeSignedDue(netPayable, paidAmount);
     const balanceDue = ledgerState.isCancelledOrRejected
       ? 0
       : round2(Math.max(0, netPayable - paidAmount));
@@ -782,6 +789,8 @@ export const ApplicationProfileView: React.FC<ApplicationProfileViewProps> = ({
       totalVoided: ledgerState.totalVoided,
       totalRefunded: ledgerState.totalRefunded,
       balanceDue,
+      dueAmount: signedDue.dueAmount,
+      isOverpaid: signedDue.isOverpaid,
       pendingVerificationAmount,
       isZeroPayableSettled,
       paymentStatusDisplay,
@@ -985,11 +994,15 @@ export const ApplicationProfileView: React.FC<ApplicationProfileViewProps> = ({
                 {app.checklistSummary.verifiedDocuments} verified / {app.checklistSummary.uploadedDocuments} uploaded
               </span>
             </div>
-            <div>
+            <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-neutral-500">Payment: </span>
               <span className="font-mono font-semibold">
                 {acknowledgementFinancials.paymentStatusDisplay} ({formatCurrency(acknowledgementFinancials.paidAmount)} / {formatCurrency(acknowledgementFinancials.totalFee)})
               </span>
+              <PaymentDueBadge
+                dueAmount={acknowledgementFinancials.dueAmount}
+                testId={`profile-due-badge-${app.applicationNo}`}
+              />
             </div>
             {app.promisedPaymentDate && acknowledgementFinancials.balanceDue > 0 && (
               <div>

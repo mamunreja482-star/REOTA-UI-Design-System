@@ -27,7 +27,9 @@ export type BlockMunicipalityAuditAction =
   | 'DELETE'
   | 'WARD_ADD'
   | 'WARD_RANGE_ADD'
-  | 'WARD_EDIT';
+  | 'WARD_EDIT'
+  | 'WARD_ACTIVATE'
+  | 'WARD_DEACTIVATE';
 
 export interface WardRecord {
   wardId: string;

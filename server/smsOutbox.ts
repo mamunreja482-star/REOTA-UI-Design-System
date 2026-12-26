@@ -15,6 +15,7 @@ import {
 
 export const SMS_OUTBOX_COLLECTION = 'smsOutbox';
 export const DEFAULT_STUCK_SENDING_MS = 5 * 60 * 1000;
+export const DEFAULT_MAX_QUEUED_AGE_MS = 24 * 60 * 60 * 1000;
 
 export type TransactionalSmsOutboxStatus =
   | 'QUEUED'
@@ -69,6 +70,7 @@ export interface SmsOutboxRecord {
     | 'FAST2SMS_TIMEOUT_UNKNOWN'
     | 'STUCK_IN_SENDING'
     | 'TRANSPORT_EXCEPTION_UNKNOWN'
+    | 'EXPIRED_STALE_QUEUED'
     | null;
   providerRequestId?: string | null;
   providerDetail?: string | null;
@@ -79,6 +81,7 @@ export interface SmsOutboxRecord {
 export interface SmsOutboxDispatchSummary {
   executedAt: string;
   sweptToManualReview: number;
+  expiredStaleQueued: number;
   claimed: number;
   sent: number;
   failed: number;
@@ -231,9 +234,17 @@ function isStaleSending(doc: Partial<SmsOutboxRecord>, nowMs: number, stuckSendi
   return nowMs - startedMs >= stuckSendingMs;
 }
 
+function isStaleQueued(doc: Partial<SmsOutboxRecord>, nowMs: number, maxQueuedAgeMs: number): boolean {
+  if (doc.status !== 'QUEUED') return false;
+  const createdMs = Date.parse(String(doc.createdAt || doc.updatedAt || ''));
+  if (!Number.isFinite(createdMs)) return true;
+  return nowMs - createdMs >= maxQueuedAgeMs;
+}
+
 /**
  * Atomically sweeps stuck SENDING docs to NEEDS_MANUAL_REVIEW (never auto-resends),
- * claims QUEUED docs (QUEUED -> SENDING in a transaction), sends AFTER claim commits,
+ * expires stale QUEUED docs past maxQueuedAgeMs to NEEDS_MANUAL_REVIEW,
+ * claims fresh QUEUED docs (QUEUED -> SENDING in a transaction), sends AFTER claim commits,
  * and transitions each record to SENT, FAILED, or NEEDS_MANUAL_REVIEW.
  */
 export async function dispatchSmsOutboxBatch(options?: {
@@ -241,6 +252,7 @@ export async function dispatchSmsOutboxBatch(options?: {
   batchSize?: number;
   nowIso?: string;
   stuckSendingMs?: number;
+  maxQueuedAgeMs?: number;
   runtimeConfig?: Fast2SmsRuntimeConfig;
   sender?: TransactionalSmsSender;
 }): Promise<SmsOutboxDispatchSummary> {
@@ -248,6 +260,7 @@ export async function dispatchSmsOutboxBatch(options?: {
   const nowMs = Date.parse(nowIso) || Date.now();
   const batchSize = Math.max(1, Math.min(50, Math.trunc(options?.batchSize ?? 20)));
   const stuckSendingMs = Math.max(1_000, Math.trunc(options?.stuckSendingMs ?? DEFAULT_STUCK_SENDING_MS));
+  const maxQueuedAgeMs = Math.max(1_000, Math.trunc(options?.maxQueuedAgeMs ?? DEFAULT_MAX_QUEUED_AGE_MS));
 
   const sendFn: TransactionalSmsSender =
     options?.sender ??
@@ -263,6 +276,7 @@ export async function dispatchSmsOutboxBatch(options?: {
   const summary: SmsOutboxDispatchSummary = {
     executedAt: nowIso,
     sweptToManualReview: 0,
+    expiredStaleQueued: 0,
     claimed: 0,
     sent: 0,
     failed: 0,
@@ -293,6 +307,17 @@ export async function dispatchSmsOutboxBatch(options?: {
       .filter((d) => d.status === 'QUEUED')
       .slice(0, batchSize);
     for (const d of queuedDocs) {
+      if (isStaleQueued(d, nowMs, maxQueuedAgeMs)) {
+        d.status = 'NEEDS_MANUAL_REVIEW';
+        d.reviewReason = 'EXPIRED_STALE_QUEUED';
+        d.lastError =
+          'Queued SMS exceeded max age TTL before dispatch; manual review required (auto-send blocked).';
+        d.claimToken = null;
+        d.updatedAt = nowIso;
+        summary.expiredStaleQueued += 1;
+        summary.needsManualReview += 1;
+        continue;
+      }
       const claimToken = crypto.randomUUID();
       d.status = 'SENDING';
       d.attempts = (d.attempts || 0) + 1;
@@ -391,13 +416,31 @@ export async function dispatchSmsOutboxBatch(options?: {
     const claimToken = crypto.randomUUID();
     const claimTime = options?.nowIso || new Date().toISOString();
 
-    // Atomic claim: QUEUED -> SENDING inside a Firestore transaction (NO Fast2SMS call here!)
+    // Atomic claim: QUEUED -> SENDING (or NEEDS_MANUAL_REVIEW if stale) inside a Firestore transaction
+    let expiredInTx = false;
     const claimedDoc = await db.runTransaction(async (tx) => {
       const ref = db.collection(SMS_OUTBOX_COLLECTION).doc(docSnap.id);
       const fresh = await tx.get(ref);
       if (!fresh.exists) return null;
       const data = fresh.data() as SmsOutboxRecord;
       if (data.status !== 'QUEUED') return null;
+
+      if (isStaleQueued(data, nowMs, maxQueuedAgeMs)) {
+        expiredInTx = true;
+        tx.set(
+          ref,
+          stripUndefinedDeep({
+            status: 'NEEDS_MANUAL_REVIEW',
+            reviewReason: 'EXPIRED_STALE_QUEUED',
+            lastError:
+              'Queued SMS exceeded max age TTL before dispatch; manual review required (auto-send blocked).',
+            claimToken: null,
+            updatedAt: claimTime,
+          }),
+          { merge: true }
+        );
+        return null;
+      }
 
       const updated: SmsOutboxRecord = {
         ...data,
@@ -411,6 +454,11 @@ export async function dispatchSmsOutboxBatch(options?: {
       return updated;
     });
 
+    if (expiredInTx) {
+      summary.expiredStaleQueued += 1;
+      summary.needsManualReview += 1;
+      continue;
+    }
     if (!claimedDoc) {
       summary.skippedAlreadyClaimed += 1;
       continue;

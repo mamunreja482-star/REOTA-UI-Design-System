@@ -16,8 +16,17 @@ interface AnnapurnaBookingBundleCardProps {
   selectedOptionalKeys: string[];
   onToggleOptionalKey: (key: string) => void;
   bundlePrice?: number;
+  serviceFee?: number;
+  bundleFee?: number;
+  totalFee?: number;
   compact?: boolean;
 }
+
+const formatFeeWithFree = (value: number | undefined | null): string => {
+  const num = Number(value ?? 0);
+  if (!Number.isFinite(num) || num <= 0) return '₹0.00 / Free';
+  return formatINR(num);
+};
 
 export const AnnapurnaBookingBundleCard: React.FC<AnnapurnaBookingBundleCardProps> = ({
   config,
@@ -27,15 +36,26 @@ export const AnnapurnaBookingBundleCard: React.FC<AnnapurnaBookingBundleCardProp
   selectedOptionalKeys,
   onToggleOptionalKey,
   bundlePrice,
+  serviceFee,
+  bundleFee,
+  totalFee,
   compact = false,
 }) => {
   const selectedOptSet = new Set(selectedOptionalKeys.map((k) => k.toLowerCase()));
-  const displayBundlePrice =
-    bundlePrice !== undefined && Number.isFinite(bundlePrice)
-      ? bundlePrice
-      : totals.hasItemFees
-        ? totals.configuredFeeSum
-        : undefined;
+  const resolvedBundleFee =
+    bundleFee !== undefined && Number.isFinite(bundleFee)
+      ? Math.max(0, bundleFee)
+      : totals.totalBundleFee;
+  const resolvedServiceFee =
+    serviceFee !== undefined && Number.isFinite(serviceFee)
+      ? Math.max(0, serviceFee)
+      : bundlePrice !== undefined && Number.isFinite(bundlePrice)
+        ? Math.max(0, bundlePrice)
+        : 0;
+  const resolvedTotalFee =
+    totalFee !== undefined && Number.isFinite(totalFee)
+      ? Math.max(0, totalFee)
+      : Math.round((resolvedServiceFee + resolvedBundleFee) * 100) / 100;
 
   return (
     <div
@@ -53,11 +73,17 @@ export const AnnapurnaBookingBundleCard: React.FC<AnnapurnaBookingBundleCardProp
           </div>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
-          {displayBundlePrice !== undefined && (
-            <span className="inline-flex items-center gap-1 rounded-lg border border-[#0A2E8A]/20 bg-white px-2.5 py-1 text-xs font-mono font-bold text-[#0A2E8A] tabular-nums">
-              Bundle Fee: {formatINR(displayBundlePrice)}
-            </span>
-          )}
+          <span
+            data-testid="bundle-fee-pill"
+            className="inline-flex items-center gap-1 rounded-lg border border-[#0A2E8A]/20 bg-white px-2.5 py-1 text-xs font-mono font-bold text-[#0A2E8A] tabular-nums"
+          >
+            Bundle Fee: {formatFeeWithFree(resolvedBundleFee)}
+            {familyMemberCount > 1 && totals.perPersonBundleFee > 0 && (
+              <span className="font-normal text-[10px] text-slate-600">
+                ({formatINR(totals.perPersonBundleFee)} × {familyMemberCount})
+              </span>
+            )}
+          </span>
           <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-800 bg-white border border-slate-200 rounded-lg px-2.5 py-1">
             <Users className="w-3.5 h-3.5 text-[#2563EB]" />
             <span>Members</span>
@@ -83,7 +109,7 @@ export const AnnapurnaBookingBundleCard: React.FC<AnnapurnaBookingBundleCardProp
         {totals.activeServices.map((svc) => {
           const isLocked = Boolean(svc.locked);
           const isChecked = isLocked || selectedOptSet.has(svc.key.toLowerCase());
-          const hasFee = typeof svc.fee === 'number' && Number.isFinite(svc.fee) && svc.fee > 0;
+          const itemFee = typeof svc.fee === 'number' && Number.isFinite(svc.fee) ? svc.fee : 0;
           return (
             <label
               key={svc.key}
@@ -114,14 +140,14 @@ export const AnnapurnaBookingBundleCard: React.FC<AnnapurnaBookingBundleCardProp
                 )}
               </span>
               <span className="font-mono text-[11px] text-slate-600 shrink-0 tabular-nums">
-                {svc.minutes}m{hasFee ? ` · ${formatINR(svc.fee!)}` : ''}
+                {svc.minutes}m · {itemFee > 0 ? formatINR(itemFee) : '₹0.00 / Free'}
               </span>
             </label>
           );
         })}
       </div>
 
-      {/* Live recalculated totals */}
+      {/* Live recalculated totals: duration / slots / tasks */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 text-[11px]">
         <div className="rounded-lg bg-white border border-slate-200 px-2.5 py-1.5">
           <div className="text-slate-500">Per Person</div>
@@ -138,6 +164,28 @@ export const AnnapurnaBookingBundleCard: React.FC<AnnapurnaBookingBundleCardProp
         <div className="rounded-lg bg-white border border-slate-200 px-2.5 py-1.5">
           <div className="text-slate-500">Total Tasks</div>
           <div className="font-mono font-bold text-emerald-700">{totals.totalTasks}</div>
+        </div>
+      </div>
+
+      {/* Explicit fee breakdown: Service Fee / Bundle Fee / Total Fee Payable */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
+        <div className="rounded-lg bg-white border border-slate-200 px-2.5 py-1.5">
+          <div className="text-slate-500">Service Fee (₹)</div>
+          <div className="font-mono font-bold text-slate-900 tabular-nums">
+            {formatFeeWithFree(resolvedServiceFee)}
+          </div>
+        </div>
+        <div className="rounded-lg bg-white border border-slate-200 px-2.5 py-1.5">
+          <div className="text-slate-500">Bundle Fee (₹)</div>
+          <div className="font-mono font-bold text-[#0A2E8A] tabular-nums">
+            {formatFeeWithFree(resolvedBundleFee)}
+          </div>
+        </div>
+        <div className="rounded-lg bg-white border border-[#0A2E8A]/30 px-2.5 py-1.5">
+          <div className="text-slate-500">Total Fee / Payable (₹)</div>
+          <div className="font-mono font-bold text-emerald-800 tabular-nums">
+            {formatFeeWithFree(resolvedTotalFee)}
+          </div>
         </div>
       </div>
 

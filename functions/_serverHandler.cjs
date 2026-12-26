@@ -49325,6 +49325,7 @@ async function sendFast2SmsTemplateMessage(params) {
 var import_node_crypto5 = __toESM(require("node:crypto"), 1);
 var SMS_OUTBOX_COLLECTION = "smsOutbox";
 var DEFAULT_STUCK_SENDING_MS = 5 * 60 * 1e3;
+var DEFAULT_MAX_QUEUED_AGE_MS = 24 * 60 * 60 * 1e3;
 var inMemoryOutbox = /* @__PURE__ */ new Map();
 function buildStatusSmsOutboxId(applicationId, toStatus, revision) {
   const cleanAppId = sanitizeKey(String(applicationId || "").trim());
@@ -49421,11 +49422,18 @@ function isStaleSending(doc, nowMs, stuckSendingMs) {
   if (!Number.isFinite(startedMs)) return true;
   return nowMs - startedMs >= stuckSendingMs;
 }
+function isStaleQueued(doc, nowMs, maxQueuedAgeMs) {
+  if (doc.status !== "QUEUED") return false;
+  const createdMs = Date.parse(String(doc.createdAt || doc.updatedAt || ""));
+  if (!Number.isFinite(createdMs)) return true;
+  return nowMs - createdMs >= maxQueuedAgeMs;
+}
 async function dispatchSmsOutboxBatch(options) {
   const nowIso = options?.nowIso || (/* @__PURE__ */ new Date()).toISOString();
   const nowMs = Date.parse(nowIso) || Date.now();
   const batchSize = Math.max(1, Math.min(50, Math.trunc(options?.batchSize ?? 20)));
   const stuckSendingMs = Math.max(1e3, Math.trunc(options?.stuckSendingMs ?? DEFAULT_STUCK_SENDING_MS));
+  const maxQueuedAgeMs = Math.max(1e3, Math.trunc(options?.maxQueuedAgeMs ?? DEFAULT_MAX_QUEUED_AGE_MS));
   const sendFn = options?.sender ?? ((doc) => sendFast2SmsTemplateMessage({
     mobile: doc.mobile,
     purpose: doc.purpose,
@@ -49436,6 +49444,7 @@ async function dispatchSmsOutboxBatch(options) {
   const summary = {
     executedAt: nowIso,
     sweptToManualReview: 0,
+    expiredStaleQueued: 0,
     claimed: 0,
     sent: 0,
     failed: 0,
@@ -49458,6 +49467,16 @@ async function dispatchSmsOutboxBatch(options) {
     }
     const queuedDocs = Array.from(inMemoryOutbox.values()).filter((d) => d.status === "QUEUED").slice(0, batchSize);
     for (const d of queuedDocs) {
+      if (isStaleQueued(d, nowMs, maxQueuedAgeMs)) {
+        d.status = "NEEDS_MANUAL_REVIEW";
+        d.reviewReason = "EXPIRED_STALE_QUEUED";
+        d.lastError = "Queued SMS exceeded max age TTL before dispatch; manual review required (auto-send blocked).";
+        d.claimToken = null;
+        d.updatedAt = nowIso;
+        summary.expiredStaleQueued += 1;
+        summary.needsManualReview += 1;
+        continue;
+      }
       const claimToken = import_node_crypto5.default.randomUUID();
       d.status = "SENDING";
       d.attempts = (d.attempts || 0) + 1;
@@ -49535,12 +49554,28 @@ async function dispatchSmsOutboxBatch(options) {
   for (const docSnap of queuedSnap.docs) {
     const claimToken = import_node_crypto5.default.randomUUID();
     const claimTime = options?.nowIso || (/* @__PURE__ */ new Date()).toISOString();
+    let expiredInTx = false;
     const claimedDoc = await db.runTransaction(async (tx) => {
       const ref = db.collection(SMS_OUTBOX_COLLECTION).doc(docSnap.id);
       const fresh = await tx.get(ref);
       if (!fresh.exists) return null;
       const data = fresh.data();
       if (data.status !== "QUEUED") return null;
+      if (isStaleQueued(data, nowMs, maxQueuedAgeMs)) {
+        expiredInTx = true;
+        tx.set(
+          ref,
+          stripUndefinedDeep({
+            status: "NEEDS_MANUAL_REVIEW",
+            reviewReason: "EXPIRED_STALE_QUEUED",
+            lastError: "Queued SMS exceeded max age TTL before dispatch; manual review required (auto-send blocked).",
+            claimToken: null,
+            updatedAt: claimTime
+          }),
+          { merge: true }
+        );
+        return null;
+      }
       const updated = {
         ...data,
         status: "SENDING",
@@ -49552,6 +49587,11 @@ async function dispatchSmsOutboxBatch(options) {
       tx.set(ref, stripUndefinedDeep(updated), { merge: true });
       return updated;
     });
+    if (expiredInTx) {
+      summary.expiredStaleQueued += 1;
+      summary.needsManualReview += 1;
+      continue;
+    }
     if (!claimedDoc) {
       summary.skippedAlreadyClaimed += 1;
       continue;
@@ -53096,6 +53136,13 @@ function buildDomainOps(domain, stores) {
           nextSeq: p3.exportCounters().blockMunicipalityNextSeq
         }
       ],
+      [
+        "wardMaster",
+        {
+          items: p3.wardMaster,
+          seeded: p3.wardMasterSeeded
+        }
+      ],
       ["wbsedclSlabConfig", p3.wbsedclSlabConfig]
     ];
     for (const [docId, docData] of masterDocs) {
@@ -54789,6 +54836,7 @@ async function hydrateAllStoresFromFirestore(stores, opts) {
     return copy;
   });
   const bmMasterDoc = masterMap.get("blockMunicipalityMaster");
+  const wardMasterDoc = masterMap.get("wardMaster");
   stores.phase03Store.hydrateSnapshot({
     ...masterMap.get("companyProfile") ? { companyProfile: masterMap.get("companyProfile") } : {},
     ...masterMap.get("globalConfig") ? { globalConfig: masterMap.get("globalConfig") } : {},
@@ -54810,6 +54858,8 @@ async function hydrateAllStoresFromFirestore(stores, opts) {
     ...Array.isArray(bmMasterDoc?.items) ? { blockMunicipalityMaster: bmMasterDoc.items } : {},
     ...typeof bmMasterDoc?.seeded === "boolean" ? { blockMunicipalityMasterSeeded: bmMasterDoc.seeded } : {},
     ...typeof bmMasterDoc?.nextSeq === "number" ? { blockMunicipalityNextSeq: bmMasterDoc.nextSeq } : {},
+    ...Array.isArray(wardMasterDoc?.items) ? { wardMaster: wardMasterDoc.items } : {},
+    ...typeof wardMasterDoc?.seeded === "boolean" ? { wardMasterSeeded: wardMasterDoc.seeded } : {},
     ...masterMap.get("wbsedclSlabConfig") ? { wbsedclSlabConfig: masterMap.get("wbsedclSlabConfig") } : {},
     ...serviceRates.length > 0 ? { serviceRates: serviceRates.map((d) => d.data) } : {},
     ...branches.length > 0 ? { branches: branches.map((d) => d.data) } : {},
@@ -55788,7 +55838,7 @@ function resolveDomainsForApiPath(method, reqPath) {
   if (clean.startsWith("/api/qa/") || clean.startsWith("/api/v1/qa/")) {
     return ["qa", "phase08"];
   }
-  if (clean.startsWith("/api/master-settings/block-municipalities")) {
+  if (clean.startsWith("/api/master-settings/block-municipalities") || clean.startsWith("/api/master-settings/wards")) {
     return ["phase03", "erp", "csc", "annapurna", "phase08"];
   }
   if ([
@@ -55963,12 +56013,14 @@ function buildApplicationPaymentPatchFromLive(params) {
   const live = deriveLiveApplicationTotals(liveData, fallback);
   const deltaPaise = verificationStatus === "Confirmed" ? Math.max(0, toPaiseSafe(paymentAmount)) : 0;
   const newPaidPaise = live.paidPaise + deltaPaise;
-  const newDuePaise = live.status === "Cancelled" || live.status === "Rejected" ? 0 : Math.max(0, live.netPayablePaise - newPaidPaise);
+  const signedDuePaise = live.status === "Cancelled" || live.status === "Rejected" ? 0 : live.netPayablePaise - newPaidPaise;
+  const newDuePaise = Math.max(0, signedDuePaise);
   const paymentStatus = live.netPayablePaise === 0 ? "Fully Paid" : newDuePaise === 0 ? "Fully Paid" : newPaidPaise > 0 ? "Partially Paid" : "Unpaid";
   const patch = {
     netPayable: fromPaiseSafe(live.netPayablePaise),
     paidAmount: fromPaiseSafe(newPaidPaise),
-    dueAmount: fromPaiseSafe(newDuePaise),
+    dueAmount: signedDuePaise === 0 ? 0 : fromPaiseSafe(signedDuePaise),
+    isOverpaid: signedDuePaise < 0,
     paymentStatus,
     updatedAt: now
   };
@@ -55979,15 +56031,20 @@ function buildApplicationPaymentPatchFromLive(params) {
   return patch;
 }
 function buildApplicationPaymentReconcilePatch(params) {
-  const dueVal = Math.max(0, fromPaiseSafe(toPaiseSafe(params.balanceDue)));
+  const netPayablePaise = Math.max(0, toPaiseSafe(params.netPayable));
+  const paidPaise = Math.max(0, toPaiseSafe(params.paidAmount));
+  const signedDuePaise = typeof params.dueAmount === "number" && Number.isFinite(params.dueAmount) ? toPaiseSafe(params.dueAmount) : netPayablePaise - paidPaise;
+  const dueVal = signedDuePaise === 0 ? 0 : fromPaiseSafe(signedDuePaise);
+  const isOverpaid = typeof params.isOverpaid === "boolean" ? params.isOverpaid : signedDuePaise < 0;
   const patch = {
-    netPayable: Math.max(0, fromPaiseSafe(toPaiseSafe(params.netPayable))),
-    paidAmount: Math.max(0, fromPaiseSafe(toPaiseSafe(params.paidAmount))),
+    netPayable: fromPaiseSafe(netPayablePaise),
+    paidAmount: fromPaiseSafe(paidPaise),
     dueAmount: dueVal,
+    isOverpaid,
     paymentStatus: params.paymentStatus,
     updatedAt: params.now
   };
-  if (params.clearPromisesWhenPaid && dueVal === 0) {
+  if (params.clearPromisesWhenPaid && dueVal <= 0) {
     patch.promisedPaymentDate = null;
     patch.nextFollowUpDate = null;
   }
@@ -62203,31 +62260,6 @@ var Phase03Store = class {
     return this.wbsedclSlabConfig;
   }
   ensureDomkalWardsSeeded() {
-    const domkalM = this.blockMunicipalityMaster.find(
-      (m) => m.id === "BM-0005" || m.name.toLowerCase().includes("domkal municipality")
-    );
-    const domkalId = domkalM?.id || "BM-0005";
-    const existing = this.wardMaster.filter((w) => w.municipalityId === domkalId);
-    if (this.wardMasterSeeded && existing.length > 0) return;
-    const now = "2026-04-01T00:00:00.000Z";
-    for (let i = 1; i <= 21; i++) {
-      const hasWard = this.wardMaster.some(
-        (w) => w.municipalityId === domkalId && parseWardNumberValue(w.wardNo) === i
-      );
-      if (!hasWard) {
-        this.wardMaster.push({
-          wardId: `WARD-${domkalId}-${String(i).padStart(2, "0")}`,
-          municipalityId: domkalId,
-          wardNo: i,
-          wardName: `Ward ${i}`,
-          status: "Active",
-          createdAt: now,
-          updatedAt: now,
-          updatedBy: "SYSTEM"
-        });
-      }
-    }
-    this.wardMasterSeeded = true;
   }
   addHistory(entry) {
     const rec = {
@@ -65929,82 +65961,148 @@ function registerPhase03Routes(app, securityStore, p3, requireAuth, persistSecur
       );
     }
   );
+  const WARD_NAME_MAX_LENGTH = 80;
+  const sortWards = (items) => items.slice().sort((a, b) => {
+    if (a.municipalityId !== b.municipalityId) {
+      return a.municipalityId.localeCompare(b.municipalityId);
+    }
+    const na = parseWardNumberValue(a.wardNo) ?? Number.MAX_SAFE_INTEGER;
+    const nb = parseWardNumberValue(b.wardNo) ?? Number.MAX_SAFE_INTEGER;
+    if (na !== nb) return na - nb;
+    return String(a.wardName ?? "").localeCompare(String(b.wardName ?? ""));
+  });
+  const handleCreateWard = (req, res, municipalityIdRaw) => {
+    const actor = req.authUser;
+    const municipalityId = String(municipalityIdRaw ?? "").trim();
+    if (!municipalityId) {
+      return apiFail(res, "Municipality selection is required.", 422, {
+        municipalityId: ["Municipality selection is required."]
+      });
+    }
+    const mRecord = p3.blockMunicipalityMaster.find((m) => m.id === municipalityId);
+    if (!mRecord) {
+      return apiFail(res, "Block / Municipality record not found.", 404, {
+        municipalityId: ["Block / Municipality record not found."]
+      });
+    }
+    const wardNoInput = req.body?.wardNo;
+    const wardNameInput = sanitizeText(req.body?.wardName ?? "").trim();
+    const statusRaw = req.body?.status;
+    if (statusRaw !== void 0 && statusRaw !== "Active" && statusRaw !== "Inactive") {
+      return apiFail(res, "Status must be Active or Inactive.", 422, {
+        status: ["Status must be Active or Inactive."]
+      });
+    }
+    const status = statusRaw === "Inactive" ? "Inactive" : "Active";
+    const numVal = parseWardNumberValue(wardNoInput);
+    if (!numVal || numVal <= 0) {
+      return apiFail(res, "Valid ward number is required.", 422, {
+        wardNo: ["Enter a valid positive ward number (e.g. 1, 2, 15)."]
+      });
+    }
+    if (wardNameInput.length > WARD_NAME_MAX_LENGTH) {
+      return apiFail(res, `Ward name must be ${WARD_NAME_MAX_LENGTH} characters or fewer.`, 422, {
+        wardName: [`Ward name must be ${WARD_NAME_MAX_LENGTH} characters or fewer.`]
+      });
+    }
+    const existing = p3.wardMaster.find(
+      (w) => w.municipalityId === municipalityId && parseWardNumberValue(w.wardNo) === numVal
+    );
+    if (existing) {
+      return apiFail(res, `Ward ${numVal} already exists in ${mRecord.name}.`, 422, {
+        wardNo: [`Ward ${numVal} already exists in ${mRecord.name}.`]
+      });
+    }
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const suffix = `${Date.now().toString().slice(-4)}-${Math.floor(Math.random() * 900 + 100)}`;
+    const wardId = `WARD-${municipalityId}-${String(numVal).padStart(2, "0")}-${suffix}`;
+    const newWard = {
+      wardId,
+      municipalityId,
+      wardNo: numVal,
+      wardName: wardNameInput || `Ward ${numVal}`,
+      status,
+      createdAt: now,
+      updatedAt: now,
+      updatedBy: actor.userId
+    };
+    p3.wardMaster.push(newWard);
+    p3.wardMasterSeeded = true;
+    p3.addBlockMunicipalityAudit({
+      action: "WARD_ADD",
+      recordId: wardId,
+      recordName: formatWardLabel(newWard.wardNo, newWard.wardName),
+      areaType: mRecord.areaType,
+      actorUserId: actor.userId,
+      actorId: actor.userId,
+      actorName: actor.fullName || actor.userId,
+      actorRole: actor.role,
+      oldValue: "None",
+      newValue: `${formatWardLabel(newWard.wardNo, newWard.wardName)} (${mRecord.name}, ${newWard.status})`,
+      details: `Added Ward ${numVal} (${newWard.wardName}) to ${municipalityId} (${mRecord.name}) [${newWard.status}]`
+    });
+    p3.addHistory({
+      settingModule: "Block / Municipality Master",
+      settingName: `Ward ${numVal} (${mRecord.name})`,
+      oldValue: "None",
+      newValue: `Created Ward ${numVal} (${wardId}, ${newWard.status})`,
+      changeReason: "Admin added new ward",
+      changedBy: actor.userId,
+      approvedBy: actor.userId
+    });
+    persistSecurityState?.();
+    extraDeps?.onPersistRuntime?.();
+    return apiOk(res, newWard, `Ward ${numVal} created successfully.`, 201);
+  };
   app.get("/api/master-settings/wards", requireAuth, (req, res) => {
-    p3.ensureDomkalWardsSeeded();
     const municipalityId = String(req.query.municipalityId ?? "").trim();
-    const list = municipalityId ? p3.wardMaster.filter((w) => w.municipalityId === municipalityId) : p3.wardMaster;
+    const statusParam = String(req.query.status ?? "").trim();
+    if (statusParam && statusParam !== "Active" && statusParam !== "Inactive") {
+      return apiFail(res, "Status filter must be Active or Inactive.", 422);
+    }
+    const list = sortWards(
+      p3.wardMaster.filter((w) => {
+        if (municipalityId && w.municipalityId !== municipalityId) return false;
+        if (statusParam && w.status !== statusParam) return false;
+        return true;
+      })
+    );
     return apiOk(res, list);
   });
+  app.get(
+    "/api/master-settings/wards/audit-logs",
+    requireAuth,
+    requireStrictAdminRole,
+    (_req, res) => {
+      const wardLogs = p3.blockMunicipalityAuditLogs.filter(
+        (entry) => String(entry.action).startsWith("WARD_")
+      );
+      return apiOk(res, wardLogs);
+    }
+  );
+  app.post(
+    "/api/master-settings/wards",
+    requireAuth,
+    requireStrictAdminRole,
+    (req, res) => handleCreateWard(req, res, req.body?.municipalityId)
+  );
   app.post(
     "/api/master-settings/block-municipalities/:municipalityId/wards/seed-domkal",
     requireAuth,
     requireStrictAdminRole,
-    (req, res) => {
-      p3.ensureDomkalWardsSeeded();
-      const domkalWards = p3.wardMaster.filter((w) => w.municipalityId === "BM-0005");
-      persistSecurityState?.();
-      extraDeps?.onPersistRuntime?.();
-      return apiOk(res, { count: domkalWards.length, wards: domkalWards }, "Domkal Municipality wards (1-21) verified and seeded successfully.");
+    (_req, res) => {
+      return apiFail(
+        res,
+        "Hardcoded ward seeding is disabled. Add or manage wards in Ward Master using Active/Inactive status.",
+        410
+      );
     }
   );
   app.post(
     "/api/master-settings/block-municipalities/:municipalityId/wards",
     requireAuth,
     requireStrictAdminRole,
-    (req, res) => {
-      const actor = req.authUser;
-      const municipalityId = req.params.municipalityId;
-      const mRecord = p3.blockMunicipalityMaster.find((m) => m.id === municipalityId);
-      if (!mRecord) {
-        return apiFail(res, "Block / Municipality record not found.", 404);
-      }
-      const wardNoInput = req.body?.wardNo;
-      const wardNameInput = sanitizeText(req.body?.wardName ?? "");
-      const numVal = parseWardNumberValue(wardNoInput);
-      if (!numVal || numVal <= 0) {
-        return apiFail(res, "Valid ward number is required.", 422);
-      }
-      const existing = p3.wardMaster.find(
-        (w) => w.municipalityId === municipalityId && parseWardNumberValue(w.wardNo) === numVal
-      );
-      if (existing) {
-        return apiFail(res, `Ward ${numVal} already exists in this Municipality.`, 422);
-      }
-      const now = (/* @__PURE__ */ new Date()).toISOString();
-      const wardId = `WARD-${municipalityId}-${String(numVal).padStart(2, "0")}-${Date.now().toString().slice(-4)}`;
-      const newWard = {
-        wardId,
-        municipalityId,
-        wardNo: numVal,
-        wardName: wardNameInput || `Ward ${numVal}`,
-        status: "Active",
-        createdAt: now,
-        updatedAt: now,
-        updatedBy: actor.userId
-      };
-      p3.wardMaster.push(newWard);
-      p3.wardMasterSeeded = true;
-      p3.blockMunicipalityAuditLogs.unshift({
-        id: `BM-AUDIT-${Date.now()}-${Math.floor(Math.random() * 1e3)}`,
-        action: "WARD_ADD",
-        recordId: wardId,
-        details: `Added Ward ${numVal} to Municipality ${municipalityId} (${mRecord.name})`,
-        actorId: actor.userId,
-        timestamp: now
-      });
-      p3.addHistory({
-        settingModule: "Block / Municipality Master",
-        settingName: `Ward ${numVal} (${mRecord.name})`,
-        oldValue: "None",
-        newValue: `Created Ward ${numVal} (${wardId})`,
-        changeReason: "Admin added new ward",
-        changedBy: actor.userId,
-        approvedBy: actor.userId
-      });
-      persistSecurityState?.();
-      extraDeps?.onPersistRuntime?.();
-      return apiOk(res, newWard, `Ward ${numVal} created successfully.`);
-    }
+    (req, res) => handleCreateWard(req, res, req.params.municipalityId)
   );
   app.post(
     "/api/master-settings/block-municipalities/:municipalityId/wards/range",
@@ -66012,16 +66110,21 @@ function registerPhase03Routes(app, securityStore, p3, requireAuth, persistSecur
     requireStrictAdminRole,
     (req, res) => {
       const actor = req.authUser;
-      const municipalityId = req.params.municipalityId;
+      const municipalityId = String(req.params.municipalityId ?? "").trim();
       const mRecord = p3.blockMunicipalityMaster.find((m) => m.id === municipalityId);
       if (!mRecord) {
         return apiFail(res, "Block / Municipality record not found.", 404);
       }
-      const fromVal = Number(req.body?.from);
-      const toVal = Number(req.body?.to);
+      const fromVal = Math.trunc(Number(req.body?.from));
+      const toVal = Math.trunc(Number(req.body?.to));
       if (!Number.isFinite(fromVal) || !Number.isFinite(toVal) || fromVal <= 0 || toVal < fromVal || toVal - fromVal > 200) {
         return apiFail(res, "Invalid ward range (max 200 wards per batch).", 422);
       }
+      const statusRaw = req.body?.status;
+      if (statusRaw !== void 0 && statusRaw !== "Active" && statusRaw !== "Inactive") {
+        return apiFail(res, "Status must be Active or Inactive.", 422);
+      }
+      const status = statusRaw === "Inactive" ? "Inactive" : "Active";
       const now = (/* @__PURE__ */ new Date()).toISOString();
       let addedCount = 0;
       const createdList = [];
@@ -66030,13 +66133,14 @@ function registerPhase03Routes(app, securityStore, p3, requireAuth, persistSecur
           (w) => w.municipalityId === municipalityId && parseWardNumberValue(w.wardNo) === i
         );
         if (!exists) {
-          const wardId = `WARD-${municipalityId}-${String(i).padStart(2, "0")}-${Date.now().toString().slice(-4)}`;
+          const suffix = `${Date.now().toString().slice(-4)}-${i}`;
+          const wardId = `WARD-${municipalityId}-${String(i).padStart(2, "0")}-${suffix}`;
           const rec = {
             wardId,
             municipalityId,
             wardNo: i,
             wardName: `Ward ${i}`,
-            status: "Active",
+            status,
             createdAt: now,
             updatedAt: now,
             updatedBy: actor.userId
@@ -66048,13 +66152,18 @@ function registerPhase03Routes(app, securityStore, p3, requireAuth, persistSecur
       }
       p3.wardMasterSeeded = true;
       if (addedCount > 0) {
-        p3.blockMunicipalityAuditLogs.unshift({
-          id: `BM-AUDIT-${Date.now()}-${Math.floor(Math.random() * 1e3)}`,
+        p3.addBlockMunicipalityAudit({
           action: "WARD_RANGE_ADD",
           recordId: municipalityId,
-          details: `Added ward range ${fromVal} to ${toVal} for ${municipalityId} (${mRecord.name}), added ${addedCount} wards.`,
+          recordName: mRecord.name,
+          areaType: mRecord.areaType,
+          actorUserId: actor.userId,
           actorId: actor.userId,
-          timestamp: now
+          actorName: actor.fullName || actor.userId,
+          actorRole: actor.role,
+          oldValue: "None",
+          newValue: `Added ${addedCount} wards (${fromVal}-${toVal}, ${status})`,
+          details: `Added ward range ${fromVal} to ${toVal} for ${municipalityId} (${mRecord.name}), added ${addedCount} wards.`
         });
       }
       persistSecurityState?.();
@@ -66068,43 +66177,133 @@ function registerPhase03Routes(app, securityStore, p3, requireAuth, persistSecur
     requireStrictAdminRole,
     (req, res) => {
       const actor = req.authUser;
-      const wardId = req.params.wardId;
+      const wardId = String(req.params.wardId ?? "").trim();
       const ward = p3.wardMaster.find((w) => w.wardId === wardId);
       if (!ward) {
         return apiFail(res, "Ward not found.", 404);
       }
-      const { wardName, status } = req.body || {};
+      const { municipalityId, wardNo, wardName, status } = req.body || {};
+      const nextMunicipalityId = municipalityId !== void 0 ? String(municipalityId ?? "").trim() : ward.municipalityId;
+      const mRecord = p3.blockMunicipalityMaster.find((m) => m.id === nextMunicipalityId);
+      if (!mRecord) {
+        return apiFail(res, "Block / Municipality record not found.", 404, {
+          municipalityId: ["Selected Municipality does not exist."]
+        });
+      }
+      const nextWardNo = wardNo !== void 0 ? parseWardNumberValue(wardNo) : parseWardNumberValue(ward.wardNo);
+      if (!nextWardNo || nextWardNo <= 0) {
+        return apiFail(res, "Enter a valid positive ward number (e.g. 1, 2, 15).", 422, {
+          wardNo: ["Enter a valid positive ward number (e.g. 1, 2, 15)."]
+        });
+      }
+      const duplicate = p3.wardMaster.find(
+        (w) => w.wardId !== ward.wardId && w.municipalityId === nextMunicipalityId && parseWardNumberValue(w.wardNo) === nextWardNo
+      );
+      if (duplicate) {
+        return apiFail(res, `Ward ${nextWardNo} already exists in ${mRecord.name}.`, 422, {
+          wardNo: [`Ward ${nextWardNo} already exists in ${mRecord.name}.`]
+        });
+      }
+      const nextWardName = wardName !== void 0 ? sanitizeText(String(wardName ?? "")).trim() : ward.wardName;
+      if (!nextWardName) {
+        return apiFail(res, "Ward name is required.", 422, {
+          wardName: ["Ward name is required."]
+        });
+      }
+      if (nextWardName.length > WARD_NAME_MAX_LENGTH) {
+        return apiFail(res, `Ward name must be ${WARD_NAME_MAX_LENGTH} characters or fewer.`, 422, {
+          wardName: [`Ward name must be ${WARD_NAME_MAX_LENGTH} characters or fewer.`]
+        });
+      }
+      if (status !== void 0 && status !== "Active" && status !== "Inactive") {
+        return apiFail(res, "Status must be Active or Inactive.", 422, {
+          status: ["Status must be Active or Inactive."]
+        });
+      }
+      const nextStatus = status === "Active" || status === "Inactive" ? status : ward.status;
       const now = (/* @__PURE__ */ new Date()).toISOString();
-      const oldSummary = `Ward ${ward.wardNo} (${ward.status})`;
-      if (status === "Inactive" && ward.status === "Active") {
-        const customers = erpStore?.customers ?? [];
-        const isUsed = customers.some(
-          (c) => c.wardId === ward.wardId || String(c.wardNo).trim() === String(ward.wardNo).trim() && c.blockMunicipalityId === ward.municipalityId
-        );
-        if (isUsed) {
-          return apiFail(res, `Cannot deactivate Ward ${ward.wardNo} because it is referenced by existing customer records.`, 422);
-        }
-      }
-      if (wardName !== void 0) {
-        ward.wardName = sanitizeText(wardName);
-      }
-      if (status === "Active" || status === "Inactive") {
-        ward.status = status;
-      }
+      const prevStatus = ward.status;
+      const oldSummary = `${formatWardLabel(ward.wardNo, ward.wardName)} (${ward.municipalityId}, ${prevStatus})`;
+      ward.municipalityId = nextMunicipalityId;
+      ward.wardNo = nextWardNo;
+      ward.wardName = nextWardName;
+      ward.status = nextStatus;
       ward.updatedAt = now;
       ward.updatedBy = actor.userId;
-      const newSummary = `Ward ${ward.wardNo} (${ward.status})`;
-      p3.blockMunicipalityAuditLogs.unshift({
-        id: `BM-AUDIT-${Date.now()}-${Math.floor(Math.random() * 1e3)}`,
-        action: "WARD_EDIT",
+      const newSummary = `${formatWardLabel(ward.wardNo, ward.wardName)} (${ward.municipalityId}, ${ward.status})`;
+      const auditAction = prevStatus !== nextStatus && oldSummary.split(" (")[0] === newSummary.split(" (")[0] ? nextStatus === "Active" ? "WARD_ACTIVATE" : "WARD_DEACTIVATE" : "WARD_EDIT";
+      p3.addBlockMunicipalityAudit({
+        action: auditAction,
         recordId: ward.wardId,
-        details: `Updated Ward ${ward.wardNo}: ${oldSummary} -> ${newSummary}`,
+        recordName: formatWardLabel(ward.wardNo, ward.wardName),
+        areaType: mRecord.areaType,
+        actorUserId: actor.userId,
         actorId: actor.userId,
-        timestamp: now
+        actorName: actor.fullName || actor.userId,
+        actorRole: actor.role,
+        oldValue: oldSummary,
+        newValue: newSummary,
+        details: `Updated Ward ${ward.wardNo}: ${oldSummary} -> ${newSummary}`
       });
       persistSecurityState?.();
       extraDeps?.onPersistRuntime?.();
       return apiOk(res, ward, `Ward ${ward.wardNo} updated successfully.`);
+    }
+  );
+  app.patch(
+    "/api/master-settings/wards/:wardId/status",
+    requireAuth,
+    requireStrictAdminRole,
+    (req, res) => {
+      const actor = req.authUser;
+      const wardId = String(req.params.wardId ?? "").trim();
+      const ward = p3.wardMaster.find((w) => w.wardId === wardId);
+      if (!ward) {
+        return apiFail(res, "Ward not found.", 404);
+      }
+      const requestedStatus = req.body?.status;
+      if (requestedStatus !== "Active" && requestedStatus !== "Inactive") {
+        return apiFail(res, "Status must be Active or Inactive.", 422, {
+          status: ["Status must be Active or Inactive."]
+        });
+      }
+      const prevStatus = ward.status;
+      ward.status = requestedStatus;
+      ward.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+      ward.updatedBy = actor.userId;
+      if (prevStatus !== requestedStatus) {
+        const mRecord = p3.blockMunicipalityMaster.find((m) => m.id === ward.municipalityId);
+        const wardLabel = formatWardLabel(ward.wardNo, ward.wardName);
+        p3.addBlockMunicipalityAudit({
+          action: requestedStatus === "Active" ? "WARD_ACTIVATE" : "WARD_DEACTIVATE",
+          recordId: ward.wardId,
+          recordName: wardLabel,
+          areaType: mRecord?.areaType,
+          actorUserId: actor.userId,
+          actorId: actor.userId,
+          actorName: actor.fullName || actor.userId,
+          actorRole: actor.role,
+          oldValue: `${wardLabel} (${prevStatus})`,
+          newValue: `${wardLabel} (${requestedStatus})`,
+          details: `Marked Ward ${ward.wardNo} (${ward.wardName}) ${requestedStatus}. Existing customer records are preserved.`
+        });
+        p3.addHistory({
+          settingModule: "Block / Municipality Master",
+          settingName: `Ward ${ward.wardNo} (${mRecord?.name ?? ward.municipalityId})`,
+          oldValue: prevStatus,
+          newValue: requestedStatus,
+          changeReason: `Admin ${requestedStatus === "Active" ? "activated" : "deactivated"} ward`,
+          changedBy: actor.userId,
+          approvedBy: actor.userId
+        });
+      }
+      persistSecurityState?.();
+      extraDeps?.onPersistRuntime?.();
+      return apiOk(
+        res,
+        ward,
+        `Ward ${ward.wardNo} (${ward.wardName}) marked ${requestedStatus}.`
+      );
     }
   );
 }
@@ -66611,9 +66810,14 @@ function computeAnnapurnaBundleTotals(params) {
     };
   });
   const hasItemFees = appliedServices.some((item) => typeof item.fee === "number" && item.fee > 0);
-  const configuredFeeSum = Math.round(
-    appliedServices.reduce((sum, item) => sum + (typeof item.fee === "number" ? item.fee : 0), 0) * 100
-  ) / 100;
+  const hasConfiguredZeroFees = appliedServices.some((item) => item.fee === void 0 || item.fee === 0);
+  const configuredFeePaise = appliedServices.reduce(
+    (sum, item) => sum + (typeof item.fee === "number" ? Math.round(item.fee * 100) : 0),
+    0
+  );
+  const configuredFeeSum = configuredFeePaise / 100;
+  const perPersonBundleFee = configuredFeeSum;
+  const totalBundleFee = configuredFeePaise * familyMemberCount / 100;
   const minutesPerPerson = appliedServices.reduce((sum, item) => sum + item.minutes, 0);
   const totalMinutes = minutesPerPerson * familyMemberCount;
   const totalTasks = appliedServices.length * familyMemberCount;
@@ -66632,7 +66836,68 @@ function computeAnnapurnaBundleTotals(params) {
     totalTasks,
     slotUnitMinutes,
     configuredFeeSum,
-    hasItemFees
+    perPersonBundleFee,
+    totalBundleFee,
+    hasItemFees,
+    hasConfiguredZeroFees
+  };
+}
+function toPaiseFee(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.round((n + Number.EPSILON) * 100);
+}
+function computeBookingFeeBreakdown(params) {
+  const bundleMemberCount = clampFamilyMemberCount(
+    params.annapurnaBundle?.familyMemberCount ?? 1
+  );
+  const globalMultiplier = clampFamilyMemberCount(
+    params.multiplyAllServicesByMembers ?? 1
+  );
+  let totalServicePaise = 0;
+  let totalBundlePaise = 0;
+  let bundleApplied = false;
+  const items = params.items.map((item) => {
+    const isAnn = typeof item.isAnnapurna === "boolean" ? item.isAnnapurna : isAnnapurnaServiceCandidate({
+      serviceId: item.serviceId,
+      serviceCode: item.serviceCode,
+      name: item.name
+    });
+    const unitPaise = toPaiseFee(item.unitServiceFee);
+    const memberMultiplier = isAnn ? Math.max(bundleMemberCount, globalMultiplier) : globalMultiplier;
+    const servicePaise = unitPaise * memberMultiplier;
+    let itemBundlePerPersonPaise = 0;
+    let itemBundlePaise = 0;
+    if (isAnn && !bundleApplied && params.annapurnaBundle) {
+      bundleApplied = true;
+      itemBundlePerPersonPaise = toPaiseFee(params.annapurnaBundle.perPersonBundleFee);
+      itemBundlePaise = toPaiseFee(params.annapurnaBundle.totalBundleFee);
+    }
+    const itemTotalPaise = servicePaise + itemBundlePaise;
+    totalServicePaise += servicePaise;
+    totalBundlePaise += itemBundlePaise;
+    return {
+      unitServiceFee: unitPaise / 100,
+      memberMultiplier,
+      serviceFee: servicePaise / 100,
+      bundleFeePerPerson: itemBundlePerPersonPaise / 100,
+      bundleFee: itemBundlePaise / 100,
+      totalFee: itemTotalPaise / 100,
+      isZeroServiceFee: servicePaise === 0,
+      isZeroBundleFee: itemBundlePaise === 0,
+      isZeroTotal: itemTotalPaise === 0
+    };
+  });
+  const grandTotalPaise = totalServicePaise + totalBundlePaise;
+  return {
+    serviceFee: totalServicePaise / 100,
+    bundleFee: totalBundlePaise / 100,
+    totalFee: grandTotalPaise / 100,
+    grandTotal: grandTotalPaise / 100,
+    isZeroServiceFee: totalServicePaise === 0,
+    isZeroBundleFee: totalBundlePaise === 0,
+    isZeroTotal: grandTotalPaise === 0,
+    items
   };
 }
 function validateAnnapurnaBookingTotals(params) {
@@ -67307,7 +67572,9 @@ function computeApplicationPaymentState(params) {
   const totalPaidPaise = Math.max(0, confirmedActivePaidPaise + adjustmentNetPaise);
   const totalRefundedPaise = legacyRefundSumPaise + correctionRefundSumPaise;
   const netCollectedPaise = Math.max(0, totalPaidPaise - totalRefundedPaise);
-  const balanceDuePaise = isCancelledOrRejected ? 0 : Math.max(0, netPayablePaise - netCollectedPaise);
+  const signedDuePaise = isCancelledOrRejected ? 0 : netPayablePaise - netCollectedPaise;
+  const balanceDuePaise = isCancelledOrRejected ? 0 : Math.max(0, signedDuePaise);
+  const isOverpaid = !isCancelledOrRejected && signedDuePaise < 0;
   const isZeroPayableSettled = !isCancelledOrRejected && netPayablePaise === 0 && totalRefundedPaise === 0;
   let paymentStatus;
   if (isZeroPayableSettled) {
@@ -67341,6 +67608,7 @@ function computeApplicationPaymentState(params) {
   const totalRefunded = fromPaiseInt(totalRefundedPaise);
   const netCollected = fromPaiseInt(netCollectedPaise);
   const balanceDue = fromPaiseInt(balanceDuePaise);
+  const dueAmount = signedDuePaise === 0 ? 0 : fromPaiseInt(signedDuePaise);
   return {
     serviceCharge: fromPaiseInt(serviceChargePaise),
     govtFeeAmount: fromPaiseInt(govtFeePaise),
@@ -67366,6 +67634,8 @@ function computeApplicationPaymentState(params) {
     netCollected,
     pendingVerificationAmount: fromPaiseInt(pendingVerificationPaise),
     balanceDue,
+    dueAmount,
+    isOverpaid,
     isCancelledOrRejected,
     isZeroPayableSettled,
     paymentStatus,
@@ -67648,6 +67918,227 @@ function computeUnifiedKpiSummary(params) {
   };
 }
 
+// shared/paymentReconciliation.ts
+function toPaise2(n) {
+  if (!Number.isFinite(n)) return 0;
+  return Math.round((Number(n) + Number.EPSILON) * 100);
+}
+function fromPaise2(p) {
+  if (!Number.isFinite(p)) return 0;
+  return Math.round(p) / 100;
+}
+function buildPaymentReconciliationReport(params) {
+  const {
+    applications = [],
+    payments = [],
+    refunds = [],
+    corrections = [],
+    pvcOrders = [],
+    dataSource = "erp-memory-snapshot"
+  } = params;
+  const deletedSet = params.deletedApplicationNos instanceof Set ? params.deletedApplicationNos : new Set(params.deletedApplicationNos ?? []);
+  const generatedAt = params.generatedAt || (/* @__PURE__ */ new Date()).toISOString();
+  const asOfDateKolkata = params.asOfDateKolkata || getKolkataTodayIso(generatedAt);
+  const activeApps = applications.filter((a) => {
+    if (!a || !a.applicationNo) return false;
+    if (a.archivedAt || a.deletedAt) return false;
+    if (deletedSet.has(a.applicationNo)) return false;
+    return true;
+  });
+  const activeAppNos = new Set(activeApps.map((a) => String(a.applicationNo).trim()));
+  const approvedCorrections = corrections.filter((c) => c.status === "Approved");
+  const paymentsByApp = /* @__PURE__ */ new Map();
+  const refundsByApp = /* @__PURE__ */ new Map();
+  const correctionsByApp = /* @__PURE__ */ new Map();
+  let totalAdvanceCreditPaise = 0;
+  const orphanReceipts = [];
+  let orphanReceiptsAmountPaise = 0;
+  for (const p of payments) {
+    const appNo = String(p.applicationNo || "").trim();
+    const entryKind = String(p.entryKind || "").trim().toUpperCase();
+    const confirmedAndActive = p.verificationStatus === "Confirmed" && !isPaymentVoided(p, approvedCorrections);
+    if (entryKind === "ADVANCE_CREDIT") {
+      if (confirmedAndActive) {
+        totalAdvanceCreditPaise += Math.max(0, toPaise2(Number(p.amount || 0)));
+      }
+      continue;
+    }
+    if (appNo) {
+      const list = paymentsByApp.get(appNo);
+      if (list) list.push(p);
+      else paymentsByApp.set(appNo, [p]);
+    }
+    if (confirmedAndActive && (!appNo || !activeAppNos.has(appNo))) {
+      const amt = roundCurrency22(Math.max(0, Number(p.amount || 0)));
+      if (amt > 0) {
+        orphanReceiptsAmountPaise += toPaise2(amt);
+        orphanReceipts.push({
+          transactionId: String(p.transactionId || ""),
+          receiptNo: String(p.receiptNo || ""),
+          applicationNo: appNo,
+          customerId: String(p.customerId || ""),
+          customerName: String(p.customerName || ""),
+          amount: amt,
+          entryKind: entryKind || "RECEIPT",
+          recordedAt: String(p.recordedAt || ""),
+          reason: appNo ? "APPLICATION_NOT_FOUND" : "MISSING_APPLICATION_NO"
+        });
+      }
+    }
+  }
+  for (const r of refunds) {
+    const appNo = String(r.applicationNo || "").trim();
+    if (!appNo) continue;
+    const list = refundsByApp.get(appNo);
+    if (list) list.push(r);
+    else refundsByApp.set(appNo, [r]);
+  }
+  for (const c of corrections) {
+    const appNo = String(c.applicationNo || "").trim();
+    if (!appNo) continue;
+    const list = correctionsByApp.get(appNo);
+    if (list) list.push(c);
+    else correctionsByApp.set(appNo, [c]);
+  }
+  const mismatches = [];
+  let matchedApplications = 0;
+  let totalStoredPaidPaise = 0;
+  let totalCalculatedPaidPaise = 0;
+  let totalStoredDuePaise = 0;
+  let totalCalculatedDuePaise = 0;
+  for (const app of activeApps) {
+    const appNo = String(app.applicationNo).trim();
+    const appPays = paymentsByApp.get(appNo) ?? [];
+    const appRefs = refundsByApp.get(appNo) ?? [];
+    const appCorrs = correctionsByApp.get(appNo) ?? [];
+    const state = computeApplicationPaymentState({
+      application: app,
+      payments: appPays,
+      refunds: appRefs,
+      corrections: appCorrs
+    });
+    const fs10 = app.financialSummary ?? null;
+    const hasTopLevelPaid = typeof app.paidAmount === "number" && Number.isFinite(app.paidAmount);
+    const hasTopLevelDue = typeof app.dueAmount === "number" && Number.isFinite(app.dueAmount);
+    const hasTopLevelNetPayable = typeof app.netPayable === "number" && Number.isFinite(app.netPayable);
+    const hasTopLevelStatus = typeof app.paymentStatus === "string" && app.paymentStatus.trim().length > 0;
+    const hasSummaryNetCollected = typeof fs10?.netCollected === "number" && Number.isFinite(fs10.netCollected);
+    const hasSummaryPaid = typeof fs10?.totalPaid === "number" && Number.isFinite(fs10.totalPaid);
+    const hasSummaryDue = typeof fs10?.balanceDue === "number" && Number.isFinite(fs10.balanceDue);
+    const paidComparisonBasis = hasTopLevelPaid || hasSummaryNetCollected ? "netCollected" : "totalPaid";
+    const storedSource = hasTopLevelPaid || hasTopLevelDue ? "top-level" : hasSummaryNetCollected || hasSummaryPaid || hasSummaryDue ? "financialSummary" : "missing";
+    const storedPaidAmount = hasTopLevelPaid ? roundCurrency22(app.paidAmount) : hasSummaryNetCollected ? roundCurrency22(fs10.netCollected) : hasSummaryPaid ? roundCurrency22(fs10.totalPaid) : null;
+    const storedNetCollected = hasSummaryNetCollected ? roundCurrency22(fs10.netCollected) : hasTopLevelPaid ? roundCurrency22(app.paidAmount) : null;
+    const storedDueAmount = hasTopLevelDue ? roundCurrency22(app.dueAmount) : hasSummaryDue ? roundCurrency22(fs10.balanceDue) : null;
+    const storedNetPayable = hasTopLevelNetPayable ? roundCurrency22(app.netPayable) : typeof fs10?.netPayable === "number" && Number.isFinite(fs10.netPayable) ? roundCurrency22(fs10.netPayable) : null;
+    const storedPaymentStatus = hasTopLevelStatus ? app.paymentStatus.trim() : typeof fs10?.paymentStatus === "string" && fs10.paymentStatus.trim() ? fs10.paymentStatus.trim() : null;
+    const calculatedPaidAmount = roundCurrency22(state.totalPaid);
+    const calculatedNetCollected = roundCurrency22(state.netCollected);
+    const calculatedDueAmount = roundCurrency22(
+      hasTopLevelDue && state.isOverpaid ? state.dueAmount : state.balanceDue
+    );
+    const calculatedNetPayable = roundCurrency22(state.netPayable);
+    const comparedCalculatedPaid = paidComparisonBasis === "netCollected" ? calculatedNetCollected : calculatedPaidAmount;
+    const storedPaidPaise = toPaise2(storedPaidAmount ?? 0);
+    const calcPaidPaise = toPaise2(comparedCalculatedPaid);
+    const storedDuePaise = toPaise2(storedDueAmount ?? 0);
+    const calcDuePaise = toPaise2(calculatedDueAmount);
+    const paidDiffPaise = calcPaidPaise - storedPaidPaise;
+    const dueDiffPaise = calcDuePaise - storedDuePaise;
+    const netPayableDiffPaise = storedNetPayable === null ? 0 : toPaise2(calculatedNetPayable) - toPaise2(storedNetPayable);
+    totalStoredPaidPaise += storedPaidPaise;
+    totalCalculatedPaidPaise += calcPaidPaise;
+    totalStoredDuePaise += storedDuePaise;
+    totalCalculatedDuePaise += calcDuePaise;
+    const issues = [];
+    if (storedPaidAmount === null || storedDueAmount === null) {
+      issues.push("MISSING_STORED_SUMMARY");
+    }
+    if (Math.abs(paidDiffPaise) >= 1) {
+      issues.push("PAID_MISMATCH");
+    }
+    if (Math.abs(dueDiffPaise) >= 1) {
+      issues.push("DUE_MISMATCH");
+    }
+    if (storedNetPayable !== null && Math.abs(netPayableDiffPaise) >= 1) {
+      issues.push("NET_PAYABLE_MISMATCH");
+    }
+    if (storedPaymentStatus && formatPaymentStatusLabel(storedPaymentStatus) !== state.paymentStatusDisplay) {
+      issues.push("STATUS_MISMATCH");
+    }
+    if (state.isCancelledOrRejected && storedDuePaise >= 1) {
+      issues.push("CANCELLED_WITH_STORED_DUE");
+    }
+    if (issues.length === 0) {
+      matchedApplications += 1;
+      continue;
+    }
+    mismatches.push({
+      applicationNo: appNo,
+      customerId: String(app.customerId || ""),
+      customerName: String(app.customerSnapshot?.fullName || ""),
+      applicationStatus: String(app.status || ""),
+      receiptCount: appPays.filter(
+        (p) => p.verificationStatus === "Confirmed" && !isPaymentVoided(p, approvedCorrections)
+      ).length,
+      storedNetPayable,
+      calculatedNetPayable,
+      netPayableDiff: fromPaise2(netPayableDiffPaise),
+      storedPaidAmount,
+      calculatedPaidAmount,
+      paidDiff: fromPaise2(paidDiffPaise),
+      storedNetCollected,
+      calculatedNetCollected,
+      storedDueAmount,
+      calculatedDueAmount,
+      dueDiff: fromPaise2(dueDiffPaise),
+      storedPaymentStatus,
+      calculatedPaymentStatus: state.paymentStatus,
+      storedSource,
+      paidComparisonBasis,
+      issues
+    });
+  }
+  mismatches.sort((a, b) => {
+    const magA = Math.max(Math.abs(a.dueDiff), Math.abs(a.paidDiff), Math.abs(a.netPayableDiff));
+    const magB = Math.max(Math.abs(b.dueDiff), Math.abs(b.paidDiff), Math.abs(b.netPayableDiff));
+    if (magB !== magA) return magB - magA;
+    return a.applicationNo.localeCompare(b.applicationNo);
+  });
+  const kpiSummary = computeUnifiedKpiSummary({
+    applications: activeApps,
+    payments,
+    refunds,
+    corrections,
+    pvcOrders,
+    asOfDateKolkata
+  });
+  return {
+    readOnly: true,
+    dryRun: true,
+    generatedAt,
+    asOfDateKolkata,
+    dataSource,
+    totals: {
+      scannedApplications: activeApps.length,
+      matchedApplications,
+      mismatchedApplications: mismatches.length,
+      totalStoredPaid: fromPaise2(totalStoredPaidPaise),
+      totalCalculatedPaid: fromPaise2(totalCalculatedPaidPaise),
+      totalPaidDiff: fromPaise2(totalCalculatedPaidPaise - totalStoredPaidPaise),
+      totalStoredDue: fromPaise2(totalStoredDuePaise),
+      totalCalculatedDue: fromPaise2(totalCalculatedDuePaise),
+      totalDueDiff: fromPaise2(totalCalculatedDuePaise - totalStoredDuePaise),
+      orphanReceiptsCount: orphanReceipts.length,
+      orphanReceiptsAmount: fromPaise2(orphanReceiptsAmountPaise),
+      totalAdvanceCredit: fromPaise2(totalAdvanceCreditPaise)
+    },
+    kpiSummary,
+    mismatches,
+    orphanReceipts
+  };
+}
+
 // shared/paymentRecovery.ts
 var ALL_FOLLOW_UP_STATUSES = [
   "Upcoming",
@@ -67662,17 +68153,17 @@ var ALL_FOLLOW_UP_STATUSES = [
   "Closed"
 ];
 var PROMISE_QUICK_DAYS = [1, 2, 3, 5, 7, 10, 15, 30];
-function toPaise2(value) {
+function toPaise3(value) {
   if (!Number.isFinite(value)) return 0;
   return Math.round((value + Number.EPSILON) * 100);
 }
-function fromPaise2(paise) {
+function fromPaise3(paise) {
   if (!Number.isFinite(paise)) return 0;
   return Math.round(paise) / 100;
 }
 function roundMoney(value) {
   if (!Number.isFinite(value)) return 0;
-  return fromPaise2(toPaise2(value));
+  return fromPaise3(toPaise3(value));
 }
 function normalizePaymentStatus(raw) {
   const s2 = String(raw || "").trim().toLowerCase();
@@ -67747,8 +68238,8 @@ function getEffectivePaymentDelta(txn) {
   return roundMoney(-magnitude);
 }
 function computeApplicationPaymentState2(netPayableRaw, payments, refunds = []) {
-  const netPayablePaise = Math.max(0, toPaise2(Number(netPayableRaw) || 0));
-  const netPayable = fromPaise2(netPayablePaise);
+  const netPayablePaise = Math.max(0, toPaise3(Number(netPayableRaw) || 0));
+  const netPayable = fromPaise3(netPayablePaise);
   let grossPaidPaise = 0;
   let adjustmentSignedPaise = 0;
   let validPaymentCount = 0;
@@ -67764,7 +68255,7 @@ function computeApplicationPaymentState2(netPayableRaw, payments, refunds = []) 
     }
     if (tid) seenTxnIds.add(tid);
     const kind = p.entryKind || "PAYMENT";
-    const deltaPaise = toPaise2(getEffectivePaymentDelta(p));
+    const deltaPaise = toPaise3(getEffectivePaymentDelta(p));
     if (kind === "ADVANCE_CREDIT") {
       excludedTransactionCount += 1;
       continue;
@@ -67790,16 +68281,16 @@ function computeApplicationPaymentState2(netPayableRaw, payments, refunds = []) 
     if (!r) continue;
     if (String(r.status || "") !== "Processed") continue;
     if (r.refundId && accountedRefundIds.has(String(r.refundId))) continue;
-    unlinkedRefundPaise += Math.max(0, toPaise2(Number(r.refundAmount) || 0));
+    unlinkedRefundPaise += Math.max(0, toPaise3(Number(r.refundAmount) || 0));
   }
   const netBeforeClampPaise = grossPaidPaise + adjustmentSignedPaise - unlinkedRefundPaise;
   const cumulativePaidPaise = Math.max(0, netBeforeClampPaise);
-  const cumulativePaid = fromPaise2(cumulativePaidPaise);
-  const reversedAmount = fromPaise2(Math.max(0, -adjustmentSignedPaise));
-  const refundAdjPaise = (payments || []).filter((p) => p && p.entryKind === "REFUND_ADJUSTMENT" && !p.isVoided && !p.isDuplicate).reduce((sum, p) => sum + Math.abs(toPaise2(Number(p.signedAmount ?? p.amount) || 0)), 0);
-  const refundedAmount = fromPaise2(unlinkedRefundPaise + refundAdjPaise);
+  const cumulativePaid = fromPaise3(cumulativePaidPaise);
+  const reversedAmount = fromPaise3(Math.max(0, -adjustmentSignedPaise));
+  const refundAdjPaise = (payments || []).filter((p) => p && p.entryKind === "REFUND_ADJUSTMENT" && !p.isVoided && !p.isDuplicate).reduce((sum, p) => sum + Math.abs(toPaise3(Number(p.signedAmount ?? p.amount) || 0)), 0);
+  const refundedAmount = fromPaise3(unlinkedRefundPaise + refundAdjPaise);
   const remainingDuePaise = Math.max(0, netPayablePaise - cumulativePaidPaise);
-  const remainingDue = fromPaise2(remainingDuePaise);
+  const remainingDue = fromPaise3(remainingDuePaise);
   let paymentStatus;
   if (netPayablePaise === 0 || remainingDuePaise === 0) {
     paymentStatus = "Fully Paid";
@@ -67810,7 +68301,7 @@ function computeApplicationPaymentState2(netPayableRaw, payments, refunds = []) 
   }
   return {
     netPayable,
-    grossPaid: fromPaise2(grossPaidPaise),
+    grossPaid: fromPaise3(grossPaidPaise),
     reversedAmount,
     refundedAmount,
     cumulativePaid,
@@ -67851,7 +68342,7 @@ function buildDueRecoverySummary(rows, todayKolkata = getKolkataDateStr()) {
   let followUpsCompleted = 0;
   let disputedPayments = 0;
   for (const row of rows) {
-    const remainingPaise = toPaise2(row.remainingDue);
+    const remainingPaise = toPaise3(row.remainingDue);
     if (remainingPaise > 0) {
       totalOutstandingPaise += remainingPaise;
       dueCustomerIds.add(row.customerId);
@@ -67891,7 +68382,7 @@ function buildDueRecoverySummary(rows, todayKolkata = getKolkataDateStr()) {
     }
   }
   return {
-    totalOutstandingAmount: fromPaise2(totalOutstandingPaise),
+    totalOutstandingAmount: fromPaise3(totalOutstandingPaise),
     totalDueCustomers: dueCustomerIds.size,
     dueToday,
     dueThisWeek,
@@ -71238,6 +71729,11 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
       promisedPaymentDate: application.promisedPaymentDate ?? null,
       nextFollowUpDate: application.nextFollowUpDate ?? null,
       isZeroPayableSettled: payState.isZeroPayableSettled,
+      netPayable: payState.netPayable,
+      paidAmount: payState.netCollected,
+      dueAmount: payState.dueAmount,
+      isOverpaid: payState.isOverpaid,
+      paymentStatus: payState.paymentStatus,
       checklistSummary: checklist,
       slaStatus: sla,
       documents: docs,
@@ -71266,6 +71762,8 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
         totalRefunded: payState.totalRefunded,
         netCollected: payState.netCollected,
         balanceDue: payState.balanceDue,
+        dueAmount: payState.dueAmount,
+        isOverpaid: payState.isOverpaid,
         isZeroPayableSettled: payState.isZeroPayableSettled,
         paymentStatus: payState.paymentStatus,
         paymentStatusDisplay: payState.paymentStatusDisplay
@@ -72526,8 +73024,10 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
     let resolvedWardId;
     let resolvedWardNo;
     if (resolvedBlockId && (requestedWardId || requestedWardNo)) {
+      const requestedWardNum = parseWardNumberValue(requestedWardNo);
+      const requestedWardLower = requestedWardNo.toLowerCase();
       const matchedWard = p3.wardMaster.find(
-        (w) => w.municipalityId === resolvedBlockId && (w.wardId === requestedWardId || String(w.wardNo).trim() === requestedWardNo)
+        (w) => w.municipalityId === resolvedBlockId && (requestedWardId && w.wardId === requestedWardId || requestedWardNo && (String(w.wardNo).trim() === requestedWardNo || formatWardLabel(w.wardNo, w.wardName).toLowerCase() === requestedWardLower || String(w.wardName ?? "").trim().toLowerCase() === requestedWardLower || requestedWardNum !== null && parseWardNumberValue(w.wardNo) === requestedWardNum))
       );
       if (matchedWard) {
         if (matchedWard.status !== "Active") {
@@ -72995,11 +73495,14 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
         nextWardId = void 0;
         nextWardNo = void 0;
       } else {
+        const reqWardNum = parseWardNumberValue(reqWardNo);
+        const reqWardLower = reqWardNo.toLowerCase();
         const matchedWard = p3.wardMaster.find(
-          (w) => w.municipalityId === targetMId && (w.wardId === reqWardId || String(w.wardNo).trim() === reqWardNo)
+          (w) => w.municipalityId === targetMId && (reqWardId && w.wardId === reqWardId || reqWardNo && (String(w.wardNo).trim() === reqWardNo || formatWardLabel(w.wardNo, w.wardName).toLowerCase() === reqWardLower || String(w.wardName ?? "").trim().toLowerCase() === reqWardLower || reqWardNum !== null && parseWardNumberValue(w.wardNo) === reqWardNum))
         );
         if (matchedWard) {
-          const isKeepingExisting = customer.wardId === matchedWard.wardId || String(customer.wardNo ?? "").trim() === String(matchedWard.wardNo).trim();
+          const existingWardNum = parseWardNumberValue(customer.wardNo);
+          const isKeepingExisting = customer.wardId && customer.wardId === matchedWard.wardId || String(customer.wardNo ?? "").trim() === String(matchedWard.wardNo).trim() || existingWardNum !== null && parseWardNumberValue(matchedWard.wardNo) === existingWardNum;
           if (matchedWard.status !== "Active" && !isKeepingExisting) {
             errors.ward = [`Selected Ward ${matchedWard.wardNo} is inactive.`];
           } else {
@@ -75832,6 +76335,28 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
       }, {})
     });
   });
+  app.get("/api/erp/admin/reconciliation-report", requireAuth, (req, res) => {
+    const actor = req.authUser;
+    if (!actor || actor.role !== "ADMIN") {
+      return fail(
+        res,
+        "Forbidden: Only Admin users can access the payment reconciliation report.",
+        403,
+        void 0,
+        "ADMIN_REQUIRED"
+      );
+    }
+    const report = buildPaymentReconciliationReport({
+      applications: erp.applications,
+      payments: erp.payments,
+      refunds: erp.refunds,
+      corrections: erp.paymentCorrections,
+      pvcOrders: cscStore?.pvcOrders ?? [],
+      deletedApplicationNos: erp.deletedApplicationNos,
+      dataSource: "erp-memory-snapshot"
+    });
+    return ok(res, report);
+  });
   app.post("/api/erp/applications/check-duplicate", requireAuth, (req, res) => {
     const actor = checkPerm(req, res, "applications", "ADD");
     if (!actor) return;
@@ -76607,6 +77132,17 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
             createdAt: now,
             updatedAt: now
           };
+          const initialPayState = computeApplicationPaymentState({
+            application: newApp,
+            payments: [],
+            refunds: [],
+            corrections: []
+          });
+          newApp.netPayable = initialPayState.netPayable;
+          newApp.paidAmount = initialPayState.netCollected;
+          newApp.dueAmount = initialPayState.dueAmount;
+          newApp.isOverpaid = initialPayState.isOverpaid;
+          newApp.paymentStatus = initialPayState.paymentStatus;
           erp.applications.unshift(newApp);
           if (discountAuditRecord) {
             erp.paymentAuditLogs.unshift(discountAuditRecord);
@@ -80294,6 +80830,8 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
                     netPayable: verifyAppState.netPayable,
                     paidAmount: verifyAppState.netCollected,
                     balanceDue: verifyAppState.balanceDue,
+                    dueAmount: verifyAppState.dueAmount,
+                    isOverpaid: verifyAppState.isOverpaid,
                     paymentStatus: verifyAppState.paymentStatus,
                     clearPromisesWhenPaid: true,
                     now: txNow
@@ -81443,6 +81981,8 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
                   netPayable: corrAppState.netPayable,
                   paidAmount: corrAppState.netCollected,
                   balanceDue: corrAppState.balanceDue,
+                  dueAmount: corrAppState.dueAmount,
+                  isOverpaid: corrAppState.isOverpaid,
                   paymentStatus: corrAppState.paymentStatus,
                   now: txNow
                 })
@@ -81708,6 +82248,8 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
                   netPayable: reviewAppState.netPayable,
                   paidAmount: reviewAppState.netCollected,
                   balanceDue: reviewAppState.balanceDue,
+                  dueAmount: reviewAppState.dueAmount,
+                  isOverpaid: reviewAppState.isOverpaid,
                   paymentStatus: reviewAppState.paymentStatus,
                   now: txNow
                 })
@@ -94870,6 +95412,10 @@ function sanitizeAppointmentForResponse(record) {
   const totalFee = Number(
     safe.totalFee ?? safe.estimatedCharge ?? serviceItems.reduce((sum, item) => sum + Number(item.feeSnapshot || 0), 0)
   );
+  const bundleFee = Number(safe.bundleFee ?? 0);
+  const serviceFee = Number(
+    safe.serviceFee ?? Math.max(0, Math.round((totalFee - bundleFee) * 100) / 100)
+  );
   const totalDurationMinutes = Number(
     safe.totalDurationMinutes ?? safe.slotDurationMinutes ?? serviceItems.reduce((sum, item) => sum + Number(item.durationSnapshot || 15), 0)
   );
@@ -94882,6 +95428,8 @@ function sanitizeAppointmentForResponse(record) {
     serviceItems,
     services: serviceItems,
     totalServices,
+    serviceFee,
+    bundleFee,
     totalFee,
     totalDurationMinutes,
     totalCapacityUnits,
@@ -94945,6 +95493,10 @@ function buildConfirmationSlip(record, p3) {
   const totalFee = Number(
     record.totalFee ?? record.estimatedCharge ?? serviceItems.reduce((sum, item) => sum + Number(item.feeSnapshot || 0), 0)
   );
+  const bundleFee = Number(record.bundleFee ?? 0);
+  const serviceFee = Number(
+    record.serviceFee ?? Math.max(0, Math.round((totalFee - bundleFee) * 100) / 100)
+  );
   const totalDurationMinutes = Number(
     record.totalDurationMinutes ?? record.slotDurationMinutes ?? serviceItems.reduce((sum, item) => sum + Number(item.durationSnapshot || 15), 0)
   );
@@ -94976,6 +95528,8 @@ function buildConfirmationSlip(record, p3) {
     serviceItems,
     services: serviceItems,
     totalServices,
+    serviceFee,
+    bundleFee,
     totalFee,
     totalDurationMinutes,
     totalCapacityUnits,
@@ -95085,6 +95639,8 @@ function buildPublicConfirmationSlip(record, p3, options) {
     serviceItems: full.serviceItems,
     services: full.serviceItems,
     totalServices: full.totalServices,
+    serviceFee: full.serviceFee,
+    bundleFee: full.bundleFee,
     totalFee: full.totalFee,
     totalDurationMinutes: full.totalDurationMinutes,
     totalCapacityUnits: full.totalCapacityUnits,
@@ -97106,10 +97662,20 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
       annapurnaBundleSnap = guard.expected;
     }
     const unifiedStore = req.app?.locals?.unifiedServicesStore;
+    const publicFeeBreakdown = computeBookingFeeBreakdown({
+      items: resolvedServices.map((svc) => ({
+        serviceId: svc.serviceId,
+        serviceCode: svc.serviceCode,
+        name: svc.name,
+        unitServiceFee: Number(
+          unifiedStore?.getServiceById?.(svc.serviceId)?.price ?? svc.totalCustomerCharge ?? svc.customerCharge ?? 0
+        ),
+        isAnnapurna: Boolean(annapurnaBundleSnap && isAnnapurnaServiceCandidate(svc))
+      })),
+      annapurnaBundle: annapurnaBundleSnap
+    });
     const serviceItems = resolvedServices.map((svc, idx) => {
-      const feeSnapshot = Number(
-        unifiedStore?.getServiceById?.(svc.serviceId)?.price ?? svc.totalCustomerCharge ?? svc.customerCharge ?? 0
-      );
+      const feeSnapshot = publicFeeBreakdown.items[idx].totalFee;
       const isAnn = Boolean(annapurnaBundleSnap && isAnnapurnaServiceCandidate(svc));
       const durationSnapshot = isAnn ? annapurnaBundleSnap.totalMinutes : resolveServiceDurationMinutes(svc.serviceId, settings);
       const capacityUnits = isAnn ? Math.max(1, annapurnaBundleSnap.totalSlots) : calculateCapacityUnits(durationSnapshot, baseSlotMinutes);
@@ -97125,7 +97691,9 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
         serviceStatus: "Pending"
       };
     });
-    const totalFee = serviceItems.reduce((sum, item) => sum + item.feeSnapshot, 0);
+    const serviceFee = publicFeeBreakdown.serviceFee;
+    const bundleFee = publicFeeBreakdown.bundleFee;
+    const totalFee = publicFeeBreakdown.totalFee;
     const totalDurationMinutes = serviceItems.reduce((sum, item) => sum + item.durationSnapshot, 0);
     const totalCapacityUnits = serviceItems.reduce((sum, item) => sum + item.capacityUnits, 0);
     const computedTotalTasks = annapurnaBundleSnap ? annapurnaBundleSnap.totalTasks + resolvedServices.filter((svc) => !isAnnapurnaServiceCandidate(svc)).length : void 0;
@@ -97305,6 +97873,8 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
         estimatedCharge: totalFee,
         serviceItems,
         totalServices: serviceItems.length,
+        serviceFee,
+        bundleFee,
         totalFee,
         appointmentDate,
         slotStartTime: requestedSlot.slotStartTime,
@@ -97949,12 +98519,7 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
       }
     }
     return ok4(res, {
-      appointment: {
-        ...sanitizePublicAppointment(record),
-        mobile: record.mobile,
-        existingCustomerId: record.existingCustomerId || "",
-        referenceNumber: record.referenceNumber || ""
-      },
+      appointment: sanitizePublicAppointment(record),
       slip: buildPublicConfirmationSlip(record, p3, { revealVerifiedFields: true })
     });
   });
@@ -99531,10 +100096,20 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
       annapurnaBundleSnap = guard.expected;
     }
     const unifiedStore = req.app?.locals?.unifiedServicesStore;
+    const adminFeeBreakdown = computeBookingFeeBreakdown({
+      items: resolvedServices.map((svc) => ({
+        serviceId: svc.serviceId,
+        serviceCode: svc.serviceCode,
+        name: svc.name,
+        unitServiceFee: Number(
+          unifiedStore?.getServiceById?.(svc.serviceId)?.price ?? svc.totalCustomerCharge ?? svc.customerCharge ?? 0
+        ),
+        isAnnapurna: Boolean(annapurnaBundleSnap && isAnnapurnaServiceCandidate(svc))
+      })),
+      annapurnaBundle: annapurnaBundleSnap
+    });
     const serviceItems = resolvedServices.map((svc, idx) => {
-      const feeSnapshot = Number(
-        unifiedStore?.getServiceById?.(svc.serviceId)?.price ?? svc.totalCustomerCharge ?? svc.customerCharge ?? 0
-      );
+      const feeSnapshot = adminFeeBreakdown.items[idx].totalFee;
       const isAnn = Boolean(annapurnaBundleSnap && isAnnapurnaServiceCandidate(svc));
       const durationSnapshot = isAnn ? annapurnaBundleSnap.totalMinutes : resolveServiceDurationMinutes(svc.serviceId, settings);
       const capacityUnits = isAnn ? Math.max(1, annapurnaBundleSnap.totalSlots) : calculateCapacityUnits(durationSnapshot, baseSlotMinutes);
@@ -99550,7 +100125,9 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
         serviceStatus: "Pending"
       };
     });
-    const totalFee = serviceItems.reduce((sum, item) => sum + item.feeSnapshot, 0);
+    const serviceFee = adminFeeBreakdown.serviceFee;
+    const bundleFee = adminFeeBreakdown.bundleFee;
+    const totalFee = adminFeeBreakdown.totalFee;
     const totalDurationMinutes = serviceItems.reduce((sum, item) => sum + item.durationSnapshot, 0);
     const totalCapacityUnits = serviceItems.reduce((sum, item) => sum + item.capacityUnits, 0);
     const computedTotalTasks = annapurnaBundleSnap ? annapurnaBundleSnap.totalTasks + resolvedServices.filter((svc) => !isAnnapurnaServiceCandidate(svc)).length : void 0;
@@ -99761,6 +100338,8 @@ function registerAppointmentRoutes(app, securityStore, p3, erp, requireAuth, onP
         estimatedCharge: totalFee,
         serviceItems,
         totalServices: serviceItems.length,
+        serviceFee,
+        bundleFee,
         totalFee,
         appointmentDate,
         slotStartTime,
@@ -119179,11 +119758,12 @@ function ok8(res, data, message2 = "OK", status = 200) {
     meta: { timestamp: (/* @__PURE__ */ new Date()).toISOString() }
   });
 }
-function fail8(res, message2, status = 400) {
+function fail8(res, message2, status = 400, code) {
   return res.status(status).json({
     success: false,
     message: message2,
-    data: null,
+    data: code ? { code } : null,
+    ...code ? { error: { code, message: message2 } } : {},
     meta: { timestamp: (/* @__PURE__ */ new Date()).toISOString() }
   });
 }
@@ -120112,25 +120692,71 @@ function registerCscRoutes(app, securityStore, cscStore, requireAuth, persistSec
   app.patch("/api/csc/pvc/orders/:id/delivery", requireAuth, async (req, res) => {
     const actor = req.authUser;
     if (!hasOperatorPerm(actor, "csc.statusUpdate")) {
-      return fail8(res, "Forbidden: missing csc.statusUpdate permission.", 403);
+      return fail8(res, "Forbidden: missing csc.statusUpdate permission.", 403, "FORBIDDEN");
     }
+    const allowedDeliveryStatuses = /* @__PURE__ */ new Set([
+      "Pending",
+      "Printing",
+      "Ready for Delivery",
+      "Delivered",
+      "Cancelled"
+    ]);
+    const nextDelivery = String(req.body?.deliveryStatus || "").trim();
+    if (!allowedDeliveryStatuses.has(nextDelivery)) {
+      return fail8(res, "Invalid delivery status.", 422, "INVALID_DELIVERY_STATUS");
+    }
+    const rawExpectedRev = req.body?.expectedRev;
+    if (rawExpectedRev !== void 0 && rawExpectedRev !== null && rawExpectedRev !== "" && (!Number.isInteger(Number(rawExpectedRev)) || Number(rawExpectedRev) < 0)) {
+      return fail8(res, "expectedRev must be a non-negative integer.", 400, "INVALID_EXPECTED_REV");
+    }
+    const expectedRev = extractExpectedRevision(req);
+    const existingOrder = cscStore.pvcOrders.find(
+      (o) => o.orderId === req.params.id || o.id === req.params.id
+    );
+    if (!existingOrder) {
+      return fail8(res, "PVC Order not found.", 404, "PVC_ORDER_NOT_FOUND");
+    }
+    const currentInMemRev = Number(existingOrder._rev || 0);
+    if (expectedRev !== void 0 && currentInMemRev > 0 && currentInMemRev !== expectedRev) {
+      return fail8(
+        res,
+        `Concurrency conflict on pvcOrders/${existingOrder.orderId}: expected revision ${expectedRev}, current revision is ${currentInMemRev}. Reload to see the latest status.`,
+        409,
+        "REVISION_CONFLICT"
+      );
+    }
+    const previousDelivery = existingOrder.deliveryStatus;
     const prevCscSnap = fastCloneSnapshotValue(cscStore.exportSnapshot());
     const prevFinSnap = financeStore ? fastCloneSnapshotValue(financeStore.exportSnapshot()) : null;
     try {
-      const updated = cscStore.updatePvcDeliveryStatus(req.params.id, req.body?.deliveryStatus);
-      const reversedVouchers = updated.deliveryStatus === "Cancelled" && financeStore ? financeStore.reversePvcOrderGl(
+      const targetDelivery = nextDelivery;
+      const updated = cscStore.updatePvcDeliveryStatus(req.params.id, targetDelivery);
+      const reversedVouchers = previousDelivery !== "Cancelled" && updated.deliveryStatus === "Cancelled" && financeStore ? financeStore.reversePvcOrderGl(
         updated.orderId,
         sanitizeText(String(req.body?.reason || "PVC Order Cancelled")),
         actor.userId
       ) : [];
-      await commitRecordRevisionsAtomic({
+      const committed = await commitRecordRevisionsAtomic({
         req,
         actorUserId: actor.userId,
         entries: [
           {
             collection: "pvcOrders",
             docId: updated.orderId || String(updated.id),
-            record: updated
+            record: updated,
+            expectedRev,
+            requireExpectedIfExisting: true,
+            preWriteCheck: (liveData) => {
+              const liveStatus = liveData === updated ? previousDelivery : liveData?.deliveryStatus;
+              if (liveData && liveStatus === targetDelivery && (expectedRev === void 0 || Number(liveData._rev || 0) === expectedRev)) {
+                return { noOp: true };
+              }
+              return void 0;
+            },
+            // Write ONLY changed fields (plus automatic _rev & updatedAt) — never overwrite paymentStatus/payments/amounts.
+            buildWritePayload: () => ({
+              deliveryStatus: targetDelivery
+            })
           },
           ...reversedVouchers.map((rv) => ({
             collection: "vouchers",
@@ -120140,6 +120766,11 @@ function registerCscRoutes(app, securityStore, cscStore, requireAuth, persistSec
           }))
         ]
       });
+      const committedOrder = committed[0];
+      if (committedOrder) {
+        updated._rev = committedOrder._rev;
+        updated.updatedAt = committedOrder.updatedAt;
+      }
       onPersistRuntime?.();
       return ok8(res, updated);
     } catch (err) {
@@ -120148,6 +120779,9 @@ function registerCscRoutes(app, securityStore, cscStore, requireAuth, persistSec
         if (financeStore && prevFinSnap) {
           financeStore.hydrateSnapshot(prevFinSnap);
         }
+      }
+      if (err instanceof FirestorePersistenceError) {
+        return fail8(res, err.message, err.statusCode, err.code);
       }
       return fail8(res, err instanceof Error ? err.message : "Unable to update delivery.", 422);
     }
@@ -126826,15 +127460,41 @@ function registerSlotBookingRoutes(app, options) {
           const tokenAlloc = erpStore.allocateNextDailyToken(appointmentDate);
           const trackingToken = generateToken(18);
           const financialYear = phase03Store.docSequence.getCurrentFinancialYear();
-          const totalFee = primaryServiceIds.reduce((sum, sid) => {
-            const s2 = erpStore.services.find((x) => x.serviceId === sid);
-            return sum + Number(s2?.totalCustomerCharge ?? s2?.customerCharge ?? 0);
-          }, 0) * plan.familyMemberCount;
           const hasAnnapurna = primaryServiceIds.some((sid) => {
             const s2 = erpStore.services.find((x) => x.serviceId === sid);
             return isAnnapurnaServiceCandidate(s2 || { serviceId: sid });
           });
           const annapurnaCfg = liveConfigs[ANNAPURNA_SERVICE_CONFIG_ID];
+          const familyAnnapurnaBundle = hasAnnapurna && annapurnaCfg ? computeAnnapurnaBundleTotals({
+            config: normalizeAnnapurnaServiceConfig({
+              id: ANNAPURNA_SERVICE_CONFIG_ID,
+              name: annapurnaCfg.name,
+              version: annapurnaCfg.version,
+              updatedAt: annapurnaCfg.updatedAt,
+              updatedBy: annapurnaCfg.updatedBy,
+              bundledServices: annapurnaCfg.bundledServices || []
+            }),
+            familyMemberCount: plan.familyMemberCount,
+            selectedOptionalKeys: selectedOptionalBundleKeys,
+            baseSlotMinutes: Number(erpStore.appointmentSettings.slotDurationMinutes || 15)
+          }) : null;
+          const familyFeeBreakdown = computeBookingFeeBreakdown({
+            items: primaryServiceIds.map((sid) => {
+              const s2 = erpStore.services.find((x) => x.serviceId === sid);
+              return {
+                serviceId: sid,
+                serviceCode: s2?.serviceCode,
+                name: s2?.name || liveConfigs[sid]?.name || sid,
+                unitServiceFee: Number(s2?.totalCustomerCharge ?? s2?.customerCharge ?? 0),
+                isAnnapurna: isAnnapurnaServiceCandidate(s2 || { serviceId: sid })
+              };
+            }),
+            annapurnaBundle: familyAnnapurnaBundle,
+            multiplyAllServicesByMembers: plan.familyMemberCount
+          });
+          const serviceFee = familyFeeBreakdown.serviceFee;
+          const bundleFee = familyFeeBreakdown.bundleFee;
+          const totalFee = familyFeeBreakdown.totalFee;
           const apptRecord = {
             id: erpStore.nextNumericId("appointment"),
             appointmentId: parentCaseId,
@@ -126857,6 +127517,8 @@ function registerSlotBookingRoutes(app, options) {
             serviceName: primarySvc.name,
             categoryName: primarySvc.categoryName,
             estimatedCharge: totalFee,
+            serviceFee,
+            bundleFee,
             totalFee,
             totalServices: primaryServiceIds.length,
             appointmentDate,
@@ -126874,14 +127536,8 @@ function registerSlotBookingRoutes(app, options) {
             reservedSlots: linkedSlots.map((s2) => s2.slotStartTime),
             appliedMinutesPerPerson: plan.appliedMinutesPerPerson,
             configVersion: hasAnnapurna && annapurnaCfg ? annapurnaCfg.version : Object.values(plan.serviceConfigVersions)[0] ?? 1,
-            ...hasAnnapurna && updatedMembers[0]?.services.find((s2) => s2.isBundled) ? {
-              appliedServices: (annapurnaCfg?.bundledServices || []).filter((b) => b.active !== false).map((b) => ({
-                key: b.key,
-                label: b.label,
-                minutes: b.minutes,
-                locked: b.locked,
-                order: b.order
-              }))
+            ...hasAnnapurna && familyAnnapurnaBundle ? {
+              appliedServices: familyAnnapurnaBundle.appliedServices
             } : {},
             customerName,
             fatherOrHusbandName: body.fatherOrHusbandName ? sanitizeText(String(body.fatherOrHusbandName)).trim().slice(0, 120) : void 0,

@@ -39,6 +39,8 @@ export interface AppointmentSettings extends BaseAppointmentSettings {
 export interface AppointmentRecord extends BaseAppointmentRecord {
   serviceItems?: AppointmentServiceItem[];
   totalServices?: number;
+  serviceFee?: number;
+  bundleFee?: number;
   totalFee?: number;
   totalDurationMinutes?: number;
   totalCapacityUnits?: number;
@@ -139,6 +141,8 @@ export interface AppointmentSlotInfo extends BaseAppointmentSlotInfo {
 export interface AppointmentConfirmationSlip extends BaseAppointmentConfirmationSlip {
   serviceItems?: AppointmentServiceItem[];
   totalServices?: number;
+  serviceFee?: number;
+  bundleFee?: number;
   totalFee?: number;
   totalDurationMinutes?: number;
   totalCapacityUnits?: number;
@@ -617,6 +621,9 @@ export const appointmentApi = {
       totalMinutes?: number;
       totalTasks?: number;
       appliedServiceKeys?: string[];
+      serviceFee?: number;
+      bundleFee?: number;
+      totalFee?: number;
     },
     opts?: { idempotencyKey?: string }
   ) =>

@@ -54,6 +54,7 @@ import {
   ANNAPURNA_REQUIRED_DOCUMENTS,
   AnnapurnaServiceConfigDoc,
   computeAnnapurnaBundleTotals,
+  computeBookingFeeBreakdown,
   createDefaultAnnapurnaServiceConfig,
   isAnnapurnaServiceCandidate,
 } from '../../shared/annapurnaTypes';
@@ -507,55 +508,86 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
   }, [annapurnaBundleConfig, annapurnaFamilyMembers, annapurnaOptionalKeys, baseSlotMinutes]);
 
   const resolvedSelectedServices = useMemo(() => {
-    return selectedServiceIds
+    const baseList = selectedServiceIds
       .map((id) => mergedConfigServices.find((s) => s.serviceId === id))
-      .filter((s): s is PublicAppointmentServiceItem => Boolean(s))
-      .map((svc) => {
-        const fee = Number(svc.totalCustomerCharge ?? svc.customerCharge ?? svc.price ?? 0);
-        const isAnn = isAnnapurnaServiceCandidate(svc);
-        const liveCfg = liveServiceConfigs[svc.serviceId];
-        const durationMinutes = isAnn
-          ? annapurnaBundleTotals.totalMinutes
-          : liveCfg?.durationMinutes
-            ? liveCfg.durationMinutes
-            : resolveServiceDurationMinutes(svc.serviceId, {
-                slotDurationMinutes: config?.slotDurationMinutes,
-                perServiceSettings: config?.perServiceSettings,
-              });
-        const units = isAnn
-          ? Math.max(1, annapurnaBundleTotals.totalSlots)
-          : calculateCapacityUnits(durationMinutes, baseSlotMinutes);
-        return {
-          ...svc,
-          fee,
-          durationMinutes,
-          units,
-        };
-      });
+      .filter((s): s is PublicAppointmentServiceItem => Boolean(s));
+    const breakdown = computeBookingFeeBreakdown({
+      items: baseList.map((svc) => ({
+        serviceId: svc.serviceId,
+        serviceCode: svc.serviceCode,
+        name: svc.name,
+        unitServiceFee: Number(svc.totalCustomerCharge ?? svc.customerCharge ?? svc.price ?? 0),
+        isAnnapurna: isAnnapurnaServiceCandidate(svc),
+      })),
+      annapurnaBundle: hasAnnapurnaSelected ? annapurnaBundleTotals : null,
+      multiplyAllServicesByMembers: familyMode === 'FAMILY' ? Math.max(1, familyMembers.length) : 1,
+    });
+    return baseList.map((svc, idx) => {
+      const feePart = breakdown.items[idx];
+      const isAnn = isAnnapurnaServiceCandidate(svc);
+      const liveCfg = liveServiceConfigs[svc.serviceId];
+      const durationMinutes = isAnn
+        ? annapurnaBundleTotals.totalMinutes
+        : liveCfg?.durationMinutes
+          ? liveCfg.durationMinutes
+          : resolveServiceDurationMinutes(svc.serviceId, {
+              slotDurationMinutes: config?.slotDurationMinutes,
+              perServiceSettings: config?.perServiceSettings,
+            });
+      const units = isAnn
+        ? Math.max(1, annapurnaBundleTotals.totalSlots)
+        : calculateCapacityUnits(durationMinutes, baseSlotMinutes);
+      return {
+        ...svc,
+        unitFee: feePart.unitServiceFee,
+        memberMultiplier: feePart.memberMultiplier,
+        serviceFee: feePart.serviceFee,
+        bundleFee: feePart.bundleFee,
+        fee: feePart.totalFee,
+        isZeroFee: feePart.isZeroTotal,
+        durationMinutes,
+        units,
+      };
+    });
   }, [
     selectedServiceIds,
     mergedConfigServices,
     config,
     baseSlotMinutes,
+    hasAnnapurnaSelected,
     annapurnaBundleTotals,
+    familyMode,
+    familyMembers.length,
     liveServiceConfigs,
   ]);
 
   const selectionTotals = useMemo(() => {
     const totalServices = resolvedSelectedServices.length;
-    const totalFee = resolvedSelectedServices.reduce((sum, s) => sum + s.fee, 0);
+    const serviceFee =
+      Math.round(resolvedSelectedServices.reduce((sum, s) => sum + s.serviceFee, 0) * 100) / 100;
+    const bundleFee =
+      Math.round(resolvedSelectedServices.reduce((sum, s) => sum + s.bundleFee, 0) * 100) / 100;
+    const totalFee = Math.round((serviceFee + bundleFee) * 100) / 100;
     const totalDurationMinutes = resolvedSelectedServices.reduce(
       (sum, s) => sum + s.durationMinutes,
       0
     );
     const totalCapacityUnits = resolvedSelectedServices.reduce((sum, s) => sum + s.units, 0);
+    const totalTasks = hasAnnapurnaSelected
+      ? annapurnaBundleTotals.totalTasks +
+        resolvedSelectedServices.filter((s) => !isAnnapurnaServiceCandidate(s)).length
+      : totalServices;
     return {
       totalServices,
+      serviceFee,
+      bundleFee,
       totalFee,
+      grandTotal: totalFee,
       totalDurationMinutes,
       totalCapacityUnits,
+      totalTasks,
     };
-  }, [resolvedSelectedServices]);
+  }, [resolvedSelectedServices, hasAnnapurnaSelected, annapurnaBundleTotals.totalTasks]);
 
   const familyPlan = useMemo(
     () =>
@@ -1177,6 +1209,9 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
         slotStartTime: effectiveSlotStart,
         bookingSessionId,
         bookingToken: otpProof?.bookingToken || undefined,
+        serviceFee: selectionTotals.serviceFee,
+        bundleFee: selectionTotals.bundleFee,
+        totalFee: selectionTotals.totalFee,
         ...(hasAnnapurnaSelected
           ? {
               familyMemberCount: annapurnaFamilyMembers,
@@ -1184,9 +1219,7 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
               configVersion: annapurnaBundleTotals.configVersion,
               appliedMinutesPerPerson: annapurnaBundleTotals.minutesPerPerson,
               totalMinutes: selectionTotals.totalDurationMinutes,
-              totalTasks:
-                annapurnaBundleTotals.totalTasks +
-                resolvedSelectedServices.filter((s) => !isAnnapurnaServiceCandidate(s)).length,
+              totalTasks: selectionTotals.totalTasks,
               appliedServiceKeys: annapurnaBundleTotals.appliedServices.map((s) => s.key),
             }
           : {}),
@@ -1216,6 +1249,9 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
           totalSubServiceTasks: familyPlan.totalSubServiceTasks,
           totalDurationMinutes: familyPlan.totalDurationMinutes,
           serviceConfigVersions: familyPlan.serviceConfigVersions,
+          serviceFee: selectionTotals.serviceFee,
+          bundleFee: selectionTotals.bundleFee,
+          totalFee: selectionTotals.totalFee,
         });
         setConfirmedSlip(res.slip);
         setConfirmedTrackingToken(null);
@@ -2062,12 +2098,42 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                         {selectionTotals.totalServices} / {maxServicesAllowed}
                       </span>
                     </span>
-                    <span className="font-mono font-bold text-[#0B132B] tabular-nums">
-                      Total Fee: {formatINR(selectionTotals.totalFee)} ·{' '}
-                      {selectionTotals.totalDurationMinutes} mins (
-                      {selectionTotals.totalCapacityUnits} unit
-                      {selectionTotals.totalCapacityUnits === 1 ? '' : 's'})
+                    <span className="font-mono text-[11px] font-semibold text-slate-700 tabular-nums">
+                      {selectionTotals.totalDurationMinutes} mins ({selectionTotals.totalCapacityUnits}{' '}
+                      unit{selectionTotals.totalCapacityUnits === 1 ? '' : 's'}) · {selectionTotals.totalTasks}{' '}
+                      task{selectionTotals.totalTasks === 1 ? '' : 's'}
                     </span>
+                  </div>
+
+                  {/* Step 2 Summary Fee Breakdown */}
+                  <div
+                    data-testid="step2-fee-summary"
+                    className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]"
+                  >
+                    <div className="rounded-md bg-white border border-slate-200 px-2.5 py-1.5 flex items-center justify-between sm:block">
+                      <span className="text-slate-500">Service Fee (₹)</span>
+                      <div className="font-mono font-bold text-[#0B132B] tabular-nums">
+                        {selectionTotals.serviceFee > 0
+                          ? formatINR(selectionTotals.serviceFee)
+                          : '₹0.00 / Free'}
+                      </div>
+                    </div>
+                    <div className="rounded-md bg-white border border-slate-200 px-2.5 py-1.5 flex items-center justify-between sm:block">
+                      <span className="text-slate-500">Bundle Fee (₹)</span>
+                      <div className="font-mono font-bold text-[#0A2E8A] tabular-nums">
+                        {selectionTotals.bundleFee > 0
+                          ? formatINR(selectionTotals.bundleFee)
+                          : '₹0.00 / Free'}
+                      </div>
+                    </div>
+                    <div className="rounded-md bg-white border border-[#0D2A6C]/30 px-2.5 py-1.5 flex items-center justify-between sm:block">
+                      <span className="text-slate-600 font-medium">Total Fee / Payable (₹)</span>
+                      <div className="font-mono font-bold text-emerald-800 tabular-nums">
+                        {selectionTotals.totalFee > 0
+                          ? formatINR(selectionTotals.totalFee)
+                          : '₹0.00 / Free'}
+                      </div>
+                    </div>
                   </div>
 
                   {resolvedSelectedServices.length > 0 ? (
@@ -2079,7 +2145,7 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                         >
                           <span className="font-semibold">{svc.name}</span>
                           <span className="font-mono text-[11px] text-[#0D2A6C] tabular-nums">
-                            {formatINR(svc.fee)} · {svc.durationMinutes}m ({svc.units}u)
+                            {svc.fee > 0 ? formatINR(svc.fee) : '₹0.00 / Free'} · {svc.durationMinutes}m ({svc.units}u)
                           </span>
                           <button
                             type="button"
@@ -2152,7 +2218,7 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                             {svc.serviceCode} · {durationMins}m ({units}u)
                           </span>
                           <span className="font-mono font-bold text-[#0B132B] shrink-0 ml-2 tabular-nums">
-                            {formatINR(fee)}
+                            {fee > 0 ? formatINR(fee) : '₹0.00 / Free'}
                           </span>
                         </div>
                       </button>
@@ -2205,6 +2271,9 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                         })
                       )?.fee
                     }
+                    serviceFee={selectionTotals.serviceFee}
+                    bundleFee={selectionTotals.bundleFee}
+                    totalFee={selectionTotals.totalFee}
                   />
                 )}
 
@@ -2703,28 +2772,69 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                         <th className="px-3 py-2">Service Name</th>
                         <th className="px-3 py-2">Code</th>
                         <th className="px-3 py-2 text-right">Duration</th>
-                        <th className="px-3 py-2 text-right">Est. Fee</th>
+                        <th className="px-3 py-2 text-right">Service Fee</th>
+                        <th className="px-3 py-2 text-right">Bundle Fee</th>
+                        <th className="px-3 py-2 text-right">Total</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
                       {resolvedSelectedServices.map((svc, idx) => (
                         <tr key={svc.serviceId}>
                           <td className="px-3 py-2 font-mono text-slate-500">{idx + 1}</td>
-                          <td className="px-3 py-2 font-semibold text-[#0B132B]">{svc.name}</td>
+                          <td className="px-3 py-2 font-semibold text-[#0B132B]">
+                            {svc.name}
+                            {svc.memberMultiplier > 1 && (
+                              <span className="ml-1.5 font-mono text-[10px] font-normal text-slate-500">
+                                ({svc.memberMultiplier} members)
+                              </span>
+                            )}
+                          </td>
                           <td className="px-3 py-2 font-mono text-slate-600">
                             {svc.serviceCode}
                           </td>
                           <td className="px-3 py-2 text-right font-mono tabular-nums">
                             {svc.durationMinutes}m ({svc.units}u)
                           </td>
+                          <td className="px-3 py-2 text-right font-mono tabular-nums">
+                            {svc.serviceFee > 0 ? formatINR(svc.serviceFee) : '₹0.00 / Free'}
+                          </td>
+                          <td className="px-3 py-2 text-right font-mono tabular-nums text-[#0A2E8A]">
+                            {svc.bundleFee > 0 ? formatINR(svc.bundleFee) : '₹0.00 / Free'}
+                          </td>
                           <td className="px-3 py-2 text-right font-mono font-semibold tabular-nums">
-                            {formatINR(svc.fee)}
+                            {svc.fee > 0 ? formatINR(svc.fee) : '₹0.00 / Free'}
                           </td>
                         </tr>
                       ))}
+                      {hasAnnapurnaSelected && annapurnaBundleTotals.appliedServices.map((bs) => {
+                        const bsFee = typeof bs.fee === 'number' && Number.isFinite(bs.fee) ? bs.fee : 0;
+                        const bsTotal = Math.round(bsFee * annapurnaFamilyMembers * 100) / 100;
+                        return (
+                          <tr key={`bundle-${bs.key}`} className="bg-blue-50/30 text-[11px]">
+                            <td className="px-3 py-1.5 font-mono text-slate-400">↳</td>
+                            <td className="px-3 py-1.5 text-slate-700">
+                              {bs.label}{' '}
+                              <span className="font-mono text-[10px] text-slate-500">
+                                ({bs.locked ? 'auto-attached' : 'optional bundle'})
+                              </span>
+                            </td>
+                            <td className="px-3 py-1.5 font-mono text-slate-500">{bs.key}</td>
+                            <td className="px-3 py-1.5 text-right font-mono text-slate-600 tabular-nums">
+                              {bs.minutes * annapurnaFamilyMembers}m
+                            </td>
+                            <td className="px-3 py-1.5 text-right font-mono text-slate-400">—</td>
+                            <td className="px-3 py-1.5 text-right font-mono text-[#0A2E8A] tabular-nums">
+                              {bsTotal > 0 ? formatINR(bsTotal) : '₹0.00 / Free'}
+                            </td>
+                            <td className="px-3 py-1.5 text-right font-mono text-slate-600 tabular-nums">
+                              {bsTotal > 0 ? formatINR(bsTotal) : 'Included'}
+                            </td>
+                          </tr>
+                        );
+                      })}
                       {resolvedSelectedServices.length === 0 && (
                         <tr>
-                          <td colSpan={5} className="px-3 py-4 text-center text-slate-500">
+                          <td colSpan={7} className="px-3 py-4 text-center text-slate-500">
                             No services selected.
                           </td>
                         </tr>
@@ -2734,13 +2844,20 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                       <tr>
                         <td colSpan={3} className="px-3 py-2.5">
                           Total ({selectionTotals.totalServices} service
-                          {selectionTotals.totalServices === 1 ? '' : 's'})
+                          {selectionTotals.totalServices === 1 ? '' : 's'} · {selectionTotals.totalTasks}{' '}
+                          task{selectionTotals.totalTasks === 1 ? '' : 's'})
                         </td>
                         <td className="px-3 py-2.5 text-right font-mono tabular-nums">
                           {selectionTotals.totalDurationMinutes}m ({selectionTotals.totalCapacityUnits}u)
                         </td>
                         <td className="px-3 py-2.5 text-right font-mono tabular-nums">
-                          {formatINR(selectionTotals.totalFee)}
+                          {selectionTotals.serviceFee > 0 ? formatINR(selectionTotals.serviceFee) : '₹0.00 / Free'}
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-mono tabular-nums text-[#0A2E8A]">
+                          {selectionTotals.bundleFee > 0 ? formatINR(selectionTotals.bundleFee) : '₹0.00 / Free'}
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-mono tabular-nums text-emerald-800">
+                          {selectionTotals.totalFee > 0 ? formatINR(selectionTotals.totalFee) : '₹0.00 / Free'}
                         </td>
                       </tr>
                     </tfoot>
@@ -2817,8 +2934,27 @@ export const PublicAppointmentBookingPage: React.FC<PublicAppointmentBookingPage
                       {selectionTotals.totalDurationMinutes} mins ({selectionTotals.totalCapacityUnits}{' '}
                       unit{selectionTotals.totalCapacityUnits === 1 ? '' : 's'})
                     </strong>{' '}
-                    · Total Estimated Fee:{' '}
-                    <strong className="font-mono">{formatINR(selectionTotals.totalFee)}</strong>
+                    · Tasks: <strong className="font-mono">{selectionTotals.totalTasks}</strong>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-xs">
+                    <span>
+                      Service Fee:{' '}
+                      <strong>
+                        {selectionTotals.serviceFee > 0 ? formatINR(selectionTotals.serviceFee) : '₹0.00 / Free'}
+                      </strong>
+                    </span>
+                    <span>
+                      Bundle Fee:{' '}
+                      <strong className="text-[#0A2E8A]">
+                        {selectionTotals.bundleFee > 0 ? formatINR(selectionTotals.bundleFee) : '₹0.00 / Free'}
+                      </strong>
+                    </span>
+                    <span>
+                      Total Payable:{' '}
+                      <strong className="text-emerald-800">
+                        {selectionTotals.totalFee > 0 ? formatINR(selectionTotals.totalFee) : '₹0.00 / Free'}
+                      </strong>
+                    </span>
                   </div>
                 </div>
 

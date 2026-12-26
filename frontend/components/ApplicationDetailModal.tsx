@@ -6,6 +6,8 @@ import { StatusText } from './StatusText';
 import { ApplicationRecord } from '../modules/types';
 import { formatCurrency } from '../services/apiClient';
 import { formatIndianMobile } from '../services/formatters';
+import { PaymentDueBadge } from './PaymentDueBadge';
+import { computeSignedDue } from '../../shared/paymentLedger';
 
 interface ApplicationDetailModalProps {
   application: ApplicationRecord | null;
@@ -24,10 +26,18 @@ export const ApplicationDetailModal: React.FC<ApplicationDetailModalProps> = ({
 
   if (!application) return null;
 
-  const balanceDue =
-    typeof application.balanceDue === 'number'
-      ? Math.max(0, application.balanceDue)
-      : Math.max(0, application.feeAmount - application.paidAmount);
+  const rawStatus = String(application.liveStatus || application.status || '');
+  const isCancelledOrRejected = rawStatus === 'Cancelled' || rawStatus === 'Rejected';
+  const signedDue = computeSignedDue(application.feeAmount, application.paidAmount);
+  const dueAmount = isCancelledOrRejected
+    ? 0
+    : typeof application.dueAmount === 'number' && Number.isFinite(application.dueAmount)
+      ? application.dueAmount
+      : signedDue.dueAmount < 0
+        ? signedDue.dueAmount
+        : typeof application.balanceDue === 'number' && Number.isFinite(application.balanceDue)
+          ? application.balanceDue
+          : signedDue.dueAmount;
 
   return (
     <Modal
@@ -137,13 +147,10 @@ export const ApplicationDetailModal: React.FC<ApplicationDetailModalProps> = ({
 
         <div className="flex items-center justify-between pt-3 border-t border-slate-100 dark:border-slate-800 text-sm">
           <span className="text-slate-600 dark:text-slate-400">Balance Due</span>
-          <span
-            className={`font-mono font-semibold tabular-nums ${
-              balanceDue > 0 ? 'text-amber-700 dark:text-amber-400' : 'text-emerald-700 dark:text-emerald-400'
-            }`}
-          >
-            {formatCurrency(balanceDue)}
-          </span>
+          <PaymentDueBadge
+            dueAmount={dueAmount}
+            testId={`modal-due-badge-${application.applicationNo}`}
+          />
         </div>
 
         {application.notes && (

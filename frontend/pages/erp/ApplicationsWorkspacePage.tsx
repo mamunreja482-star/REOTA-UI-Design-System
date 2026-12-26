@@ -21,6 +21,8 @@ import {
   subscribeApplicationsFromFirestore,
 } from '../../services/erpFirestore';
 import { PvcOrdersPanel } from '../../components/pvc/PvcOrdersPanel';
+import { PaymentDueBadge } from '../../components/PaymentDueBadge';
+import { computeSignedDue } from '../../../shared/paymentLedger';
 
 interface ApplicationsWorkspacePageProps {
   currentUser: UserProfile;
@@ -422,23 +424,78 @@ export const ApplicationsWorkspacePage: React.FC<ApplicationsWorkspacePageProps>
     {
       key: 'status',
       header: 'Status & Due',
-      render: (r) => (
-        <div className="text-xs">
-          <div className="font-semibold">{r.status}</div>
-          <div className="font-mono text-neutral-500">{formatDateIST(r.expectedCompletionDate)}</div>
-        </div>
-      ),
+      render: (r) => {
+        const fee = Number(
+          r.financialSummary?.netPayable ??
+            r.netPayable ??
+            r.financialSummary?.grossBillAmount ??
+            r.grossBillAmount ??
+            r.financialSummary?.serviceCharge ??
+            0
+        );
+        const paid = Number(
+          r.financialSummary?.netCollected ??
+            r.paidAmount ??
+            r.financialSummary?.totalPaid ??
+            0
+        );
+        const isCancelledOrRejected = r.status === 'Cancelled' || r.status === 'Rejected';
+        const signed = computeSignedDue(fee, paid);
+        const dueAmount = isCancelledOrRejected
+          ? 0
+          : typeof r.financialSummary?.dueAmount === 'number' &&
+              Number.isFinite(r.financialSummary.dueAmount) &&
+              r.financialSummary.dueAmount === signed.dueAmount
+            ? r.financialSummary.dueAmount
+            : signed.dueAmount;
+        return (
+          <div className="text-xs space-y-1">
+            <div className="font-semibold">{r.status}</div>
+            <div className="font-mono text-neutral-500">{formatDateIST(r.expectedCompletionDate)}</div>
+            <div>
+              <PaymentDueBadge
+                dueAmount={dueAmount}
+                testId={`status-due-badge-${r.applicationNo}`}
+              />
+            </div>
+          </div>
+        );
+      },
     },
     {
       key: 'finance',
       header: 'Paid / Fee',
       align: 'right',
-      render: (r) => (
-        <div className="text-right font-mono text-xs tabular-nums">
-          <div className="font-semibold">{formatCurrency(r.financialSummary.netCollected)}</div>
-          <div className="text-neutral-500">of {formatCurrency(r.financialSummary.serviceCharge)}</div>
-        </div>
-      ),
+      render: (r) => {
+        const fee = Number(
+          r.financialSummary?.netPayable ??
+            r.netPayable ??
+            r.financialSummary?.grossBillAmount ??
+            r.grossBillAmount ??
+            r.financialSummary?.serviceCharge ??
+            0
+        );
+        const paid = Number(
+          r.financialSummary?.netCollected ??
+            r.paidAmount ??
+            r.financialSummary?.totalPaid ??
+            0
+        );
+        const isCancelledOrRejected = r.status === 'Cancelled' || r.status === 'Rejected';
+        const dueAmount = isCancelledOrRejected ? 0 : computeSignedDue(fee, paid).dueAmount;
+        return (
+          <div className="text-right font-mono text-xs tabular-nums space-y-1">
+            <div className="font-semibold">{formatCurrency(paid)}</div>
+            <div className="text-neutral-500">of {formatCurrency(fee)}</div>
+            <div className="flex justify-end">
+              <PaymentDueBadge
+                dueAmount={dueAmount}
+                testId={`paid-fee-due-badge-${r.applicationNo}`}
+              />
+            </div>
+          </div>
+        );
+      },
     },
     {
       key: 'actions',

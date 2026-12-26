@@ -33,6 +33,9 @@ export interface FamilyBookingRequestPayload {
   totalSubServiceTasks: number;
   totalDurationMinutes: number;
   serviceConfigVersions: Record<string, number>;
+  serviceFee?: number;
+  bundleFee?: number;
+  totalFee?: number;
 }
 
 export async function fetchAllPublicServiceConfigs(): Promise<

@@ -871,31 +871,8 @@ export class Phase03Store {
   }
 
   public ensureDomkalWardsSeeded(): void {
-    const domkalM = this.blockMunicipalityMaster.find(
-      (m) => m.id === 'BM-0005' || m.name.toLowerCase().includes('domkal municipality')
-    );
-    const domkalId = domkalM?.id || 'BM-0005';
-    const existing = this.wardMaster.filter((w) => w.municipalityId === domkalId);
-    if (this.wardMasterSeeded && existing.length > 0) return;
-    const now = '2026-04-01T00:00:00.000Z';
-    for (let i = 1; i <= 21; i++) {
-      const hasWard = this.wardMaster.some(
-        (w) => w.municipalityId === domkalId && parseWardNumberValue(w.wardNo) === i
-      );
-      if (!hasWard) {
-        this.wardMaster.push({
-          wardId: `WARD-${domkalId}-${String(i).padStart(2, '0')}`,
-          municipalityId: domkalId,
-          wardNo: i,
-          wardName: `Ward ${i}`,
-          status: 'Active',
-          createdAt: now,
-          updatedAt: now,
-          updatedBy: 'SYSTEM',
-        });
-      }
-    }
-    this.wardMasterSeeded = true;
+    // Hardcoded Domkal 1..21 ward seeding disabled: wards must come from stored master data
+    // using the Active/Inactive status flag without deleting existing records.
   }
 
   private nextHistoryId = 2;
