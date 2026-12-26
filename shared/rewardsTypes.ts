@@ -316,6 +316,8 @@ export interface FeedbackRequestTokenDoc {
   claimed: boolean;
   claimedAt?: string | null;
   claimedFeedbackNo?: string | null;
+  _rev?: number;
+  updatedAt?: string;
 }
 
 export type SmsOutboxStatus =

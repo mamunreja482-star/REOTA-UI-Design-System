@@ -20,6 +20,15 @@ import {
   getTodayIstDateStr,
   manualAdjustCustomerWalletWithMeta,
 } from './rewardsService.js';
+import {
+  assertRequiredAdminFirestoreWrite,
+  buildAuthoritativeAuthPersistenceError,
+  isAuthoritativeFirestoreRequired,
+  isFirebaseAdminActive,
+  requireAdminFirestore,
+  sanitizeKey,
+  stripUndefinedDeep,
+} from './firebaseAdminDb.js';
 
 function maskMobile(mobile: string): string {
   const digits = String(mobile || '').replace(/\D/g, '').slice(-10);
@@ -915,4 +924,408 @@ export function validateFeedbackRequestToken(
     };
   }
   return { ok: true, doc };
+}
+
+export const FEEDBACK_REQUEST_TOKENS_COLLECTION = 'feedbackRequestTokens';
+
+function hashesMatchConstantTime(a: string, b: string): boolean {
+  const bufA = Buffer.from(String(a || ''), 'utf8');
+  const bufB = Buffer.from(String(b || ''), 'utf8');
+  if (bufA.length === 0 || bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+/**
+ * Explicit allowlist serializer for Firestore persistence.
+ * Guarantees rawToken, feedbackUrl, mobile, and customer name are NEVER persisted.
+ */
+export function toStoredFeedbackRequestTokenDoc(
+  doc: FeedbackRequestTokenDoc,
+  overrides?: {
+    claimed?: boolean;
+    claimedAt?: string | null;
+    claimedFeedbackNo?: string | null;
+    _rev?: number;
+    updatedAt?: string;
+  }
+): Record<string, unknown> {
+  return stripUndefinedDeep({
+    tokenId: sanitizeKey(doc.tokenId),
+    tokenHash: String(doc.tokenHash),
+    invoiceRef: String(doc.invoiceRef),
+    applicationNo: doc.applicationNo,
+    invoiceNo: doc.invoiceNo,
+    cscOrderId: doc.cscOrderId,
+    customerId: String(doc.customerId),
+    serviceId: doc.serviceId,
+    serviceName: String(doc.serviceName || 'General Service'),
+    createdBy: String(doc.createdBy),
+    createdAt: String(doc.createdAt),
+    expiresAt: String(doc.expiresAt),
+    claimed: overrides?.claimed ?? Boolean(doc.claimed),
+    claimedAt: overrides?.claimedAt !== undefined ? overrides.claimedAt : (doc.claimedAt ?? null),
+    claimedFeedbackNo:
+      overrides?.claimedFeedbackNo !== undefined
+        ? overrides.claimedFeedbackNo
+        : (doc.claimedFeedbackNo ?? null),
+    _rev: overrides?._rev ?? (Number.isFinite(Number(doc._rev)) ? Number(doc._rev) : 1),
+    updatedAt: overrides?.updatedAt ?? doc.updatedAt ?? doc.createdAt,
+  }) as Record<string, unknown>;
+}
+
+function hydrateFeedbackTokenDoc(raw: Record<string, unknown>, fallbackId: string): FeedbackRequestTokenDoc {
+  return {
+    tokenId: String(raw.tokenId || fallbackId),
+    tokenHash: String(raw.tokenHash || ''),
+    invoiceRef: String(raw.invoiceRef || ''),
+    applicationNo: typeof raw.applicationNo === 'string' ? raw.applicationNo : undefined,
+    invoiceNo: typeof raw.invoiceNo === 'string' ? raw.invoiceNo : undefined,
+    cscOrderId: typeof raw.cscOrderId === 'string' ? raw.cscOrderId : undefined,
+    customerId: String(raw.customerId || ''),
+    serviceId: typeof raw.serviceId === 'string' ? raw.serviceId : undefined,
+    serviceName: String(raw.serviceName || 'General Service'),
+    createdBy: String(raw.createdBy || ''),
+    createdAt: String(raw.createdAt || ''),
+    expiresAt: String(raw.expiresAt || ''),
+    claimed: Boolean(raw.claimed),
+    claimedAt: typeof raw.claimedAt === 'string' ? raw.claimedAt : null,
+    claimedFeedbackNo: typeof raw.claimedFeedbackNo === 'string' ? raw.claimedFeedbackNo : null,
+    _rev: Number.isFinite(Number(raw._rev)) ? Number(raw._rev) : 1,
+    updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : undefined,
+  };
+}
+
+function upsertFeedbackTokenInMemory(erp: ErpStore, doc: FeedbackRequestTokenDoc): void {
+  const idx = erp.feedbackRequestTokens.findIndex((t) => t.tokenId === doc.tokenId);
+  if (idx >= 0) {
+    erp.feedbackRequestTokens[idx] = { ...doc };
+  } else {
+    erp.feedbackRequestTokens.unshift({ ...doc });
+  }
+}
+
+export async function persistFeedbackRequestToken(doc: FeedbackRequestTokenDoc): Promise<void> {
+  const cleanId = sanitizeKey(doc.tokenId);
+  if (!isFirebaseAdminActive()) {
+    if (isAuthoritativeFirestoreRequired()) {
+      throw buildAuthoritativeAuthPersistenceError(
+        `${FEEDBACK_REQUEST_TOKENS_COLLECTION}/${cleanId}`
+      );
+    }
+    return;
+  }
+
+  const firestore = await requireAdminFirestore(
+    `${FEEDBACK_REQUEST_TOKENS_COLLECTION}/${cleanId}`
+  );
+  const stored = toStoredFeedbackRequestTokenDoc(doc, {
+    claimed: false,
+    claimedAt: null,
+    claimedFeedbackNo: null,
+    _rev: 1,
+    updatedAt: doc.createdAt,
+  });
+
+  await assertRequiredAdminFirestoreWrite(
+    `${FEEDBACK_REQUEST_TOKENS_COLLECTION}/${cleanId}`,
+    async () => {
+      await firestore
+        .collection(FEEDBACK_REQUEST_TOKENS_COLLECTION)
+        .doc(cleanId)
+        .set(stored);
+    }
+  );
+}
+
+export async function validateFeedbackRequestTokenDurable(
+  erp: ErpStore,
+  rawToken: string,
+  nowIso?: string
+): Promise<
+  | {
+      ok: true;
+      doc: FeedbackRequestTokenDoc;
+    }
+  | {
+      ok: false;
+      status: 404 | 410;
+      code: 'TOKEN_NOT_FOUND' | 'TOKEN_EXPIRED' | 'TOKEN_ALREADY_USED';
+      message: string;
+    }
+> {
+  const clean = String(rawToken || '').trim();
+  if (clean.length < 16) {
+    return { ok: false, status: 404, code: 'TOKEN_NOT_FOUND', message: 'Invalid feedback link.' };
+  }
+
+  if (!isFirebaseAdminActive()) {
+    if (isAuthoritativeFirestoreRequired()) {
+      throw buildAuthoritativeAuthPersistenceError(FEEDBACK_REQUEST_TOKENS_COLLECTION);
+    }
+    return validateFeedbackRequestToken(erp, clean, nowIso);
+  }
+
+  const hash = hashFeedbackToken(clean);
+  const tokenId = sanitizeKey(deterministicRewardDocId('FBT', hash));
+  const firestore = await requireAdminFirestore(
+    `${FEEDBACK_REQUEST_TOKENS_COLLECTION}/${tokenId}`
+  );
+  const snap = await firestore
+    .collection(FEEDBACK_REQUEST_TOKENS_COLLECTION)
+    .doc(tokenId)
+    .get();
+
+  if (!snap.exists) {
+    return { ok: false, status: 404, code: 'TOKEN_NOT_FOUND', message: 'Feedback link not found.' };
+  }
+
+  const data = (snap.data() ?? {}) as Record<string, unknown>;
+  const doc = hydrateFeedbackTokenDoc(data, tokenId);
+  if (!hashesMatchConstantTime(doc.tokenHash, hash)) {
+    return { ok: false, status: 404, code: 'TOKEN_NOT_FOUND', message: 'Feedback link not found.' };
+  }
+
+  if (doc.claimed) {
+    upsertFeedbackTokenInMemory(erp, doc);
+    return {
+      ok: false,
+      status: 410,
+      code: 'TOKEN_ALREADY_USED',
+      message: 'This feedback link has already been used.',
+    };
+  }
+
+  const nowMs = Date.parse(nowIso || new Date().toISOString()) || Date.now();
+  if (Date.parse(doc.expiresAt) <= nowMs) {
+    upsertFeedbackTokenInMemory(erp, doc);
+    return {
+      ok: false,
+      status: 410,
+      code: 'TOKEN_EXPIRED',
+      message: 'This feedback link has expired.',
+    };
+  }
+
+  upsertFeedbackTokenInMemory(erp, doc);
+  return { ok: true, doc };
+}
+
+type TokenFailure = {
+  ok: false;
+  status: 404 | 410;
+  code: 'TOKEN_NOT_FOUND' | 'TOKEN_EXPIRED' | 'TOKEN_ALREADY_USED';
+  message: string;
+};
+
+/**
+ * Atomically claims a feedback token (single-use) and optionally writes the
+ * submitted feedback record inside the same Firestore transaction.
+ */
+export async function claimFeedbackRequestTokenAtomic(
+  erp: ErpStore,
+  params: {
+    rawToken: string;
+    feedbackNo: string;
+    nowIso: string;
+    feedbackDocId?: string;
+    feedbackRecord?: Record<string, unknown>;
+  }
+): Promise<{ ok: true; doc: FeedbackRequestTokenDoc } | TokenFailure> {
+  const clean = String(params.rawToken || '').trim();
+  if (clean.length < 16) {
+    return { ok: false, status: 404, code: 'TOKEN_NOT_FOUND', message: 'Invalid feedback link.' };
+  }
+
+  if (!isFirebaseAdminActive()) {
+    if (isAuthoritativeFirestoreRequired()) {
+      throw buildAuthoritativeAuthPersistenceError(FEEDBACK_REQUEST_TOKENS_COLLECTION);
+    }
+    const check = validateFeedbackRequestToken(erp, clean, params.nowIso);
+    if (!check.ok) return check;
+    check.doc.claimed = true;
+    check.doc.claimedAt = params.nowIso;
+    check.doc.claimedFeedbackNo = params.feedbackNo;
+    check.doc.updatedAt = params.nowIso;
+    check.doc._rev = (Number(check.doc._rev) || 1) + 1;
+    return { ok: true, doc: check.doc };
+  }
+
+  const hash = hashFeedbackToken(clean);
+  const tokenId = sanitizeKey(deterministicRewardDocId('FBT', hash));
+  const firestore = await requireAdminFirestore(
+    `${FEEDBACK_REQUEST_TOKENS_COLLECTION}/${tokenId}`
+  );
+  const nowMs = Date.parse(params.nowIso) || Date.now();
+  const cleanFeedbackDocId = params.feedbackDocId ? sanitizeKey(params.feedbackDocId) : null;
+
+  const txResult: { value: { ok: true; doc: FeedbackRequestTokenDoc } | TokenFailure } = {
+    value: {
+      ok: false,
+      status: 404,
+      code: 'TOKEN_NOT_FOUND',
+      message: 'Feedback link not found.',
+    },
+  };
+
+  await assertRequiredAdminFirestoreWrite(
+    `${FEEDBACK_REQUEST_TOKENS_COLLECTION}/${tokenId}`,
+    async () => {
+      await firestore.runTransaction(async (tx) => {
+        const tokenRef = firestore
+          .collection(FEEDBACK_REQUEST_TOKENS_COLLECTION)
+          .doc(tokenId);
+        const snap = await tx.get(tokenRef);
+
+        if (!snap.exists) {
+          txResult.value = {
+            ok: false,
+            status: 404,
+            code: 'TOKEN_NOT_FOUND',
+            message: 'Feedback link not found.',
+          };
+          return;
+        }
+
+        const data = (snap.data() ?? {}) as Record<string, unknown>;
+        const doc = hydrateFeedbackTokenDoc(data, tokenId);
+        if (!hashesMatchConstantTime(doc.tokenHash, hash)) {
+          txResult.value = {
+            ok: false,
+            status: 404,
+            code: 'TOKEN_NOT_FOUND',
+            message: 'Feedback link not found.',
+          };
+          return;
+        }
+
+        if (doc.claimed) {
+          txResult.value = {
+            ok: false,
+            status: 410,
+            code: 'TOKEN_ALREADY_USED',
+            message: 'This feedback link has already been used.',
+          };
+          return;
+        }
+
+        if (Date.parse(doc.expiresAt) <= nowMs) {
+          txResult.value = {
+            ok: false,
+            status: 410,
+            code: 'TOKEN_EXPIRED',
+            message: 'This feedback link has expired.',
+          };
+          return;
+        }
+
+        const nextRev = (Number.isFinite(Number(data._rev)) ? Number(data._rev) : 1) + 1;
+        const claimedDoc: FeedbackRequestTokenDoc = {
+          ...doc,
+          claimed: true,
+          claimedAt: params.nowIso,
+          claimedFeedbackNo: params.feedbackNo,
+          _rev: nextRev,
+          updatedAt: params.nowIso,
+        };
+
+        tx.set(
+          tokenRef,
+          toStoredFeedbackRequestTokenDoc(claimedDoc, {
+            claimed: true,
+            claimedAt: params.nowIso,
+            claimedFeedbackNo: params.feedbackNo,
+            _rev: nextRev,
+            updatedAt: params.nowIso,
+          }),
+          { merge: true }
+        );
+
+        if (cleanFeedbackDocId && params.feedbackRecord) {
+          const feedbackRef = firestore.collection('feedbacks').doc(cleanFeedbackDocId);
+          tx.set(
+            feedbackRef,
+            stripUndefinedDeep({
+              ...params.feedbackRecord,
+              _rev: 1,
+              updatedAt: params.nowIso,
+            }) as Record<string, unknown>
+          );
+        }
+
+        txResult.value = { ok: true, doc: claimedDoc };
+      });
+    }
+  );
+
+  const outcome = txResult.value;
+  if (outcome.ok) {
+    upsertFeedbackTokenInMemory(erp, outcome.doc);
+  }
+  return outcome;
+}
+
+export async function markFeedbackRequestTokenClaimedDurable(
+  erp: ErpStore,
+  params: {
+    tokenId: string;
+    claimedFeedbackNo: string;
+    nowIso: string;
+  }
+): Promise<void> {
+  const existing = erp.feedbackRequestTokens.find((t) => t.tokenId === params.tokenId);
+  if (existing) {
+    existing.claimed = true;
+    existing.claimedAt = params.nowIso;
+    existing.claimedFeedbackNo = params.claimedFeedbackNo;
+    existing.updatedAt = params.nowIso;
+  }
+  if (!isFirebaseAdminActive()) {
+    if (isAuthoritativeFirestoreRequired()) {
+      throw buildAuthoritativeAuthPersistenceError(
+        `${FEEDBACK_REQUEST_TOKENS_COLLECTION}/${sanitizeKey(params.tokenId)}`
+      );
+    }
+    return;
+  }
+  const cleanId = sanitizeKey(params.tokenId);
+  const firestore = await requireAdminFirestore(
+    `${FEEDBACK_REQUEST_TOKENS_COLLECTION}/${cleanId}`
+  );
+  await assertRequiredAdminFirestoreWrite(
+    `${FEEDBACK_REQUEST_TOKENS_COLLECTION}/${cleanId}`,
+    async () => {
+      await firestore.runTransaction(async (tx) => {
+        const ref = firestore.collection(FEEDBACK_REQUEST_TOKENS_COLLECTION).doc(cleanId);
+        const snap = await tx.get(ref);
+        if (!snap.exists) return;
+        const data = (snap.data() ?? {}) as Record<string, unknown>;
+        if (data.claimed === true) return;
+        const nextRev = (Number.isFinite(Number(data._rev)) ? Number(data._rev) : 1) + 1;
+        tx.set(
+          ref,
+          stripUndefinedDeep({
+            claimed: true,
+            claimedAt: params.nowIso,
+            claimedFeedbackNo: params.claimedFeedbackNo,
+            _rev: nextRev,
+            updatedAt: params.nowIso,
+          }) as Record<string, unknown>,
+          { merge: true }
+        );
+      });
+    }
+  );
+}
+
+export async function updateFeedbackRecordDurable(
+  feedbackDocId: string,
+  patch: Record<string, unknown>
+): Promise<void> {
+  if (!isFirebaseAdminActive()) return;
+  const cleanId = sanitizeKey(feedbackDocId);
+  const firestore = await requireAdminFirestore(`feedbacks/${cleanId}`);
+  await firestore
+    .collection('feedbacks')
+    .doc(cleanId)
+    .set(stripUndefinedDeep(patch) as Record<string, unknown>, { merge: true });
 }

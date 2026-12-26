@@ -175,10 +175,14 @@ import {
   validateAndBindReferralForNewCustomer,
 } from './rewardsService.js';
 import {
+  claimFeedbackRequestTokenAtomic,
   createFeedbackRequestToken,
   isCustomerMatchingStaffAccount,
   isStaffSelfFeedback,
-  validateFeedbackRequestToken,
+  markFeedbackRequestTokenClaimedDurable,
+  persistFeedbackRequestToken,
+  updateFeedbackRecordDurable,
+  validateFeedbackRequestTokenDurable,
 } from './rewardsControls.js';
 import { getClientIp as getIp } from './clientIp.js';
 
@@ -14889,8 +14893,8 @@ export function registerErpRoutes(
     return ok(res, record, `Feedback ${feedbackNo} saved.`, 201);
   }));
 
-  // Staff/Admin: Create Single-Use SHA-256 Feedback Request Token (72h TTL)
-  app.post('/api/erp/feedback/tokens', requireAuth, (req: AuthedRequest, res) => {
+  // Staff/Admin: Create Single-Use SHA-256 Feedback Request Token (72h TTL, persisted hash-only in Firestore)
+  app.post('/api/erp/feedback/tokens', requireAuth, safeAsyncHandler(async (req: AuthedRequest, res) => {
     const actor = req.authUser!;
     if (
       actor.role === 'CUSTOMER' ||
@@ -14934,6 +14938,21 @@ export function registerErpRoutes(
       createdBy: actor.userId,
       ttlHours,
     });
+    try {
+      await persistFeedbackRequestToken(doc);
+    } catch (err) {
+      const idx = erp.feedbackRequestTokens.findIndex((t) => t.tokenId === doc.tokenId);
+      if (idx >= 0) erp.feedbackRequestTokens.splice(idx, 1);
+      const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
+      const code = err instanceof FirestorePersistenceError ? err.code : 'FEEDBACK_TOKEN_PERSIST_FAILED';
+      return fail(
+        res,
+        err instanceof Error ? err.message : 'Unable to save feedback request link securely.',
+        status,
+        undefined,
+        code
+      );
+    }
     return ok(
       res,
       {
@@ -14946,21 +14965,33 @@ export function registerErpRoutes(
       'Feedback request link created.',
       201
     );
-  });
+  }));
 
-  // Public: Validate Feedback Request Token (Zero PII returned)
-  app.get('/api/public/feedback-token/:token', (req, res) => {
-    const check = validateFeedbackRequestToken(erp, String(req.params.token || ''));
-    if (!check.ok) {
-      return fail(res, check.message, check.status, undefined, check.code);
+  // Public: Validate Feedback Request Token (Durable Firestore lookup, Zero PII returned)
+  app.get('/api/public/feedback-token/:token', safeAsyncHandler<Request>(async (req, res) => {
+    try {
+      const check = await validateFeedbackRequestTokenDurable(erp, String(req.params.token || ''));
+      if (!check.ok) {
+        return fail(res, check.message, check.status, undefined, check.code);
+      }
+      return ok(res, {
+        valid: true,
+        serviceName: check.doc.serviceName,
+        invoiceRef: check.doc.invoiceRef,
+        expiresAt: check.doc.expiresAt,
+      });
+    } catch (err) {
+      const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
+      const code = err instanceof FirestorePersistenceError ? err.code : 'FEEDBACK_TOKEN_LOOKUP_FAILED';
+      return fail(
+        res,
+        err instanceof Error ? err.message : 'Unable to verify feedback link right now.',
+        status,
+        undefined,
+        code
+      );
     }
-    return ok(res, {
-      valid: true,
-      serviceName: check.doc.serviceName,
-      invoiceRef: check.doc.invoiceRef,
-      expiresAt: check.doc.expiresAt,
-    });
-  });
+  }));
 
   // Public: Live Sanitized Customer Reviews (Zero PII: no mobile, email, CID, or internal IDs)
   app.get('/api/public/portal/reviews', (_req, res) => {
@@ -15634,10 +15665,23 @@ export function registerErpRoutes(
     });
   }));
 
-  // Public: Submit Single-Use Feedback via Token (Rating-neutral scratch card, Zero PII)
-  app.post('/api/public/feedback-token/:token', async (req, res) => {
+  // Public: Submit Single-Use Feedback via Token (Firestore atomic single-use claim, Rating-neutral scratch card, Zero PII)
+  app.post('/api/public/feedback-token/:token', safeAsyncHandler<Request>(async (req, res) => {
     const rawToken = String(req.params.token || '');
-    const check = validateFeedbackRequestToken(erp, rawToken);
+    let check;
+    try {
+      check = await validateFeedbackRequestTokenDurable(erp, rawToken);
+    } catch (err) {
+      const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
+      const code = err instanceof FirestorePersistenceError ? err.code : 'FEEDBACK_TOKEN_LOOKUP_FAILED';
+      return fail(
+        res,
+        err instanceof Error ? err.message : 'Unable to verify feedback link right now.',
+        status,
+        undefined,
+        code
+      );
+    }
     if (!check.ok) {
       return fail(res, check.message, check.status, undefined, check.code);
     }
@@ -15661,9 +15705,15 @@ export function registerErpRoutes(
           f.invoiceId === doc.invoiceRef)
     );
     if (duplicate) {
-      doc.claimed = true;
-      doc.claimedAt = now;
-      doc.claimedFeedbackNo = duplicate.feedbackNo;
+      try {
+        await markFeedbackRequestTokenClaimedDurable(erp, {
+          tokenId: doc.tokenId,
+          claimedFeedbackNo: duplicate.feedbackNo,
+          nowIso: now,
+        });
+      } catch (err) {
+        console.error('[feedback-token] Failed to mark duplicate token claimed:', err instanceof Error ? err.message : String(err));
+      }
       return fail(res, 'Feedback has already been submitted for this invoice.', 409, undefined, 'DUPLICATE_FEEDBACK');
     }
 
@@ -15721,9 +15771,12 @@ export function registerErpRoutes(
       feedbackNo = `FB-${now.slice(0, 4)}-${String(fbId).padStart(5, '0')}`;
     }
 
-    // Claim token atomically only after reference allocation succeeds
-    doc.claimed = true;
-    doc.claimedAt = now;
+    const publicTokenSelfRewardBlocked = isCustomerMatchingStaffAccount(
+      erp,
+      securityStore.users,
+      customer.mobile,
+      customer.customerId
+    );
 
     const record = {
       id: feedbackNo,
@@ -15749,22 +15802,39 @@ export function registerErpRoutes(
       allowAdminEdit: false,
       status: 'Submitted' as const,
       reviewed: false,
-      rewardStatus: 'INELIGIBLE' as 'ISSUED' | 'INELIGIBLE' | 'BLOCKED_SELF_REWARD',
+      rewardStatus: (publicTokenSelfRewardBlocked ? 'BLOCKED_SELF_REWARD' : 'INELIGIBLE') as 'ISSUED' | 'INELIGIBLE' | 'BLOCKED_SELF_REWARD',
       scratchCardId: undefined as string | undefined,
       submittedBy: 'PUBLIC_TOKEN',
       createdAt: now,
       updatedAt: now,
     };
-    doc.claimedFeedbackNo = feedbackNo;
 
-    const publicTokenSelfRewardBlocked = isCustomerMatchingStaffAccount(
-      erp,
-      securityStore.users,
-      customer.mobile,
-      customer.customerId
-    );
+    const feedbackDocId = getFeedbackFirestoreDocId(String(record.id));
+    let claimResult;
+    try {
+      claimResult = await claimFeedbackRequestTokenAtomic(erp, {
+        rawToken,
+        feedbackNo,
+        nowIso: now,
+        feedbackDocId,
+        feedbackRecord: record as unknown as Record<string, unknown>,
+      });
+    } catch (err) {
+      const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
+      const code = err instanceof FirestorePersistenceError ? err.code : 'FEEDBACK_TOKEN_CLAIM_FAILED';
+      return fail(
+        res,
+        err instanceof Error ? err.message : 'Unable to save feedback right now. Please try again.',
+        status,
+        undefined,
+        code
+      );
+    }
+    if (!claimResult.ok) {
+      return fail(res, claimResult.message, claimResult.status, undefined, claimResult.code);
+    }
+
     if (publicTokenSelfRewardBlocked) {
-      record.rewardStatus = 'BLOCKED_SELF_REWARD';
       securityStore.addAuditLog({
         actorUserId: 'PUBLIC_TOKEN',
         action: 'BLOCKED_SELF_REWARD_FEEDBACK',
@@ -15800,7 +15870,25 @@ export function registerErpRoutes(
         if (issued.card) {
           record.rewardStatus = 'ISSUED';
           record.scratchCardId = issued.card.cardId;
-          safeCard = redactScratchCardForClient(issued.card, { allowUnrevealedPrize: false });
+          const redacted = redactScratchCardForClient(issued.card, { allowUnrevealedPrize: false });
+          safeCard = {
+            cardId: redacted.cardId,
+            status: redacted.status,
+            unrevealed: 'unrevealed' in redacted ? Boolean(redacted.unrevealed) : true,
+            displayMessage: 'displayMessage' in redacted ? String(redacted.displayMessage) : 'Scratch to reveal',
+            expiresAt: redacted.expiresAt,
+            serviceName: redacted.serviceName,
+            invoiceRef: doc.invoiceRef,
+          };
+          try {
+            await updateFeedbackRecordDurable(feedbackDocId, {
+              rewardStatus: 'ISSUED',
+              scratchCardId: issued.card.cardId,
+              updatedAt: now,
+            });
+          } catch (metaErr) {
+            console.error('[feedback-token] Failed to update feedback reward metadata:', metaErr instanceof Error ? metaErr.message : String(metaErr));
+          }
         }
       } catch (err) {
         console.error('[feedback-token] Failed to issue scratch card:', err instanceof Error ? err.message : String(err));
@@ -15821,7 +15909,7 @@ export function registerErpRoutes(
       'Thank you for your feedback!',
       201
     );
-  });
+  }));
 
   app.patch('/api/erp/feedback/:id', requireAuth, (req: AuthedRequest, res) => {
     const actor = req.authUser!;

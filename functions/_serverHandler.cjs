@@ -71524,6 +71524,306 @@ function validateFeedbackRequestToken(erp, rawToken, nowIso) {
   }
   return { ok: true, doc };
 }
+var FEEDBACK_REQUEST_TOKENS_COLLECTION = "feedbackRequestTokens";
+function hashesMatchConstantTime(a, b) {
+  const bufA = Buffer.from(String(a || ""), "utf8");
+  const bufB = Buffer.from(String(b || ""), "utf8");
+  if (bufA.length === 0 || bufA.length !== bufB.length) return false;
+  return import_node_crypto13.default.timingSafeEqual(bufA, bufB);
+}
+function toStoredFeedbackRequestTokenDoc(doc, overrides) {
+  return stripUndefinedDeep({
+    tokenId: sanitizeKey(doc.tokenId),
+    tokenHash: String(doc.tokenHash),
+    invoiceRef: String(doc.invoiceRef),
+    applicationNo: doc.applicationNo,
+    invoiceNo: doc.invoiceNo,
+    cscOrderId: doc.cscOrderId,
+    customerId: String(doc.customerId),
+    serviceId: doc.serviceId,
+    serviceName: String(doc.serviceName || "General Service"),
+    createdBy: String(doc.createdBy),
+    createdAt: String(doc.createdAt),
+    expiresAt: String(doc.expiresAt),
+    claimed: overrides?.claimed ?? Boolean(doc.claimed),
+    claimedAt: overrides?.claimedAt !== void 0 ? overrides.claimedAt : doc.claimedAt ?? null,
+    claimedFeedbackNo: overrides?.claimedFeedbackNo !== void 0 ? overrides.claimedFeedbackNo : doc.claimedFeedbackNo ?? null,
+    _rev: overrides?._rev ?? (Number.isFinite(Number(doc._rev)) ? Number(doc._rev) : 1),
+    updatedAt: overrides?.updatedAt ?? doc.updatedAt ?? doc.createdAt
+  });
+}
+function hydrateFeedbackTokenDoc(raw, fallbackId) {
+  return {
+    tokenId: String(raw.tokenId || fallbackId),
+    tokenHash: String(raw.tokenHash || ""),
+    invoiceRef: String(raw.invoiceRef || ""),
+    applicationNo: typeof raw.applicationNo === "string" ? raw.applicationNo : void 0,
+    invoiceNo: typeof raw.invoiceNo === "string" ? raw.invoiceNo : void 0,
+    cscOrderId: typeof raw.cscOrderId === "string" ? raw.cscOrderId : void 0,
+    customerId: String(raw.customerId || ""),
+    serviceId: typeof raw.serviceId === "string" ? raw.serviceId : void 0,
+    serviceName: String(raw.serviceName || "General Service"),
+    createdBy: String(raw.createdBy || ""),
+    createdAt: String(raw.createdAt || ""),
+    expiresAt: String(raw.expiresAt || ""),
+    claimed: Boolean(raw.claimed),
+    claimedAt: typeof raw.claimedAt === "string" ? raw.claimedAt : null,
+    claimedFeedbackNo: typeof raw.claimedFeedbackNo === "string" ? raw.claimedFeedbackNo : null,
+    _rev: Number.isFinite(Number(raw._rev)) ? Number(raw._rev) : 1,
+    updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : void 0
+  };
+}
+function upsertFeedbackTokenInMemory(erp, doc) {
+  const idx = erp.feedbackRequestTokens.findIndex((t) => t.tokenId === doc.tokenId);
+  if (idx >= 0) {
+    erp.feedbackRequestTokens[idx] = { ...doc };
+  } else {
+    erp.feedbackRequestTokens.unshift({ ...doc });
+  }
+}
+async function persistFeedbackRequestToken(doc) {
+  const cleanId = sanitizeKey(doc.tokenId);
+  if (!isFirebaseAdminActive()) {
+    if (isAuthoritativeFirestoreRequired()) {
+      throw buildAuthoritativeAuthPersistenceError(
+        `${FEEDBACK_REQUEST_TOKENS_COLLECTION}/${cleanId}`
+      );
+    }
+    return;
+  }
+  const firestore = await requireAdminFirestore(
+    `${FEEDBACK_REQUEST_TOKENS_COLLECTION}/${cleanId}`
+  );
+  const stored = toStoredFeedbackRequestTokenDoc(doc, {
+    claimed: false,
+    claimedAt: null,
+    claimedFeedbackNo: null,
+    _rev: 1,
+    updatedAt: doc.createdAt
+  });
+  await assertRequiredAdminFirestoreWrite(
+    `${FEEDBACK_REQUEST_TOKENS_COLLECTION}/${cleanId}`,
+    async () => {
+      await firestore.collection(FEEDBACK_REQUEST_TOKENS_COLLECTION).doc(cleanId).set(stored);
+    }
+  );
+}
+async function validateFeedbackRequestTokenDurable(erp, rawToken, nowIso) {
+  const clean = String(rawToken || "").trim();
+  if (clean.length < 16) {
+    return { ok: false, status: 404, code: "TOKEN_NOT_FOUND", message: "Invalid feedback link." };
+  }
+  if (!isFirebaseAdminActive()) {
+    if (isAuthoritativeFirestoreRequired()) {
+      throw buildAuthoritativeAuthPersistenceError(FEEDBACK_REQUEST_TOKENS_COLLECTION);
+    }
+    return validateFeedbackRequestToken(erp, clean, nowIso);
+  }
+  const hash2 = hashFeedbackToken(clean);
+  const tokenId = sanitizeKey(deterministicRewardDocId("FBT", hash2));
+  const firestore = await requireAdminFirestore(
+    `${FEEDBACK_REQUEST_TOKENS_COLLECTION}/${tokenId}`
+  );
+  const snap = await firestore.collection(FEEDBACK_REQUEST_TOKENS_COLLECTION).doc(tokenId).get();
+  if (!snap.exists) {
+    return { ok: false, status: 404, code: "TOKEN_NOT_FOUND", message: "Feedback link not found." };
+  }
+  const data = snap.data() ?? {};
+  const doc = hydrateFeedbackTokenDoc(data, tokenId);
+  if (!hashesMatchConstantTime(doc.tokenHash, hash2)) {
+    return { ok: false, status: 404, code: "TOKEN_NOT_FOUND", message: "Feedback link not found." };
+  }
+  if (doc.claimed) {
+    upsertFeedbackTokenInMemory(erp, doc);
+    return {
+      ok: false,
+      status: 410,
+      code: "TOKEN_ALREADY_USED",
+      message: "This feedback link has already been used."
+    };
+  }
+  const nowMs = Date.parse(nowIso || (/* @__PURE__ */ new Date()).toISOString()) || Date.now();
+  if (Date.parse(doc.expiresAt) <= nowMs) {
+    upsertFeedbackTokenInMemory(erp, doc);
+    return {
+      ok: false,
+      status: 410,
+      code: "TOKEN_EXPIRED",
+      message: "This feedback link has expired."
+    };
+  }
+  upsertFeedbackTokenInMemory(erp, doc);
+  return { ok: true, doc };
+}
+async function claimFeedbackRequestTokenAtomic(erp, params) {
+  const clean = String(params.rawToken || "").trim();
+  if (clean.length < 16) {
+    return { ok: false, status: 404, code: "TOKEN_NOT_FOUND", message: "Invalid feedback link." };
+  }
+  if (!isFirebaseAdminActive()) {
+    if (isAuthoritativeFirestoreRequired()) {
+      throw buildAuthoritativeAuthPersistenceError(FEEDBACK_REQUEST_TOKENS_COLLECTION);
+    }
+    const check2 = validateFeedbackRequestToken(erp, clean, params.nowIso);
+    if (!check2.ok) return check2;
+    check2.doc.claimed = true;
+    check2.doc.claimedAt = params.nowIso;
+    check2.doc.claimedFeedbackNo = params.feedbackNo;
+    check2.doc.updatedAt = params.nowIso;
+    check2.doc._rev = (Number(check2.doc._rev) || 1) + 1;
+    return { ok: true, doc: check2.doc };
+  }
+  const hash2 = hashFeedbackToken(clean);
+  const tokenId = sanitizeKey(deterministicRewardDocId("FBT", hash2));
+  const firestore = await requireAdminFirestore(
+    `${FEEDBACK_REQUEST_TOKENS_COLLECTION}/${tokenId}`
+  );
+  const nowMs = Date.parse(params.nowIso) || Date.now();
+  const cleanFeedbackDocId = params.feedbackDocId ? sanitizeKey(params.feedbackDocId) : null;
+  const txResult = {
+    value: {
+      ok: false,
+      status: 404,
+      code: "TOKEN_NOT_FOUND",
+      message: "Feedback link not found."
+    }
+  };
+  await assertRequiredAdminFirestoreWrite(
+    `${FEEDBACK_REQUEST_TOKENS_COLLECTION}/${tokenId}`,
+    async () => {
+      await firestore.runTransaction(async (tx) => {
+        const tokenRef = firestore.collection(FEEDBACK_REQUEST_TOKENS_COLLECTION).doc(tokenId);
+        const snap = await tx.get(tokenRef);
+        if (!snap.exists) {
+          txResult.value = {
+            ok: false,
+            status: 404,
+            code: "TOKEN_NOT_FOUND",
+            message: "Feedback link not found."
+          };
+          return;
+        }
+        const data = snap.data() ?? {};
+        const doc = hydrateFeedbackTokenDoc(data, tokenId);
+        if (!hashesMatchConstantTime(doc.tokenHash, hash2)) {
+          txResult.value = {
+            ok: false,
+            status: 404,
+            code: "TOKEN_NOT_FOUND",
+            message: "Feedback link not found."
+          };
+          return;
+        }
+        if (doc.claimed) {
+          txResult.value = {
+            ok: false,
+            status: 410,
+            code: "TOKEN_ALREADY_USED",
+            message: "This feedback link has already been used."
+          };
+          return;
+        }
+        if (Date.parse(doc.expiresAt) <= nowMs) {
+          txResult.value = {
+            ok: false,
+            status: 410,
+            code: "TOKEN_EXPIRED",
+            message: "This feedback link has expired."
+          };
+          return;
+        }
+        const nextRev = (Number.isFinite(Number(data._rev)) ? Number(data._rev) : 1) + 1;
+        const claimedDoc = {
+          ...doc,
+          claimed: true,
+          claimedAt: params.nowIso,
+          claimedFeedbackNo: params.feedbackNo,
+          _rev: nextRev,
+          updatedAt: params.nowIso
+        };
+        tx.set(
+          tokenRef,
+          toStoredFeedbackRequestTokenDoc(claimedDoc, {
+            claimed: true,
+            claimedAt: params.nowIso,
+            claimedFeedbackNo: params.feedbackNo,
+            _rev: nextRev,
+            updatedAt: params.nowIso
+          }),
+          { merge: true }
+        );
+        if (cleanFeedbackDocId && params.feedbackRecord) {
+          const feedbackRef = firestore.collection("feedbacks").doc(cleanFeedbackDocId);
+          tx.set(
+            feedbackRef,
+            stripUndefinedDeep({
+              ...params.feedbackRecord,
+              _rev: 1,
+              updatedAt: params.nowIso
+            })
+          );
+        }
+        txResult.value = { ok: true, doc: claimedDoc };
+      });
+    }
+  );
+  const outcome = txResult.value;
+  if (outcome.ok) {
+    upsertFeedbackTokenInMemory(erp, outcome.doc);
+  }
+  return outcome;
+}
+async function markFeedbackRequestTokenClaimedDurable(erp, params) {
+  const existing = erp.feedbackRequestTokens.find((t) => t.tokenId === params.tokenId);
+  if (existing) {
+    existing.claimed = true;
+    existing.claimedAt = params.nowIso;
+    existing.claimedFeedbackNo = params.claimedFeedbackNo;
+    existing.updatedAt = params.nowIso;
+  }
+  if (!isFirebaseAdminActive()) {
+    if (isAuthoritativeFirestoreRequired()) {
+      throw buildAuthoritativeAuthPersistenceError(
+        `${FEEDBACK_REQUEST_TOKENS_COLLECTION}/${sanitizeKey(params.tokenId)}`
+      );
+    }
+    return;
+  }
+  const cleanId = sanitizeKey(params.tokenId);
+  const firestore = await requireAdminFirestore(
+    `${FEEDBACK_REQUEST_TOKENS_COLLECTION}/${cleanId}`
+  );
+  await assertRequiredAdminFirestoreWrite(
+    `${FEEDBACK_REQUEST_TOKENS_COLLECTION}/${cleanId}`,
+    async () => {
+      await firestore.runTransaction(async (tx) => {
+        const ref = firestore.collection(FEEDBACK_REQUEST_TOKENS_COLLECTION).doc(cleanId);
+        const snap = await tx.get(ref);
+        if (!snap.exists) return;
+        const data = snap.data() ?? {};
+        if (data.claimed === true) return;
+        const nextRev = (Number.isFinite(Number(data._rev)) ? Number(data._rev) : 1) + 1;
+        tx.set(
+          ref,
+          stripUndefinedDeep({
+            claimed: true,
+            claimedAt: params.nowIso,
+            claimedFeedbackNo: params.claimedFeedbackNo,
+            _rev: nextRev,
+            updatedAt: params.nowIso
+          }),
+          { merge: true }
+        );
+      });
+    }
+  );
+}
+async function updateFeedbackRecordDurable(feedbackDocId, patch) {
+  if (!isFirebaseAdminActive()) return;
+  const cleanId = sanitizeKey(feedbackDocId);
+  const firestore = await requireAdminFirestore(`feedbacks/${cleanId}`);
+  await firestore.collection("feedbacks").doc(cleanId).set(stripUndefinedDeep(patch), { merge: true });
+}
 
 // server/erpRoutes.ts
 var ALLOWED_MIME_TYPES = /* @__PURE__ */ new Set(["application/pdf", "image/jpeg", "image/png", "image/webp"]);
@@ -83708,7 +84008,7 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
     });
     return ok(res, record, `Feedback ${feedbackNo} saved.`, 201);
   }));
-  app.post("/api/erp/feedback/tokens", requireAuth, (req, res) => {
+  app.post("/api/erp/feedback/tokens", requireAuth, safeAsyncHandler(async (req, res) => {
     const actor = req.authUser;
     if (actor.role === "CUSTOMER" || !securityStore.hasPermission(actor, "applications", "VIEW") && !securityStore.hasPermission(actor, "customers", "VIEW")) {
       return fail(res, "Forbidden: Staff permission required to issue feedback request links.", 403);
@@ -83746,6 +84046,21 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
       createdBy: actor.userId,
       ttlHours
     });
+    try {
+      await persistFeedbackRequestToken(doc);
+    } catch (err) {
+      const idx = erp.feedbackRequestTokens.findIndex((t) => t.tokenId === doc.tokenId);
+      if (idx >= 0) erp.feedbackRequestTokens.splice(idx, 1);
+      const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
+      const code = err instanceof FirestorePersistenceError ? err.code : "FEEDBACK_TOKEN_PERSIST_FAILED";
+      return fail(
+        res,
+        err instanceof Error ? err.message : "Unable to save feedback request link securely.",
+        status,
+        void 0,
+        code
+      );
+    }
     return ok(
       res,
       {
@@ -83758,19 +84073,31 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
       "Feedback request link created.",
       201
     );
-  });
-  app.get("/api/public/feedback-token/:token", (req, res) => {
-    const check2 = validateFeedbackRequestToken(erp, String(req.params.token || ""));
-    if (!check2.ok) {
-      return fail(res, check2.message, check2.status, void 0, check2.code);
+  }));
+  app.get("/api/public/feedback-token/:token", safeAsyncHandler(async (req, res) => {
+    try {
+      const check2 = await validateFeedbackRequestTokenDurable(erp, String(req.params.token || ""));
+      if (!check2.ok) {
+        return fail(res, check2.message, check2.status, void 0, check2.code);
+      }
+      return ok(res, {
+        valid: true,
+        serviceName: check2.doc.serviceName,
+        invoiceRef: check2.doc.invoiceRef,
+        expiresAt: check2.doc.expiresAt
+      });
+    } catch (err) {
+      const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
+      const code = err instanceof FirestorePersistenceError ? err.code : "FEEDBACK_TOKEN_LOOKUP_FAILED";
+      return fail(
+        res,
+        err instanceof Error ? err.message : "Unable to verify feedback link right now.",
+        status,
+        void 0,
+        code
+      );
     }
-    return ok(res, {
-      valid: true,
-      serviceName: check2.doc.serviceName,
-      invoiceRef: check2.doc.invoiceRef,
-      expiresAt: check2.doc.expiresAt
-    });
-  });
+  }));
   app.get("/api/public/portal/reviews", (_req, res) => {
     res.setHeader("Cache-Control", "public, max-age=60");
     const formatDisplayAuthor = (rawName) => {
@@ -84328,9 +84655,22 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
       totalCount: notices.length
     });
   }));
-  app.post("/api/public/feedback-token/:token", async (req, res) => {
+  app.post("/api/public/feedback-token/:token", safeAsyncHandler(async (req, res) => {
     const rawToken = String(req.params.token || "");
-    const check2 = validateFeedbackRequestToken(erp, rawToken);
+    let check2;
+    try {
+      check2 = await validateFeedbackRequestTokenDurable(erp, rawToken);
+    } catch (err) {
+      const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
+      const code = err instanceof FirestorePersistenceError ? err.code : "FEEDBACK_TOKEN_LOOKUP_FAILED";
+      return fail(
+        res,
+        err instanceof Error ? err.message : "Unable to verify feedback link right now.",
+        status,
+        void 0,
+        code
+      );
+    }
     if (!check2.ok) {
       return fail(res, check2.message, check2.status, void 0, check2.code);
     }
@@ -84347,9 +84687,15 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
       (f) => f.customerId === doc.customerId && (doc.invoiceNo && f.invoiceNo === doc.invoiceNo || doc.applicationNo && f.applicationNo === doc.applicationNo || doc.cscOrderId && f.cscOrderId === doc.cscOrderId || f.invoiceId === doc.invoiceRef)
     );
     if (duplicate) {
-      doc.claimed = true;
-      doc.claimedAt = now;
-      doc.claimedFeedbackNo = duplicate.feedbackNo;
+      try {
+        await markFeedbackRequestTokenClaimedDurable(erp, {
+          tokenId: doc.tokenId,
+          claimedFeedbackNo: duplicate.feedbackNo,
+          nowIso: now
+        });
+      } catch (err) {
+        console.error("[feedback-token] Failed to mark duplicate token claimed:", err instanceof Error ? err.message : String(err));
+      }
       return fail(res, "Feedback has already been submitted for this invoice.", 409, void 0, "DUPLICATE_FEEDBACK");
     }
     const appRef = doc.applicationNo ? erp.applications.find((a) => a.applicationNo === doc.applicationNo) : void 0;
@@ -84395,8 +84741,12 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
       const fbId = erp.nextNumericId("feedback");
       feedbackNo = `FB-${now.slice(0, 4)}-${String(fbId).padStart(5, "0")}`;
     }
-    doc.claimed = true;
-    doc.claimedAt = now;
+    const publicTokenSelfRewardBlocked = isCustomerMatchingStaffAccount(
+      erp,
+      securityStore.users,
+      customer.mobile,
+      customer.customerId
+    );
     const record = {
       id: feedbackNo,
       feedbackNo,
@@ -84421,21 +84771,37 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
       allowAdminEdit: false,
       status: "Submitted",
       reviewed: false,
-      rewardStatus: "INELIGIBLE",
+      rewardStatus: publicTokenSelfRewardBlocked ? "BLOCKED_SELF_REWARD" : "INELIGIBLE",
       scratchCardId: void 0,
       submittedBy: "PUBLIC_TOKEN",
       createdAt: now,
       updatedAt: now
     };
-    doc.claimedFeedbackNo = feedbackNo;
-    const publicTokenSelfRewardBlocked = isCustomerMatchingStaffAccount(
-      erp,
-      securityStore.users,
-      customer.mobile,
-      customer.customerId
-    );
+    const feedbackDocId = getFeedbackFirestoreDocId(String(record.id));
+    let claimResult;
+    try {
+      claimResult = await claimFeedbackRequestTokenAtomic(erp, {
+        rawToken,
+        feedbackNo,
+        nowIso: now,
+        feedbackDocId,
+        feedbackRecord: record
+      });
+    } catch (err) {
+      const status = err instanceof FirestorePersistenceError ? err.statusCode : 503;
+      const code = err instanceof FirestorePersistenceError ? err.code : "FEEDBACK_TOKEN_CLAIM_FAILED";
+      return fail(
+        res,
+        err instanceof Error ? err.message : "Unable to save feedback right now. Please try again.",
+        status,
+        void 0,
+        code
+      );
+    }
+    if (!claimResult.ok) {
+      return fail(res, claimResult.message, claimResult.status, void 0, claimResult.code);
+    }
     if (publicTokenSelfRewardBlocked) {
-      record.rewardStatus = "BLOCKED_SELF_REWARD";
       securityStore.addAuditLog({
         actorUserId: "PUBLIC_TOKEN",
         action: "BLOCKED_SELF_REWARD_FEEDBACK",
@@ -84462,7 +84828,25 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
         if (issued.card) {
           record.rewardStatus = "ISSUED";
           record.scratchCardId = issued.card.cardId;
-          safeCard = redactScratchCardForClient(issued.card, { allowUnrevealedPrize: false });
+          const redacted = redactScratchCardForClient(issued.card, { allowUnrevealedPrize: false });
+          safeCard = {
+            cardId: redacted.cardId,
+            status: redacted.status,
+            unrevealed: "unrevealed" in redacted ? Boolean(redacted.unrevealed) : true,
+            displayMessage: "displayMessage" in redacted ? String(redacted.displayMessage) : "Scratch to reveal",
+            expiresAt: redacted.expiresAt,
+            serviceName: redacted.serviceName,
+            invoiceRef: redacted.invoiceRef
+          };
+          try {
+            await updateFeedbackRecordDurable(feedbackDocId, {
+              rewardStatus: "ISSUED",
+              scratchCardId: issued.card.cardId,
+              updatedAt: now
+            });
+          } catch (metaErr) {
+            console.error("[feedback-token] Failed to update feedback reward metadata:", metaErr instanceof Error ? metaErr.message : String(metaErr));
+          }
         }
       } catch (err) {
         console.error("[feedback-token] Failed to issue scratch card:", err instanceof Error ? err.message : String(err));
@@ -84481,7 +84865,7 @@ function registerErpRoutes(app, securityStore, p3, erp, requireAuth, financeStor
       "Thank you for your feedback!",
       201
     );
-  });
+  }));
   app.patch("/api/erp/feedback/:id", requireAuth, (req, res) => {
     const actor = req.authUser;
     const target = erp.feedbacks.find((f) => matchesFeedbackIdentifier(f, req.params.id));

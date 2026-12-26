@@ -79,6 +79,7 @@ import {
 import { PrintDocumentFooter, PrintDocumentHeader, ShopLogoContainer } from '../../components/PrintLayout';
 import { PaymentQrBox } from '../../components/PaymentQrBox';
 import { Button } from '../../components/Button';
+import { FeedbackLinkGenerator } from '../../components/FeedbackLinkGenerator';
 import { Modal } from '../../components/Modal';
 import { StatusText } from '../../components/StatusText';
 import { AmPmTimePicker } from '../../components/annapurna/AmPmTimePicker';
@@ -1023,6 +1024,16 @@ export const ApplicationProfileView: React.FC<ApplicationProfileViewProps> = ({
             >
               View / Print Bill
             </Button>
+            {currentUser.role !== 'CUSTOMER' &&
+              app.status === 'Completed' &&
+              !app.archivedAt && (
+                <FeedbackLinkGenerator
+                  customerId={app.customerId}
+                  applicationNo={app.applicationNo}
+                  serviceName={app.serviceSnapshot.name}
+                  onShowToast={onShowToast}
+                />
+              )}
             {!app.assignedStaffId && (
               <Button
                 size="sm"
